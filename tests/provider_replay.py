@@ -548,6 +548,17 @@ async def production_replay(root: Path) -> None:
         assert len(result["artifacts"]) == 1
         assert [step["role"] for step in result["steps"]] == ["investigator", "skeptic"]
     assert_accepted_equivalence(original, repeated)
+    from sigma.research_state import current_understanding
+
+    original_state = current_understanding(str(recorded_path))
+    repeated_state = current_understanding(str(replayed_path))
+    assert original_state == repeated_state
+    continuity = original_state["continuity"]
+    assert continuity["foundational_versions"]
+    assert continuity["changes"][0]["kind"] == "first_recorded"
+    assert original["outcome"]["continuity_synthesis"]["change_counts"] == {"first_recorded": 1}
+    assert not original["outcome"]["continuity_synthesis"]["partial"]
+    assert not continuity["compact_understanding"]["established_findings"]
     if hasattr(research_sessions, "_provider_attempt_clock"):
         timing_path = root / "timedrep.sigma"
         shutil.copytree(baseline, timing_path)
@@ -589,7 +600,10 @@ def verify_history_migration(root: Path, source: Path, result: dict) -> None:
     from sigma import research_sessions
     from sigma.project_bundle import import_bundle, read_file
     from sigma.projects import inspect_project, migrate_project
+    from sigma.research_state import current_understanding
 
+    original_versions = current_understanding(str(source))["continuity"]["foundational_versions"]
+    assert original_versions
     session_id = result["id"]
     session_member = f"research-sessions/{session_id}.json"
     artifact_member = "artifacts/replay-fixture.bin"
@@ -648,6 +662,14 @@ def verify_history_migration(root: Path, source: Path, result: dict) -> None:
         assert [step["status"] for step in saved["steps"]] == [
             step["status"] for step in archived["steps"]
         ]
+        activated = current_understanding(str(imported))
+        activated_versions = activated["continuity"]["foundational_versions"]
+        assert [row["version_id"] for row in activated_versions] == [
+            row["version_id"] for row in original_versions
+        ]
+        assert all(row["first_source"]["session_id"] == new_id for row in activated_versions)
+        assert len(activated["findings"]) == 1
+        assert activated["continuity"]["changes"][0]["kind"] == "first_recorded"
     assert (
         research_sessions.get_session(str(source), session_id)["artifacts"] == result["artifacts"]
     )
