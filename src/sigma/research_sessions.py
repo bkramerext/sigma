@@ -10521,9 +10521,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             size = _json_bytes(context)
             payload = _role_request_payload(record, role, context, enforce_limit=False)
             wire_size = len(_serialized_role_request(payload))
-            excess = max(
-                0, wire_size - limit, size - _agent_dispatch_guard_bytes(record)
-            )
+            excess = max(0, wire_size - limit, size - _agent_dispatch_guard_bytes(record))
             if not excess:
                 return
             if context.get("retrieved_source_passages"):

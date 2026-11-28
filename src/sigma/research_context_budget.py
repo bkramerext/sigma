@@ -358,15 +358,17 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     else:
         terms = set()
     for field_rank, (field, id_field) in enumerate(history_fields):
-        for index, row in enumerate(context.get(field, [])):
+        entries = context.get(field)
+        if not isinstance(entries, list):
+            continue
+        for index, row in enumerate(entries):
             if not isinstance(row, dict) or not isinstance(row.get(id_field), str):
                 continue
             material = field == "prior_artifacts" and row[id_field] in material_ids
             current_peer = row.get("current_peer_argument") is True
             requested = row.get("retrieval_requested") is True
             critical = (
-                row.get("coordinator_decision")
-                in {"stop_decisive_counterexample", "stop_retracted_claim"}
+                row.get("coordinator_decision") in {"stop_decisive_counterexample", "stop_retracted_claim"}
                 or bool(row.get("retracted_by_artifact_ids"))
             )
             if modern:

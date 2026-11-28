@@ -1,0 +1,59 @@
+# Wave 2 context policy (v3)
+
+The new policy is frozen for newly started paired sessions. Previously saved
+sessions retain their historical policy and response schema. The final
+provider request—not the historical index or a manifest pointer—remains the
+authority for artifact, step, computation and passage citation permissions.
+
+* Complete current peer output is protected from routine compaction. The
+  actual complete request is bounded; an unfit mandatory packet fails safely.
+* Historical candidates are scored deterministically by exact lexical overlap,
+  materiality (including negative findings), explicit retrieval and recency.
+  No semantic equivalence, correctness or consensus is inferred. Original
+  artifacts remain immutable. Derived notes may be deduplicated exactly.
+* Retrieval is bounded to accepted same-strategy history, earlier terminal
+  sessions in the same project, and the existing authorized frozen source
+  service. Cross-strategy continuation remains explicitly approved. No model
+  call, live network fallback or acquisition authority is introduced.
+* Causal request IDs bind session, strategy, originating role/slot and request.
+  The exact request audit records redacted retrieval outcomes before dispatch.
+  A different source digest/version on retry is reported, not substituted.
+* Context and wire byte counts are distinct from token counts. The audit stores
+  the actual serialized body and its hash; optional history is compacted
+  against both constraints. Final representation counts and catalog qualify
+  initial selection diagnostics. Legacy data does not acquire invented audits.
+* Strict role schemas omit only procedural lists for which no eligible input
+  exists. Their compatibility defaults are empty lists; a nonempty response
+  referencing an absent procedure is rejected. Passage IDs never enter the
+  artifact or obligation-closure namespace.
+* Substantial Skeptic prose and argument summaries have expanded character
+  ceilings. API-key mode retains the existing reviewed model output ceilings,
+  currently 128,000 tokens; ChatGPT transport retains its provider-controlled
+  generation limit. Existing budget reservation and explicit clipped-response
+  recovery remain unchanged. Character ceilings are not token predictions.
+
+## Caching investigation (C9)
+
+OpenAI's [Prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)
+describes automatic caching of matching exact prompt prefixes on supported
+API models. Identical instructions and schema are stable components, not
+proof of an identical provider-internal prefix: dynamic context, provider
+serialization and model/transport behavior also matter. The v3 audit records
+a digest of the model, instructions and schema, excluding changing user
+context, for offline comparison. No cache directives, prewarming, repeated
+paid probes, or artificial research restrictions are introduced. Existing
+reported cached-token usage is distinct from this digest. The extent of
+caching or savings for SIGMA's API, ChatGPT, and private transports is
+unmeasured. This policy makes no live research-quality or cost-improvement
+claim.
+
+## Remaining integration verification
+
+The saved passage lookup and citation validator are PURPLE-owned additive
+interfaces. If the module is not integrated, external passage lookup reports
+unavailable and passage citations fail closed. Integration requires
+provider-free passage, retry, export/import and combined-policy verification.
+No independently authorized live acquisition is implied. Cross-source text
+pooling and broader semantic deduplication are deliberately not enabled
+without exact provenance and behavioral evidence. Local checkout/formatter
+are unavailable in the worker executor; exact-head CI is required.

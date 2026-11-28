@@ -196,7 +196,9 @@ def run() -> None:
         "reasoning_steps": [{"argument": "Full derivation. " * 2500}],
         "python_code": "x = 1",
     }
-    live["steps"] = [{"id": "accepted-step", "role": "investigator", "cycle": 20, "strategy_id": "s"}]
+    live["steps"] = [
+        {"id": "accepted-step", "role": "investigator", "cycle": 20, "strategy_id": "s"}
+    ]
     skeptic_context = sessions._agent_context(live, "skeptic", 20)
     assert skeptic_context["investigator_output"] == live["pending_investigation"]
     assert skeptic_context["current_peer_access"]["status"] == "complete_saved_output_supplied"

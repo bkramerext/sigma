@@ -126,22 +126,23 @@ def attach_current_peer(
 
 
 def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
-    """Deduplicate only exact derived notes; never mutate the full peer output."""
+    """Deduplicate exact derived lists; retain original attribution and live peer output."""
     removed = 0
-    for row in context.get("prior_artifacts", []):
-        if not isinstance(row, dict):
-            continue
-        for key in ("assumptions", "objections", "open_obligations"):
-            values = row.get(key)
-            if (
-                key in row.get("extract_truncated_fields", [])
-                or not isinstance(values, list)
-                or not all(isinstance(value, str) for value in values)
-            ):
+    for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+        for row in context.get(field, []):
+            if not isinstance(row, dict) or row.get("retrieval_requested"):
                 continue
-            unique = list(dict.fromkeys(values))
-            removed += len(values) - len(unique)
-            row[key] = unique
+            for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                values = row.get(key)
+                if (
+                    key in row.get("extract_truncated_fields", [])
+                    or not isinstance(values, list)
+                    or not all(isinstance(value, str) for value in values)
+                ):
+                    continue
+                unique = list(dict.fromkeys(values))
+                removed += len(values) - len(unique)
+                row[key] = unique
     if removed:
         context["context_manifest"]["exact_duplicate_history_notes_removed"] = removed
 
