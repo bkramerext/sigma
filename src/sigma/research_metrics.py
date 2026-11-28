@@ -517,7 +517,9 @@ def project(
                     or strategy is None
                     or any(
                         candidate in uncertain_history
-                        for candidate in (scope, (role, None), ("unknown", strategy), ("unknown", None))
+                        for candidate in (
+                            scope, (role, None), ("unknown", strategy), ("unknown", None)
+                        )
                     )
                     or not inventory_complete
                 ):
@@ -599,9 +601,17 @@ def project(
                 "cycle": key[2],
                 **_summary(
                     value,
-                    complete=complete and not unknown_roles and not unknown_strategies
-                    and key[1] is not None and key[2] is not None
-                    and not any(possibly_same_scope((key[0], key[1]), scope) for scope in unknown_cycles),
+                    complete=(
+                        complete
+                        and not unknown_roles
+                        and not unknown_strategies
+                        and key[1] is not None
+                        and key[2] is not None
+                        and not any(
+                            possibly_same_scope((key[0], key[1]), scope)
+                            for scope in unknown_cycles
+                        )
+                    ),
                 ),
             }
             for key, value in groups.items()
@@ -738,9 +748,13 @@ def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
                 "estimate_basis": _safe_label(row.get("estimate_basis")),
                 "price_basis": _safe_label(row.get("estimate_price_basis")),
                 "request_body_bytes": numeric(row.get("request_body_bytes")),
-                "output_token_reservation": numeric(row.get("output_token_reservation")),
-                "estimate_input_price_per_million": numeric(row.get("estimate_input_price_per_million")),
-                "estimate_output_price_per_million": numeric(row.get("estimate_output_price_per_million")),
+                "reserved_output_tokens": numeric(row.get("output_token_reservation")),
+                "estimate_input_price_per_million": numeric(
+                    row.get("estimate_input_price_per_million")
+                ),
+                "estimate_output_price_per_million": numeric(
+                    row.get("estimate_output_price_per_million")
+                ),
                 "estimated_cost_usd_uncached_output_reservation": numeric(
                     row.get("estimated_cost_usd_uncached_output_reservation")
                 ),
@@ -802,15 +816,24 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
         state = next(iter(values)) if len(values) == 1 else "unknown"
         counts[state] += 1
     return {
-        "status": "partial" if unidentified or counts["unknown"] or not (known_mandatory and known_optional) else "recorded",
+        "status": (
+            "partial"
+            if unidentified or counts["unknown"] or not (known_mandatory and known_optional)
+            else "recorded"
+        ),
         "inventory_scope": {
             "mandatory_saved_inventory": known_mandatory,
             "optional_saved_inventory": known_optional,
         },
-        "retrieval_status": dict(
-            (kind, sum(values == {kind} for values in retrieval_counts.values()))
-            for kind in ("retrieved", "unavailable", "failed", "not_requested")
-        ) | {"unknown_or_conflicting": sum(len(values) != 1 or "unknown" in values for values in retrieval_counts.values())},
+        "retrieval_status": {
+            **{
+                kind: sum(values == {kind} for values in retrieval_counts.values())
+                for kind in ("retrieved", "unavailable", "failed", "not_requested")
+            },
+            "unknown_or_conflicting": sum(
+                len(values) != 1 or "unknown" in values for values in retrieval_counts.values()
+            ),
+        },
         "source_versions": len(versions),
         "extraction_quality": counts,
         "unidentified_rows": unidentified,

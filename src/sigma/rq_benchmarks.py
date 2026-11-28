@@ -11,6 +11,7 @@ import json
 import math
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
 from statistics import mean, stdev
 from typing import Any
 
@@ -236,25 +237,40 @@ def replay_observation(
     if reviewed_output_sha256 != freeze(output):
         raise ValueError("Independent reviewer output digest does not match the replay result")
     if any(
-        row.get("reviewed_output_sha256", reviewed_output_sha256) != reviewed_output_sha256
+        isinstance(row, dict)
+        and row.get("reviewed_output_sha256", reviewed_output_sha256) != reviewed_output_sha256
         for row in assessments
     ):
         raise ValueError("Independent review refers to a different saved output")
     evaluation = evaluate(
-        [{**row, "reviewed_output_sha256": reviewed_output_sha256} for row in assessments],
+        [
+            {**row, "reviewed_output_sha256": reviewed_output_sha256}
+            for row in assessments
+            if isinstance(row, dict)
+        ],
         finding_ids=set(output["finding_ids"]),
         evidence_ids=set(output["evidence_ids"]),
         total_tokens=output["reported_total_tokens"],
     )
-    return bind_observation(
-        frozen, output, evaluation, seed=seed, controls=controls,
-        variant_settings=variant_settings, reviewed_output_sha256=reviewed_output_sha256,
+    return _bind_observation(
+        frozen,
+        output,
+        evaluation,
+        seed=seed,
+        controls=controls,
+        variant_settings=variant_settings,
+        reviewed_output_sha256=reviewed_output_sha256,
     )
 
 
-def bind_observation(
-    frozen: dict[str, Any], output: dict[str, Any], evaluation: dict[str, Any], *,
-    seed: int, controls: dict[str, Any], variant_settings: dict[str, Any],
+def _bind_observation(
+    frozen: dict[str, Any],
+    output: dict[str, Any],
+    evaluation: dict[str, Any],
+    *,
+    seed: int,
+    controls: dict[str, Any],
+    variant_settings: dict[str, Any],
     reviewed_output_sha256: str,
 ) -> dict[str, Any]:
     """Package an explicitly attested review, not an authenticated reviewer identity."""
@@ -333,8 +349,12 @@ def _sha(value: Any) -> bool:
 def validate_replay_output(output: Any) -> bool:
     """Exact digest inventory and explicit unknown usage, never caller scores."""
     if not isinstance(output, dict) or set(output) != {
-        "finding_ids", "evidence_ids", "finding_digests", "evidence_digests",
-        "reported_total_tokens", "reported_api_rate_equivalent_usd",
+        "finding_ids",
+        "evidence_ids",
+        "finding_digests",
+        "evidence_digests",
+        "reported_total_tokens",
+        "reported_api_rate_equivalent_usd",
     }:
         return False
     for field in ("finding", "evidence"):
@@ -361,8 +381,15 @@ def validate_replay_output(output: Any) -> bool:
 def validated_observation(value: Any) -> dict[str, Any] | None:
     """Verify immutable attestation envelope, not authenticity or offline execution."""
     if not isinstance(value, dict) or set(value) != {
-        "starting_sha256", "seed", "mode", "controls", "variant_settings",
-        "output", "reviewed_output_sha256", "evaluation", "review_binding_sha256",
+        "starting_sha256",
+        "seed",
+        "mode",
+        "controls",
+        "variant_settings",
+        "output",
+        "reviewed_output_sha256",
+        "evaluation",
+        "review_binding_sha256",
     }:
         return None
     output = value["output"]
@@ -535,12 +562,16 @@ def observed_window(
         raise ValueError("Window requires exactly one saved session")
     record = records[0]
     number = record.get("session_number")
+    start, end = _window_time(record.get("created_at")), _window_time(record.get("updated_at"))
     if (
         not isinstance(record.get("project_id"), str)
         or not isinstance(record.get("id"), str)
         or type(number) is not int
         or number < 1
         or record.get("status") not in ("ended", "completed")
+        or start is None
+        or end is None
+        or start >= end
         or replay_output(record) != verified["output"]
     ):
         raise ValueError("Review does not identify the complete saved session")
@@ -548,12 +579,26 @@ def observed_window(
         "project_id": record["project_id"],
         "session_id": record["id"],
         "session_number": number,
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
         "observation": verified,
     }
 
 
+def _window_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
 def advisory(
-    windows: list[dict[str, Any]], blockers: list[dict[str, Any]], *,
+    windows: list[dict[str, Any]],
+    blockers: list[dict[str, Any]],
+    *,
     saved_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Human-initiated, saved-session window review; never automatic termination."""
@@ -581,12 +626,21 @@ def advisory(
                 verified.append(observation["evaluation"])
         except (ValueError, KeyError, TypeError):
             verified = []
+    evidence: set[str] = set()
+    overlap = False
+    for item in verified:
+        ids = set(item["evidence_ids"])
+        overlap = overlap or bool(evidence & ids)
+        evidence.update(ids)
     evaluated = (
         len(verified) == 3
+        and not overlap
         and len({row["session_id"] for row in recent}) == 3
         and len({row["project_id"] for row in recent}) == 1
         and all(
             recent[i]["session_number"] + 1 == recent[i + 1]["session_number"]
+            and datetime.fromisoformat(recent[i]["window_end"])
+            <= datetime.fromisoformat(recent[i + 1]["window_start"])
             for i in (0, 1)
         )
         and all(

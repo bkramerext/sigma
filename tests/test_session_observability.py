@@ -694,10 +694,16 @@ def _test_economics() -> None:
     assert estimates["entries"][0]["request_body_bytes"] == len(raw)
     assert estimates["entries"][0]["estimate_input_price_per_million"] == 2
     assert estimates["entries"][0]["estimate_output_price_per_million"] == 4
-    assert estimates["entries"][0]["output_token_reservation"] == 10
+    assert estimates["entries"][0]["reserved_output_tokens"] == 10
     assert estimates["entries"][0]["estimated_cost_usd_uncached_output_reservation"] == (
         reservation["estimated_cost_usd_uncached_output_reservation"]
     )
+    from sigma import project_diagnostic_bundle
+
+    snapshot = project_diagnostic_bundle._saved_evidence(
+        json.dumps({"steps": [], "calls_used": 0, "hard_budget_ledger": ledger}).encode()
+    )
+    assert snapshot["economics"]["predispatch_estimates"] == estimates
 
 
 def _test_passage_development() -> None:
@@ -790,7 +796,6 @@ def _test_independent_rq() -> None:
     assert projects == rq.benchmark_projects()
     state = projects[0]["state"]
     original = deepcopy(state)
-    digest = rq.freeze(state)
 
     def review(identifier: str, kind: str, importance: str) -> dict[str, Any]:
         return {
@@ -983,10 +988,25 @@ def _test_independent_rq() -> None:
     windows = []
     for number in (1, 2, 3):
         saved = deepcopy(fixture)
-        saved.update(id=f"session-{number}", project_id="project", session_number=number, status="ended")
+        saved.update(
+            id=f"session-{number}",
+            project_id="project",
+            session_number=number,
+            status="ended",
+            created_at=_at(number * 100).isoformat(),
+            updated_at=_at(number * 100 + 90).isoformat(),
+        )
+        saved["artifacts"][0]["id"] = f"finding-{number}"
         saved["artifacts"][0]["claim_or_question"] = f"Repetition {number}"
+        saved["steps"][0]["id"] = f"evidence-{number}"
         saved_records.append(saved)
-        assessment = {**substantive, "kind": "repetition", "importance": "minor"}
+        assessment = {
+            **substantive,
+            "finding_id": f"finding-{number}",
+            "evidence_ids": [f"evidence-{number}"],
+            "kind": "repetition",
+            "importance": "minor",
+        }
         observed = rq.replay_observation(
             state, saved, [assessment], seed=number, controls={}, variant_settings={},
             reviewed_output_sha256=rq.freeze(rq.replay_output(saved)),
@@ -999,6 +1019,15 @@ def _test_independent_rq() -> None:
         "insufficient_independent_evidence"
     )
     assert rq.advisory(windows[::-1], [], saved_records=saved_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    overlap_records = deepcopy(saved_records)
+    overlap_records[1]["created_at"] = _at(150).isoformat()
+    overlap_windows = [
+        rq.observed_window([record], window["observation"])
+        for record, window in zip(overlap_records, windows, strict=True)
+    ]
+    assert rq.advisory(overlap_windows, [], saved_records=overlap_records)["state"] == (
         "insufficient_independent_evidence"
     )
     assert research_metrics.attach_independent_advisory({}, windows, saved_records=saved_records)[
