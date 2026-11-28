@@ -922,7 +922,10 @@ def obligation_rates(
     equivalent_observations: set[tuple[str, str, str]] = set()
     unknown_alias_events = 0
     resolved: set[str] = set()
+    reported_resolved: set[str] = set()
+    unsupported_resolved: set[str] = set()
     reopened: set[str] = set()
+    canonical_v2 = ledger.get("version") == 2
     seen: set[str] = set()
     missing = 0
     for row in rows:
@@ -977,7 +980,7 @@ def obligation_rates(
             continue
         previous = None
         previous_at = None
-        transitions: list[tuple[datetime, str]] = []
+        transitions: list[tuple[datetime, str, bool]] = []
         for event in history:
             if not isinstance(event, dict):
                 missing += 1
@@ -991,25 +994,44 @@ def obligation_rates(
             ):
                 missing += 1
                 break
-            transitions.append((at, status))
+            supported = canonical_v2 and event.get("basis_validation") == "accepted_exact_wire"
+            transitions.append((at, status, supported))
             previous_at = at
         else:
-            for at, status in transitions:
+            for at, status, supported in transitions:
+                # The canonical event retains the reported disposition even
+                # when its accepted basis was unavailable. Never promote it.
+                effective = status
+                if status in ("addressed", "superseded", "retracted") and not supported:
+                    effective = "unresolved"
                 if in_window(at):
-                    if status == "addressed" and previous != "addressed":
-                        resolved.add(identifier)
-                    if previous in ("addressed", "superseded", "retracted") and status in (
+                    if status == "addressed":
+                        reported_resolved.add(identifier)
+                        if not supported:
+                            unsupported_resolved.add(identifier)
+                        elif previous != "addressed":
+                            resolved.add(identifier)
+                    if previous in ("addressed", "superseded", "retracted") and effective in (
                         "unresolved",
                         "actionable",
                         "blocked",
-                    ):
+                    ) and status == effective:
                         reopened.add(identifier)
-                previous = status
+                previous = effective
     duration_hours = (end - start).total_seconds() / 3600
     complete = (
         missing == 0
         and ledger.get("unavailable_session_count") == 0
         and ledger.get("disposition_history_complete") is not False
+        and ledger.get("chronology_unknown_count", 0) == 0
+        and ledger.get("chronology_status") != "partial"
+    )
+    resolution_complete = complete and canonical_v2
+    counts = ledger.get("counts")
+    reported_counts = ledger.get("reported_counts")
+    current_addressed = counts.get("addressed") if isinstance(counts, dict) else None
+    current_reported = (
+        reported_counts.get("addressed") if isinstance(reported_counts, dict) else None
     )
     return {
         "status": "observed" if complete else "incomplete",
@@ -1018,7 +1040,12 @@ def obligation_rates(
         "window_end_inclusive": include_end,
         "unique_created": len(created),
         "unique_addressed": len(resolved),
+        "unique_reported_addressed": len(reported_resolved),
+        "unique_unsupported_reported_addressed": len(unsupported_resolved),
         "unique_reopened": len(reopened),
+        "current_effective_addressed": current_addressed if canonical_v2 else None,
+        "current_reported_addressed": current_reported if canonical_v2 else None,
+        "resolution_basis": "accepted_exact_wire_history" if canonical_v2 else "unavailable",
         "observed_aliases_all_time": len(aliases),
         "observed_timed_alias_merges": len(alias_events),
         "equivalent_original_observations": len(equivalent_observations),
@@ -1031,9 +1058,12 @@ def obligation_rates(
             else None
         ),
         "creation_per_hour": len(created) / duration_hours if complete else None,
-        "resolution_per_hour": len(resolved) / duration_hours if complete else None,
+        "resolution_per_hour": len(resolved) / duration_hours if resolution_complete else None,
         "unknown_observations": missing,
-        "limitations": "Lifecycle observations, not proof of closure or research quality.",
+        "limitations": (
+            "Historical accepted-wire resolutions may later reopen or be invalidated; "
+            "current effective counts are separate. Neither establishes scientific truth."
+        ),
     }
 
 
@@ -1090,19 +1120,18 @@ def frozen_obligation_rates(
             if len(accepted_steps) + len(steps) > 4096:
                 return {"status": "unavailable", "reason": "accepted_step_inventory_size_limit"}
             for step in steps:
-                if isinstance(step, dict) and step.get("status") == "completed":
+                if isinstance(step, dict) and step.get("role") == "skeptic":
                     accepted_steps.append({**step, "session_id": record.get("id")})
     from inspect import signature
 
     from sigma.projects import ProjectError
 
     try:
-        if "accepted_steps" in signature(sessions.obligation_ledger_view).parameters:
-            ledger = sessions.obligation_ledger_view(
-                artifacts, identity_state=identity_state, accepted_steps=accepted_steps
-            )
-        else:
-            ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
+        if "accepted_steps" not in signature(sessions.obligation_ledger_view).parameters:
+            return {"status": "unavailable", "reason": "canonical_v2_lifecycle_not_integrated"}
+        ledger = sessions.obligation_ledger_view(
+            artifacts, identity_state=identity_state, accepted_steps=accepted_steps
+        )
     except ProjectError:
         return {"status": "unavailable", "reason": "canonical_identity_snapshot_invalid"}
     ledger["unavailable_session_count"] = unavailable

@@ -130,3 +130,12 @@ Supervisor slots sort by strategy and cycle, retaining saved order within a
 slot. Frozen numeric cost estimates and rates remain separate from reported
 settlement. Mandatory and optional source inventories are separately marked
 known or unknown; neither retrieval nor extraction proves inspection.
+
+Canonical lifecycle v2: resolution history counts only accepted_exact_wire
+closure events. Unsupported model-reported dispositions are reported separately;
+current effective and current reported closure totals come from GREEN's ledger.
+An earlier accepted-wire event can later reopen or lose its basis, so historical
+resolution count is not current closure count. Unversioned/v1 projections cannot
+establish a supported resolution rate. Missing saved chronology prevents a rate.
+Frozen export passes the session-scoped saved Skeptic step inventory to the
+canonical v2 verifier, never derives evidence access or identities itself.

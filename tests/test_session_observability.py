@@ -877,6 +877,7 @@ def _test_independent_rq() -> None:
     assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
     rates = research_metrics.obligation_rates(
         {
+            "version": 2,
             "unavailable_session_count": 0,
             "obligations": [
                 {
@@ -884,7 +885,11 @@ def _test_independent_rq() -> None:
                     "alias_ids": ["legacy"],
                     "first_observed_at": "2026-01-01T01:00:00+00:00",
                     "disposition_history": [
-                        {"status": "addressed", "timestamp": "2026-01-01T01:10:00+00:00"},
+                        {
+                            "status": "addressed",
+                            "timestamp": "2026-01-01T01:10:00+00:00",
+                            "basis_validation": "accepted_exact_wire",
+                        },
                         {"status": "unresolved", "timestamp": "2026-01-01T01:20:00+00:00"},
                     ],
                 },
@@ -917,31 +922,55 @@ def _test_independent_rq() -> None:
     assert unordered["status"] == "incomplete"
     assert unordered["resolution_per_hour"] is None
     assert unordered["unique_reopened"] == 0
-    observed = research_metrics.project_obligation_rates(
-        {
-            "unavailable_session_count": 0,
-            "disposition_history_complete": True,
-            "observed_window": {
-                "status": "available",
-                "window_start": "2026-01-01T01:00:00+00:00",
-                "window_end": "2026-01-01T02:00:00+00:00",
-                "incomplete_session_count": 0,
-            },
-            "obligations": [
-                {
-                    "obligation_id": "canonical",
-                    "first_observed_at": "2026-01-01T01:00:00+00:00",
-                    "disposition_history": [
-                        {"status": "addressed", "observed_at": "2026-01-01T02:00:00+00:00"},
-                    ],
-                }
-            ],
-        }
-    )
+    observed_ledger: dict[str, Any] = {
+        "version": 2,
+        "unavailable_session_count": 0,
+        "disposition_history_complete": True,
+        "observed_window": {
+            "status": "available",
+            "window_start": "2026-01-01T01:00:00+00:00",
+            "window_end": "2026-01-01T02:00:00+00:00",
+            "incomplete_session_count": 0,
+        },
+        "obligations": [
+            {
+                "obligation_id": "canonical",
+                "first_observed_at": "2026-01-01T01:00:00+00:00",
+                "disposition_history": [
+                    {
+                        "status": "addressed",
+                        "observed_at": "2026-01-01T02:00:00+00:00",
+                        "basis_validation": "accepted_exact_wire",
+                    },
+                ],
+            }
+        ],
+    }
+    observed = research_metrics.project_obligation_rates(observed_ledger)
     assert observed["unique_created"] == 1
     assert observed["unique_addressed"] == 1
     assert observed["resolution_per_hour"] == 1
     assert observed["deduplication_rate"] is None
+    unsupported = deepcopy(observed_ledger)
+    unsupported["counts"] = {"addressed": 0}
+    unsupported["reported_counts"] = {"addressed": 1}
+    unsupported["obligations"][0]["disposition_history"][0]["basis_validation"] = (
+        "accepted_basis_unavailable"
+    )
+    unverified = research_metrics.project_obligation_rates(unsupported)
+    assert unverified["unique_addressed"] == 0
+    assert unverified["unique_reported_addressed"] == 1
+    assert unverified["unique_unsupported_reported_addressed"] == 1
+    assert unverified["current_effective_addressed"] == 0
+    assert unverified["current_reported_addressed"] == 1
+    assert unverified["resolution_per_hour"] == 0
+    legacy_ledger = {**observed_ledger, "version": 1}
+    assert research_metrics.project_obligation_rates(legacy_ledger)["resolution_per_hour"] is None
+    invalidated = {**observed_ledger, "counts": {"addressed": 0}}
+    history = research_metrics.project_obligation_rates(invalidated)
+    assert history["unique_addressed"] == 1 and history["current_effective_addressed"] == 0
+    partial = {**observed_ledger, "chronology_unknown_count": 1}
+    assert research_metrics.project_obligation_rates(partial)["resolution_per_hour"] is None
     assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
