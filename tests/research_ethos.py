@@ -201,12 +201,13 @@ def test_supervisor_actual_access_and_intervention() -> None:
             "input_observation": repeated,
         },
     ]
-    assert session_supervisor.suppress_recent_recurrence(
-        dict(assessment), chain, "a", 3, repeated
+    assert session_supervisor.suppress_recent_recurrence(dict(assessment), chain, "a", 3, repeated)
+    assert (
+        session_supervisor.suppress_recent_recurrence(
+            dict(assessment), chain, "a", 3, changed_access
+        )
+        is None
     )
-    assert session_supervisor.suppress_recent_recurrence(
-        dict(assessment), chain, "a", 3, changed_access
-    ) is None
     previous["input_observation"] = repeated
     assert session_supervisor.suppress_repeated_guidance(
         assessment, previous, healthy, observation=repeated
@@ -420,7 +421,7 @@ async def test_supervisor_parallel_lanes() -> None:
     print("PASS independent Supervisor lanes, chronological pair ordering, no failed-review replay")
 
 
-async def test_supervisor_concurrent_attempts() -> None:
+async def test_supervisor_concurrent_attempts(*, partial_usage: bool = False) -> None:
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
@@ -503,6 +504,8 @@ async def test_supervisor_concurrent_attempts() -> None:
             await release_a.wait()
         else:
             assert "accepted-b" in pair_text
+            if partial_usage:
+                return {"usage": {"input_tokens": 7, "output_tokens": None}}
         return {"usage": {"input_tokens": 7, "output_tokens": 2}}
 
     state_lock = asyncio.Lock()
@@ -535,6 +538,28 @@ async def test_supervisor_concurrent_attempts() -> None:
                 except asyncio.CancelledError:
                     pass
         assert all(row["status"] == "completed" for row in record["supervisor_reviews"])
+        if partial_usage:
+            by_pair = {row["pair_key"]: row for row in record["supervisor_reviews"]}
+            partial = by_pair["b:1"]
+            assert partial["provider_response_observed"] is True
+            assert partial["observed_token_usage"] == {
+                "input_tokens": 7,
+                "output_tokens": None,
+                "cached_input_tokens": None,
+                "reasoning_tokens": None,
+            }
+            assert partial["attempt_status"] == "unknown"
+            assert partial["token_usage_status"] == "unavailable"
+            assert "token_usage" not in partial
+            assert by_pair["a:1"]["attempt_status"] == "settled"
+            assert record["calls_used"] == 2 and record["tokens_reserved"] > 0
+            assert {row["status"] for row in record["hard_budget_ledger"]["calls"]} == {
+                "settled",
+                "unknown",
+            }
+            assert record["hard_budget_ledger"]["blocked_reason"]
+            print("PASS Supervisor partial usage observed without settling unknown liability")
+            return
         assert record["calls_used"] == 2 and record["tokens_reserved"] == 0
         assert all(row["status"] == "settled" for row in record["hard_budget_ledger"]["calls"])
 
@@ -722,17 +747,13 @@ def test_final_wire_gap_projection() -> None:
                 "source_count": 1,
                 "material_gap_count": 1,
                 "omitted_source_count": 0,
-                "sources": [
-                    {"id": "m", "quality": "unavailable", "retrieval_status": "retrieved"}
-                ],
+                "sources": [{"id": "m", "quality": "unavailable", "retrieval_status": "retrieved"}],
             },
             "optional": {
                 "source_count": 9,
                 "material_gap_count": 2,
                 "omitted_source_count": 1,
-                "sources": [
-                    {"id": "o", "quality": "unknown", "retrieval_status": "denied"}
-                ],
+                "sources": [{"id": "o", "quality": "unknown", "retrieval_status": "denied"}],
             },
         },
         "methodology_source_material": [
@@ -1386,5 +1407,6 @@ if __name__ == "__main__":
 
     if "--integrated" in sys.argv:
         test_output_bound_comparisons()
+        asyncio.run(test_supervisor_concurrent_attempts(partial_usage=True))
     else:
         main()

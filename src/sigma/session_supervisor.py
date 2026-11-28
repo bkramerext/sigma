@@ -400,7 +400,9 @@ def _final_access(context: dict[str, Any]) -> dict[str, Any]:
                         identifier
                         for raw in item.get("ids", [])[:2]
                         if (identifier := _identifier(raw)) is not None
-                    ] if isinstance(item.get("ids"), list) else [],
+                    ]
+                    if isinstance(item.get("ids"), list)
+                    else [],
                 }
                 for status in ("complete", "extract", "pointer_only", "omitted", "conflicted")
                 if isinstance(item := rows.get(status), dict)
@@ -822,13 +824,12 @@ def suppress_recent_recurrence(
                     != received_summary.get("source_identity_sha256")
                 ):
                     return None
-            if suppress_repeated_guidance(
-                dict(assessment), previous, receipt, observation=current
-            ) is None:
+            if (
+                suppress_repeated_guidance(dict(assessment), previous, receipt, observation=current)
+                is None
+            ):
                 return None
-        return suppress_repeated_guidance(
-            assessment, previous, receipt, observation=observation
-        )
+        return suppress_repeated_guidance(assessment, previous, receipt, observation=observation)
     return None
 
 

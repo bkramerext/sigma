@@ -15701,7 +15701,9 @@ async def _portfolio_supervisor_call(
             request_body = json.dumps(
                 {
                     "instructions": session_supervisor.INSTRUCTIONS
-                    + (session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if safe_process_policy else ""),
+                    + (
+                        session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if safe_process_policy else ""
+                    ),
                     "objective": objective,
                     "mode": mode,
                     "messages": pair,
@@ -15859,6 +15861,7 @@ async def _portfolio_supervisor_call(
         failure_fields: dict[str, Any] = {}
         cache_observation: dict[str, Any] = {}
         response_observed = False
+        partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
         try:
             # Fence the request BEFORE provider I/O. A restart after this point
@@ -15900,6 +15903,10 @@ async def _portfolio_supervisor_call(
                     "output_tokens": raw_usage.get("output_tokens"),
                 }
             cache_observation = session_observability.observed_cache(raw)
+            # The shared observational helper lands with the accounting owner.
+            observe_partial = getattr(session_observability, "partial_provider_usage", None)
+            if callable(observe_partial):
+                partial_usage = observe_partial(raw)
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
             text = chat._response_text(raw, model)
@@ -16003,6 +16010,8 @@ async def _portfolio_supervisor_call(
                 else:
                     review["attempt_status"] = "unknown"
                     review["token_usage_status"] = "unavailable"
+                    if partial_usage is not None:
+                        review["observed_token_usage"] = partial_usage
                 ledger = record.get("hard_budget_ledger")
                 if isinstance(ledger, dict):
                     if valid_usage and usage is not None:

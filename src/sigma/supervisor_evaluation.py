@@ -36,7 +36,9 @@ def _verified_replay(arm: dict[str, Any], evaluator: Any) -> dict[str, Any]:
     if not isinstance(starting, dict) or not isinstance(fixed, dict) or not isinstance(saved, dict):
         raise ProjectError("Non-synthetic comparisons require frozen inputs and saved replay")
     if any(key in fixed for key in SETTINGS):
-        raise ProjectError("Fixed controls must exclude the separately declared Supervisor settings")
+        raise ProjectError(
+            "Fixed controls must exclude the separately declared Supervisor settings"
+        )
     if (
         evaluator.freeze(starting) != arm["starting_state_sha256"]
         or evaluator.freeze(fixed) != arm["fixed_settings_sha256"]
