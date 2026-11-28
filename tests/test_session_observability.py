@@ -1352,7 +1352,14 @@ def _assert_partial_measurement(
         "projected": [
             {
                 key: row.get(key)
-                for key in ("attempt_id", "role", "cycle", "receipt", "input_tokens", "output_tokens")
+                for key in (
+                    "attempt_id",
+                    "role",
+                    "cycle",
+                    "receipt",
+                    "input_tokens",
+                    "output_tokens",
+                )
             }
             for row in measured[:4]
         ],
