@@ -11,14 +11,24 @@ URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5196")
 SCREENSHOTS = os.environ.get("SIGMA_ABOUT_SCREENSHOT_DIR", "/tmp")
 
 
+def wait_for_saved_disclosure(page, section: str, opened: bool) -> None:
+    # The native toggle event is asynchronous; wait before closing/unmounting.
+    page.wait_for_function(
+        "([section, opened]) => JSON.parse(localStorage.getItem("
+        "'sigma.aboutDisclosureState.v1') || '{}')[section] === opened",
+        arg=[section, opened],
+    )
+
+
 def main() -> None:
     # Keep user-facing hierarchy labels aligned with the scheduler and the README.
     root = Path(__file__).resolve().parents[1]
     readme = (root / "README.md").read_text(encoding="utf-8")
     ui = (root / "frontend/src/main.tsx").read_text(encoding="utf-8")
     assert "## Research loop" in readme
-    assert "3 rounds × 3 turns × 3 strategies × 2 calls = 54 agent calls" in readme
-    assert "there is no separate round-end merge" in readme
+    assert "120 agent calls" in readme
+    assert "20 turns × 3 strategies × 2 calls" in readme
+    assert "without a separate user-facing round setting" in readme
     assert "researchPositionLabel(session, branch.cycle)" in ui
     assert "branch.calls_used} agent calls" in ui
     assert "branch.calls_used} agent turns" not in ui
@@ -110,6 +120,7 @@ def main() -> None:
                 expect(overview).to_contain_text("not a prescribed execution sequence")
                 overview.locator("summary").click()
                 expect(overview).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "researchArchitecture", False)
                 provenance = dialog.locator(".about-provenance-disclosure")
                 expect(provenance.locator("summary")).to_have_text(
                     "Vision for Investigation Provenance"
@@ -150,6 +161,7 @@ def main() -> None:
                 )
                 provenance.locator("summary").click()
                 expect(provenance).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "provenance", False)
                 expect(dialog.get_by_role("navigation", name="Legal information")).to_contain_text(
                     "Terms of Service"
                 )
@@ -218,7 +230,7 @@ def main() -> None:
                     expect(strategy_rounds.nth(i)).to_contain_text("Investigator")
                     expect(strategy_rounds.nth(i)).to_contain_text("Skeptic")
                 expect(details.locator(".about-shared-budget")).to_be_visible()
-                expect(details.locator(".about-shared-budget")).to_contain_text("Why more rounds?")
+                expect(details.locator(".about-shared-budget")).to_contain_text("Why more turns?")
                 expect(details.locator(".about-exploration-space")).to_be_visible()
                 expect(details.locator(".about-exploration-row")).to_have_count(3)
                 expect(details.locator(".about-exploration-round")).to_have_count(9)
@@ -229,18 +241,18 @@ def main() -> None:
                     "Export the research or write a report"
                 )
                 expect(
-                    details.get_by_role("heading", name="How one research round works")
+                    details.get_by_role("heading", name="How research turns work")
                 ).to_be_visible()
                 expect(details.locator(".about-agent-round")).to_have_count(3)
                 expect(details.locator(".about-agent-turn")).to_have_count(6)
                 expect(details.locator(".about-agent-round-pair")).to_have_count(3)
                 expect(details.locator(".about-agent-round-heading")).to_have_count(3)
                 expect(details.locator(".about-round-definition")).to_contain_text(
-                    "One research round"
+                    "20 per strategy by default"
                 )
                 expect(details.locator(".about-round-definition")).to_contain_text("two")
                 expect(details.locator(".about-agent-instantiation h5")).to_have_text(
-                    "One strategy · One round · Three turns"
+                    "One strategy · Three example turns"
                 )
                 for turn in range(1, 7):
                     expect(details.locator(".about-turn-number").nth(turn - 1)).to_have_text(
@@ -251,7 +263,7 @@ def main() -> None:
                         details.locator(".about-agent-round-heading").nth(turn_number - 1)
                     ).to_contain_text(f"Turn {turn_number} of 3")
                 expect(dialog.locator(".about-session-exploration-example")).to_contain_text(
-                    "3 rounds × 3 turns × 3 strategies × 2 agent calls = 54 maximum calls"
+                    "9 turns × 3 strategies × 2 agent calls = 54 maximum calls"
                 )
                 expect(details.locator(".about-exploration-round").first).to_contain_text("3 turns")
                 expect(
@@ -270,7 +282,7 @@ def main() -> None:
                 )
                 expect(details.locator(".about-agent-return svg path")).to_have_count(2)
                 expect(details.locator(".about-agent-instantiation-note")).to_contain_text(
-                    "These six calls illustrate one round"
+                    "These six calls illustrate three turns"
                 )
                 expect(details.locator(".about-multiple-sessions-note")).to_contain_text(
                     "revisit a strategy with new evidence"
@@ -355,6 +367,8 @@ def main() -> None:
                     width,
                     "page overflow",
                 )
+                wait_for_saved_disclosure(page, "features", True)
+                wait_for_saved_disclosure(page, "architecture", True)
                 page.mouse.click(1, 1)
                 expect(dialog).to_have_count(0)
                 expect(opener).to_be_focused()
@@ -369,6 +383,8 @@ def main() -> None:
                 expect(region).not_to_have_attribute("open", "")
                 architecture.locator("summary").click()
                 expect(architecture).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "features", False)
+                wait_for_saved_disclosure(page, "architecture", False)
                 page.get_by_role("button", name="Close", exact=True).click()
                 expect(dialog).to_have_count(0)
                 expect(opener).to_be_focused()

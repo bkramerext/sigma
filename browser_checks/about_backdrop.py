@@ -7,6 +7,15 @@ from playwright.sync_api import expect, sync_playwright
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5187").rstrip("/")
 SCREENSHOTS = os.environ.get("SIGMA_ABOUT_SCREENSHOT_DIR", "/tmp")
 
+def wait_for_saved_disclosure(page, section: str, opened: bool) -> None:
+    # The native toggle event is asynchronous; wait before closing/unmounting.
+    page.wait_for_function(
+        "([section, opened]) => JSON.parse(localStorage.getItem("
+        "'sigma.aboutDisclosureState.v1') || '{}')[section] === opened",
+        arg=[section, opened],
+    )
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(
         executable_path=os.environ.get(
@@ -44,6 +53,7 @@ with sync_playwright() as playwright:
         )
         expect(overview).not_to_have_attribute("open", "")
         overview.locator("summary").click()
+        wait_for_saved_disclosure(page, "researchArchitecture", True)
         diagram = overview.get_by_role(
             "img", name="Research information architecture and evidence flow"
         )
@@ -127,6 +137,7 @@ with sync_playwright() as playwright:
         print(f"About information architecture: {width}px, scroll metrics {metrics}, focus PASS")
         overview.locator("summary").click()
         expect(overview).not_to_have_attribute("open", "")
+        wait_for_saved_disclosure(page, "researchArchitecture", False)
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
         expect(opener).to_be_focused()
