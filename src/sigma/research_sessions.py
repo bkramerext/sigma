@@ -38,6 +38,7 @@ from sigma import (
     reference_efficiency,
     research_context_budget,
     research_ethos,
+    research_metrics,
     research_preferences,
     research_presence,
     research_reference_compiler,
@@ -2429,6 +2430,7 @@ def _outcome_metrics(
     *,
     observed_at: datetime | None = None,
     audit_integrity: list[bool | None] | None = None,
+    expanded_steps: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Project compact operational and research metrics from saved evidence only."""
     raw_steps = record.get("steps")
@@ -3066,6 +3068,14 @@ def _outcome_metrics(
     return {
         "operational": operational,
         "research_quality": research_quality,
+        "economics": research_metrics.project(
+            record,
+            attempts,
+            expanded_steps or [],
+            inventory_complete=inventory_complete,
+            unrecorded_attempts=unrecorded_calls,
+            estimate_cost=_estimate_cost,
+        ),
         "observability": {
             **accepted,
             "simulated_accepted": simulated_accepted,
@@ -5236,7 +5246,11 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
         if isinstance(saved_summary, str) and saved_summary.strip():
             outcome["summary"] = saved_summary
     outcome["metrics"] = _outcome_metrics(
-        record, outcome, observed_at=observed_at, audit_integrity=audit_integrity
+        record,
+        outcome,
+        observed_at=observed_at,
+        audit_integrity=audit_integrity,
+        expanded_steps=result.get("steps"),
     )
     result["outcome"] = outcome
     assessments = record.get("strategy_assessments")

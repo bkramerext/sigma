@@ -6,6 +6,7 @@ from itertools import permutations
 from typing import Any
 
 from sigma import session_observability as obs
+from tests import test_research_metrics
 
 
 def _at(seconds: int) -> datetime:
@@ -17,6 +18,7 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 
 
 def run() -> dict[str, Any]:
+    test_research_metrics.run()
     record: dict[str, Any] = {
         "status": "queued",
         "created_at": _at(0).isoformat(),
