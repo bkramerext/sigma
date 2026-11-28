@@ -113,11 +113,24 @@ with sync_playwright() as playwright:
         assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
         scrollport.screenshot(path=f"{SCREENSHOTS}/sigma-about-research-architecture-{width}.png")
+        page.screenshot(path=f"{SCREENSHOTS}/sigma-about-information-dialog-{width}.png")
+        scrollport.focus()
+        expect(scrollport).to_be_focused()
+        if width <= 600:
+            page.keyboard.press("ArrowRight")
+            page.wait_for_function(
+                "(element) => element.scrollLeft > 0", arg=scrollport.element_handle()
+            )
+            scrollport.screenshot(
+                path=f"{SCREENSHOTS}/sigma-about-research-keyboard-scroll-{width}.png"
+            )
+        print(f"About information architecture: {width}px, scroll metrics {metrics}, focus PASS")
         overview.locator("summary").click()
         expect(overview).not_to_have_attribute("open", "")
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
         expect(opener).to_be_focused()
+        print(f"About backdrop: {width}px, Escape and return focus PASS")
 
     browser.close()
 

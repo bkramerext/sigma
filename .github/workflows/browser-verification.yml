@@ -173,6 +173,32 @@ jobs:
           # if the test fails; pipefail prevents tee from masking the failure.
           uv run --with playwright python browser_checks/collaboration_local_accounts.py 2>&1 | tee /tmp/collaboration-local-accounts.log
           echo "- Real two-account collaboration browser acceptance: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
+      - name: About dialog and information architecture browser acceptance (#931)
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SIGMA_BROWSER_FIXTURE_PROJECTS_ROOT="$(mktemp -d)"
+          export SIGMA_BROWSER_BASE_URL=http://127.0.0.1:5187
+          export SIGMA_ABOUT_SCREENSHOT_DIR="/tmp/sigma-about-acceptance/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$SIGMA_ABOUT_SCREENSHOT_DIR"
+          uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8019 >"$SIGMA_ABOUT_SCREENSHOT_DIR/api.log" 2>&1 &
+          api_pid=$!
+          SIGMA_API_TARGET=http://127.0.0.1:8019 npm --prefix frontend run dev -- --host 127.0.0.1 --port 5187 --strictPort >"$SIGMA_ABOUT_SCREENSHOT_DIR/ui.log" 2>&1 &
+          ui_pid=$!
+          trap 'kill "$api_pid" "$ui_pid" 2>/dev/null || true; rm -rf "$SIGMA_BROWSER_FIXTURE_PROJECTS_ROOT"' EXIT
+          ready=0
+          for attempt in $(seq 1 60); do
+            kill -0 "$api_pid" && kill -0 "$ui_pid" || { cat "$SIGMA_ABOUT_SCREENSHOT_DIR/"*.log; exit 1; }
+            if curl -fsS "$SIGMA_BROWSER_BASE_URL/" >/dev/null && curl -fsS "$SIGMA_BROWSER_BASE_URL/api/projects/samples" >/dev/null && curl -fsS http://127.0.0.1:8019/openapi.json >/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then cat "$SIGMA_ABOUT_SCREENSHOT_DIR/"*.log; exit 1; fi
+          export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          failed=0
+          uv run --with playwright python browser_checks/about_backdrop.py 2>&1 | tee "$SIGMA_ABOUT_SCREENSHOT_DIR/backdrop.log" || failed=1
+          uv run --with playwright python browser_checks/about_dialog_acceptance.py 2>&1 | tee "$SIGMA_ABOUT_SCREENSHOT_DIR/dialog.log" || failed=1
+          exit "$failed"
       - name: Research Q/A browser acceptance
         # Validate the exact Q/A toolbar, scroll and source navigation in real Chrome.
         if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
@@ -285,6 +311,7 @@ jobs:
           path: |
             /tmp/sigma-chromium-setup.log
             /tmp/sigma-chromium-smoke.log
+            /tmp/sigma-about-acceptance/**
             /tmp/sigma-outcome-acceptance/sigma-increment13-*.png
             /tmp/sigma-t201-recovery.png
             /tmp/t201-api.log
@@ -314,6 +341,7 @@ jobs:
           path: |
             /tmp/sigma-chromium-setup.log
             /tmp/sigma-chromium-smoke.log
+            /tmp/sigma-about-acceptance/**
             /tmp/sigma-outcome-acceptance/sigma-increment13-*.png
             /tmp/sigma-t201-recovery.png
             /tmp/t201-api.log

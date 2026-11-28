@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5196")
+SCREENSHOTS = os.environ.get("SIGMA_ABOUT_SCREENSHOT_DIR", "/tmp")
 
 
 def main() -> None:
@@ -80,7 +81,9 @@ def main() -> None:
                 opener.click()
                 dialog = page.get_by_role("dialog", name="About SIGMA")
                 expect(dialog).to_be_visible()
-                page.screenshot(path=f"/tmp/sigma-about-collapsed-{width}.png", full_page=False)
+                page.screenshot(
+                    path=f"{SCREENSHOTS}/sigma-about-collapsed-{width}.png", full_page=False
+                )
                 expect(dialog.locator(".about-intro")).to_be_visible()
                 expect(dialog.get_by_role("navigation", name="Legal information")).to_be_visible()
                 region = dialog.locator(".about-dialog-content > details").filter(
@@ -284,7 +287,7 @@ def main() -> None:
                     and expanded_style["border"] == "rgb(76, 131, 168)"
                 ), (width, expanded_style)
                 page.screenshot(
-                    path=f"/tmp/sigma-about-agents-expanded-{width}.png", full_page=False
+                    path=f"{SCREENSHOTS}/sigma-about-agents-expanded-{width}.png", full_page=False
                 )
                 session_toggle.click()
                 expect(session_toggle).to_have_attribute("aria-expanded", "false")
@@ -332,7 +335,7 @@ def main() -> None:
                     page.evaluate("scrollY"),
                     tipbox,
                 )
-                page.screenshot(path=f"/tmp/sigma-about-hover-popup-{width}.png")
+                page.screenshot(path=f"{SCREENSHOTS}/sigma-about-hover-popup-{width}.png")
                 page.keyboard.press("Escape")
                 expect(dialog.get_by_role("tooltip")).to_have_count(0)
                 architecture.locator("summary").focus()
@@ -341,7 +344,9 @@ def main() -> None:
                 expect(dialog.get_by_role("tooltip")).to_contain_text("central research question")
                 page.keyboard.press("Escape")
                 expect(dialog).to_be_visible()
-                page.screenshot(path=f"/tmp/sigma-about-expanded-{width}.png", full_page=False)
+                page.screenshot(
+                    path=f"{SCREENSHOTS}/sigma-about-expanded-{width}.png", full_page=False
+                )
                 assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth"), (
                     width,
                     "dialog overflow",
@@ -356,9 +361,18 @@ def main() -> None:
                 opener.click()
                 dialog = page.get_by_role("dialog", name="About SIGMA")
                 expect(dialog).to_be_visible()
+                # The user's section choices persist across dialog reopen.
+                expect(region).to_have_attribute("open", "")
+                expect(architecture).to_have_attribute("open", "")
+                # Reset only through the UI for the next independent viewport.
+                region.locator("summary").click()
+                expect(region).not_to_have_attribute("open", "")
+                architecture.locator("summary").click()
+                expect(architecture).not_to_have_attribute("open", "")
                 page.get_by_role("button", name="Close", exact=True).click()
                 expect(dialog).to_have_count(0)
                 expect(opener).to_be_focused()
+                print(f"About dialog: {width}px, persistence and return focus PASS")
             assert not errors, errors
 
             touch = browser.new_context(
