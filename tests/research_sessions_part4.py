@@ -1626,21 +1626,46 @@ def test_outcome_metrics_from_persisted_evidence(path: Path):
         (modern_audit, 1),
         ({**modern_audit, "request_body_compressed": "bad"}, 0),
         ({**modern_audit, "request_body_sha256": 123}, 0),
+        ({**modern_audit, "request_body_bytes": len(body) + 1}, 0),
+        ({**modern_audit, "request_body_bytes": True}, 0),
+        (
+            {
+                **modern_audit,
+                "request_body_compressed": base64.b64encode(
+                    zlib.compress(body) + zlib.compress(b"{}")
+                ).decode("ascii"),
+            },
+            0,
+        ),
         ({"kind": "exact_provider_request_body", "status": "provider_response_received"}, 1),
         ({**modern_audit, "attempt_id": "wrong"}, 0),
     ):
         fixture = deepcopy(single)
         fixture["steps"] = [{**bare, "provider_input_audit": audit}]
-        loaded_audit = observe(fixture)
+        research_sessions._save(str(path), fixture)
+        checkpoint = path / "research-sessions" / f"{session_id}.json"
+        original_bytes = checkpoint.read_bytes()
+        loaded_audit = research_sessions.get_session(str(path), session_id)
         diagnostic = loaded_audit["outcome"]["metrics"]["observability"]
         assert diagnostic["confirmed_provider_receipts"] == expected
+        if audit.get("version") == 1 and "attempt_id" not in audit:
+            assert diagnostic["audit_receipt_evidence_counts"]["verified_body"] == expected
+            if not expected:
+                assert (
+                    loaded_audit["steps"][0]["provider_input_audit"]["status"]
+                    == "audit_unavailable_or_corrupt"
+                )
+        assert checkpoint.read_bytes() == original_bytes
         assert research_sessions._read(str(path), session_id)["steps"] == fixture["steps"]
     fixture = deepcopy(single)
-    fixture["steps"] = [
-        {**confirmed, "provider_input_audit": {**modern_audit, "request_body_compressed": "bad"}}
-    ]
-    diagnostic = observe(fixture)["outcome"]["metrics"]["observability"]
-    assert diagnostic["confirmed_provider_receipts"] == 1  # Independent reported usage.
+    for invalid_audit in (
+        {**modern_audit, "request_body_compressed": "bad"},
+        {**modern_audit, "request_body_bytes": len(body) + 1},
+    ):
+        fixture["steps"] = [{**confirmed, "provider_input_audit": invalid_audit}]
+        diagnostic = observe(fixture)["outcome"]["metrics"]["observability"]
+        assert diagnostic["confirmed_provider_receipts"] == 1  # Independent reported usage.
+        assert diagnostic["audit_receipt_evidence_counts"]["verified_body"] == 0
 
     failure = {"id": "failure", "role": "skeptic", "status": "failed"}
     fixture = deepcopy(single)

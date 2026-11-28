@@ -4303,6 +4303,13 @@ def _expand_role_input_audit(audit: dict[str, Any]) -> None:
         expanded = inflater.decompress(raw, 1_000_000)
         if inflater.unconsumed_tail or not inflater.eof:
             raise ValueError("request audit exceeds the expansion bound")
+        if inflater.unused_data:
+            raise ValueError("request audit contains trailing compressed data")
+        if "request_body_bytes" in audit and (
+            type(audit["request_body_bytes"]) is not int
+            or audit["request_body_bytes"] != len(expanded)
+        ):
+            raise ValueError("request audit byte count does not match the expanded body")
         if hashlib.sha256(expanded).hexdigest() != expected:
             raise ValueError("request audit integrity check failed")
         body = json.loads(expanded)
