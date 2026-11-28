@@ -314,7 +314,6 @@ def test_read_only_path_isolation_and_empty_failed():
         )
 
 
-
 def test_wave2_recorded_continuity_and_foundations():
     original = synthetic_artifact("a", 1, text="A local claim", obligations=["Open proof gap"])
     original["assumptions"] = ["Definition: x lies in the closed interval."]
@@ -363,6 +362,9 @@ def test_wave2_recorded_continuity_and_foundations():
     ]
     assert continuity["changes"][1]["earlier"]["artifact_id"] == "a"
     assert continuity["changes"][3]["earlier"]["artifact_id"] == "c"
+    synthesis = session_synthesis(record, record["artifacts"])
+    assert synthesis["change_counts"]["correction_reported"] == 1
+    assert synthesis == session_synthesis(record, list(reversed(record["artifacts"])))
     assert continuity["objective_progress"][0]["state"] == "local_contribution_reported"
     versions = [
         row
@@ -499,7 +501,7 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
     assert coverage["coverage"] == "partial_assessment_reported"
     assert coverage["unassessed_text_lines"] == ["Explain the construction"]
     assert coverage["reports"][0]["matched_requirements"] == ["Establish the bound"]
-    assert coverage["reports"][0]["basis_state"] == "recorded_basis_available"
+    assert coverage["reports"][0]["basis_state"] == "basis_records_present_access_unknown"
     assert "Explain the construction" in coverage["text"]
     assert continuity["objective_progress"][-1]["state"] == "local_contribution_reported"
     synthesis = session_synthesis(record, record["artifacts"])
@@ -509,6 +511,7 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
         for row in synthesis["latest_changes"]
     )
     assert synthesis["change_counts"]["retraction_reported"] == 1
+    assert synthesis == session_synthesis(record, list(reversed(record["artifacts"])))
     assert any(
         row["notes"] == ["Prove the remaining implication"] for row in synthesis["unresolved"]
     )
@@ -567,6 +570,123 @@ def test_wave2_selective_peer_sharing_and_compact_bounds():
     assert len(view["findings"]) == 20 and all(len(row["text"]) == 4000 for row in view["findings"])
 
 
+def test_wave2_review_adversaries():
+    import hashlib
+
+    from sigma.research_continuity import MAX_PROJECTION_BYTES, MAX_PROJECTION_ROWS
+    from sigma.research_evidence_catalog import build_catalog
+    from sigma.research_sessions import _peer_argument_extract, _serialized_role_request
+
+    first = synthetic_artifact("basis", 1)
+    second = synthetic_artifact("review", 2)
+    second["strategy_cycle"] = 2
+    second["reasoning_steps"] = [
+        {"number": 1, "argument": "Synthetic accepted step", "review": {"disposition": "accepted"}}
+    ]
+    review = {
+        "objective_requirements": ["Test goal"],
+        "rationale": "Synthetic basis assessment.",
+        "basis_artifact_ids": ["basis"],
+        "basis_step_numbers": [1],
+    }
+    second["skeptic_output"]["scientific_evidence_review"] = review
+    session = synthetic_session([first, second])
+    session["desired_outcomes"] = "Test goal"
+    session["optional_external_evidence"] = [
+        {
+            "id": "optional-source",
+            "status": "unavailable",
+            "retrieval_status": "retrieved",
+            "extraction_quality": {"state": "inadequate", "reason": "headings_only"},
+        }
+    ]
+
+    def coverage():
+        return build_current_understanding("project", [session])["continuity"]
+
+    def basis_state():
+        return coverage()["desired_outcomes"][0]["reports"][0]["basis_state"]
+
+    assert basis_state() == "basis_records_present_access_unknown"
+    review["basis_artifact_ids"] = ["missing"]
+    assert basis_state() == "basis_invalid_or_withdrawn"
+    review["basis_artifact_ids"] = ["basis"]
+    review["basis_step_numbers"] = [999]
+    assert basis_state() == "basis_invalid_or_withdrawn"
+    review["basis_step_numbers"] = []
+    context = {"prior_artifacts": [first]}
+    context["evidence_catalog"] = build_catalog(context)
+    body = {"input": json.dumps(context)}
+    raw = _serialized_role_request(body)
+    audit = {
+        "kind": "exact_provider_request_body",
+        "status": "provider_response_received",
+        "request_body": body,
+        "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+        "request_body_bytes": len(raw),
+    }
+    session["steps"] = [
+        {
+            "id": "review-step",
+            "role": "skeptic",
+            "status": "completed",
+            "strategy_id": second["strategy_id"],
+            "cycle": 2,
+            "output": second["skeptic_output"],
+            "provider_input_audit": audit,
+        }
+    ]
+    assert basis_state() == "basis_supplied_not_independently_inspected"
+    expected_digest = audit["request_body_sha256"]
+    audit["request_body_sha256"] = "bad"
+    assert basis_state() == "basis_records_present_access_unknown"
+    audit["request_body_sha256"] = expected_digest
+    context["prior_artifacts"] = [
+        {
+            "id": "basis",
+            "strategy_id": "strategy",
+            "evidence_availability": "pointer_only_original_not_supplied",
+        }
+    ]
+    context["evidence_catalog"] = build_catalog(context)
+    body["input"] = json.dumps(context)
+    raw = _serialized_role_request(body)
+    audit.update(request_body_sha256=hashlib.sha256(raw).hexdigest(), request_body_bytes=len(raw))
+    assert basis_state() == "basis_not_supplied_or_conflicted"
+    first["retracted_by_artifact_ids"] = ["later"]
+    assert basis_state() == "basis_invalid_or_withdrawn"
+    assert any(
+        row["kind"] == "optional_source_access_gap" and row["code"] == "extraction_inadequate"
+        for row in coverage()["blockers"]
+    )
+    session.pop("optional_external_evidence")
+    assert not any(row["kind"] == "optional_source_access_gap" for row in coverage()["blockers"])
+
+    long_peer = {"method": "m" * 2000, "reasoning_steps": [{"argument": "p" * 2000}] * 6}
+    extract = _peer_argument_extract(long_peer)
+    assert extract["reasoning_steps_omitted"] == 3
+    assert "[truncated" in extract["method"]
+    assert all("[truncated" in row["argument"] for row in extract["reasoning_steps"])
+
+    records = []
+    for index in range(MAX_PROJECTION_ROWS + 12):
+        identifier = f"session-{index}"
+        artifact = synthetic_artifact(f"finding-{index}", 1, text="x" * 4000)
+        artifact.update(session_id=identifier, method=str(index) + "y" * 3000)
+        saved = synthetic_session([artifact])
+        saved.update(id=identifier, session_number=index + 1)
+        records.append(saved)
+    view = build_current_understanding("project", records)
+    continuity = view["continuity"]
+    assert len(view["findings"]) == len(records)
+    assert continuity["omitted_counts"]["changes"] > 0
+    assert continuity["omitted_counts"]["foundational_versions"] > 0
+    assert (
+        len(json.dumps(continuity, ensure_ascii=False).encode("utf-8"))
+        <= MAX_PROJECTION_BYTES
+    )
+
+
 def main():
     test_historical_archives()
     test_explicit_dispositions_and_no_semantic_matching()
@@ -575,7 +695,7 @@ def main():
     test_wave2_recorded_continuity_and_foundations()
     test_wave2_advisory_scope_blockers_coverage_and_peer_relations()
     test_wave2_selective_peer_sharing_and_compact_bounds()
-
+    test_wave2_review_adversaries()
     print(
         "PASS read-only current understanding: original archives, explicit dispositions/relations, no semantic matching, stable ordering/IDs, path isolation, missing/failed history, no provider work"
     )

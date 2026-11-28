@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Literal, TypedDict
 
 from sigma.projects import inspect_project
-from sigma.research_continuity import build_continuity
+from sigma.research_continuity import bound_continuity, build_continuity
 from sigma.research_epistemics import verification_label
 from sigma.research_sessions import _obligation_identity, read_session_snapshot
 
@@ -624,7 +624,10 @@ def build_current_understanding(
             }
             for key, rows in groups.items()
         },
-        "unresolved_questions": next_questions[:8],
+        "unresolved_questions": [
+            {**question, "question": question["question"][:400]}
+            for question in next_questions[:8]
+        ],
         "additional_unresolved_count": max(0, len(next_questions) - 8),
         "historical_unreconciled_count": sum(
             item["status"] == "historical_unreconciled" for item in obligations.values()
@@ -643,7 +646,7 @@ def build_current_understanding(
         "changes": list(reversed(changes)),
         "failures": failures,
         "limitations": limitations,
-        "continuity": continuity,
+        "continuity": bound_continuity(continuity),
     }
 
 

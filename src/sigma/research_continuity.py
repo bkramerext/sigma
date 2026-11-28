@@ -14,6 +14,10 @@ from typing import Any
 
 Entry = tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]]
 
+MAX_PROJECTION_ROWS = 48
+MAX_PROJECTION_BYTES = 96_000
+MAX_DESIRED_REPORTS = 8
+
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
@@ -105,6 +109,12 @@ def recorded_changes(
         strategy = _text(source.get("strategy_id"))
         signature = _signature(artifact)
         digest = _digest(signature)
+        # Keep only comparison fingerprints, not prior full computations,
+        # reasoning text or model output for every strategy.
+        comparison: dict[str, Any] = {
+            key: _digest(signature[key]) for key in ("claim", "method", "assumptions", "scope")
+        }
+        comparison["argument"] = [_digest(step) for step in signature["argument"]]
         prior = previous.get(strategy)
         earlier = prior[1] if prior else None
         relation = explicit.get((source.get("session_id"), source.get("artifact_id")))
@@ -124,16 +134,16 @@ def recorded_changes(
             reason = "First comparable saved finding in this strategy; independent novelty is unassessed."
         elif (
             prior[0]["argument"]
-            and len(signature["argument"]) > len(prior[0]["argument"])
-            and signature["argument"][: len(prior[0]["argument"])] == prior[0]["argument"]
+            and len(comparison["argument"]) > len(prior[0]["argument"])
+            and comparison["argument"][: len(prior[0]["argument"])] == prior[0]["argument"]
             and all(
-                signature[key] == prior[0][key]
+                comparison[key] == prior[0][key]
                 for key in ("claim", "method", "assumptions", "scope")
             )
         ):
             kind = "refinement_recorded"
             reason = "Saved argument extends an exact earlier prefix; validity and substantive improvement are unassessed."
-        elif signature["claim"] != prior[0]["claim"]:
+        elif comparison["claim"] != prior[0]["claim"]:
             kind = "new_claim_recorded"
             reason = "A different claim was recorded; it may be new, related or a restatement."
         else:
@@ -149,7 +159,7 @@ def recorded_changes(
             }
         )
         if strategy:
-            previous[strategy] = (signature, source)
+            previous[strategy] = (comparison, source)
             seen.setdefault((strategy, digest), source)
     return result
 
@@ -197,7 +207,8 @@ def foundational_versions(entries: Sequence[Entry]) -> list[dict[str, Any]]:
                 {
                     "version_id": identifier,
                     "kind": kind,
-                    "label": label,
+                    "label": label[:240],
+                    "label_truncated": len(label) > 240,
                     "strategy_id": strategy,
                     "preview": text[:240],
                     "first_source": pointer,
@@ -259,7 +270,14 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
     compilation = _object(record.get("supplied_evidence_compilation"))
     for row in _rows(compilation.get("sources")):
         status = row.get("status")
-        if status in ("failed", "unavailable", "denied") or row.get("incomplete_extract") is True:
+        if (
+            not isinstance(row.get("extraction_quality"), dict)
+            and not row.get("retrieval_status")
+            and (
+                status in ("failed", "unavailable", "denied")
+                or row.get("incomplete_extract") is True
+            )
+        ):
             result.append(
                 {
                     "kind": "source_prerequisite_unavailable",
@@ -271,6 +289,42 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
                     "qualification": "Recorded source acquisition gap; its importance to the objective is unassessed.",
                 }
             )
+    # PURPLE's readiness fields may be absent from legacy records. Never
+    # interpret missing metadata as a failed prerequisite.
+    for optional, sources in (
+        (False, _rows(compilation.get("sources"))),
+        (True, _rows(record.get("optional_external_evidence"))),
+    ):
+        for row in sources:
+            quality = _object(row.get("extraction_quality"))
+            retrieval = _text(row.get("retrieval_status"))
+            state = _text(quality.get("state"))
+            status = _text(row.get("status"))
+            if retrieval in {"failed", "unavailable", "denied"}:
+                gap = "retrieval_unavailable"
+            elif state in {"inadequate", "partial"}:
+                gap = "extraction_" + state
+            elif optional and status in {"failed", "unavailable", "denied", "exhausted", "pending"}:
+                gap = status
+            else:
+                continue
+            result.append(
+                {
+                    "kind": "optional_source_access_gap" if optional else "source_access_gap",
+                    "session_id": record.get("id"),
+                    "source_id": _text(row.get("id")),
+                    "code": gap,
+                    "retrieval_status": retrieval or "unknown",
+                    "extraction_quality": state or "unknown",
+                    "qualification": (
+                        "Advisory only. Optional evidence gaps do not establish an "
+                        "objective dependency or block independent deductive research."
+                    ),
+                }
+            )
+    latest = {
+        _text(source.get("strategy_id")): source.get("artifact_id") for _, _, source in entries
+    }
     for _, artifact, source in entries:
         review = _object(artifact.get("objective_review"))
         codes = _texts(review.get("blocking_reasons"))
@@ -285,7 +339,18 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
                 kind = "intellectual_gap_reported"
             else:
                 kind = "unclassified_gap"
-            result.append({"kind": kind, "code": code, "source": dict(source)})
+            result.append(
+                {
+                    "kind": kind,
+                    "code": code,
+                    "source": dict(source),
+                    "recency": (
+                        "latest_report"
+                        if latest[_text(source.get("strategy_id"))] == source.get("artifact_id")
+                        else "historical_report_current_status_unassessed"
+                    ),
+                }
+            )
     return result
 
 
@@ -331,11 +396,116 @@ def peer_relationships(entries: Sequence[Entry]) -> list[dict[str, Any]]:
     return relations
 
 
+def _accepted_skeptic_context(
+    session: Mapping[str, Any], artifact: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Read only an exact, digest-checked request paired with an accepted review."""
+    from sigma.research_evidence_catalog import build_catalog
+    from sigma.research_sessions import _expand_role_input_audit, _serialized_role_request
+
+    cycle = artifact.get("strategy_cycle")
+    if type(cycle) is not int:
+        return None
+    steps = [
+        step
+        for step in _rows(session.get("steps"))
+        if step.get("role") == "skeptic"
+        and step.get("status") == "completed"
+        and step.get("strategy_id") == artifact.get("strategy_id")
+        and step.get("cycle") == cycle
+    ]
+    if len(steps) != 1:
+        return None
+    expected_review = _object(artifact.get("skeptic_output")).get("scientific_evidence_review")
+    if _object(steps[0].get("output")).get("scientific_evidence_review") != expected_review:
+        return None
+    audit = dict(_object(steps[0].get("provider_input_audit")))
+    if (
+        audit.get("kind") != "exact_provider_request_body"
+        or audit.get("status") != "provider_response_received"
+    ):
+        return None
+    if "request_body_compressed" in audit:
+        audit.pop("request_body", None)
+        _expand_role_input_audit(audit)
+    body = audit.get("request_body")
+    if not isinstance(body, dict):
+        return None
+    raw = _serialized_role_request(body)
+    if (
+        len(raw) > 1_000_000
+        or hashlib.sha256(raw).hexdigest() != audit.get("request_body_sha256")
+        or len(raw) != audit.get("request_body_bytes")
+    ):
+        return None
+    value = body.get("input")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0].get("content") if value[0].get("role") == "user" else None
+    if not isinstance(value, str):
+        return None
+    try:
+        context = json.loads(value)
+        if not isinstance(context, dict) or context.get("evidence_catalog") != build_catalog(
+            context
+        ):
+            return None
+    except (TypeError, ValueError, KeyError):
+        return None
+    return context
+
+
+def _desired_basis_state(
+    session: Mapping[str, Any],
+    artifact: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    basis_ids: list[str],
+    source_refs: list[Mapping[str, Any] | None],
+    withdrawn: set[str],
+) -> str:
+    from sigma.research_evidence_catalog import artifact_permissions, build_catalog
+
+    raw_ids = evidence.get("basis_artifact_ids", [])
+    numbers = evidence.get("basis_step_numbers", [])
+    reviewed_numbers = {
+        step.get("number")
+        for step in _argument(artifact)
+        if type(step.get("number")) is int
+        and _object(step.get("review")).get("disposition") == "accepted"
+    }
+    if (
+        not isinstance(raw_ids, list)
+        or len(raw_ids) != len(basis_ids)
+        or not isinstance(numbers, list)
+        or any(type(number) is not int or number not in reviewed_numbers for number in numbers)
+        or any(ref is None for ref in source_refs)
+        or any(identifier in withdrawn for identifier in basis_ids)
+    ):
+        return "basis_invalid_or_withdrawn"
+    if not (basis_ids or numbers):
+        return "basis_unverified_or_missing"
+    context = _accepted_skeptic_context(session, artifact)
+    if context is None:
+        return "basis_records_present_access_unknown"
+    catalog = build_catalog(context)
+    allowed = artifact_permissions(catalog, include_peer=context.get("scheduler_version") == 2)
+    if any(identifier not in allowed for identifier in basis_ids):
+        return "basis_not_supplied_or_conflicted"
+    if numbers:
+        current = catalog["current_investigator"]
+        supplied_steps = _rows(_object(context.get("investigator_output")).get("reasoning_steps"))
+        if current["availability"] != "complete" or any(
+            number > len(supplied_steps) or number < 1 for number in numbers
+        ):
+            return "basis_not_supplied_or_conflicted"
+    return "basis_supplied_not_independently_inspected"
+
+
 def desired_outcome_coverage(
     entries: Sequence[Entry],
     sessions: Sequence[Mapping[str, Any]],
     *,
     current_desired_outcomes: str = "",
+    explicit_changes: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Record exact desired-outcome text and reported assessments, never a checklist."""
     versions: dict[str, dict[str, Any]] = {}
@@ -348,23 +518,47 @@ def desired_outcome_coverage(
                 "version_id": identifier,
                 "text": desired,
                 "session_ids": [],
+                "session_count": 0,
                 "current": False,
                 "coverage": "unassessed",
                 "reports": [],
+                "report_count": 0,
             },
         )
 
     for session in sessions:
         desired = _text(session.get("desired_outcomes"))
         if desired.strip():
-            version_row(desired)["session_ids"].append(session.get("id"))
+            row = version_row(desired)
+            row["session_count"] += 1
+            row["session_ids"] = [*row["session_ids"][-7:], session.get("id")]
     if current_desired_outcomes.strip():
         version_row(current_desired_outcomes)["current"] = True
     available: dict[tuple[str, str], Mapping[str, Any]] = {}
+    withdrawn_by_session: dict[str, set[str]] = defaultdict(set)
+    corrections: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for change in explicit_changes:
+        if change.get("kind") in {"refutes", "supersedes"}:
+            later = _object(change.get("source"))
+            earlier = _object(change.get("earlier"))
+            corrections[(_text(later.get("session_id")), _text(later.get("artifact_id")))].append(
+                earlier
+            )
+    assessed_by_version: dict[str, set[str]] = defaultdict(set)
     for session, artifact, source in entries:
         session_id = _text(source.get("session_id"))
         desired = _text(session.get("desired_outcomes"))
-        row = versions.get(_digest(desired))
+        version_id = _digest(desired)
+        row = versions.get(version_id)
+        withdrawn = withdrawn_by_session[session_id]
+        for earlier in corrections[(session_id, _text(source.get("artifact_id")))]:
+            withdrawn_by_session[_text(earlier.get("session_id"))].add(
+                _text(earlier.get("artifact_id"))
+            )
+        if artifact.get("retracted_by_artifact_ids") or _object(
+            artifact.get("skeptic_output")
+        ).get("objective_retracted") is True:
+            withdrawn.add(_text(source.get("artifact_id")))
         if row is None:
             available[(session_id, _text(source.get("artifact_id")))] = source
             continue
@@ -375,42 +569,31 @@ def desired_outcome_coverage(
         matches = [item for item in requirements if item == desired or item in desired.splitlines()]
         if matches and _text(evidence.get("rationale")).strip():
             basis_ids = _texts(evidence.get("basis_artifact_ids"))
-            step_numbers = evidence.get("basis_step_numbers")
-            reviewed_numbers = {
-                step.get("number")
-                for step in _argument(artifact)
-                if type(step.get("number")) is int
-                and _object(step.get("review")).get("disposition") == "accepted"
-            }
             source_refs = [available.get((session_id, identifier)) for identifier in basis_ids]
-            has_basis = bool(basis_ids) and all(ref is not None for ref in source_refs)
-            has_step_basis = (
-                isinstance(step_numbers, list)
-                and bool(step_numbers)
-                and all(
-                    type(number) is int and number in reviewed_numbers for number in step_numbers
-                )
+            basis_state = _desired_basis_state(
+                session, artifact, evidence, basis_ids, source_refs, withdrawn
             )
+            assessed_by_version[version_id].update(matches)
+            row["report_count"] += 1
             row["coverage"] = "assessment_reported"
             row["reports"].append(
                 {
                     "source": dict(source),
-                    "matched_requirements": matches,
+                    "matched_requirements": [item[:400] for item in matches[:8]],
+                    "matched_requirements_omitted": max(0, len(matches) - 8),
                     "sufficiency": _text(evidence.get("sufficiency")),
                     "rationale": _text(evidence.get("rationale"))[:500],
-                    "basis_artifact_ids": basis_ids,
-                    "basis_sources": [dict(ref) for ref in source_refs if ref is not None],
-                    "basis_state": (
-                        "recorded_basis_available"
-                        if has_basis or has_step_basis
-                        else "basis_unverified_or_missing"
-                    ),
+                    "basis_artifact_ids": basis_ids[:24],
+                    "basis_artifact_ids_omitted": max(0, len(basis_ids) - 24),
+                    "basis_sources": [dict(ref) for ref in source_refs[:24] if ref is not None],
+                    "basis_state": basis_state,
                     "qualification": "Exact recorded text match; actual coverage and evidence sufficiency unverified.",
                 }
             )
+            row["reports"] = row["reports"][-MAX_DESIRED_REPORTS:]
         available[(session_id, _text(source.get("artifact_id")))] = source
-    for row in versions.values():
-        assessed = {item for report in row["reports"] for item in report["matched_requirements"]}
+    for version_id, row in versions.items():
+        assessed = assessed_by_version[version_id]
         row["unassessed_text_lines"] = (
             []
             if row["text"] in assessed
@@ -421,7 +604,13 @@ def desired_outcome_coverage(
         # Literal lines are display aids, not obligations or a required workflow.
         if row["reports"] and row["unassessed_text_lines"]:
             row["coverage"] = "partial_assessment_reported"
-    return list(versions.values())
+        row["unassessed_text_lines_omitted"] = max(0, len(row["unassessed_text_lines"]) - 8)
+        row["unassessed_text_lines"] = [line[:400] for line in row["unassessed_text_lines"][:8]]
+        row["text_truncated"] = len(row["text"]) > 1000
+        row["text"] = row["text"][:1000]
+        row["reports_omitted"] = row["report_count"] - len(row["reports"])
+        row["session_ids_omitted"] = row["session_count"] - len(row["session_ids"])
+    return sorted(versions.values(), key=lambda row: row["current"])
 
 
 def build_continuity(
@@ -434,7 +623,7 @@ def build_continuity(
     by_session: dict[str, list[Entry]] = defaultdict(list)
     for entry in entries:
         by_session[_text(entry[0].get("id"))].append(entry)
-    return {
+    groups = {
         "qualification": "A read-only projection of saved research; no independent verification, mandatory path or completeness inferred.",
         "changes": recorded_changes(entries, explicit_changes=explicit_changes),
         "foundational_versions": foundational_versions(entries),
@@ -444,7 +633,10 @@ def build_continuity(
         ],
         "peer_relationships": peer_relationships(entries),
         "desired_outcomes": desired_outcome_coverage(
-            entries, sessions, current_desired_outcomes=current_desired_outcomes
+            entries,
+            sessions,
+            current_desired_outcomes=current_desired_outcomes,
+            explicit_changes=explicit_changes,
         ),
         "blockers": [
             blocker
@@ -452,6 +644,29 @@ def build_continuity(
             for blocker in recorded_blockers(session, by_session[_text(session.get("id"))])
         ],
     }
+    return bound_continuity(groups)
+
+
+def bound_continuity(groups: dict[str, Any]) -> dict[str, Any]:
+    """Bound only additive read models, never delete or rewrite saved evidence."""
+    counts = {key: len(rows) for key, rows in groups.items() if isinstance(rows, list)}
+    for key, count in counts.items():
+        if count > MAX_PROJECTION_ROWS:
+            groups[key] = groups[key][-MAX_PROJECTION_ROWS:]
+    previous_omitted = _object(groups.get("omitted_counts"))
+    groups["omitted_counts"] = {
+        key: previous_omitted.get(key, 0) + counts[key] - len(groups[key]) for key in counts
+    }
+    # Remove whole rows rather than corrupting source identities. All
+    # original evidence remains in the existing history.
+    while len(json.dumps(groups, ensure_ascii=False).encode("utf-8")) > MAX_PROJECTION_BYTES:
+        candidates = [key for key in counts if groups[key]]
+        if not candidates:
+            break
+        key = max(candidates, key=lambda name: len(json.dumps(groups[name], ensure_ascii=False)))
+        groups[key].pop(0)
+        groups["omitted_counts"][key] += 1
+    return groups
 
 
 def session_synthesis(
@@ -462,7 +677,13 @@ def session_synthesis(
     project_id = _text(record.get("project_id"))
     counts = Counter(_text(artifact.get("id")) for artifact in artifacts)
     entries: list[Entry] = []
-    for artifact in artifacts:
+    for artifact in sorted(
+        artifacts,
+        key=lambda item: (
+            item.get("sequence") if type(item.get("sequence")) is int else 0,
+            _text(item.get("id")),
+        ),
+    ):
         identifier = _text(artifact.get("id"))
         strategy_id = _text(artifact.get("strategy_id") or record.get("strategy_id"))
         if (
@@ -484,7 +705,18 @@ def session_synthesis(
             "available": True,
         }
         entries.append((record, artifact, source))
-    changes = recorded_changes(entries)
+    explicit_changes = []
+    if any(_rows(artifact.get("finding_relations")) for _, artifact, _ in entries):
+        # Rare explicit claim corrections use the same validated relation
+        # rules as the project read model. That view never calls synthesis.
+        from sigma.research_state import build_current_understanding
+
+        canonical = build_current_understanding(
+            project_id,
+            [{**record, "artifacts": [artifact for _, artifact, _ in entries]}],
+        )
+        explicit_changes = canonical["changes"]
+    changes = recorded_changes(entries, explicit_changes=explicit_changes)
     latest: dict[str, tuple[Mapping[str, Any], Mapping[str, Any]]] = {}
     for _, artifact, source in entries:
         latest[_text(source["strategy_id"])] = (artifact, source)
@@ -507,13 +739,25 @@ def session_synthesis(
                     "qualification": "Latest reported open issues only; historical issues remain inspectable.",
                 }
             )
+    historical_open: list[dict[str, Any]] = []
+    for _, artifact, source in entries:
+        if source == latest[_text(source["strategy_id"])][1]:
+            continue
+        notes = _texts(artifact.get("open_obligations"))
+        if notes:
+            historical_open.append(
+                {
+                    "source": dict(source),
+                    "notes": [note[:400] for note in notes[:4]],
+                    "additional_notes": max(0, len(notes) - 4),
+                    "qualification": "Historical declaration; current disposition unassessed.",
+                }
+            )
     blockers = recorded_blockers(record, entries)
 
     def local_pointer(source: Mapping[str, Any]) -> dict[str, Any]:
         return {
-            key: value
-            for key, value in source.items()
-            if key not in {"project_id", "session_id"}
+            key: value for key, value in source.items() if key not in {"project_id", "session_id"}
         }
 
     # Outcome is already scoped to its owning session. Relative artifact
@@ -524,7 +768,7 @@ def session_synthesis(
         if change["earlier"] is not None:
             change["earlier"] = local_pointer(change["earlier"])
         change.pop("content_sha256")
-    for issue in unresolved:
+    for issue in [*unresolved, *historical_open]:
         issue["source"] = local_pointer(issue["source"])
     for blocker in blockers:
         blocker.pop("session_id", None)
@@ -539,7 +783,9 @@ def session_synthesis(
         "additional_changes": max(0, len(changes) - 8),
         "unresolved": unresolved[:8],
         "additional_strategies_with_unresolved": max(0, len(unresolved) - 8),
-        "blockers": blockers[:8],
+        "historical_open_issues": historical_open[-8:],
+        "additional_historical_open_issues": max(0, len(historical_open) - 8),
+        "blockers": blockers[-8:],
         "additional_blockers": max(0, len(blockers) - 8),
         "excluded_records": len(artifacts) - len(entries),
         "qualification": "Recorded session changes, not independent novelty or truth. Other saved records remain available; no missing issue is presumed resolved.",
