@@ -70,7 +70,9 @@ from sigma.research_context_access import (
     deduplicate_dispatch_notes,
     finalize_access_manifest,
     history_relevance,
+    peer_retrieval_lineage,
     reconcile_retrieval_results,
+    requested_peer_argument,
     relevance_terms,
     role_retrieval_requests,
     select_requested_history,
@@ -269,7 +271,7 @@ class ContextRetrievalRequest(BaseModel):
     """Optional bounded request for the next ordinary research turn."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["historical_artifact", "historical_query", "external_evidence"]
+    kind: Literal["historical_artifact", "historical_query", "external_evidence", "peer_artifact"]
     target: str = Field(min_length=1, max_length=256)
 
 
@@ -4346,7 +4348,8 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "available; absence is not agreement. Distinguish differences in supplied "
             "information from substantive disagreement. Optional context_requests "
             "may ask for a historical_artifact by exact ID, a historical_query, "
-            "or external_evidence. Results arrive on a subsequent ordinary role turn; "
+            "external_evidence, or peer_artifact by exact previously supplied peer ID. "
+            "Results arrive on a subsequent ordinary role turn; "
             "no additional model call is implied. Use [] when unnecessary. "
             "A result pointer or unavailable status is not evidence; rely only on "
             "actual supplied content and the final evidence permissions. "
@@ -4576,9 +4579,13 @@ def _assert_saved_role_input_matches(
         )
 
 
-def _potential_truncation_fields(role: str, output: dict[str, Any]) -> list[str]:
-    """Flag structured strings that reached a schema maxLength boundary."""
-    schema = _research_schema(Investigator if role == "investigator" else Skeptic)
+def _potential_truncation_fields(
+    role: str, output: dict[str, Any], *, context_version: Any = None
+) -> list[str]:
+    """Flag structured strings that reached the actual versioned schema maxLength boundary."""
+    schema = _research_schema(
+        _role_schema_model(role, {"current_peer_access": {}} if context_version == 3 else {})
+    )
     definitions = schema.get("$defs", {})
     flagged: list[str] = []
 
@@ -9806,6 +9813,22 @@ def _attach_requested_history(
                 result["status"] = found["status"]
                 result["passage_ids"] = [row["id"] for row in found["passages"]]
                 result["omitted_count"] = found["omitted_count"]
+                if not found["passages"]:
+                    saved = next(
+                        (
+                            row
+                            for row in record.get("optional_external_evidence_requests", [])
+                            if isinstance(row, dict)
+                            and row.get("request_id") == result["request_id"]
+                            and row.get("strategy_id") == strategy_id
+                            and row.get("destination_role") == role
+                            and row.get("destination_cycle") == cycle
+                        ),
+                        None,
+                    )
+                    if saved:
+                        result["acquisition_status"] = saved.get("status", "unknown")
+                        result["acquisition_reason"] = saved.get("reason")
                 passages.update({row["id"]: row for row in found["passages"]})
             context["retrieved_source_passages"] = list(passages.values())
     # Exact pre-dispatch audits survive retries and restarts. Do not silently
@@ -10311,6 +10334,21 @@ def _agent_context(
         attach_current_peer(context, record, role, cycle)
         deduplicate_dispatch_notes(context)
         _attach_requested_history(record, context, role, cycle)
+        from importlib import import_module
+        from importlib.util import find_spec
+
+        if find_spec("sigma.research_source_quality") is not None:
+            advisory = import_module("sigma.research_source_quality").evidence_gap_advisory(record)
+            context["evidence_gap_advisory"] = {
+                group: {
+                    "source_count": len(advisory[group]["sources"]),
+                    "material_gap_count": len(advisory[group]["material_gaps"]),
+                    "sources": advisory[group]["sources"][:8],
+                    "omitted_source_count": max(0, len(advisory[group]["sources"]) - 8),
+                }
+                for group in ("mandatory", "optional")
+            }
+            context["evidence_gap_advisory"]["advisory_only"] = True
     if packet:
         from sigma.continuations import compact_dispatch_packet
 
@@ -11829,6 +11867,70 @@ def _peer_argument_extract(artifact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _restore_requested_peers(
+    record: dict[str, Any],
+    context: dict[str, Any],
+    strategy_id: str,
+    peer_candidates: list[dict[str, Any]],
+) -> None:
+    """Require exact persisted origin-slot lineage and a matching current original."""
+    lineage = peer_retrieval_lineage(record, strategy_id, peer_candidates)
+    for result in context.get("context_retrieval_results", []):
+        if result.get("status") != "peer_lineage_not_checked":
+            continue
+        origin = next(
+            (
+                row
+                for row in reversed(record.get("steps", []))
+                if row.get("strategy_id") == strategy_id
+                and row.get("role") == result["requested_by"]
+                and row.get("cycle") == result["origin_cycle"]
+                and row.get("status") == "completed"
+            ),
+            None,
+        )
+        audit = origin.get("provider_input_audit") if origin else None
+        previous_lineage = {}
+        if isinstance(audit, dict):
+            decoded = dict(audit)
+            decoded.pop("request_body", None)
+            _expand_role_input_audit(decoded)
+            payload = decoded.get("request_body")
+            if isinstance(payload, dict):
+                input_value = payload.get("input")
+                if isinstance(input_value, list) and len(input_value) == 1:
+                    input_value = input_value[0].get("content")
+                try:
+                    supplied = json.loads(input_value) if isinstance(input_value, str) else {}
+                except ValueError:
+                    supplied = {}
+                if isinstance(supplied, dict):
+                    visible = {
+                        item.get("artifact_id")
+                        for item in supplied.get("other_strategy_evidence", [])
+                        if isinstance(item, dict)
+                    }
+                    omitted = supplied.get("context_manifest", {}).get("omitted_peer_evidence", {})
+                    visible.update(omitted.get("artifact_ids", []))
+                    stored = (
+                        audit.get("evidence_provenance", {})
+                        .get("historical_omission_metadata", {})
+                        .get("peer_retrieval_lineage", {})
+                    )
+                    previous_lineage = {
+                        key: value for key, value in stored.items() if key in visible
+                    }
+        restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
+        if restored is not None:
+            context["other_strategy_evidence"] = [
+                row
+                for row in context["other_strategy_evidence"]
+                if row.get("artifact_id") != restored["artifact_id"]
+            ] + [restored]
+    if isinstance(context, EvidenceContext):
+        context.omission_metadata["peer_retrieval_lineage"] = lineage
+
+
 def _portfolio_context(
     record: dict[str, Any],
     branch: dict[str, Any],
@@ -12006,6 +12108,8 @@ def _portfolio_context(
         context.omission_metadata["omitted_peer_evidence"] = deepcopy(
             context["context_manifest"]["omitted_peer_evidence"]
         )
+    if record.get("research_context_version") == 3:
+        _restore_requested_peers(record, context, strategy_id, peer_candidates)
     compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES)
     if finalize:
         _finalize_role_context(record, context)
@@ -13004,6 +13108,22 @@ def _portfolio_has_pending_reservation(
     )
 
 
+async def _service_optional_role_evidence(
+    path: str,
+    session_id: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+) -> None:
+    """Run the server-authorized advisory service outside admission and state locks."""
+    from sigma import research_supplied_evidence
+
+    service = getattr(research_supplied_evidence, "service_optional_role_evidence", None)
+    if service is not None:
+        await service(path, session_id, strategy_id, role, cycle, state_lock)
+
+
 async def _portfolio_role_call(
     session_id: str,
     path: str,
@@ -13048,6 +13168,8 @@ async def _portfolio_role_call(
         raise ProjectError(f"Project snapshot failed before dispatch: {exc}") from exc
     if not _same_session_project(record_for_preflight, view):
         raise ProjectError("Project identity changed; session paused before a new call.")
+    if record_for_preflight.get("research_context_version") == 3:
+        await _service_optional_role_evidence(path, session_id, strategy_id, role, cycle, state_lock)
     try:
         credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
     except Exception as exc:
@@ -14079,7 +14201,9 @@ async def _portfolio_role_call(
                 )
             else:
                 step["token_usage_status"] = "unavailable"
-            step["potential_truncation_fields"] = _potential_truncation_fields(role, output)
+            step["potential_truncation_fields"] = _potential_truncation_fields(
+                role, output, context_version=record.get("research_context_version")
+            )
             audit = step.get("provider_input_audit")
             if isinstance(audit, dict):
                 audit["status"] = "provider_response_received"
@@ -18860,7 +18984,9 @@ async def _worker(session_id: str, path: str) -> None:
                 )
             else:
                 step["token_usage_status"] = "unavailable"
-            step["potential_truncation_fields"] = _potential_truncation_fields(role, output)
+            step["potential_truncation_fields"] = _potential_truncation_fields(
+                role, output, context_version=record.get("research_context_version")
+            )
             audit = step.get("provider_input_audit")
             if isinstance(audit, dict):
                 audit["status"] = "provider_response_received"

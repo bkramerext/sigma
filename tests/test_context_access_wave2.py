@@ -252,14 +252,15 @@ def run() -> None:
         assert supplied["context_retrieval_results"][0]["status"] == "available"
         assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
         assert not quality.passage_permissions(supplied)
-        assert quality.claim_basis(
-            {"basis_passage_ids": [passage["id"]]}, supplied, record=frozen
-        )["inspection_status"] == "unknown"
+        assert (
+            quality.claim_basis({"basis_passage_ids": [passage["id"]]}, supplied, record=frozen)[
+                "inspection_status"
+            ]
+            == "unknown"
+        )
         tampered = deepcopy(supplied)
         tampered["retrieved_source_passages"][0]["text"] = "untrusted substitution"
         reconcile_retrieval_results(tampered, record=frozen)
         assert not tampered["retrieved_source_passages"]
-        assert tampered["context_retrieval_results"][0]["status"] == (
-            "omitted_or_invalid_passage"
-        )
+        assert tampered["context_retrieval_results"][0]["status"] == ("omitted_or_invalid_passage")
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

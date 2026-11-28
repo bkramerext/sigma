@@ -171,7 +171,12 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
                 continue
             kind, target = request.get("kind"), request.get("target")
             if (
-                kind not in ("historical_artifact", "historical_query", "external_evidence")
+                kind not in (
+                    "historical_artifact",
+                    "historical_query",
+                    "external_evidence",
+                    "peer_artifact",
+                )
                 or not isinstance(target, str)
                 or not 1 <= len(target) <= 256
                 or not target.strip()
@@ -257,6 +262,8 @@ def select_requested_history(
             result["status"] = "omitted_request_budget"
         elif kind == "external_evidence":
             result["status"] = "external_service_unavailable"
+        elif kind == "peer_artifact":
+            result["status"] = "peer_lineage_not_checked"
         else:
             identifier = target
             if kind == "historical_query":
@@ -331,9 +338,14 @@ def reconcile_retrieval_results(
             continue
         if result.get("status") != "selected_for_dispatch":
             continue
-        field = "prior_artifacts" if result.get("category") == "own" else "prior_session_findings"
+        category = result.get("category")
+        field, key = {
+            "own": ("prior_artifacts", "id"),
+            "prior": ("prior_session_findings", "id"),
+            "peer": ("other_strategy_evidence", "artifact_id"),
+        }.get(category, ("prior_session_findings", "id"))
         available = any(
-            row.get("id") == result.get("artifact_id")
+            row.get(key) == result.get("artifact_id")
             and row.get("retrieval_requested") is True
             and not _partial(row)
             for row in context.get(field, [])
@@ -345,6 +357,8 @@ def reconcile_retrieval_results(
         elif source.get("conflicted"):
             result["status"] = "conflicting_source_identity"
         elif source.get("availability") not in {"complete", "extract"}:
+            result["status"] = "saved_original_not_available"
+        elif category == "peer" and source.get("availability") != "complete":
             result["status"] = "saved_original_not_available"
 
 
@@ -398,3 +412,112 @@ def finalize_access_manifest(context: dict[str, Any]) -> None:
             for label, ids in groups.items()
         }
     manifest["final_evidence_selection"] = summary
+
+def complete_peer_projection(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Only a complete, unretracted saved pair can be requested as a whole argument."""
+    from sigma.research_evidence_catalog import complete_argument
+
+    investigation = row.get("investigator_output")
+    skeptic = row.get("skeptic_output")
+    if (
+        not isinstance(investigation, dict)
+        or not isinstance(skeptic, dict)
+        or not skeptic.get("response")
+        or _partial(row)
+        or _partial(investigation)
+        or _partial(skeptic)
+        or row.get("retracted_by_artifact_ids")
+        or not complete_argument(row)
+        or not isinstance(investigation.get("claim"), str)
+        or not investigation["claim"].strip()
+        or not isinstance(investigation.get("method"), str)
+        or not investigation["method"].strip()
+        or not isinstance(investigation.get("reasoning_steps"), list)
+        or not investigation["reasoning_steps"]
+    ):
+        return None
+    original = {key: deepcopy(row[key]) for key in _HISTORY_FIELDS if key in row}
+    return {
+        **original,
+        "artifact_id": row["id"],
+        "source_session_id": row["session_id"],
+        "retrieval_requested": True,
+        "approval_status": "peer_work_not_researcher_approved_transfer",
+        "evidence_availability": "complete_saved_peer_argument",
+    }
+
+
+def peer_retrieval_lineage(
+    record: dict[str, Any], strategy_id: str, rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Server-side lineage inventory for peer IDs, never provider-created scope."""
+    allowed = {
+        item.get("strategy_id")
+        for item in record.get("strategy_runs", [])
+        if isinstance(item, dict)
+    } - {strategy_id}
+    result: dict[str, Any] = {}
+    conflicts: set[str] = set()
+    for row in rows:
+        identifier = row.get("id")
+        if (
+            not isinstance(identifier, str)
+            or row.get("strategy_id") not in allowed
+            or row.get("session_id") != record.get("id")
+            or row.get("project_id") != record.get("project_id")
+        ):
+            continue
+        if identifier in result:
+            conflicts.add(identifier)
+            continue
+        projection = complete_peer_projection(row)
+        result[identifier] = {
+            "session_id": row["session_id"],
+            "strategy_id": row["strategy_id"],
+            "project_id": row["project_id"],
+            "digest": _digest(projection) if projection is not None else None,
+        }
+    return {key: value for key, value in result.items() if key not in conflicts}
+
+
+def requested_peer_argument(
+    result: dict[str, Any],
+    origin_lineage: dict[str, Any],
+    current_lineage: dict[str, Any],
+    artifacts: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Restore only the exact authorized version previously known to the requesting role."""
+    identifier = result["target"]
+    original = origin_lineage.get(identifier)
+    current = current_lineage.get(identifier)
+    if not original:
+        result["status"] = "peer_scope_denied"
+    elif not current:
+        result["status"] = "peer_missing_or_inaccessible"
+    elif not current.get("digest"):
+        result["status"] = "peer_retracted_or_incomplete"
+    elif original != current:
+        result["status"] = "peer_source_changed"
+    else:
+        matches = [row for row in artifacts if row.get("id") == identifier]
+        if len(matches) != 1:
+            result["status"] = "ambiguous_saved_identity"
+            return None
+        projection = complete_peer_projection(matches[0])
+        if projection is None:
+            result["status"] = "peer_retracted_or_incomplete"
+        elif len(json.dumps(projection, ensure_ascii=False).encode("utf-8")) > MAX_HISTORY_RESULT_BYTES:
+            result["status"] = "omitted_result_budget"
+        else:
+            result.update(
+                {
+                    "status": "selected_for_dispatch",
+                    "category": "peer",
+                    "artifact_id": identifier,
+                    "source_digest": current["digest"],
+                    "source_session_id": current["session_id"],
+                    "source_strategy_id": current["strategy_id"],
+                }
+            )
+            return projection
+    return None
