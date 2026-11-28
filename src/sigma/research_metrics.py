@@ -796,8 +796,10 @@ def obligation_rates(
     start, end = timestamp(window_start), timestamp(window_end)
     if start is None or end is None or end <= start:
         raise ValueError("Obligation metrics require an ordered timezone-aware window")
+    start_bound, end_bound = start, end
+
     def in_window(at: datetime) -> bool:
-        return start <= at and (at <= end if include_end else at < end)
+        return start_bound <= at and (at <= end_bound if include_end else at < end_bound)
 
     rows = ledger.get("obligations")
     if not isinstance(rows, list):
@@ -805,6 +807,7 @@ def obligation_rates(
     created: set[str] = set()
     aliases: set[str] = set()
     alias_events: set[tuple[str, str, str]] = set()
+    equivalent_observations: set[tuple[str, str, str]] = set()
     unknown_alias_events = 0
     resolved: set[str] = set()
     reopened: set[str] = set()
@@ -830,7 +833,17 @@ def obligation_rates(
                 if not isinstance(observation, dict):
                     unknown_alias_events += 1
                     continue
-                # A canonical equivalent original observed is not a timed merge.
+                # Equivalent-original observations are not timed merges.
+                observed_at = timestamp(observation.get("observed_at"))
+                text = observation.get("text")
+                if (
+                    observation.get("kind") == "equivalent_original_observed"
+                    and observed_at is not None
+                    and in_window(observed_at)
+                    and isinstance(text, str)
+                ):
+                    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    equivalent_observations.add((identifier, digest, observed_at.isoformat()))
                 at = timestamp(observation.get("merge_at"))
                 alias = observation.get("alias_id")
                 if at is None or not isinstance(alias, str):
@@ -896,6 +909,7 @@ def obligation_rates(
         "unique_reopened": len(reopened),
         "observed_aliases_all_time": len(aliases),
         "observed_timed_alias_merges": len(alias_events),
+        "equivalent_original_observations": len(equivalent_observations),
         "unknown_alias_timing_observations": unknown_alias_events,
         "deduplication_rate": (
             len(alias_events) / duration_hours
@@ -958,7 +972,12 @@ def frozen_obligation_rates(
             artifact.setdefault("session_id", record.get("id"))
             artifact.setdefault("project_id", record.get("project_id"))
             artifacts.append(artifact)
-    ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
+    from sigma.projects import ProjectError
+
+    try:
+        ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
+    except ProjectError:
+        return {"status": "unavailable", "reason": "canonical_identity_snapshot_invalid"}
     ledger["unavailable_session_count"] = unavailable
     ledger["observed_window"] = lifecycle.observed_window(records, unavailable)
     return project_obligation_rates(ledger)

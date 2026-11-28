@@ -100,3 +100,5 @@ captured session and identity bytes, once, without filesystem reopening or
 session polling. Missing identity history, absent integration, oversized
 inventories and unavailable endpoints are explicit unavailable states. No
 alias merge timestamp is fabricated. No change to obligation admission or closure.
+
+The combined tree must run `uv run --locked --no-sync python tests/test_session_observability.py --integrated` explicitly. Missing GREEN/PURPLE code fails this mode. It checks immutable canonical identity/window and real trusted-source citation verification; production accepted-output replay remains GRAY's combined check.

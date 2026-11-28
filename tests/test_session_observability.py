@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from itertools import permutations
 from typing import Any
 from unittest.mock import patch
@@ -935,6 +937,80 @@ def _test_independent_rq() -> None:
         raise AssertionError("Live benchmark observation accepted")
 
 
+def run_integrated_measurement_checks() -> None:
+    """Mandatory combined-tree fixture; missing peer code is a failure, not a skip."""
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    quality = import_module("sigma.research_source_quality")
+    note = "Verify whether a conditional boundary is sufficient"
+    group = lifecycle.group_digest(note, strategy_id="strategy", assumptions=[])
+    legacy = lifecycle.legacy_digest(
+        note, project_id="project", strategy_id="strategy", assumptions=[]
+    )
+    identity_state = json.dumps(
+        {"next": 2, "by_digest": {legacy: "o1"}, "groups": {group: "o1"}}
+    ).encode()
+    records = [
+        {
+            "id": "session",
+            "project_id": "project",
+            "created_at": _at(0).isoformat(),
+            "updated_at": _at(3600).isoformat(),
+            "artifacts": [
+                {
+                    "id": "artifact",
+                    "strategy_id": "strategy",
+                    "created_at": _at(100).isoformat(),
+                    "open_obligations": [note],
+                }
+            ],
+        }
+    ]
+    original = deepcopy(records)
+    rates = research_metrics.frozen_obligation_rates(records, identity_state=identity_state)
+    assert rates["unique_created"] == 1
+    assert rates["creation_per_hour"] == 1
+    assert rates["deduplication_rate"] is None
+    assert records == original
+
+    source_text = "The saved spectral boundary is a conditional mathematical claim."
+    record = {
+        "optional_external_evidence": [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source_text,
+                "excerpt_sha256": hashlib.sha256(source_text.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+    }
+    found = quality.lookup_saved_passages(record, query="spectral boundary")
+    assert found["status"] == "available"
+    context = {"retrieved_source_passages": found["passages"]}
+    passage = found["passages"][0]
+    claim: dict[str, Any] = {"basis_passage_ids": [passage["id"]]}
+    claim["passage_basis"] = quality.claim_basis(claim, context, record=record)
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": {"reasoning_steps": [claim]},
+    }
+    body = {"input": json.dumps(context)}
+    result = research_metrics.passage_development(record, row, body)
+    assert result is not None and len(result["validated_citation_relations"]) == 1
+    assert result["validated_citation_relations"][0]["inspection_status"] == "unknown"
+    altered = deepcopy(context)
+    altered["retrieved_source_passages"][0]["text"] = "untrusted alteration"
+    denied = research_metrics.passage_development(record, row, {"input": json.dumps(altered)})
+    assert denied is not None and not denied["validated_citation_relations"]
+    print("PASS integrated canonical obligation and trusted-source measurement")
+
+
 if __name__ == "__main__":
+    if "--integrated" in sys.argv:
+        run_integrated_measurement_checks()
     run()
     print("PASS session observability")
