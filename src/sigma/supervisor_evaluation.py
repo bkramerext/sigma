@@ -41,12 +41,22 @@ def _independent_dimensions(arm: dict[str, Any]) -> dict[str, Any]:
     assessments = rq.get("assessments")
     if not isinstance(output, dict) or not isinstance(assessments, list):
         raise ProjectError("Independent RQ observation is incomplete")
-    if evaluator.freeze(output) != arm["independent_output_sha256"]:
+    digest = evaluator.freeze(output)
+    if (
+        digest != arm["independent_output_sha256"]
+        or rq.get("reviewed_output_sha256") != digest
+    ):
         raise ProjectError("Independent assessment is not bound to the frozen arm output")
+    if "reported_total_tokens" in output and (
+        output["reported_total_tokens"] != arm.get("reported_tokens")
+    ):
+        raise ProjectError("Independent evaluation usage does not match the saved output")
     findings, evidence = output.get("finding_ids"), output.get("evidence_ids")
-    if not all(
-        isinstance(ids, list) and all(isinstance(item, str) for item in ids)
-        for ids in (findings, evidence)
+    if (
+        not isinstance(findings, list)
+        or not isinstance(evidence, list)
+        or any(not isinstance(item, str) for item in findings)
+        or any(not isinstance(item, str) for item in evidence)
     ):
         raise ProjectError("Independent RQ observation lacks evidence identities")
     evaluation = evaluator.evaluate(
@@ -63,12 +73,12 @@ def _independent_dimensions(arm: dict[str, Any]) -> dict[str, Any]:
     for dimension, counts in evaluation["dimensions"].items():
         for label, value in counts.items():
             result[f"{dimension}:{label}"] = (
-                value if evaluation["unassessed_or_conflicting"] == 0 else None
+                value if evaluation["assessment_complete"] is True else None
             )
     result["unassessed_or_conflicting"] = evaluation["unassessed_or_conflicting"]
     result["material_supported_objective_contributions"] = (
         evaluation["material_supported_objective_contributions"]
-        if evaluation["unassessed_or_conflicting"] == 0
+        if evaluation["assessment_complete"] is True
         else None
     )
     return result

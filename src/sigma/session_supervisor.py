@@ -217,6 +217,79 @@ def context_message(
     return message
 
 
+def _access_identity(context: dict[str, Any]) -> str | None:
+    """Conservative comparison of final-wire evidence, never counts alone.
+
+    Require the final selection inventory. Unknown or truncated omitted identities
+    cannot establish unchanged access. Hash rather than persist source prose.
+    """
+    catalog = context.get("evidence_catalog")
+    manifest = context.get("context_manifest")
+    if not isinstance(catalog, dict) or catalog.get("version") != 1:
+        return None
+    final = manifest.get("final_evidence_selection") if isinstance(manifest, dict) else None
+    if not isinstance(final, dict):
+        return None
+    for category in ("own", "prior", "continuation", "peer"):
+        rows, selection = catalog.get(category), final.get(category)
+        if not isinstance(rows, dict) or not isinstance(selection, dict):
+            return None
+        if any(
+            not isinstance(source, dict)
+            or source.get("availability") not in ("complete", "extract", "pointer_only", "omitted")
+            or source.get("conflicted") is not False
+            for source in rows.values()
+        ):
+            return None
+        omitted = selection.get("omitted")
+        if omitted is not None and (
+            not isinstance(omitted, dict)
+            or omitted.get("unlisted_count") != 0
+            or not isinstance(omitted.get("ids"), list)
+            or len(omitted["ids"]) != omitted.get("count")
+            or any(not isinstance(identifier, str) for identifier in omitted["ids"])
+        ):
+            return None
+    # Retain the actual supplied content and all unknown/new context fields,
+    # removing only known volatile cycle/delivery/attempt framing. A new
+    # question, changed evidence, tool access or obligation invalidates equality.
+    stable = {
+        key: value
+        for key, value in context.items()
+        if key
+        not in {
+            "cycle",
+            "research_round",
+            "paired_turn_in_round",
+            "scheduler_note",
+            "supervisor_guidance",
+            "supervisor_guidance_id",
+            "investigator_step_id",
+        }
+    }
+    stable_catalog = dict(catalog)
+    for key in ("current_investigator", "current_skeptic"):
+        peer = stable_catalog.get(key)
+        if isinstance(peer, dict):
+            stable_catalog[key] = {k: v for k, v in peer.items() if k != "step_id"}
+    stable["evidence_catalog"] = stable_catalog
+    if isinstance(manifest, dict):
+        stable_manifest = dict(manifest)
+        stable_manifest.pop("assembled_context_bytes", None)
+        stable_manifest.pop("current_peer_access", None)
+        stable["context_manifest"] = stable_manifest
+    peer_access = stable.get("current_peer_access")
+    if isinstance(peer_access, dict):
+        stable["current_peer_access"] = {k: v for k, v in peer_access.items() if k != "step_id"}
+    try:
+        raw = json.dumps(
+            stable, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
+        return hashlib.sha256(raw.encode()).hexdigest()
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        return None
+
+
 def role_access_summary(context: dict[str, Any]) -> dict[str, Any]:
     """Summarize permissions from the actual wire; originals stay in its saved audit.
 
@@ -227,6 +300,7 @@ def role_access_summary(context: dict[str, Any]) -> dict[str, Any]:
     catalog = context.get("evidence_catalog")
     if isinstance(catalog, dict):
         groups: dict[str, dict[str, int]] = {}
+        examples: dict[str, Any] = {}
         for category in ("own", "prior", "continuation", "peer"):
             group = catalog.get(category)
             if not isinstance(group, dict):
@@ -238,7 +312,20 @@ def role_access_summary(context: dict[str, Any]) -> dict[str, Any]:
                     status = "unknown"
                 counts[status] = counts.get(status, 0) + 1
             groups[category] = counts
+            sample = [
+                {"id": identifier, "availability": source.get("availability")}
+                for identifier, source in group.items()
+                if isinstance(identifier, str)
+                and len(identifier) <= 128
+                and isinstance(source, dict)
+                and source.get("availability") in ("complete", "extract", "pointer_only", "omitted")
+            ][:3]
+            examples[category] = {
+                "supplied_examples": sample,
+                "unlisted_count": len(group) - len(sample),
+            }
         summary["catalog_availability_counts"] = groups
+        summary["catalog_source_examples"] = examples
         for key in ("current_investigator", "current_skeptic"):
             peer = catalog.get(key)
             if isinstance(peer, dict):
@@ -294,6 +381,19 @@ def role_access_summary(context: dict[str, Any]) -> dict[str, Any]:
             and row["extraction_quality"].get("state") in {"inadequate", "unavailable"}
             for row in optional_sources
         )
+    peer_access = context.get("current_peer_access")
+    if isinstance(peer_access, dict):
+        status = peer_access.get("status")
+        if status in (
+            "complete_saved_output_supplied",
+            "partial_saved_output_supplied",
+            "saved_peer_output_unavailable",
+            "not_yet_available",
+        ):
+            summary["peer_output_status"] = status
+    identity = _access_identity(context)
+    if identity is not None:
+        summary["source_identity_sha256"] = identity
     # A missing inventory is unknown, not a guarantee of complete access.
     return summary
 
@@ -312,6 +412,11 @@ def researcher_access_blockers(access: dict[str, Any]) -> list[dict[str, Any]]:
             peer = summary.get(key)
             if isinstance(peer, dict) and peer.get("availability") in {"extract", "pointer_only"}:
                 blockers.append({"role": role, "kind": "incomplete_peer_argument", "peer": key})
+        if summary.get("peer_output_status") in (
+            "partial_saved_output_supplied",
+            "saved_peer_output_unavailable",
+        ):
+            blockers.append({"role": role, "kind": "saved_peer_output_access_limited"})
         counts = summary.get("selection_counts")
         if isinstance(counts, dict) and counts.get("mandatory_source_omitted_count", 0) > 0:
             blockers.append({"role": role, "kind": "mandatory_source_omitted"})
@@ -375,8 +480,11 @@ def suppress_repeated_guidance(
             not isinstance(before, dict)
             or not isinstance(after, dict)
             or not isinstance(before.get("access"), dict)
-            or not before["access"]
-            or before["access"] != after.get("access")
+            or not isinstance(before["access"].get("source_identity_sha256"), str)
+            or len(before["access"]["source_identity_sha256"]) != 64
+            or not isinstance(after.get("access"), dict)
+            or before["access"]["source_identity_sha256"]
+            != after["access"].get("source_identity_sha256")
         ):
             return None
     old = prior.get("guidance")

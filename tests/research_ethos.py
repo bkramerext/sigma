@@ -41,14 +41,32 @@ def test_supervisor_actual_access_and_intervention() -> None:
     guidance = "Consider whether the approach is advancing."
     review_id = "review-a-1"
 
-    def step(role: str, identifier: str, *, accepted: bool, catalog: dict) -> dict:
+    def step(
+        role: str, identifier: str, *, accepted: bool, catalog: dict, blocked: bool = True
+    ) -> dict:
         context = {
             "evidence_catalog": catalog,
-            "context_manifest": {"selected_count": 2, "mandatory_source_omitted_count": 1},
+            "context_manifest": {
+                "selected_count": 2,
+                "mandatory_source_omitted_count": int(blocked),
+            },
             "supervisor_guidance": guidance,
             "supervisor_guidance_id": review_id,
-            "uploaded_project_evidence": [{"id": "source-a", "excerpt": ""}],
+            "uploaded_project_evidence": [
+                {"id": "source-a", "excerpt": "" if blocked else "Saved observation."}
+            ],
         }
+        if catalog.get("version") == 1:
+            context["context_manifest"]["final_evidence_selection"] = {
+                category: {
+                    "complete": {
+                        "count": len(catalog[category]),
+                        "ids": sorted(catalog[category]),
+                        "unlisted_count": 0,
+                    }
+                }
+                for category in ("own", "prior", "continuation", "peer")
+            }
         body = {
             "input": json.dumps(context),
             "instructions": research_sessions._role_instructions(role, context),
@@ -123,15 +141,53 @@ def test_supervisor_actual_access_and_intervention() -> None:
         )
         is None
     )
-    healthy = {
-        role: {**row, "access": {"catalog_availability_counts": {"own": {"complete": 1}}}}
-        for role, row in access.items()
-    }
-    repeated = {
-        **observation,
-        "participant_access": healthy,
-        "researcher_access_blockers": [],
-    }
+    def complete_catalog(identifier: str) -> dict:
+        return {
+            "version": 1,
+            "own": {identifier: {"availability": "complete", "conflicted": False}},
+            "prior": {},
+            "continuation": {},
+            "peer": {},
+        }
+
+    complete = complete_catalog("source-a")
+    available_pair = [
+        step(role, name, accepted=True, catalog=complete, blocked=False)
+        for role, name in (("investigator", "i2"), ("skeptic", "s2"))
+    ]
+    repeated: dict = {}
+    assert research_sessions._supervisor_pair_input(
+        {**record, "steps": available_pair}, "a", 2, observation=repeated
+    )
+    healthy = repeated["participant_access"]
+    assert repeated["researcher_access_blockers"] == []
+    assert repeated["pair_output_sha256"] == observation["pair_output_sha256"]
+    assert all(row["access"].get("source_identity_sha256") for row in healthy.values())
+    different_pair = [
+        step(role, name, accepted=True, catalog=complete_catalog("source-b"), blocked=False)
+        for role, name in (("investigator", "i2"), ("skeptic", "s2"))
+    ]
+    changed_access: dict = {}
+    assert research_sessions._supervisor_pair_input(
+        {**record, "steps": different_pair}, "a", 2, observation=changed_access
+    )
+    different = changed_access["participant_access"]
+    assert (
+        different["skeptic"]["access"]["catalog_availability_counts"]
+        == healthy["skeptic"]["access"]["catalog_availability_counts"]
+    )
+    assert (
+        different["skeptic"]["access"]["source_identity_sha256"]
+        != healthy["skeptic"]["access"]["source_identity_sha256"]
+    )
+    previous["input_observation"] = repeated
+    assert (
+        session_supervisor.suppress_repeated_guidance(
+            assessment, previous, different, observation=changed_access
+        )
+        is None
+    )
+    assert "source_identity_sha256" not in access["skeptic"]["access"]
     previous["input_observation"] = repeated
     assert session_supervisor.suppress_repeated_guidance(
         assessment, previous, healthy, observation=repeated
@@ -178,9 +234,7 @@ def test_supervisor_actual_access_and_intervention() -> None:
         ],
     }
     clipping: dict = {}
-    large_pair = research_sessions._supervisor_pair_input(
-        oversized, "a", 2, observation=clipping
-    )
+    large_pair = research_sessions._supervisor_pair_input(oversized, "a", 2, observation=clipping)
     assert large_pair is not None
     transcript = chat._transcript(large_pair, "supervisor")
     assert len(transcript) <= chat.MAX_CONTEXT_CHARS
@@ -189,6 +243,37 @@ def test_supervisor_actual_access_and_intervention() -> None:
     assert clipping["current_output_chars"]["skeptic"]["supplied"] == 12000
     assert clipping["transport_context_sha256"] == hashlib.sha256(transcript.encode()).hexdigest()
     assert '"current_output_chars"' in transcript
+    history_rows = [
+        {
+            "id": f"{role}-{cycle}",
+            "strategy_id": "a",
+            "cycle": cycle,
+            "role": role,
+            "status": "completed",
+            "output": {
+                "claim": "earlier claim " * 3000,
+                "method": "earlier method " * 3000,
+                "response": "earlier response " * 3000,
+            },
+        }
+        for cycle in range(1, 15)
+        for role in ("investigator", "skeptic")
+    ]
+    history_record = {
+        **oversized,
+        "steps": history_rows + [{**row, "cycle": 15} for row in oversized["steps"]],
+    }
+    history_obs: dict = {}
+    history_pair = research_sessions._supervisor_pair_input(
+        history_record, "a", 15, observation=history_obs
+    )
+    assert history_pair is not None
+    history_wire = chat._transcript(history_pair, "supervisor")
+    assert history_obs["history_pairs"]["accepted"] == 14
+    assert history_obs["history_pairs"]["omitted"] > 0
+    assert '"omitted_pairs"' in history_wire and '"researcher_access_blockers"' in history_wire
+    assert "i" * 1000 in history_wire and "s" * 1000 in history_wire
+    assert not history_obs["transport_omitted_messages"]
     damaged = {**skeptic, "provider_input_audit": {**skeptic["provider_input_audit"]}}
     damaged["provider_input_audit"]["request_body_sha256"] = "bad"
     assert research_sessions._supervisor_role_observation(damaged)["access_status"] == "unknown"
@@ -206,6 +291,58 @@ def test_supervisor_actual_access_and_intervention() -> None:
     assert "not agent failure" in session_supervisor.INSTRUCTIONS
     assert "local advancement" in session_supervisor.INSTRUCTIONS
     print("PASS actual-wire Supervisor access, uncertain retries, advisory blockers and guidance")
+
+
+def test_supervisor_calibration_contract() -> None:
+    """Scripted observations test the process contract, not model calibration."""
+    cases = [
+        (
+            "Slow rigorous work with a supported intermediate inference.",
+            (8.0, 4.0, 2.0, 7.0, 8.0),
+            "continue",
+        ),
+        (
+            "Useful local advance, but the overarching objective remains unresolved.",
+            (4.0, 5.0, 3.0, 6.0, 8.0),
+            "continue",
+        ),
+        (
+            "Repeated unchanged assertion without support despite available evidence.",
+            (5.0, 1.0, 0.0, 2.0, 3.0),
+            "nudge",
+        ),
+    ]
+    dimensions = (
+        "objective_alignment",
+        "originality",
+        "substantive_advancement",
+        "evidence_validation",
+        "research_health",
+    )
+    for note, scores, action in cases:
+        parsed = session_supervisor.parse_assessment(
+            json.dumps(
+                {
+                    "assessment": note,
+                    "dimensions": dict(zip(dimensions, scores, strict=True)),
+                    "action": action,
+                    "recipient": "both" if action == "nudge" else None,
+                    "guidance": (
+                        "What has changed in your own reasoning?" if action == "nudge" else ""
+                    ),
+                    "breakthrough_candidate": False,
+                    "breakthrough_detail": "",
+                }
+            )
+        )
+        assert set(parsed["dimensions"]) == set(dimensions)
+        assert parsed["dimensions"]["research_health"] == scores[-1]
+        assert parsed["action"] == action
+        assert "score" not in parsed
+    assert "slow rigorous work" in session_supervisor.INSTRUCTIONS
+    assert "independent disagreement" in session_supervisor.INSTRUCTIONS
+    assert "recurring process problem" in session_supervisor.INSTRUCTIONS
+    print("PASS synthetic process calibration contract; no measured model judgment")
 
 
 async def test_supervisor_parallel_lanes() -> None:
@@ -440,6 +577,9 @@ def test_independent_role_contributions() -> None:
 
 
 async def test_production_independent_continuation(path: Path) -> None:
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
     import httpx
     from research_sessions_part1 import (
         REAL_CLIENT,
@@ -449,8 +589,6 @@ async def test_production_independent_continuation(path: Path) -> None:
         skeptic,
         wait_for,
     )
-    from unittest.mock import AsyncMock
-    from uuid import uuid4
 
     view, strategy, credential, config = await setup(path)
     limits = {
@@ -468,12 +606,18 @@ async def test_production_independent_continuation(path: Path) -> None:
     disagreement["objections"] = [competing]
     disagreement["remaining_obligations"] = [competing]
     disagreement["unresolved_objections"] = [competing]
-    disagreement["next_question"] = "Revisit the earlier conditional claim with a different premise."
+    disagreement["next_question"] = (
+        "Revisit the earlier conditional claim with a different premise."
+    )
     revisit = investigation(2)
-    revisit["method"] = "Revisit the earlier claim using a distinct premise; defer unavailable data."
+    revisit["method"] = (
+        "Revisit the earlier claim using a distinct premise; defer unavailable data."
+    )
     revisit["open_obligations"] = [competing]
     satisfactory = skeptic(2)
-    satisfactory["response"] = "The bounded local result is satisfactory; defer the unresolved issue."
+    satisfactory["response"] = (
+        "The bounded local result is satisfactory; defer the unresolved issue."
+    )
     satisfactory["objections"] = []
     satisfactory["remaining_obligations"] = [competing]
     satisfactory["unresolved_objections"] = [competing]
@@ -602,6 +746,7 @@ def main() -> None:
     test_independent_role_contributions()
     test_offline_supervisor_comparisons()
     test_supervisor_actual_access_and_intervention()
+    test_supervisor_calibration_contract()
     asyncio.run(test_supervisor_parallel_lanes())
     asyncio.run(test_supervisor_concurrent_attempts())
     with TemporaryDirectory() as directory:

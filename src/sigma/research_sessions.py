@@ -15516,7 +15516,9 @@ def _supervisor_pair_input(
     transcript = chat._transcript(messages, "supervisor")
     details["transport_transcript_chars"] = len(transcript)
     if transcript.startswith("[Earlier conversation turns omitted"):
-        raise ProjectError("Supervisor observation cannot fit the actual transcript; review unavailable.")
+        raise ProjectError(
+            "Supervisor observation cannot fit the actual transcript; review unavailable."
+        )
     details["transport_context_sha256"] = _digest(transcript)
     if observation is not None:
         observation.update(details)
