@@ -292,7 +292,11 @@ def _safe_label(value: Any) -> str | None:
 
 
 def _strategy(row: dict[str, Any], record: dict[str, Any]) -> str | None:
-    value = row.get("strategy_id") or record.get("strategy_id")
+    value = row.get("strategy_id")
+    if value is None and row.get("role") != "reference_compiler":
+        branches = record.get("strategy_runs")
+        if not isinstance(branches, list) or len(branches) <= 1:
+            value = record.get("strategy_id")
     return value if isinstance(value, str) and value else None
 
 
@@ -379,6 +383,13 @@ def supervisor_slots(record: dict[str, Any], rows: list[dict[str, Any]]) -> list
             continue
         if row.get("status") not in ("running", "completed", "failed", "interrupted"):
             attempts.append({**row, "role": "supervisor"})
+    # Per-strategy chronological pair slot; retain persisted order within a slot.
+    attempts.sort(
+        key=lambda row: (
+            str(row.get("strategy_id") or ""),
+            row["cycle"] if type(row.get("cycle")) is int else float("inf"),
+        )
+    )
     return supervisor_timeline(attempts)
 
 
@@ -410,6 +421,11 @@ def project(
 
     history: dict[tuple[str, str | None], set[str]] = {}
     uncertain_history: set[tuple[str, str | None]] = set()
+
+    def possibly_same_scope(left: tuple[str, str | None], right: tuple[str, str | None]) -> bool:
+        return (left[0] == right[0] or "unknown" in (left[0], right[0])) and (
+            left[1] == right[1] or None in (left[1], right[1])
+        )
     fingerprints = 0
     analyzed_wire_bytes = 0
     skipped_wire_attempts = expansion_skips
@@ -426,7 +442,7 @@ def project(
         identifier = _identifier(row)
         cycle = row.get("cycle")
         cycle = cycle if type(cycle) is int else None
-        usage = obs.reported_usage(row, simulated=simulated)
+        usage = obs.partial_reported_usage(row, simulated=simulated)
         entry: dict[str, Any] = {
             "attempt_id": _safe_label(identifier),
             "role": role,
@@ -451,9 +467,13 @@ def project(
             "passage_development": None,
         }
         if usage is not None:
-            entry["reasoning_tokens"] = _reasoning(row, usage)
+            entry["reasoning_tokens"] = usage.get("reasoning_tokens")
+            if entry["reasoning_tokens"] is None:
+                entry["reasoning_tokens"] = _reasoning(row, usage)
             model = row.get("model")
-            if isinstance(model, str):
+            if isinstance(model, str) and all(
+                type(usage.get(field)) is int for field in ("input_tokens", "output_tokens")
+            ):
                 entry["api_rate_equivalent_usd"] = estimate_cost(model, usage)
 
         audit = row.get("provider_input_audit")
@@ -477,8 +497,10 @@ def project(
                     )
             else:
                 skipped_wire_attempts += 1
-        if units is None:
+        if units is None or role == "unknown" or strategy is None:
             uncertain_history.add(scope)
+        if units is None:
+            pass
         else:
             seen = history.setdefault(scope, set())
             current: set[str] = set()
@@ -492,7 +514,10 @@ def project(
                     kind = "duplicate_within_request"
                 elif fingerprint in seen:
                     kind = "repeated"
-                elif scope in uncertain_history or not inventory_complete or strategy is None:
+                elif (
+                    any(possibly_same_scope(scope, prior) for prior in uncertain_history)
+                    or not inventory_complete
+                ):
                     kind = "unknown"
                 else:
                     kind = "new"
@@ -522,6 +547,12 @@ def project(
         strategy_groups.setdefault(strategy, []).append(entry)
 
     complete = inventory_complete and not simulated and unrecorded_attempts == 0
+    unknown_roles = any(entry["role"] == "unknown" for entry in entries)
+    unknown_strategies = any(entry["strategy_id"] is None for entry in entries)
+    unknown_cycles = {
+        (entry["role"], entry["strategy_id"])
+        for entry in entries if entry["cycle"] is None
+    }
     changes = recorded_research_changes(continuity)
     source_metrics = source_coverage(record)
     passage_observations = [
@@ -548,11 +579,14 @@ def project(
         },
         "session": _summary(entries, complete=complete),
         "roles": [
-            {"role": key, **_summary(value, complete=complete)}
+            {"role": key, **_summary(value, complete=complete and not unknown_roles)}
             for key, value in sorted(role_groups.items())
         ],
         "strategies": [
-            {"strategy_id": key, **_summary(value, complete=complete and key is not None)}
+            {
+                "strategy_id": key,
+                **_summary(value, complete=complete and key is not None and not unknown_strategies),
+            }
             for key, value in strategy_groups.items()
         ],
         "turns": [
@@ -560,11 +594,26 @@ def project(
                 "role": key[0],
                 "strategy_id": key[1],
                 "cycle": key[2],
-                **_summary(value, complete=complete and key[1] is not None and key[2] is not None),
+                **_summary(
+                    value,
+                    complete=complete and not unknown_roles and not unknown_strategies
+                    and key[1] is not None and key[2] is not None
+                    and not any(possibly_same_scope((key[0], key[1]), scope) for scope in unknown_cycles),
+                ),
             }
             for key, value in groups.items()
         ],
         "attempts": entries,
+        "unattributed_usage": {
+            dimension: _summary(
+                [entry for entry in entries if entry[field] == missing], complete=False
+            )
+            for dimension, field, missing in (
+                ("role", "role", "unknown"),
+                ("strategy", "strategy_id", None),
+                ("turn", "cycle", None),
+            )
+        },
         "unrecorded_attempts": unrecorded_attempts,
         "not_dispatched_attempts": sum(
             row.get("attempt_status") == "not_dispatched" for row in rows
@@ -592,6 +641,7 @@ def project(
             record.get("strategy_id"),
         ),
         "supervisor_timeline": supervisor_slots(record, rows),
+        "supervisor_timeline_order": "strategy_then_saved_cycle_then_saved_attempt_order",
     }
 
 
@@ -660,6 +710,9 @@ def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
         return {"status": "unavailable", "observed_pairs": 0}
     entries = []
     errors: list[int] = []
+
+    def numeric(value: Any) -> int | float | None:
+        return value if type(value) in (int, float) and 0 <= value < math.inf else None
     for row in calls:
         if not isinstance(row, dict):
             continue
@@ -680,6 +733,13 @@ def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
                 "actual_minus_estimate": delta,
                 "estimate_basis": _safe_label(row.get("estimate_basis")),
                 "price_basis": _safe_label(row.get("estimate_price_basis")),
+                "request_body_bytes": numeric(row.get("request_body_bytes")),
+                "output_token_reservation": numeric(row.get("output_token_reservation")),
+                "estimate_input_price_per_million": numeric(row.get("estimate_input_price_per_million")),
+                "estimate_output_price_per_million": numeric(row.get("estimate_output_price_per_million")),
+                "estimated_cost_usd_uncached_output_reservation": numeric(
+                    row.get("estimated_cost_usd_uncached_output_reservation")
+                ),
             }
         )
     return {
@@ -697,9 +757,15 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
     """Use PURPLE's saved source-quality metadata; legacy extraction is unknown."""
     compilation = record.get("supplied_evidence_compilation")
     rows = compilation.get("sources") if isinstance(compilation, dict) else None
-    if not isinstance(rows, list):
+    mandatory = rows if isinstance(rows, list) else record.get("uploaded_project_evidence")
+    optional = record.get("optional_external_evidence")
+    known_mandatory = isinstance(mandatory, list)
+    known_optional = isinstance(optional, list)
+    if not known_mandatory and not known_optional:
         return {"status": "unavailable", "independent_claim_verification": None}
+    rows = (mandatory if known_mandatory else []) + (optional if known_optional else [])
     versions: dict[tuple[str, str | None], set[str]] = {}
+    retrieval_counts: dict[str, set[str]] = {}
     unidentified = 0
     for row in rows:
         if not isinstance(row, dict):
@@ -718,12 +784,23 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
         if state not in ("adequate", "inadequate", "unavailable") or version is None:
             state = "unknown"
         versions.setdefault((identifier, version), set()).add(state)
+        retrieval = row.get("retrieval_status") or row.get("status")
+        retrieval = retrieval if retrieval in ("retrieved", "unavailable", "failed", "not_requested") else "unknown"
+        retrieval_counts.setdefault(identifier + ":" + str(version), set()).add(retrieval)
     counts: dict[str, int] = dict.fromkeys(("adequate", "inadequate", "unavailable", "unknown"), 0)
     for values in versions.values():
         state = next(iter(values)) if len(values) == 1 else "unknown"
         counts[state] += 1
     return {
-        "status": "partial" if unidentified or counts["unknown"] else "recorded",
+        "status": "partial" if unidentified or counts["unknown"] or not (known_mandatory and known_optional) else "recorded",
+        "inventory_scope": {
+            "mandatory_saved_inventory": known_mandatory,
+            "optional_saved_inventory": known_optional,
+        },
+        "retrieval_status": dict(
+            (kind, sum(values == {kind} for values in retrieval_counts.values()))
+            for kind in ("retrieved", "unavailable", "failed", "not_requested")
+        ) | {"unknown_or_conflicting": sum(len(values) != 1 or "unknown" in values for values in retrieval_counts.values())},
         "source_versions": len(versions),
         "extraction_quality": counts,
         "unidentified_rows": unidentified,
@@ -981,3 +1058,22 @@ def frozen_obligation_rates(
     ledger["unavailable_session_count"] = unavailable
     ledger["observed_window"] = lifecycle.observed_window(records, unavailable)
     return project_obligation_rates(ledger)
+
+
+def attach_independent_advisory(
+    metrics: dict[str, Any], windows: list[dict[str, Any]], *, saved_records: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Explicit human/offline read-model attachment; never saved into active control state."""
+    from sigma import rq_benchmarks
+
+    existing = metrics.get("advisory")
+    existing = existing if isinstance(existing, dict) else {}
+    blockers = existing.get("recorded_blockers")
+    blockers = blockers if isinstance(blockers, list) else []
+    return {
+        **metrics,
+        "advisory": {
+            **existing,
+            **rq_benchmarks.advisory(windows, blockers, saved_records=saved_records),
+        },
+    }
