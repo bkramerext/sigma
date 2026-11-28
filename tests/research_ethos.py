@@ -948,6 +948,19 @@ async def test_production_process_guidance(path: Path) -> None:
     assert reviews[0]["original_process_proposal"]["guidance"] == hostile
     assert reviews[0]["assessment"]["action"] == "continue"
     assert reviews[1]["assessment"]["guidance"] == safe
+    # The actual Session read model retains separate human access observations
+    # and the process-only instruction, rather than flattening them into a nudge.
+    public_reviews = finished["supervisor_reviews"]
+    assert len(public_reviews) == len(reviews)
+    for public_review, saved_review in zip(public_reviews, reviews, strict=True):
+        assert public_review["id"] == saved_review["id"]
+        assert public_review["assessment"] == saved_review["assessment"]
+        assert (
+            public_review["input_observation"]["researcher_access_blockers"]
+            == saved_review["input_observation"]["researcher_access_blockers"]
+        )
+        assert "researcher_access_blockers" not in public_review["assessment"]
+    assert all("researcher_access_blockers" not in row for row in contexts)
     assert all("supervisor_guidance" not in row for row in contexts[:4])
     assert all(row["supervisor_guidance"] == safe for row in contexts[4:])
     access = reviews[2]["input_observation"]["participant_access"]
