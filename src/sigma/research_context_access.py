@@ -11,11 +11,33 @@ MAX_HISTORY_REQUESTS = 4
 MAX_HISTORY_RESULT_BYTES = 48_000
 MAX_HISTORY_TOTAL_BYTES = 96_000
 
-_STOP_WORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "have", "what", "which",
-    "when", "where", "into", "about", "should", "would", "could", "current",
-    "research", "question", "strategy", "investigate", "find",
-})
+_STOP_WORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "have",
+        "what",
+        "which",
+        "when",
+        "where",
+        "into",
+        "about",
+        "should",
+        "would",
+        "could",
+        "current",
+        "research",
+        "question",
+        "strategy",
+        "investigate",
+        "find",
+    }
+)
 
 
 def relevance_terms(value: str) -> set[str]:

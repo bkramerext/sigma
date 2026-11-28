@@ -333,7 +333,7 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
 
     compacted: dict[str, int] = {}
     pointers: dict[str, list[str]] = {}
-    history_fields = (
+    history_fields: tuple[tuple[str, str], ...] = (
         ("prior_artifacts", "id"),
         ("prior_session_findings", "id"),
         ("other_strategy_evidence", "artifact_id"),

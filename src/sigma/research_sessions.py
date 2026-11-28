@@ -9614,10 +9614,7 @@ def _attach_requested_history(record: dict[str, Any], context: dict[str, Any], r
     ]
     unavailable = False
     path = record.get("project_path")
-    if (
-        isinstance(path, str)
-        and any(row["kind"] != "external_evidence" for row in requests)
-    ):
+    if isinstance(path, str) and any(row["kind"] != "external_evidence" for row in requests):
         try:
             sessions, unavailable_count = read_session_snapshot(path)
             unavailable = unavailable_count > 0
@@ -9641,7 +9638,7 @@ def _attach_requested_history(record: dict[str, Any], context: dict[str, Any], r
         candidates = [
             (category, row)
             for category, row in candidates
-            if category == "own" or row["id"] not in approved
+            if category == "own" or row.get("id") not in approved
         ]
     rows, results = select_requested_history(requests, candidates, unavailable_history=unavailable)
     for category, row in rows:
@@ -9782,7 +9779,8 @@ def _agent_context(
         obligations,
         query=(
             " ".join(
-                str(record.get(field, "")) for field in ("current_question", "problem", "strategy_text")
+                str(record.get(field, ""))
+                for field in ("current_question", "problem", "strategy_text")
             )
             if record.get("research_context_version") == 3
             else None
@@ -10157,9 +10155,12 @@ def _agent_context(
         context["desired_outcomes"] = record["desired_outcomes"]
     dispatch = EvidenceContext(context)
     dispatch.remember("own", artifacts)
-    dispatch.remember("prior", prior_session_findings)
-    if "current_peer_access" in context:
-        dispatch.remember("prior", context["prior_session_findings"])
+    dispatch.remember(
+        "prior",
+        [*prior_session_findings, *context["prior_session_findings"]]
+        if "current_peer_access" in context
+        else prior_session_findings,
+    )
     dispatch.original_obligations = original_obligations
     dispatch.omission_metadata = {
         key: deepcopy(value) for key, value in manifest.items() if key.startswith("omitted_")
@@ -10324,6 +10325,29 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context)
     _refresh_context_manifest_bytes(context)
+    access = context.get("current_peer_access")
+    if isinstance(access, dict) and access.get("role") in {"investigator", "skeptic"}:
+        # Compact against the actual outer JSON envelope, not just the inner
+        # context size. All evidence permissions are rebuilt before the next
+        # measurement. The full peer output is not a routine compaction target.
+        role = "skeptic" if access["role"] == "investigator" else "investigator"
+        limit = _agent_wire_guard_bytes(record)
+        for _ in range(3):
+            if _json_bytes(context) > _agent_dispatch_guard_bytes(record):
+                break
+            try:
+                _role_request_payload(record, role, context)
+                break
+            except ResearchContextLimitError:
+                if context.get("retrieved_source_passages"):
+                    context.pop("retrieved_source_passages")
+                    for result in context.get("context_retrieval_results", []):
+                        if result.get("passage_ids"):
+                            result["status"] = "omitted_dispatch_budget"
+                target = min(MAX_AGENT_CONTEXT_BYTES, max(1, limit // 2))
+                finalize_dispatch_evidence(context, limit=target)
+                reconcile_retrieval_results(context)
+                _refresh_context_manifest_bytes(context)
 
 
 def _refresh_context_manifest_bytes(context: dict[str, Any]) -> None:
