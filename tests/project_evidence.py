@@ -815,6 +815,74 @@ def test_optional_role_request_authority() -> None:
             assert lookup["passages"][0]["text"] == "The qualification is x > 0."
 
 
+def test_optional_role_supersession_blocks_link_follow() -> None:
+    index = "https://example.org/index"
+    linked = "https://example.org/paper"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    calls = []
+    branch = {
+        "strategy_id": "strategy",
+        "status": "running",
+        "cycle": 1,
+        "pending_investigation": {"context_requests": [index]},
+        "current_question": "Evidence study",
+    }
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "superseded.sigma"
+        view = initialize_project(path, "Superseded role", "Investigate")
+        record = {
+            "id": session_id,
+            "project_id": view.project.id,
+            "project_path": str(path.resolve()),
+            "research_context_version": 3,
+            "status": "running",
+            "strategy_runs": [branch],
+        }
+        policy = {
+            "project_id": view.project.id,
+            "project_path": str(path.resolve()),
+            "session_id": session_id,
+            "approved_urls": [index, linked],
+            "attempt_limit": 2,
+            "allow_live": True,
+        }
+
+        def resolve(current, _role, _cycle):
+            return [
+                {
+                    "request_id": hashlib.sha256(target.encode()).hexdigest(),
+                    "kind": "external_evidence",
+                    "target": target,
+                }
+                for target in current["pending_investigation"]["context_requests"]
+            ]
+
+        def fetch(target: str):
+            calls.append(target)
+            branch["pending_investigation"] = {"context_requests": []}
+            return b"<a href='/paper'>Evidence study</a>", "text/html", target
+
+        with (
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_sessions, "_save"),
+            patch.dict("os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}),
+        ):
+            asyncio.run(
+                research_supplied_evidence.service_optional_role_evidence(
+                    str(path),
+                    session_id,
+                    "strategy",
+                    "skeptic",
+                    1,
+                    asyncio.Lock(),
+                    request_resolver=resolve,
+                    transport=fetch,
+                )
+            )
+            assert calls == [index]
+            assert not record.get("optional_external_evidence")
+
+
 def test_optional_authority_revocation_blocks_link_follow() -> None:
     url = "https://example.org/index"
     linked = "https://example.org/paper"
@@ -875,6 +943,7 @@ def test_method_reference_relevance() -> None:
 
 
 if __name__ == "__main__":
+    test_optional_role_supersession_blocks_link_follow()
     test_optional_authority_revocation_blocks_link_follow()
     test_optional_role_request_authority()
     test_optional_acquisition_pending_is_not_replayed()

@@ -802,6 +802,71 @@ def _optional_authority(
     return approved, policy["attempt_limit"]
 
 
+def _optional_role_slot(
+    record: dict[str, Any], strategy_id: str, role: str, cycle: int
+) -> dict[str, Any] | None:
+    """Return only the currently eligible accepted role request origin."""
+    if record.get("research_context_version") != 3 or record.get("status") not in {
+        "queued",
+        "running",
+    }:
+        return None
+    branch = next(
+        (
+            row
+            for row in record.get("strategy_runs", [])
+            if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+        ),
+        None,
+    )
+    if branch is None or branch.get("status") not in {"queued", "running"}:
+        return None
+    if any(
+        isinstance(row, dict)
+        and row.get("strategy_id") == strategy_id
+        and (
+            row.get("status") == "running"
+            or (
+                row.get("role") == role
+                and row.get("cycle") == cycle
+                and row.get("status") == "completed"
+            )
+        )
+        for row in record.get("steps", [])
+    ):
+        return None
+    prior_cycle = branch.get("cycle", 0)
+    if role == "skeptic":
+        if (
+            cycle != prior_cycle
+            or branch.get("pending_investigation") is None
+            or branch.get("pending_skeptic") is not None
+        ):
+            return None
+    elif role == "investigator":
+        if (
+            record.get("turn_limit_stop_requested")
+            or cycle > record.get("cycle_limit", 0)
+            or cycle not in {prior_cycle, prior_cycle + 1}
+            or branch.get("pending_investigation") is not None
+            or branch.get("pending_skeptic") is not None
+        ):
+            return None
+    else:
+        return None
+    return {
+        **record,
+        "strategy_id": strategy_id,
+        "artifacts": [
+            row
+            for row in record.get("artifacts", [])
+            if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+        ],
+        "pending_investigation": branch.get("pending_investigation"),
+        "current_question": branch.get("current_question"),
+    }
+
+
 async def service_optional_role_evidence(
     path: str,
     session_id: str,
@@ -824,59 +889,10 @@ async def service_optional_role_evidence(
     async with state_lock:
         record = research_sessions._read(path, session_id)
         authority = _optional_authority(path, session_id, record)
-        if record.get("research_context_version") != 3 or record.get("status") not in {
-            "queued",
-            "running",
-        }:
+        branch_record = _optional_role_slot(record, strategy_id, role, cycle)
+        if branch_record is None:
             return
-        branch = next(
-            (
-                row
-                for row in record.get("strategy_runs", [])
-                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
-            ),
-            None,
-        )
-        if branch is None or branch.get("status") not in {"queued", "running"}:
-            return
-        prior_cycle = branch.get("cycle", 0)
-        if role == "skeptic":
-            if (
-                cycle != prior_cycle
-                or branch.get("pending_investigation") is None
-                or branch.get("pending_skeptic") is not None
-            ):
-                return
-        elif role == "investigator":
-            if (
-                record.get("turn_limit_stop_requested")
-                or cycle > record.get("cycle_limit", 0)
-                or cycle not in {prior_cycle, prior_cycle + 1}
-                or branch.get("pending_investigation") is not None
-                or branch.get("pending_skeptic") is not None
-                or any(
-                    row.get("role") == role
-                    and row.get("strategy_id") == strategy_id
-                    and row.get("cycle") == cycle
-                    and row.get("status") == "completed"
-                    for row in record.get("steps", [])
-                    if isinstance(row, dict)
-                )
-            ):
-                return
-        else:
-            return
-        branch_record = {
-            **record,
-            "strategy_id": strategy_id,
-            "artifacts": [
-                row
-                for row in record.get("artifacts", [])
-                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
-            ],
-            "pending_investigation": branch.get("pending_investigation"),
-        }
-        question = str(branch.get("current_question") or record.get("problem") or "")[:1000]
+        question = str(branch_record.get("current_question") or record.get("problem") or "")[:1000]
         project_id = record["project_id"]
     if request_resolver is None:
         # BLUE provides this existing dispatch contract in the integrated tree.
@@ -888,7 +904,18 @@ async def service_optional_role_evidence(
         request_resolver = import_module("sigma.research_context_access").role_retrieval_requests
     if request_resolver is None:
         return
-    requests = request_resolver(branch_record, role, cycle)
+    resolve_requests = request_resolver
+    requests = resolve_requests(branch_record, role, cycle)
+
+    def request_is_current(current: dict[str, Any], expected: dict[str, Any]) -> bool:
+        slot = _optional_role_slot(current, strategy_id, role, cycle)
+        return (
+            current.get("project_id") == project_id
+            and slot is not None
+            and _optional_authority(path, session_id, current) == authority
+            and expected in resolve_requests(slot, role, cycle)[:4]
+        )
+
     for request in requests[:4]:
         target = request.get("target")
         request_id = request.get("request_id")
@@ -902,11 +929,7 @@ async def service_optional_role_evidence(
             continue
         async with state_lock:
             current = research_sessions._read(path, session_id)
-            if (
-                current.get("project_id") != project_id
-                or current.get("status") not in {"queued", "running"}
-                or _optional_authority(path, session_id, current) != authority
-            ):
+            if not request_is_current(current, request):
                 return
         if authority is None:
             result = {
@@ -917,13 +940,10 @@ async def service_optional_role_evidence(
         else:
             approved, attempt_limit = authority
 
-            def still_authorized() -> bool:
+            def still_authorized(expected: dict[str, Any] = request) -> bool:
                 try:
                     latest = research_sessions._read(path, session_id)
-                    return (
-                        latest.get("status") in {"queued", "running"}
-                        and _optional_authority(path, session_id, latest) == authority
-                    )
+                    return request_is_current(latest, expected)
                 except (OSError, ValueError, project_evidence.ProjectError):
                     return False
 
@@ -941,7 +961,9 @@ async def service_optional_role_evidence(
             )
         async with state_lock:
             current = research_sessions._read(path, session_id)
-            if current.get("project_id") != project_id:
+            if not request_is_current(current, request):
+                # The durable transport ledger retains the reserved attempt;
+                # a superseded slot must not publish newly eligible evidence.
                 return
             sources = current.setdefault("optional_external_evidence", [])
             requests_log = current.setdefault("optional_external_evidence_requests", [])
@@ -990,6 +1012,6 @@ async def service_optional_role_evidence(
                 if len(requests_log) > 16:
                     del requests_log[:-16]
             # Acquisition results are advisory and never mutate role status or
-            # mandatory premise checks. Even an intervening Stop keeps the
-            # already reserved attempt and its source checkpoint inspectable.
+            # mandatory premise checks. The durable ledger retains attempts
+            # even when a stopped or superseded slot cannot publish evidence.
             research_sessions._save(path, current)
