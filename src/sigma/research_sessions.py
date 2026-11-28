@@ -65,6 +65,15 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
+from sigma.research_context_access import (
+    attach_current_peer,
+    deduplicate_dispatch_notes,
+    history_relevance,
+    reconcile_retrieval_results,
+    relevance_terms,
+    role_retrieval_requests,
+    select_requested_history,
+)
 from sigma.research_context_budget import (
     compact_dispatch_context,
     finalize_dispatch_evidence,
@@ -254,6 +263,14 @@ class ContinuationReview(BaseModel):
     next_test: str = Field(max_length=1000)
 
 
+class ContextRetrievalRequest(BaseModel):
+    """Optional bounded request for the next ordinary research turn."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["historical_artifact", "historical_query", "external_evidence"]
+    target: str = Field(min_length=1, max_length=256)
+
+
 class Investigator(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim: str = Field(min_length=1, max_length=3000)
@@ -269,6 +286,7 @@ class Investigator(BaseModel):
     human_guidance_reviews: list[HumanGuidanceReview] = Field(max_length=24)
     computational_citations: list[ComputationCitation] = Field(max_length=12)
     continuation_reviews: list[ContinuationReview] = Field(default_factory=list, max_length=8)
+    context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
 
     @model_validator(mode="after")
     def one_runtime(self):
@@ -381,6 +399,7 @@ class Skeptic(BaseModel):
     human_guidance_reviews: list[HumanGuidanceReview] = Field(max_length=24)
     computational_citations: list[ComputationCitation] = Field(max_length=12)
     continuation_reviews: list[ContinuationReview] = Field(default_factory=list, max_length=8)
+    context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
 
 
 def _reviewed_argument(
@@ -4275,7 +4294,19 @@ def _role_request_payload(
         "model": record["model"],
         "store": False,
         "reasoning": {"effort": record["reasoning_effort"]},
-        "instructions": _role_instructions(role, instructions_context),
+        "instructions": _role_instructions(role, instructions_context)
+        + (
+            " The current_peer_access field identifies the full saved peer output when "
+            "available; absence is not agreement. Distinguish differences in supplied "
+            "information from substantive disagreement. Optional context_requests "
+            "may ask for a historical_artifact by exact ID, a historical_query, "
+            "or external_evidence. Results arrive on a subsequent ordinary role turn; "
+            "no additional model call is implied. Use [] when unnecessary. "
+            "A result pointer or unavailable status is not evidence; rely only on "
+            "actual supplied content and the final evidence permissions."
+            if "current_peer_access" in context
+            else ""
+        ),
         "input": input_text,
         "text": {
             "format": {
@@ -4296,6 +4327,16 @@ def _role_request_payload(
                 "No safe provider output bound is available for this model; select a supported research model."
             )
         payload["max_output_tokens"] = output_limit
+    # The context JSON is encoded again in the actual request. Escaping,
+    # instructions and the strict schema must fit the conservative guard.
+    body_bytes = len(_serialized_role_request(payload))
+    limit = _agent_dispatch_guard_bytes(record)
+    if body_bytes > limit:
+        raise ResearchContextLimitError(
+            f"Serialized research request requires {body_bytes:,} UTF-8 bytes "
+            f"(including instructions and schema); limit {limit:,}. "
+            "No provider call was made; saved research is preserved."
+        )
     return payload
 
 
@@ -4328,6 +4369,7 @@ def _role_input_audit(
         "encoding": "zlib+base64-json",
         "request_body_sha256": hashlib.sha256(encoded).hexdigest(),
         "request_body_bytes": len(encoded),
+        "request_body_byte_limit": _agent_dispatch_guard_bytes(record),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
             {"evidence_provenance": audit_inventory(context)}
@@ -9544,6 +9586,48 @@ async def _call(
     return result
 
 
+def _attach_requested_history(
+    record: dict[str, Any], context: dict[str, Any], role: str
+) -> None:
+    """Resolve role requests against authorized, read-only project history."""
+    requests = role_retrieval_requests(record, role)
+    if not requests:
+        return
+    strategy_id = record.get("strategy_id")
+    candidates = [
+        ("own", row)
+        for row in record.get("artifacts", [])
+        if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+    ]
+    unavailable = False
+    path = record.get("project_path")
+    if isinstance(path, str) and any(row["kind"] != "external_evidence" for row in requests):
+        try:
+            sessions, unavailable_count = read_session_snapshot(path)
+            unavailable = unavailable_count > 0
+        except (OSError, ValueError, ProjectError):
+            sessions, unavailable = [], True
+        for session in sessions:
+            if (
+                session.get("id") == record.get("id")
+                or session.get("project_id") != record.get("project_id")
+                or session.get("status") not in {"completed", "ended", "stopped"}
+            ):
+                continue
+            candidates.extend(
+                ("prior", row)
+                for row in session.get("artifacts", [])
+                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+            )
+    rows, results = select_requested_history(requests, candidates, unavailable_history=unavailable)
+    for category, row in rows:
+        field = "prior_artifacts" if category == "own" else "prior_session_findings"
+        context[field] = [
+            item for item in context.get(field, []) if item.get("id") != row["id"]
+        ] + [row]
+    context["context_retrieval_results"] = results
+
+
 def _agent_context(
     record: dict[str, Any], role: str, cycle: int, *, finalize: bool = True
 ) -> dict[str, Any]:
@@ -9649,7 +9733,14 @@ def _agent_context(
         record.get("strategy_snapshot"), record.get("strategy_id")
     )
     selected, manifest = _select_context_artifacts(
-        artifacts, role, record.get("project_path"), obligations
+        artifacts,
+        role,
+        record.get("project_path"),
+        obligations,
+        query=" ".join(
+            str(record.get(field, ""))
+            for field in ("problem", "strategy_text", "current_question")
+        ),
     )
     artifact_availability = {
         item["id"]: item.get(
@@ -9990,6 +10081,9 @@ def _agent_context(
             context["investigator_output"] = pending_copy
         else:
             context["investigator_output"] = pending
+    attach_current_peer(context, record, role, cycle)
+    deduplicate_dispatch_notes(context)
+    _attach_requested_history(record, context, role)
     if packet:
         from sigma.continuations import compact_dispatch_packet
 
@@ -10016,7 +10110,7 @@ def _agent_context(
         context["desired_outcomes"] = record["desired_outcomes"]
     dispatch = EvidenceContext(context)
     dispatch.remember("own", artifacts)
-    dispatch.remember("prior", prior_session_findings)
+    dispatch.remember("prior", context["prior_session_findings"])
     dispatch.original_obligations = original_obligations
     dispatch.omission_metadata = {
         key: deepcopy(value) for key, value in manifest.items() if key.startswith("omitted_")
@@ -10170,6 +10264,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
+    reconcile_retrieval_results(context)
     _refresh_context_manifest_bytes(context)
 
 
@@ -11009,8 +11104,10 @@ def _select_context_artifacts(
     role: str,
     project_path_value: Any,
     obligation_ledger: list[dict[str, Any]],
+    *,
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Keep the latest and material evidence first, then fill a stable optional tail."""
+    """Protect material evidence and rank optional history by immediate relevance."""
     by_id = {item.get("id"): item for item in artifacts if isinstance(item.get("id"), str)}
     unresolved_source_ids: set[str] = set()
     source_omissions: list[dict[str, Any]] = []
@@ -11081,13 +11178,24 @@ def _select_context_artifacts(
     if artifacts and isinstance(artifacts[-1].get("id"), str):
         mandatory_ids.add(artifacts[-1]["id"])
     all_mandatory_ids = set(mandatory_ids)
+    terms = relevance_terms(query)
+    positions = {item_id: index for index, item_id in enumerate(by_id)}
+    latest_id = artifacts[-1].get("id") if artifacts else None
+
+    def rank(item_id: str) -> tuple[bool, bool, int, int]:
+        return (
+            item_id != latest_id,
+            not _artifact_is_critical(by_id[item_id]),
+            -history_relevance(terms, by_id[item_id]),
+            -positions[item_id],
+        )
+
     if len(mandatory_ids) > MAX_CONTEXT_ARTIFACTS:
-        # Preserve the newest material evidence and carry older sources as
-        # omission pointers instead of terminating a long-running session.
-        recent_material = [item_id for item_id in reversed(list(by_id)) if item_id in mandatory_ids]
-        mandatory_ids = set(recent_material[:MAX_CONTEXT_ARTIFACTS])
+        mandatory_ids = set(sorted(mandatory_ids, key=rank)[:MAX_CONTEXT_ARTIFACTS])
     ordered_ids = [item_id for item_id in by_id if item_id in mandatory_ids]
-    optional_ids = [item_id for item_id in reversed(list(by_id)) if item_id not in mandatory_ids]
+    optional_ids = sorted(
+        (item_id for item_id in by_id if item_id not in mandatory_ids), key=rank
+    )
     selected: list[dict[str, Any]] = []
     optional_selected_ids: list[str] = []
     mandatory_bytes = 0
@@ -11177,7 +11285,7 @@ def _select_context_artifacts(
             _manifest_source_group(
                 "current_session_history",
                 optional_selected_ids,
-                "recent optional context within count and byte bounds",
+                "relevant optional context within count and byte bounds; recency breaks ties",
                 "deterministic_extract",
             ),
             _manifest_source_group(
@@ -11197,7 +11305,10 @@ def _select_context_artifacts(
         "mandatory_source_omitted_ids": [
             item_id for item_id in by_id if item_id in all_mandatory_ids - mandatory_ids
         ][:MAX_CONTEXT_OMISSION_POINTERS],
-        "selection_order": "unresolved obligations and marked counterexamples, newest artifact, then newest optional history; stable source order in prompt",
+        "selection_order": (
+            "latest artifact and material sources including counterexamples; "
+            "optional history ranked by lexical relevance, then recency; stable source order"
+        ),
         "selected_count": len(selected),
         "omitted_count": len(omitted),
         "omitted_pointer_count": min(len(omitted), MAX_CONTEXT_OMISSION_POINTERS),

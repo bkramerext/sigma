@@ -57,6 +57,9 @@ def main(part: int = 1):
     import test_outcome_policy
 
     if part == 1:
+        from test_context_access_wave2 import run as test_context_access_wave2
+
+        test_context_access_wave2()
         from test_reauth_presence import test_workspace_presence_and_explicit_signout_handoff
 
         test_workspace_presence_and_explicit_signout_handoff()

@@ -372,8 +372,13 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
             row = items[index]
             return isinstance(row, dict) and row.get("current_peer_argument") is True
 
+        def requested(index: int, *, items: list[Any] = rows) -> bool:
+            row = items[index]
+            return isinstance(row, dict) and row.get("retrieval_requested") is True
+
         indices = sorted(
-            range(len(rows)), key=lambda i: (is_material(i), has_current_peer_argument(i), i)
+            range(len(rows)),
+            key=lambda i: (requested(i), is_material(i), has_current_peer_argument(i), i),
         )
         for index in indices:
             entry = entries[index]
@@ -476,10 +481,10 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
                 if isinstance(entry, dict) and isinstance(entry.get(id_field), str):
                     pointers.setdefault(field, []).append(entry[id_field])
 
-    # Even one valid Investigator can emit 24 long reasoning steps, exceeding
-    # the 256 KB packet limit before any historical context is added. Prefer
-    # a visibly incomplete current-turn extract to stopping all research.
-    if _bytes(context) > limit:
+    # Production role contexts identify the full peer output explicitly.
+    # Never compact it at the routine target. The hard wire guard refuses an
+    # oversized packet before dispatch. Preserve standalone legacy behavior.
+    if _bytes(context) > limit and "current_peer_access" not in context:
         _compact_inflight_investigator(context)
 
     if compacted:
