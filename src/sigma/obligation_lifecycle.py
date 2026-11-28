@@ -214,7 +214,19 @@ def observe(item: dict[str, Any], text: str, artifact: dict[str, Any], *, histor
             "session_id": artifact.get("session_id"),
             "observed_at": timestamp,
         }
-        if not originals or originals[-1] != observation:
+        if not originals or any(
+            originals[-1].get(key) != value for key, value in observation.items()
+        ):
+            if originals and all(previous["text"] != text for previous in originals):
+                item.setdefault("alias_observations", []).append(
+                    {
+                        "text": text,
+                        "artifact_id": artifact.get("id"),
+                        "observed_at": timestamp,
+                        "merge_at": None,
+                        "kind": "equivalent_original_observed",
+                    }
+                )
             originals.append(observation)
 
 
@@ -429,3 +441,39 @@ def acquisition_blockers(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]
         if pointer not in row["attempts"]:
             row["attempts"].append(pointer)
     return list(groups.values())
+
+
+def observed_window(sessions: list[dict[str, Any]], unavailable: int) -> dict[str, Any]:
+    """Wall-clock observation envelope of actual saved session checkpoints.
+
+    This is not active research duration. Unknown endpoints are not filled
+    from the current clock, and unavailable records make the window incomplete.
+    """
+    starts: list[datetime] = []
+    ends: list[datetime] = []
+    missing = unavailable
+
+    def parse(value: Any) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            timestamp = datetime.fromisoformat(value)
+            return timestamp if timestamp.tzinfo is not None else None
+        except ValueError:
+            return None
+
+    for session in sessions:
+        start = parse(session.get("created_at"))
+        end = parse(session.get("updated_at"))
+        if start is None or end is None or end < start:
+            missing += 1
+            continue
+        starts.append(start)
+        ends.append(end)
+    return {
+        "window_start": min(starts).isoformat() if starts and not missing else None,
+        "window_end": max(ends).isoformat() if ends and not missing else None,
+        "status": "available" if starts and not missing else "unavailable",
+        "basis": "saved_session_creation_and_last_checkpoint",
+        "incomplete_session_count": missing,
+    }

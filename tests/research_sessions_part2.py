@@ -3728,11 +3728,13 @@ def test_wave2_obligation_lifecycle(path: Path):
     from sigma.obligation_lifecycle import (
         acquisition_blockers,
         group_digest,
+        observed_window,
         validate_review_dependencies,
     )
     from sigma.project_obligation_ids import (
         _group_update,
         _state,
+        read_obligation_groups,
         rebase_obligation_ids,
     )
 
@@ -3827,8 +3829,8 @@ def test_wave2_obligation_lifecycle(path: Path):
     rows = research_sessions.obligation_ledger_view(
         [first, second, third, fourth], identity_path=view.path
     )
-    assert rows["counts"]["addressed"] == 1
-    assert rows["counts"]["blocked"] == 2
+    assert rows["counts"]["addressed"] == 1, rows
+    assert rows["counts"]["blocked"] == 2, rows
     by_id = {row["obligation_id"]: row for row in rows["obligations"]}
     assert by_id[dependent]["blocking_dependencies"] == []  # no automatic closure
     assert by_id[dependent]["status"] == "blocked"
@@ -3849,6 +3851,26 @@ def test_wave2_obligation_lifecycle(path: Path):
     encoded, groups, _ = _group_update(legacy, {key1: [raw], key2: [raw]})
     assert groups[key1] != groups[key2] and "o1" not in groups.values()
     assert _state(encoded)["by_digest"] == {raw: "o1"}
+    assert raw in _state(encoded)["ambiguous_digests"]
+    fresh, fresh_groups, _ = _group_update(None, {key1: [raw], key2: [raw]})
+    subset_raw, subset_group, subset_aliases = _group_update(fresh, {key1: [raw]})
+    assert subset_group[key1] == fresh_groups[key1]
+    assert raw not in subset_aliases
+    assert raw in _state(subset_raw)["ambiguous_digests"]
+
+    # Two distinct digests pointing to one old compact ID are equally
+    # ambiguous. Neither ordering may arbitrarily claim the historic ID.
+    other_digest = "f" * 64
+    legacy_alias = json.dumps(
+        {"next": 2, "by_digest": {raw: "o1"}, "digest_aliases": {other_digest: "o1"}}
+    ).encode()
+    for requested in (
+        {key1: [raw], key2: [other_digest]},
+        {key2: [other_digest], key1: [raw]},
+    ):
+        assert not read_obligation_groups(legacy_alias, requested)[0]
+        _, allocated, _ = _group_update(legacy_alias, requested)
+        assert len(set(allocated.values())) == 2 and "o1" not in allocated.values()
 
     # Copy migration preserves the source's historic compact IDs without
     # mutating its state or treating the copied project as the original.
@@ -3929,6 +3951,46 @@ def test_wave2_obligation_lifecycle(path: Path):
     blockers = acquisition_blockers(attempts)
     assert len(blockers) == 3 and len(blockers[0]["attempts"]) == 2
     assert all(row["status"] == "blocked" for row in blockers)
+
+    # Offline consumers must use the frozen identity map rather than infer
+    # compact aliases from current filesystem state.
+    from sigma.project_bundle import read_file
+
+    frozen = read_file(view.path, "research-sessions/obligation-ids.json")
+    offline = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth], identity_state=frozen
+    )
+    assert offline == rows
+    assert offline["disposition_history_complete"]
+    absent = research_sessions.obligation_ledger_view([first, second, third, fourth])
+    assert not absent["disposition_history_complete"]
+    assert absent["unmapped_dispositions"]
+
+    reopened = artifact("fifth", [distinct], "2026-01-05T00:00:00Z")
+    later = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth, reopened], identity_state=frozen
+    )
+    later_by_id = {row["obligation_id"]: row for row in later["obligations"]}
+    assert later_by_id[prerequisite]["status"] == "unresolved"
+    events = later_by_id[prerequisite]["disposition_history"]
+    assert events[-1]["event_type"] == "reopened"
+    assert events[-1]["previous_status"] == "addressed"
+    assert events[-1]["observed_at"] == "2026-01-05T00:00:00Z"
+    observations = later_by_id[dependent]["alias_observations"]
+    assert observations[0]["observed_at"] == "2026-01-02T00:00:00Z"
+    assert observations[0]["merge_at"] is None
+    assert read_file(view.path, "research-sessions/obligation-ids.json") == frozen
+
+    records = [
+        {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},
+        {"created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"},
+    ]
+    window = observed_window(records, 0)
+    assert window["window_start"] == "2026-01-01T00:00:00+00:00"
+    assert window["window_end"] == "2026-01-05T00:00:00+00:00"
+    assert observed_window(records, 1)["window_start"] is None
+    assert observed_window([*records, {}], 0)["status"] == "unavailable"
+    assert observed_window([], 0)["status"] == "unavailable"
 
 
 if __name__ == "__main__":

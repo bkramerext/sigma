@@ -27,10 +27,17 @@ def _state(raw: bytes | None) -> dict[str, Any]:
         mapping = state["by_digest"]
         groups = state.get("groups", {})
         aliases = state.get("digest_aliases", {})
+        ambiguous = state.get("ambiguous_digests", [])
         if (
             type(next_value) is not int
             or next_value < 1
             or not all(isinstance(value, dict) for value in (mapping, groups, aliases))
+            or not isinstance(ambiguous, list)
+            or any(
+                not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+                for key in ambiguous
+            )
+            or len(set(ambiguous)) != len(ambiguous)
         ):
             raise ValueError("Invalid obligation alias map")
         for values in (mapping, groups, aliases):
@@ -92,9 +99,18 @@ def _group_update(
     lookup = {**mapping, **aliases}
     occupied = set(groups.values())
     claims: dict[str, set[str]] = {}
+    id_claims: dict[str, set[str]] = {}
     for key, digests in requested.items():
         for digest in digests:
             claims.setdefault(digest, set()).add(key)
+            if digest in lookup:
+                id_claims.setdefault(lookup[digest], set()).add(key)
+    # Remember collisions permanently: a later context may contain only one
+    # member of an ambiguous group and cannot safely resolve the old digest.
+    ambiguous = set(state.get("ambiguous_digests", []))
+    ambiguous.update(digest for digest, owners in claims.items() if len(owners) > 1)
+    if ambiguous:
+        state["ambiguous_digests"] = sorted(ambiguous)
     for key, digests in requested.items():
         _fingerprint(key)
         for digest in digests:
@@ -104,7 +120,9 @@ def _group_update(
                 {
                     lookup[digest]
                     for digest in digests
-                    if digest in lookup and len(claims[digest]) == 1
+                    if digest in lookup
+                    and digest not in ambiguous
+                    and len(id_claims.get(lookup[digest], set())) == 1
                 }
                 - occupied,
                 key=lambda value: int(value[1:]),
@@ -113,7 +131,7 @@ def _group_update(
             occupied.add(groups[key])
         identifier = groups[key]
         for digest in digests:
-            if digest not in lookup and len(claims[digest]) == 1:
+            if digest not in lookup and digest not in ambiguous:
                 aliases[digest] = identifier
                 lookup[digest] = identifier
     requested_ids = {
@@ -209,6 +227,13 @@ def read_project_obligation_groups(
         if target.is_symlink() or target.parent.is_symlink():
             raise ProjectError("Obligation ID state must be a regular file")
         raw = read_file(project, _MEMBER) if target.exists() else None
+    return read_obligation_groups(raw, requested)
+
+
+def read_obligation_groups(
+    raw: bytes | None, requested: dict[str, list[str]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Project-scoped immutable alias snapshot lookup for offline export/replay."""
     state = _state(raw)
     groups = state.get("groups", {})
     lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
@@ -218,6 +243,7 @@ def read_project_obligation_groups(
         for digest in digests:
             if digest in lookup:
                 claims.setdefault(lookup[digest], set()).add(key)
+    ambiguous = set(state.get("ambiguous_digests", []))
     found = {key: groups[key] for key in requested if key in groups}
     for key, digests in requested.items():
         if key in found:
@@ -226,7 +252,9 @@ def read_project_obligation_groups(
             {
                 lookup[digest]
                 for digest in digests
-                if digest in lookup and len(claims[lookup[digest]]) == 1
+                if digest in lookup
+                and digest not in ambiguous
+                and len(claims[lookup[digest]]) == 1
             }
             - occupied,
             key=lambda value: int(value[1:]),
@@ -294,12 +322,15 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
     rebased_groups: dict[str, str] = {}
     rebased_keys: dict[str, str] = {}
     migrated_keys: set[str] = set()
+    ambiguous = set(state.get("ambiguous_digests", []))
     for original, copied in pairs:
         old = _record_fingerprints(original)
         new = _record_fingerprints(copied)
         if len(old) != len(new):
             raise ProjectError("Cannot safely rebase ambiguous obligation observations")
         for (old_digest, old_group), (new_digest, new_group) in zip(old, new, strict=True):
+            if old_digest in ambiguous:
+                ambiguous.add(new_digest)
             if old_digest in lookup:
                 identifier = lookup[old_digest]
                 if new_digest in lookup and lookup[new_digest] != identifier:
@@ -327,6 +358,8 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
         raise ProjectError("Copied obligation group collision")
     if groups:
         state["groups"] = {**retained, **rebased_groups}
+    if ambiguous:
+        state["ambiguous_digests"] = sorted(ambiguous)
     encoded = _encode_state(state)
     _state(encoded)
     return encoded

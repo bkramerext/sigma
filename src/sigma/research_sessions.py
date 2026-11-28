@@ -52,6 +52,7 @@ from sigma.plan_stream import ChatGPTProviderRejection, completed, failure
 from sigma.project_obligation_ids import (
     assign_project_obligation_groups,
     assign_project_obligation_ids,
+    read_obligation_groups,
     read_project_obligation_groups,
 )
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
@@ -4057,7 +4058,7 @@ def _research_schema_validation_reason(exc: ValidationError) -> str:
     return "Research response failed JSON schema validation: " + "; ".join(problems)
 
 
-def _research_schema(model: type[BaseModel], *, legacy_obligations: bool = False) -> dict[str, Any]:
+def _research_schema(model: type[BaseModel], *, legacy_obligations: bool = True) -> dict[str, Any]:
     """Normalize every object in the provider wire schema, including $defs.
 
     Pydantic defaults are application-side parsing behavior, not valid strict
@@ -9997,7 +9998,15 @@ def _agent_context(
     manifest["obligation_disposition_counts"] = {
         state: sum(1 for item in obligations if item["status"] == state)
         for state in (
-            ("unresolved", "addressed", "superseded", "retracted", "unknown", "actionable", "blocked")
+            (
+                "unresolved",
+                "addressed",
+                "superseded",
+                "retracted",
+                "unknown",
+                "actionable",
+                "blocked",
+            )
             if record.get("obligation_lifecycle_version") == 1
             else ("unresolved", "addressed", "superseded", "retracted", "unknown")
         )
@@ -10722,7 +10731,6 @@ def _legacy_wire_obligation_ledger(
     )
 
 
-
 def _obligation_ledger(
     artifacts: list[dict[str, Any]],
     pending_investigation: Any = None,
@@ -10738,8 +10746,12 @@ def _obligation_ledger(
     lifecycle_history: bool = False,
     read_only_identity: bool = False,
     legacy_wire: bool = False,
+    identity_state: bytes | None = None,
+    lifecycle_diagnostics: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """Apply obligation events chronologically; missing later notes do not resolve."""
+    if identity_state is not None and (identity_path is not None or legacy_wire):
+        raise ProjectError("Obligation identity snapshot must be used independently")
     if legacy_wire:
         return _legacy_wire_obligation_ledger(
             artifacts,
@@ -10789,7 +10801,9 @@ def _obligation_ledger(
             obligation_id,
             {
                 "obligation_id": obligation_id,
-                "legacy_obligation_id": legacy_id if identity_path is None else None,
+                "legacy_obligation_id": (
+                    legacy_id if identity_path is None and identity_state is None else None
+                ),
                 "text": _bounded_note(text.strip(), 700),
                 "text_complete": len(text.strip()) <= 700,
                 "scope_assumptions": assumptions,
@@ -10886,11 +10900,14 @@ def _obligation_ledger(
         for note in pending_investigation.get("open_obligations", []):
             if isinstance(note, str) and note.strip():
                 register(required, note, project_id, strategy_id, assumptions)
-    if identity_path is not None and required:
-        if read_only_identity:
-            groups, assigned = read_project_obligation_groups(identity_path, required)
-        else:
-            groups, assigned = assign_project_obligation_groups(identity_path, required)
+    if required:
+        if identity_state is not None:
+            groups, assigned = read_obligation_groups(identity_state, required)
+        elif identity_path is not None:
+            if read_only_identity:
+                groups, assigned = read_project_obligation_groups(identity_path, required)
+            else:
+                groups, assigned = assign_project_obligation_groups(identity_path, required)
         for digest, identifier in assigned.items():
             assigned_aliases.setdefault(identifier, []).append(digest)
 
@@ -10963,10 +10980,21 @@ def _obligation_ledger(
                     item["justification_status"] = "reopened"
             item["epistemic_status"] = "not_reviewed_in_current_evidence"
             obligation_lifecycle.observe(item, note, artifact, history=lifecycle_history)
+            if lifecycle_history:
+                observation = item["original_observations"][-1]
+                observation["canonical_obligation_id"] = item["obligation_id"]
+                observation["original_identity_digest"] = _obligation_identity(
+                    note,
+                    project_id=source_project_id,
+                    strategy_id=source_strategy_id,
+                    assumptions=assumptions,
+                )
             if lifecycle_history and previous_status in obligation_lifecycle.CLOSED_STATES:
                 item.setdefault("disposition_history", []).append(
                     {
                         "status": "unresolved",
+                        "event_type": "reopened",
+                        "previous_status": previous_status,
                         "artifact_id": artifact.get("id"),
                         "observed_at": obligation_lifecycle.observation_time(artifact),
                         "rationale": "Explicitly restated in a later observation.",
@@ -11012,6 +11040,15 @@ def _obligation_ledger(
                 if scope in group_index:
                     target_ids.add(group_index[scope])
             if len(target_ids) != 1:
+                if lifecycle_diagnostics is not None:
+                    lifecycle_diagnostics.setdefault("unmapped_dispositions", []).append(
+                        {
+                            "obligation_id": key,
+                            "status": state,
+                            "source_artifact_id": artifact.get("id"),
+                            "ambiguous": bool(target_ids),
+                        }
+                    )
                 for candidate_id in target_ids:
                     entries[candidate_id].setdefault("ambiguous_legacy_dispositions", []).append(
                         {
@@ -11126,17 +11163,26 @@ def _obligation_ledger(
 
 
 def obligation_ledger_view(
-    artifacts: list[dict[str, Any]], *, identity_path: str | None = None
+    artifacts: list[dict[str, Any]],
+    *,
+    identity_path: str | None = None,
+    identity_state: bytes | None = None,
 ) -> dict[str, Any]:
-    """Complete passive projection of saved records, with no allocation or live calls."""
+    """Passive saved history, with an optional immutable path-free identity snapshot."""
+    diagnostics: dict[str, Any] = {}
     ledger, _, _ = _obligation_ledger(
         artifacts,
         unbounded_for_admission=True,
         lifecycle_history=True,
         identity_path=identity_path,
         read_only_identity=True,
+        identity_state=identity_state,
+        lifecycle_diagnostics=diagnostics,
     )
-    return obligation_lifecycle.ledger_projection(ledger)
+    projection = obligation_lifecycle.ledger_projection(ledger)
+    projection["unmapped_dispositions"] = diagnostics.get("unmapped_dispositions", [])
+    projection["disposition_history_complete"] = not projection["unmapped_dispositions"]
+    return projection
 
 
 def project_obligation_ledger(path: str) -> dict[str, Any]:
@@ -11152,6 +11198,7 @@ def project_obligation_ledger(path: str) -> dict[str, Any]:
                 artifacts.append(artifact)
     result = obligation_ledger_view(artifacts, identity_path=path)
     result["unavailable_session_count"] = unavailable
+    result["observed_window"] = obligation_lifecycle.observed_window(sessions, unavailable)
     result["acquisition_blockers"], result["unavailable_acquisition_history_count"] = (
         _project_acquisition_blockers(path, sessions)
     )
@@ -11167,7 +11214,7 @@ def _project_acquisition_blockers(
     attempts: list[dict[str, Any]] = []
     unavailable = 0
     members = set(list_files(path))
-    for session in sessions:
+    for session in sorted(sessions, key=lambda item: str(item.get("created_at", ""))):
         session_id = session.get("id")
         if not isinstance(session_id, str):
             continue
@@ -11178,8 +11225,36 @@ def _project_acquisition_blockers(
             continue
         stage = session.get("supplied_evidence_compilation")
         if isinstance(stage, dict):
+            history = stage.get("failure_history")
+            if isinstance(history, list):
+                for row in history:
+                    if not isinstance(row, dict):
+                        unavailable += 1
+                        continue
+                    attempts.append(
+                        {
+                            "session_id": session_id,
+                            "number": row.get("attempt_number"),
+                            "status": "finished",
+                            "observed_at": row.get("recorded_at"),
+                            "source": {
+                                "id": row.get("source_id"),
+                                "status": "unavailable",
+                                "content_sha256": row.get("content_sha256"),
+                                "excerpt_sha256": row.get("excerpt_sha256"),
+                                "retrieval_status": row.get("retrieval_status"),
+                                "extraction_quality": {"state": row.get("extraction_state")},
+                                "reason": row.get("cause"),
+                            },
+                        }
+                    )
+                omitted = stage.get("failure_history_omitted_count")
+                if type(omitted) is int and omitted > 0:
+                    unavailable += omitted
             for source in stage.get("sources", []):
-                if isinstance(source, dict):
+                if isinstance(source, dict) and (
+                    not isinstance(history, list) or source.get("status") == "retrieved"
+                ):
                     attempts.append(
                         {
                             "session_id": session_id,
@@ -16967,7 +17042,12 @@ def _prior_session_obligations_index(
                 "rationale": obligation.get("rationale", ""),
             }
             if legacy_wire:
-                for key in ("equivalence_key", "alias_ids", "first_observed_at", "last_observed_at"):
+                for key in (
+                    "equivalence_key",
+                    "alias_ids",
+                    "first_observed_at",
+                    "last_observed_at",
+                ):
                     compact.pop(key, None)
             max_text_bytes = max(max_text_bytes, len(str(compact.get("text", "")).encode("utf-8")))
             max_scope_bytes = max(
