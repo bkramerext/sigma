@@ -257,7 +257,7 @@ def replay_output(result: dict[str, Any]) -> dict[str, Any]:
     artifacts = result.get("artifacts")
     steps = result.get("steps")
     if not isinstance(artifacts, list) or not isinstance(steps, list):
-        raise ValueError("Replay requires saved artifact and attempt inventories")
+        raise TypeError("Replay requires saved artifact and attempt inventories")
     findings: dict[str, Any] = {}
     for item in artifacts:
         identifier = item.get("id") if isinstance(item, dict) else None
@@ -358,12 +358,9 @@ def compare(
                 ):
                     raise ValueError("Independent review is not bound to the saved output IDs")
             verified = validated_evaluation(evaluation)
-            if (
-                verified is None
-                or (
-                    "reported_total_tokens" in row["output"]
-                    and verified["total_tokens"] != row["output"]["reported_total_tokens"]
-                )
+            if verified is None or (
+                "reported_total_tokens" in row["output"]
+                and verified["total_tokens"] != row["output"]["reported_total_tokens"]
             ):
                 raise ValueError("Benchmark evaluation does not match independent evidence")
             result[seed] = {**row, "evaluation": verified}

@@ -737,7 +737,9 @@ def obligation_rates(
         "unknown_alias_timing_observations": unknown_alias_events,
         "deduplication_rate": (
             len(alias_events) / duration_hours
-            if complete and unknown_alias_events == 0 and ledger.get("alias_history_complete") is True
+            if complete
+            and unknown_alias_events == 0
+            and ledger.get("alias_history_complete") is True
             else None
         ),
         "creation_per_hour": len(created) / duration_hours if complete else None,
