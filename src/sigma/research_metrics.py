@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +26,8 @@ DIMENSIONS = (
 )
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens")
 MAX_FINGERPRINTS = 100_000
+MAX_ANALYZED_WIRE_BYTES = 16_000_000
+MAX_EXPORT_BYTES = 2_000_000
 
 _CONTEXT_CATEGORIES = {
     "objective": "objective_and_strategy",
@@ -61,9 +64,7 @@ _CONTEXT_CATEGORIES = {
 
 
 def _json(value: Any, *, canonical: bool = False) -> str:
-    return json.dumps(
-        value, ensure_ascii=False, sort_keys=canonical, separators=(",", ":")
-    )
+    return json.dumps(value, ensure_ascii=False, sort_keys=canonical, separators=(",", ":"))
 
 
 def _wire_bytes(value: Any) -> int:
@@ -134,9 +135,7 @@ def _allocate(total: int, weights: dict[str, int]) -> dict[str, int]:
         return {"wire_overhead_or_unknown": total}
     allocation = {key: total * value // denominator for key, value in weights.items()}
     remainder = total - sum(allocation.values())
-    ordered = sorted(
-        weights, key=lambda key: (-(total * weights[key] % denominator), key)
-    )
+    ordered = sorted(weights, key=lambda key: (-(total * weights[key] % denominator), key))
     for key in ordered[:remainder]:
         allocation[key] += 1
     return allocation
@@ -145,6 +144,14 @@ def _allocate(total: int, weights: dict[str, int]) -> dict[str, int]:
 def _identifier(row: dict[str, Any]) -> str | None:
     value = row.get("id") or row.get("attempt_id")
     return value if isinstance(value, str) and value else None
+
+
+def _safe_label(value: Any) -> str | None:
+    return (
+        value
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
+        else None
+    )
 
 
 def _strategy(row: dict[str, Any], record: dict[str, Any]) -> str | None:
@@ -170,9 +177,7 @@ def _reasoning(row: dict[str, Any], usage: dict[str, int | None]) -> int | None:
     return value if type(value) is int and type(output) is int and 0 <= value <= output else None
 
 
-def _summary(
-    entries: list[dict[str, Any]], *, complete: bool
-) -> dict[str, Any]:
+def _summary(entries: list[dict[str, Any]], *, complete: bool) -> dict[str, Any]:
     result: dict[str, Any] = {"attempts": len(entries), "inventory_complete": complete}
     for field in (*TOKEN_FIELDS, "api_rate_equivalent_usd"):
         values = [entry[field] for entry in entries if entry.get(field) is not None]
@@ -215,11 +220,12 @@ def supervisor_timeline(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         timeline.append(
             {
-                "attempt_id": _identifier(row),
-                "strategy_id": row.get("strategy_id"),
-                "cycle": row.get("cycle"),
+                "attempt_id": _safe_label(_identifier(row)),
+                "strategy_id": _safe_label(row.get("strategy_id")),
+                "cycle": row.get("cycle") if type(row.get("cycle")) is int else None,
                 "committed": committed,
                 "scores": scores,
+                "latch": None,  # No durable latch marker in the historical review schema.
             }
         )
     return timeline
@@ -254,6 +260,8 @@ def project(
     history: dict[tuple[str, str | None], set[str]] = {}
     uncertain_history: set[tuple[str, str | None]] = set()
     fingerprints = 0
+    analyzed_wire_bytes = 0
+    skipped_wire_attempts = 0
     entries: list[dict[str, Any]] = []
     groups: dict[tuple[str, str | None, int | None], list[dict[str, Any]]] = {}
     role_groups: dict[str, list[dict[str, Any]]] = {}
@@ -262,24 +270,26 @@ def project(
         receipt = obs.receipt_state(row, simulated=simulated)
         if receipt == "not_dispatched":
             continue
-        role, strategy = _role(row), _strategy(row, record)
+        role, strategy = _role(row), _safe_label(_strategy(row, record))
         scope = (role, strategy)
         identifier = _identifier(row)
         cycle = row.get("cycle")
         cycle = cycle if type(cycle) is int else None
         usage = obs.reported_usage(row, simulated=simulated)
         entry: dict[str, Any] = {
-            "attempt_id": identifier,
+            "attempt_id": _safe_label(identifier),
             "role": role,
-            "strategy_id": strategy,
+            "strategy_id": _safe_label(strategy),
             "cycle": cycle,
             "receipt": receipt,
-            "status": row.get("status"),
-            "resume_sequence": row.get("resume_sequence"),
-            "automatic_retry_of": row.get("automatic_retry_of"),
-            "model": row.get("model"),
-            "reasoning_effort": row.get("reasoning_effort"),
-            "backend_build_commit": row.get("backend_build_commit"),
+            "status": _safe_label(row.get("status")),
+            "resume_sequence": (
+                row.get("resume_sequence") if type(row.get("resume_sequence")) is int else None
+            ),
+            "automatic_retry_of": _safe_label(row.get("automatic_retry_of")),
+            "model": _safe_label(row.get("model")),
+            "reasoning_effort": _safe_label(row.get("reasoning_effort")),
+            "backend_build_commit": _safe_label(row.get("backend_build_commit")),
             **{field: usage.get(field) if usage else None for field in TOKEN_FIELDS},
             "api_rate_equivalent_usd": None,
             "context_allocation": None,
@@ -293,14 +303,21 @@ def project(
 
         audit = row.get("provider_input_audit")
         digest = audit.get("request_body_sha256") if isinstance(audit, dict) else None
-        expanded = audits.get((identifier, digest)) if identifier and isinstance(digest, str) else None
+        expanded = (
+            audits.get((identifier, digest)) if identifier and isinstance(digest, str) else None
+        )
         units = None
         if (
             expanded is not None
             and receipt == "confirmed"
             and obs.audit_receipt_basis(row) == "verified_body"
         ):
-            units = _units(expanded["request_body"], expanded.get("request_body_bytes"))
+            size = expanded.get("request_body_bytes")
+            if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
+                analyzed_wire_bytes += size
+                units = _units(expanded["request_body"], size)
+            else:
+                skipped_wire_attempts += 1
         if units is None:
             uncertain_history.add(scope)
         else:
@@ -351,7 +368,9 @@ def project(
         "definitions": {
             "price_basis": PRICE_BASIS,
             "token_subsets": "cached input is part of input; reasoning is part of output",
-            "context_estimate": "byte-weighted allocation of reported input; not exact tokenizer attribution",
+            "context_estimate": (
+                "byte-weighted allocation of reported input; not exact tokenizer attribution"
+            ),
             "reuse": "exact content versions; not semantic equivalence or provider cache hits",
             "supervisor": "advisory process observations, not independent research quality",
         },
@@ -375,9 +394,136 @@ def project(
         ],
         "attempts": entries,
         "unrecorded_attempts": unrecorded_attempts,
+        "analyzed_wire_bytes": analyzed_wire_bytes,
+        "wire_attempts_skipped_at_size_limit": skipped_wire_attempts,
+        "receipt_counts": {
+            kind: sum(entry["receipt"] == kind for entry in entries)
+            for kind in ("confirmed", "uncertain", "simulated")
+        },
+        "advisory": {
+            "state": "insufficient_independent_evidence",
+            "provider_limit_categories": obs.limit_categories(rows),
+            "automatic_stop": False,
+        },
         "retry_origins": obs.retry_origins(
             [row for row in rows if row.get("attempt_status") != "not_dispatched"],
             record.get("strategy_id"),
         ),
         "supervisor_timeline": supervisor_timeline(rows),
+    }
+
+
+def from_saved_record(
+    record: dict[str, Any],
+    *,
+    expand_audit: Callable[[dict[str, Any]], None],
+    estimate_cost: Callable[[str, dict[str, int | None]], float | None],
+) -> dict[str, Any]:
+    """Recompute the same projection for an explicitly private diagnostic export."""
+    diagnostic_steps = []
+    expanded_steps = []
+    raw_steps = record.get("steps")
+    for step in raw_steps if isinstance(raw_steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        copy = dict(step)
+        copy["_observed_audit_integrity"] = None
+        saved = step.get("provider_input_audit")
+        if isinstance(saved, dict):
+            audit = dict(saved)
+            expand_audit(audit)
+            copy["_observed_audit_integrity"] = (
+                audit.get("status") != "audit_unavailable_or_corrupt"
+                and isinstance(audit.get("request_body"), dict)
+            )
+            expanded_steps.append({**copy, "provider_input_audit": audit})
+        diagnostic_steps.append(copy)
+    rows, gap = obs.attempts(
+        {**record, "steps": diagnostic_steps} if isinstance(raw_steps, list) else record
+    )
+    return project(
+        record,
+        rows,
+        expanded_steps,
+        inventory_complete=obs.inventory_complete(record, rows, gap),
+        unrecorded_attempts=gap,
+        estimate_cost=estimate_cost,
+    )
+
+
+def obligation_rates(
+    ledger: dict[str, Any], *, window_start: str, window_end: str
+) -> dict[str, Any]:
+    """Consume GREEN's canonical read-only lifecycle, without deriving identities."""
+    from datetime import datetime
+
+    def timestamp(value: Any) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+            return parsed if parsed.tzinfo is not None else None
+        except ValueError:
+            return None
+
+    start, end = timestamp(window_start), timestamp(window_end)
+    if start is None or end is None or end <= start:
+        raise ValueError("Obligation metrics require an ordered timezone-aware window")
+    rows = ledger.get("obligations")
+    if not isinstance(rows, list):
+        return {"status": "unavailable", "window_start": window_start, "window_end": window_end}
+    created: set[str] = set()
+    aliases: set[str] = set()
+    resolved: set[str] = set()
+    reopened: set[str] = set()
+    seen: set[str] = set()
+    missing = 0
+    for row in rows:
+        identifier = row.get("obligation_id") if isinstance(row, dict) else None
+        if not isinstance(identifier, str) or identifier in seen:
+            missing += 1
+            continue
+        seen.add(identifier)
+        first = timestamp(row.get("first_observed_at"))
+        if first is None:
+            missing += 1
+        elif start <= first < end:
+            created.add(identifier)
+        for alias in row.get("alias_ids", []) if isinstance(row.get("alias_ids"), list) else []:
+            if isinstance(alias, str) and alias != identifier:
+                aliases.add(alias)
+        history = row.get("disposition_history")
+        if not isinstance(history, list):
+            missing += 1
+            continue
+        previous = None
+        for event in history:
+            if not isinstance(event, dict):
+                missing += 1
+                continue
+            status = event.get("status")
+            at = timestamp(event.get("timestamp") or event.get("observed_at"))
+            if at is None:
+                missing += 1
+            elif start <= at < end:
+                if status == "addressed" and previous != "addressed":
+                    resolved.add(identifier)
+                if previous == "addressed" and status in ("unresolved", "actionable", "blocked"):
+                    reopened.add(identifier)
+            previous = status
+    duration_hours = (end - start).total_seconds() / 3600
+    complete = missing == 0 and ledger.get("unavailable_session_count") == 0
+    return {
+        "status": "observed" if complete else "incomplete",
+        "window_start": window_start,
+        "window_end": window_end,
+        "unique_created": len(created),
+        "unique_addressed": len(resolved),
+        "unique_reopened": len(reopened),
+        "observed_aliases_all_time": len(aliases),
+        "deduplication_rate": None,  # Alias timestamps are not part of the canonical read model.
+        "creation_per_hour": len(created) / duration_hours if complete else None,
+        "resolution_per_hour": len(resolved) / duration_hours if complete else None,
+        "unknown_observations": missing,
+        "limitations": "Lifecycle observations, not proof of closure or research quality.",
     }

@@ -48,7 +48,11 @@ Reuse existing SIGMA copper styling and interaction conventions; no new UI
 without review and explicit approval.
 
 The existing session API exposes the new economics read model under
-`outcome.metrics.economics`. No new UI is implemented. Existing project
-exports preserve raw inputs to recompute this projection; explicit bounded
-diagnostic metric export and peer lifecycle/source/delta integration are
-additional acceptance obligations, not implied by the initial implementation.
+`outcome.metrics.economics`. No new UI is implemented. Explicitly private diagnostic snapshots now carry the same passive economics
+projection, bounded to 2 MB and sanitized by the existing diagnostic export
+policy. Older snapshots without it remain valid; imported snapshots are passive.
+A size-limit marker does not discard the underlying durable evidence. The
+canonical obligation lifecycle adapter reports window-specific counts only
+where timestamps exist; a timed dedup rate requires timestamped alias evidence.
+Peer source/delta integration, explicit independent-assessment export and full
+production replay evidence remain additional acceptance obligations.

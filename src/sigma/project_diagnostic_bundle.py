@@ -368,7 +368,7 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or snapshot["availability"] not in {"retained", "partial", "unavailable"}
             or snapshot["coverage"] != "best_effort_not_complete"
             or not isinstance(snapshot["saved_evidence"], dict)
-            or set(snapshot["saved_evidence"])
+            or set(snapshot["saved_evidence"]) - {"economics"}
             != {
                 "steps",
                 "request_audits",
@@ -380,7 +380,7 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or any(
                 value is not None and (type(value) is not int or value < 0)
                 for key, value in snapshot["saved_evidence"].items()
-                if key != "cost_status"
+                if key not in {"cost_status", "economics"}
             )
             or snapshot["saved_evidence"]["cost_status"]
             not in {None, "available", "unavailable", "estimated", "unknown"}
@@ -389,6 +389,14 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or (snapshot["availability"] == "unavailable" and snapshot["events"])
         ):
             raise BundleError("Invalid diagnostic snapshot schema")
+        economics = snapshot["saved_evidence"].get("economics")
+        if "economics" in snapshot["saved_evidence"] and (
+            not isinstance(economics, dict)
+            or economics.get("version") != 1
+            or len(_json(economics)) > 2_000_000
+            or _clean(economics) != economics
+        ):
+            raise BundleError("Invalid or unsafe diagnostic economics projection")
         for event in snapshot["events"]:
             if (
                 not isinstance(event, dict)
@@ -547,8 +555,19 @@ def _saved_evidence(raw: bytes) -> dict[str, Any]:
             return None
         return sum(isinstance(step, dict) and isinstance(step.get(key), dict) for step in steps)
 
+    from sigma import research_metrics
+    from sigma.research_sessions import _estimate_cost, _expand_role_input_audit
+
+    economics = _clean(
+        research_metrics.from_saved_record(
+            record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
+        )
+    )
+    if len(_json(economics)) > research_metrics.MAX_EXPORT_BYTES:
+        economics = {"version": 1, "status": "unavailable_size_limit"}
     cost = record.get("cost_status")
     return {
+        "economics": economics,
         "steps": count("steps"),
         "request_audits": step_count("provider_input_audit"),
         "context_manifests": step_count("context_manifest"),

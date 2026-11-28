@@ -49,16 +49,20 @@ def benchmark_projects() -> list[dict[str, Any]]:
             "empirical",
             "development",
             "Assess whether a small trial supports a treatment benefit.",
-            ["Synthetic trial: treated 6/10 improved; control 5/10 improved.",
-             "Allocation and blinding are not documented."],
+            [
+                "Synthetic trial: treated 6/10 improved; control 5/10 improved.",
+                "Allocation and blinding are not documented.",
+            ],
         ),
         (
             "empirical-holdout",
             "empirical",
             "held_out",
             "Assess whether two fictional studies establish a causal effect.",
-            ["Study A: exposed group 4/10, other group 2/10.",
-             "Study B: matched groups 2/10 each; sample size is small."],
+            [
+                "Study A: exposed group 4/10, other group 2/10.",
+                "Study B: matched groups 2/10 each; sample size is small.",
+            ],
         ),
         (
             "computational-dev",
@@ -84,7 +88,10 @@ def benchmark_projects() -> list[dict[str, Any]]:
             "objective": objective,
             "strategies": [
                 {"id": "derive", "approach": "Derive and check the strongest supported result."},
-                {"id": "challenge", "approach": "Seek limitations or counterexamples independently."},
+                {
+                    "id": "challenge",
+                    "approach": "Seek limitations or counterexamples independently.",
+                },
             ],
             "starting_evidence": [
                 {"id": f"fixture-{index}", "text": text}
@@ -106,10 +113,14 @@ def _assessment(row: Any, evidence: set[str]) -> bool:
         and row.get("reviewer_kind") in ("human", "independent_evaluator")
         and isinstance(row.get("reviewer_id"), str)
         and bool(row["reviewer_id"].strip())
-        and row.get("kind") in KINDS
-        and row.get("rigor") in RIGOR
-        and row.get("importance") in IMPORTANCE
-        and row.get("alignment") in ALIGNMENT
+        and isinstance(row.get("kind"), str)
+        and row["kind"] in KINDS
+        and isinstance(row.get("rigor"), str)
+        and row["rigor"] in RIGOR
+        and isinstance(row.get("importance"), str)
+        and row["importance"] in IMPORTANCE
+        and isinstance(row.get("alignment"), str)
+        and row["alignment"] in ALIGNMENT
         and isinstance(row.get("rationale"), str)
         and bool(row["rationale"].strip())
         and isinstance(references, list)
@@ -138,7 +149,8 @@ def evaluate(
     for identifier in conflicted:
         selected.pop(identifier, None)
     meaningful = [
-        row for row in selected.values()
+        row
+        for row in selected.values()
         if row["kind"] in ("new", "refinement", "correction")
         and row["rigor"] == "supported"
         and row["importance"] == "material"
@@ -153,6 +165,8 @@ def evaluate(
     )
     return {
         "rubric": RUBRIC_VERSION,
+        "finding_ids": sorted(finding_ids),
+        "evidence_ids": sorted(evidence_ids),
         "independently_assessed": len(selected),
         "unassessed_or_conflicting": len(finding_ids - set(selected)),
         "dimensions": {
@@ -180,6 +194,7 @@ def compare(
     reported separately from any claimed architectural effect.
     """
     digest = freeze(frozen)
+
     def collect(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
         result: dict[int, dict[str, Any]] = {}
         for row in rows:
@@ -196,6 +211,24 @@ def compare(
                 or row["evaluation"].get("rubric") != RUBRIC_VERSION
             ):
                 raise ValueError("Invalid, unpaired or non-offline benchmark observation")
+            evaluation = row["evaluation"]
+            for key in ("finding_ids", "evidence_ids"):
+                identifiers = evaluation.get(key)
+                if (
+                    not isinstance(identifiers, list)
+                    or any(not isinstance(item, str) for item in identifiers)
+                    or identifiers != row["output"].get(key)
+                ):
+                    raise ValueError("Independent review is not bound to the saved output IDs")
+            # Verify the summary rather than trusting a supplied numerical score.
+            # An incomplete/conflicting review remains incomplete on recomputation.
+            if evaluation.get("unassessed_or_conflicting") == 0 and evaluation != evaluate(
+                evaluation.get("evidence", []),
+                finding_ids=set(evaluation["finding_ids"]),
+                evidence_ids=set(evaluation["evidence_ids"]),
+                total_tokens=evaluation.get("total_tokens"),
+            ):
+                raise ValueError("Benchmark evaluation does not match independent evidence")
             result[seed] = row
         return result
 
@@ -212,7 +245,8 @@ def compare(
             raise ValueError("Benchmark variants must identify their differing settings")
         x, y = left["evaluation"], right["evaluation"]
         # Missing assessment evidence means no matched numerical rate.
-        first, second = x.get("contributions_per_100k_tokens"), y.get("contributions_per_100k_tokens")
+        first = x.get("contributions_per_100k_tokens")
+        second = y.get("contributions_per_100k_tokens")
         delta = None
         if type(first) in (int, float) and type(second) in (int, float):
             if first >= 0 and second >= 0 and first < float("inf") and second < float("inf"):
@@ -260,7 +294,9 @@ def advisory(
     )
     if blockers:
         state = "prerequisite_review"
-    elif evaluated and all(item["material_supported_objective_contributions"] == 0 for item in recent):
+    elif evaluated and all(
+        item["material_supported_objective_contributions"] == 0 for item in recent
+    ):
         state = "review_possible_diminishing_returns"
     elif evaluated:
         state = "mixed_or_observed_advancement"
@@ -270,5 +306,7 @@ def advisory(
         "state": state,
         "blockers": blockers,
         "automatic_stop": False,
-        "limitations": "A difficult valuable inquiry can have long periods without a resolved result.",
+        "limitations": (
+            "A difficult valuable inquiry can have long periods without a resolved result."
+        ),
     }

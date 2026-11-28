@@ -22,8 +22,18 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 def run() -> dict[str, Any]:
     _test_economics()
     _test_independent_rq()
-    assert obs.observed_reasoning({"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}) == 8
-    assert obs.observed_reasoning({"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 13}}}) is None
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}
+        )
+        == 8
+    )
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 13}}}
+        )
+        is None
+    )
     record: dict[str, Any] = {
         "status": "queued",
         "created_at": _at(0).isoformat(),
@@ -562,7 +572,9 @@ def _test_independent_rq() -> None:
     projects = rq.benchmark_projects()
     assert len(projects) == 6
     assert {item["state"]["domain"] for item in projects} == {
-        "deductive", "empirical", "computational"
+        "deductive",
+        "empirical",
+        "computational",
     }
     assert sum(item["state"]["partition"] == "held_out" for item in projects) == 3
     assert projects == rq.benchmark_projects()
@@ -617,6 +629,28 @@ def _test_independent_rq() -> None:
     assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
     assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
     assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
+    rates = research_metrics.obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "alias_ids": ["legacy"],
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "timestamp": "2026-01-01T01:10:00+00:00"},
+                        {"status": "unresolved", "timestamp": "2026-01-01T01:20:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert rates["unique_created"] == rates["unique_addressed"] == rates["unique_reopened"] == 1
+    assert rates["observed_aliases_all_time"] == 1
+    assert rates["deduplication_rate"] is None
+    assert rates["creation_per_hour"] == 1
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -625,7 +659,11 @@ def _test_independent_rq() -> None:
             "mode": "offline",
             "controls": {"model": "fixture", "effort": "fixed"},
             "variant_settings": {"variant": variant},
-            "output": {"findings": [variant]},
+            "output": {
+                "findings": [variant],
+                "finding_ids": evaluation["finding_ids"],
+                "evidence_ids": evaluation["evidence_ids"],
+            },
             "evaluation": evaluation,
         }
 
