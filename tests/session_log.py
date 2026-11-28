@@ -1785,6 +1785,7 @@ def test_transcript_legacy_strings_and_contradictory_terminal_evidence() -> None
             input=json.dumps([events, [], saved, status, evidence]),
             text=True,
             capture_output=True,
+            check=False,
             timeout=15,
         )
         # Only synthetic fixture data is passed to this process. Surface a
