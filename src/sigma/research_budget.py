@@ -222,6 +222,15 @@ def reserve_before_dispatch(
         "call_id": call_id,
         "status": "reserved",
         "request_body_bytes": len(request_body),
+        # Advisory estimate only; hard dispatch authorization uses the unchanged bound.
+        "estimated_input_tokens": (len(request_body) + 3) // 4,
+        "estimate_basis": "serialized_utf8_bytes_divided_by_four_uncalibrated",
+        "estimate_price_basis": "session_frozen_budget_rates_uncached",
+        "estimate_input_price_per_million": ledger["input_price_per_million"],
+        "estimate_output_price_per_million": ledger["output_price_per_million"],
+        "estimated_cost_usd_uncached_output_reservation": _cost_bound(
+            ledger, (len(request_body) + 3) // 4, output_reservation
+        ),
         "input_token_bound": input_token_bound,
         "output_token_reservation": output_reservation,
         "cost_bound_usd": cost,

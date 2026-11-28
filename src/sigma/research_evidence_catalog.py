@@ -241,7 +241,16 @@ def _sources(rows: list[dict[str, Any]], key: str, *, complete: bool = False) ->
         if not isinstance(identifier, str):
             continue
         source = _source(
-            row, complete=complete and isinstance(row.get("investigator_output"), dict)
+            row,
+            complete=(
+                complete
+                or (
+                    key == "artifact_id"
+                    and row.get("retrieval_requested") is True
+                    and row.get("evidence_availability") == "complete_saved_peer_argument"
+                )
+            )
+            and isinstance(row.get("investigator_output"), dict),
         )
         previous = result.get(identifier)
         if previous is None:

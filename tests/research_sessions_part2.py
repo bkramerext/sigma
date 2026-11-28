@@ -3723,6 +3723,276 @@ async def test_duplicate_strategy_dispatch_is_fenced_during_provider_call(path: 
     assert len(finished["artifacts"]) == 1
 
 
+def test_wave2_obligation_lifecycle(path: Path):
+    """O1–O11: conservative groups, aliases, graph, provenance and passive view."""
+    from sigma.obligation_lifecycle import (
+        acquisition_blockers,
+        group_digest,
+        observed_window,
+        validate_review_dependencies,
+    )
+    from sigma.project_obligation_ids import (
+        _group_update,
+        _state,
+        read_obligation_groups,
+        rebase_obligation_ids,
+    )
+
+    view = initialize_project(
+        path, "Obligation lifecycle", "Check a scoped claim.", research_mode="mathematical"
+    )
+    project_id = view.project.id
+    strategy_id = str(uuid4())
+    question = "Check whether every X is finite."
+    paraphrase = "Determine whether every X is finite."
+    distinct = "Verify whether some X is finite."
+    case_distinct = "Determine whether every x is finite."
+    blocker = "Retrieve the missing source document."
+    scope = {"project_id": project_id, "strategy_id": strategy_id, "assumptions": ["X > 0"]}
+
+    def artifact(identifier, notes, date=None, **extra):
+        return {
+            **scope,
+            "id": identifier,
+            "open_obligations": notes,
+            "created_at": date,
+            **extra,
+        }
+
+    first = artifact("first", [question, distinct, case_distinct, blocker], "2026-01-01T00:00:00Z")
+    second = artifact(
+        "second",
+        [paraphrase, blocker],
+        "2026-01-02T00:00:00Z",
+        objective_review={
+            "obligation_impacts": [
+                {
+                    "text": paraphrase,
+                    "impact": "nonblocking_followup",
+                    "rationale": "Advisory judgment; this discovery remains available.",
+                }
+            ]
+        },
+    )
+    saved = deepcopy([first, second])
+    ledger, _, _ = research_sessions._obligation_ledger(
+        [first, second],
+        project_id=project_id,
+        strategy_id=strategy_id,
+        identity_path=view.path,
+        unbounded_for_admission=True,
+        lifecycle_history=True,
+    )
+    assert [first, second] == saved
+    assert len(ledger) == 4, ledger
+    by_text = {row["text"]: row for row in ledger}
+    group = by_text[question]
+    identifier = group["obligation_id"]
+    assert group["source_artifact_ids"] == ["first", "second"]
+    assert [row["text"] for row in group["original_observations"]] == [question, paraphrase]
+    assert group["importance"]["level"] == "nonblocking_followup"
+    assert by_text[blocker]["kind"] == "context_access"
+    assert group["first_observed_at"] == "2026-01-01T00:00:00Z"
+    assert group["last_observed_at"] == "2026-01-02T00:00:00Z"
+
+    # Even when earlier context was omitted, the project allocator reuses
+    # the canonical ID for a different request wording.
+    resumed, _, _ = research_sessions._obligation_ledger(
+        [second], project_id=project_id, strategy_id=strategy_id, identity_path=view.path
+    )
+    assert next(row for row in resumed if row["text"] == paraphrase)["obligation_id"] == identifier
+
+    def review(target, status, **extra):
+        return {
+            "obligation_id": target,
+            "status": status,
+            "basis_artifact_ids": ["first"],
+            "basis_step_ids": [],
+            "rationale": "Explicitly supported scoped fixture disposition.",
+            **extra,
+        }
+
+    prerequisite = by_text[distinct]["obligation_id"]
+    dependent = identifier
+    blocked_id = by_text[blocker]["obligation_id"]
+    reviews = [
+        review(
+            dependent, "blocked", depends_on=[prerequisite], dependency_rationale="Needs bound."
+        ),
+        review(blocked_id, "blocked"),
+        review(dependent, "addressed"),  # prerequisite not resolved; must reject
+        review(prerequisite, "addressed"),
+        review(prerequisite, "unresolved", depends_on=[dependent], dependency_rationale="Cycle"),
+    ]
+    third = artifact("third", [], "2026-01-03T00:00:00Z", obligation_dispositions=reviews)
+    fourth = artifact("fourth", [blocker], obligation_dispositions=[])
+    rows = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth], identity_path=view.path
+    )
+    assert rows["counts"]["addressed"] == 1, rows
+    assert rows["counts"]["blocked"] == 2, rows
+    by_id = {row["obligation_id"]: row for row in rows["obligations"]}
+    assert by_id[dependent]["blocking_dependencies"] == []  # no automatic closure
+    assert by_id[dependent]["status"] == "blocked"
+    assert by_id[dependent]["rejected_dispositions"]
+    assert by_id[prerequisite]["rejected_dispositions"]
+    assert by_id[blocked_id]["last_observed_at"] is None
+    assert by_id[dependent]["observed_age_seconds"] == 86400
+    assert research_sessions.obligation_ledger_view([])["obligations"] == []
+
+    # A legacy case-folded collision cannot silently merge two propositions.
+    raw = research_sessions._obligation_identity(
+        question, project_id=project_id, strategy_id=strategy_id, assumptions=["X > 0"]
+    )
+    key1 = group_digest(question, strategy_id=strategy_id, assumptions=["X > 0"])
+    key2 = group_digest(question.replace("X", "x"), strategy_id=strategy_id, assumptions=["X > 0"])
+    assert key1 != key2
+    legacy = json.dumps({"next": 2, "by_digest": {raw: "o1"}}).encode()
+    encoded, groups, _ = _group_update(legacy, {key1: [raw], key2: [raw]})
+    assert groups[key1] != groups[key2] and "o1" not in groups.values()
+    assert _state(encoded)["by_digest"] == {raw: "o1"}
+    assert raw in _state(encoded)["ambiguous_digests"]
+    fresh, fresh_groups, _ = _group_update(None, {key1: [raw], key2: [raw]})
+    subset_raw, subset_group, subset_aliases = _group_update(fresh, {key1: [raw]})
+    assert subset_group[key1] == fresh_groups[key1]
+    assert raw not in subset_aliases
+    assert raw in _state(subset_raw)["ambiguous_digests"]
+
+    # Two distinct digests pointing to one old compact ID are equally
+    # ambiguous. Neither ordering may arbitrarily claim the historic ID.
+    other_digest = "f" * 64
+    legacy_alias = json.dumps(
+        {"next": 2, "by_digest": {raw: "o1"}, "digest_aliases": {other_digest: "o1"}}
+    ).encode()
+    for requested in (
+        {key1: [raw], key2: [other_digest]},
+        {key2: [other_digest], key1: [raw]},
+    ):
+        assert not read_obligation_groups(legacy_alias, requested)[0]
+        _, allocated, _ = _group_update(legacy_alias, requested)
+        assert len(set(allocated.values())) == 2 and "o1" not in allocated.values()
+
+    # Copy migration preserves the source's historic compact IDs without
+    # mutating its state or treating the copied project as the original.
+    copied_id = str(uuid4())
+    copied = deepcopy(first)
+    copied["project_id"] = copied_id
+    migrated = rebase_obligation_ids(
+        encoded,
+        [
+            (
+                {"project_id": project_id, "artifacts": [first]},
+                {"project_id": copied_id, "artifacts": [copied]},
+            )
+        ],
+    )
+    new_digest = research_sessions._obligation_identity(
+        question, project_id=copied_id, strategy_id=strategy_id, assumptions=["X > 0"]
+    )
+    assert _state(migrated)["digest_aliases"][new_digest] == "o1"
+    assert not _state(encoded).get("digest_aliases")
+    _, reused, _ = _group_update(migrated, {key1: [new_digest]})
+    assert reused[key1] == groups[key1]
+
+    # Three equivalent observations retain reversible aliases even with a subset.
+    paraphrase3 = "Verify whether every X is finite."
+    digests = [
+        research_sessions._obligation_identity(
+            wording, project_id=project_id, strategy_id=strategy_id, assumptions=["X > 0"]
+        )
+        for wording in (question, paraphrase, paraphrase3)
+    ]
+    grouped, selected, aliases = _group_update(None, {key1: digests})
+    assert all(aliases[digest] == selected[key1] for digest in digests)
+    _, subset, aliases = _group_update(grouped, {key1: digests[1:]})
+    assert subset == selected and set(digests) <= aliases.keys()
+
+    supplied = {
+        dependent: {"status": "blocked", "depends_on": [prerequisite]},
+        prerequisite: {"status": "unresolved"},
+    }
+    for ordered in (
+        [review(prerequisite, "addressed"), review(dependent, "addressed")],
+        [review(dependent, "addressed"), review(prerequisite, "addressed")],
+    ):
+        try:
+            validate_review_dependencies(supplied, ordered)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError(
+                "A simultaneous unverified prerequisite must not close a dependent"
+            )
+    supplied[prerequisite]["status"] = "addressed"
+    validate_review_dependencies(supplied, [review(dependent, "addressed")])
+
+    source = {
+        "id": "external:fixture",
+        "status": "unavailable",
+        "reason": "timeout",
+        "content_sha256": "a" * 64,
+    }
+    attempts = [
+        {"session_id": "first", "number": 1, "status": "finished", "source": source},
+        {"session_id": "first", "number": 2, "status": "finished", "source": source},
+        {
+            "session_id": "second",
+            "number": 1,
+            "status": "finished",
+            "source": {**source, "content_sha256": "b" * 64},
+        },
+        {
+            "session_id": "second",
+            "number": 2,
+            "status": "finished",
+            "source": {**source, "reason": "denied"},
+        },
+    ]
+    blockers = acquisition_blockers(attempts)
+    assert len(blockers) == 3 and len(blockers[0]["attempts"]) == 2
+    assert all(row["status"] == "blocked" for row in blockers)
+
+    # Offline consumers must use the frozen identity map rather than infer
+    # compact aliases from current filesystem state.
+    from sigma.project_bundle import read_file
+
+    frozen = read_file(view.path, "research-sessions/obligation-ids.json")
+    offline = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth], identity_state=frozen
+    )
+    assert offline == rows
+    assert offline["disposition_history_complete"]
+    absent = research_sessions.obligation_ledger_view([first, second, third, fourth])
+    assert not absent["disposition_history_complete"]
+    assert absent["unmapped_dispositions"]
+
+    reopened = artifact("fifth", [distinct], "2026-01-05T00:00:00Z")
+    later = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth, reopened], identity_state=frozen
+    )
+    later_by_id = {row["obligation_id"]: row for row in later["obligations"]}
+    assert later_by_id[prerequisite]["status"] == "unresolved"
+    events = later_by_id[prerequisite]["disposition_history"]
+    assert events[-1]["event_type"] == "reopened"
+    assert events[-1]["previous_status"] == "addressed"
+    assert events[-1]["observed_at"] == "2026-01-05T00:00:00Z"
+    observations = later_by_id[dependent]["alias_observations"]
+    assert observations[0]["observed_at"] == "2026-01-02T00:00:00Z"
+    assert observations[0]["merge_at"] is None
+    assert read_file(view.path, "research-sessions/obligation-ids.json") == frozen
+
+    records = [
+        {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},
+        {"created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"},
+    ]
+    window = observed_window(records, 0)
+    assert window["window_start"] == "2026-01-01T00:00:00+00:00"
+    assert window["window_end"] == "2026-01-05T00:00:00+00:00"
+    assert observed_window(records, 1)["window_start"] is None
+    assert observed_window([*records, {}], 0)["status"] == "unavailable"
+    assert observed_window([], 0)["status"] == "unavailable"
+
+
 if __name__ == "__main__":
     from research_sessions_split_runner import run
 

@@ -1983,7 +1983,9 @@ async def research_sessions_view(path: str):
     return {
         "sessions": sessions,
         "max_concurrent_sessions": research_sessions.get_limits(path)["max_concurrent_sessions"],
-        "current_understanding": build_current_understanding(project.id, sessions),
+        "current_understanding": build_current_understanding(
+            project.id, sessions, current_desired_outcomes=project.desired_outcomes
+        ),
     }
 
 

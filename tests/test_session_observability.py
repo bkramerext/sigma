@@ -1,10 +1,16 @@
 """Provider-free tests of canonical session observability."""
 
+import hashlib
+import json
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from itertools import permutations
 from typing import Any
+from unittest.mock import patch
 
+from sigma import research_budget, research_metrics
 from sigma import session_observability as obs
 
 
@@ -17,6 +23,20 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 
 
 def run() -> dict[str, Any]:
+    _test_economics()
+    _test_independent_rq()
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}
+        )
+        == 8
+    )
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 13}}}
+        )
+        is None
+    )
     record: dict[str, Any] = {
         "status": "queued",
         "created_at": _at(0).isoformat(),
@@ -443,6 +463,554 @@ def run() -> dict[str, Any]:
     return record
 
 
+def _test_economics() -> None:
+    def step(identifier: str, role: str, strategy: str, items: list[str]) -> dict[str, Any]:
+        body = {
+            "model": "fixture",
+            "instructions": "Investigate",
+            "input": json.dumps({"prior_artifacts": items, "objective": "α"}, ensure_ascii=False),
+            "text": {"format": {"schema": {"type": "object"}}},
+        }
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        return {
+            "id": identifier,
+            "role": role,
+            "strategy_id": strategy,
+            "cycle": 1,
+            "status": "completed",
+            "token_usage_status": "reported",
+            "token_usage": {
+                "input_tokens": 101,
+                "output_tokens": 50,
+                "cached_input_tokens": 20,
+                "reasoning_tokens": 10,
+            },
+            "_observed_audit_integrity": True,
+            "provider_input_audit": {
+                "version": 1,
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "encoding": "zlib+base64-json",
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_bytes": len(raw),
+                "request_body": body,
+            },
+            "model": "fixture",
+        }
+
+    first = step("a", "investigator", "one", ["old", "old"])
+    later = step("b", "investigator", "one", ["old", "changed"])
+    peer = step("c", "skeptic", "one", ["old"])
+    other = step("d", "investigator", "two", ["old"])
+    failed = {
+        "id": "e",
+        "role": "investigator",
+        "strategy_id": "one",
+        "cycle": 1,
+        "status": "interrupted",
+        "resume_sequence": 2,
+    }
+    rows = [first, later, peer, other, failed]
+    projected = research_metrics.project(
+        {},
+        rows,
+        rows,
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: 0.1,
+    )
+    assert projected["session"]["input_tokens"] == {
+        "reported_attempts": 4,
+        "known_subtotal": 404,
+        "total": None,
+    }
+    assert projected["session"]["reasoning_tokens"]["known_subtotal"] == 40
+    assert projected["session"]["api_rate_equivalent_usd"]["total"] is None
+    assert projected["strategies"][1]["input_tokens"]["total"] == 101
+    a, b, c, d, e = projected["attempts"]
+    assert a["context_reuse"]["byte_weights"]["duplicate_within_request"] > 0
+    assert b["context_reuse"]["byte_weights"]["repeated"] > 0
+    assert b["context_reuse"]["byte_weights"]["new"] > 0
+    assert "repeated" not in c["context_reuse"]["byte_weights"]
+    assert "repeated" not in d["context_reuse"]["byte_weights"]
+    for item in (a, b, c, d):
+        assert sum(item["context_allocation"]["estimated_input_tokens"].values()) == 101
+        assert sum(item["context_reuse"]["estimated_input_tokens"].values()) == 101
+    assert e["context_allocation"] is None
+    assert e["input_tokens"] is None
+    assert "changed" not in json.dumps(projected)
+    assert "Investigate" not in json.dumps(projected)
+    malformed = step("f", "investigator", "one", ["new"])
+    malformed["token_usage"]["reasoning_tokens"] = 51
+    malformed["provider_input_audit"]["request_body_bytes"] += 1
+    observed = research_metrics.project(
+        {},
+        [failed, malformed, later],
+        [malformed, later],
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: None,
+    )
+    assert observed["attempts"][1]["reasoning_tokens"] is None
+    assert observed["attempts"][1]["context_allocation"] is None
+    assert "new" not in observed["attempts"][2]["context_reuse"]["byte_weights"]
+    scores = research_metrics.supervisor_timeline(
+        [
+            {
+                "role": "supervisor",
+                "status": "completed",
+                "assessment": {"dimensions": {"objective_alignment": 10, "originality": True}},
+            },
+            {"role": "supervisor", "status": "failed"},
+        ]
+    )
+    assert scores[0]["scores"]["objective_alignment"] == 10
+    assert scores[0]["scores"]["originality"] is None
+    assert all(value is None for value in scores[1]["scores"].values())
+    skipped = {"id": "skipped", "status": "skipped", "cycle": 2, "strategy_id": "one"}
+    slots = research_metrics.supervisor_slots({"supervisor_reviews": [skipped]}, [])
+    assert slots[0]["status"] == "skipped" and not slots[0]["committed"]
+    assert all(value is None for value in slots[0]["scores"].values())
+
+    # The export path must not expand every compressed request before applying its bound.
+    saved = deepcopy(first)
+    saved["provider_input_audit"].pop("request_body")
+    expansions = []
+
+    def expand(audit: dict[str, Any]) -> None:
+        expansions.append(True)
+        audit["request_body"] = first["provider_input_audit"]["request_body"]
+
+    with patch.object(research_metrics, "MAX_ANALYZED_WIRE_BYTES", 1_000_000):
+        bounded = research_metrics.from_saved_record(
+            {"steps": [saved, {**saved, "id": "second"}], "calls_used": 2},
+            expand_audit=expand,
+            estimate_cost=lambda model, usage: None,
+        )
+    assert len(expansions) == 1
+    assert bounded["wire_attempts_skipped_at_size_limit"] == 1
+    assert bounded["session"]["input_tokens"]["known_subtotal"] == 202
+    coverage = research_metrics.source_coverage(
+        {
+            "supplied_evidence_compilation": {
+                "sources": [
+                    {
+                        "id": "doc",
+                        "sha256": "a" * 64,
+                        "extraction_quality": {"state": "adequate"},
+                    },
+                    {
+                        "id": "doc",
+                        "sha256": "b" * 64,
+                        "extraction_quality": {"state": "inadequate"},
+                    },
+                    {"id": "legacy", "status": "retrieved"},
+                ]
+            }
+        }
+    )
+    assert coverage["source_versions"] == 3
+    assert coverage["extraction_quality"]["adequate"] == 1
+    assert coverage["extraction_quality"]["inadequate"] == 1
+    assert coverage["extraction_quality"]["unknown"] == 1
+    assert coverage["inspected_claims"] is None
+    _test_passage_development()
+    changes = research_metrics.recorded_research_changes(
+        {"change_counts": {"repetition": 2, "refinement_recorded": 1}, "blockers": []}
+    )
+    assert changes["change_counts"] == {"repetition": 2, "refinement_recorded": 1}
+    assert changes["independent_advancement_rate"] is None
+
+    # Non-ASCII estimates use exact serialized UTF-8 bytes, not character count.
+    ledger = research_budget.new_ledger(
+        call_limit=3,
+        input_token_limit=100_000,
+        output_tokens_per_call=10,
+        cost_limit_usd=1,
+        input_price_per_million=2,
+        output_price_per_million=4,
+    )
+    raw = json.dumps({"input": "λ漢字"}, ensure_ascii=False).encode()
+    reservation = research_budget.reserve_before_dispatch(ledger, call_id="call", request_body=raw)
+    assert reservation["estimated_input_tokens"] == (len(raw) + 3) // 4
+    assert (
+        reservation["input_token_bound"] == len(raw) + research_budget.INPUT_TOKEN_OVERHEAD_PER_CALL
+    )
+    assert reservation["estimate_input_price_per_million"] == 2
+    assert reservation["estimate_price_basis"] == "session_frozen_budget_rates_uncached"
+    research_budget.settle_after_response(ledger, call_id="call", input_tokens=9, output_tokens=3)
+    research_budget.reserve_before_dispatch(ledger, call_id="uncertain", request_body=raw)
+    research_budget.mark_unknown(ledger, call_id="uncertain")
+    estimates = research_metrics.reservation_estimates({"hard_budget_ledger": ledger})
+    assert estimates["observed_pairs"] == 1
+    assert estimates["entries"][0]["actual_minus_estimate"] == 9 - (len(raw) + 3) // 4
+    assert estimates["entries"][1]["settled_input_tokens"] is None
+    assert estimates["entries"][1]["actual_minus_estimate"] is None
+
+
+def _test_passage_development() -> None:
+    # This isolated adapter test substitutes the verifier. The real trusted
+    # frozen source/span validation is covered by PURPLE and integrated replay.
+    basis = {
+        "epistemic_basis": "deductive",
+        "cited_passage_ids": ["passage:one"],
+        "inspection_status": "unknown",
+        "independently_verified": False,
+    }
+    output = {
+        "reasoning_steps": [
+            {"basis_passage_ids": ["passage:one"], "passage_basis": basis},
+            {"basis_passage_ids": ["passage:missing"], "passage_basis": basis},
+            {"argument": "Legacy without passage provenance"},
+        ]
+    }
+    record = {
+        "artifacts": [
+            {
+                "id": "artifact",
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "investigator_output": output,
+                "retracted_by_artifact_ids": ["later"],
+            }
+        ]
+    }
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": output,
+    }
+    body = {
+        "input": json.dumps(
+            {
+                "retrieved_source_passages": [
+                    {
+                        "id": "passage:one",
+                        "source_id": "doc",
+                        "content_sha256": "a" * 64,
+                        "extract_sha256": "b" * 64,
+                    }
+                ]
+            }
+        )
+    }
+    with (
+        patch.object(research_metrics, "find_spec", return_value=object()),
+        patch.object(research_metrics, "import_module") as module,
+    ):
+        verifier = module.return_value
+        verifier.passage_permissions.return_value = {"passage:one"}
+        verifier.claim_basis.return_value = basis
+        result = research_metrics.passage_development(record, row, body)
+        assert result is not None
+        assert result["unknown_claim_rows"] == 2
+        links = result["validated_citation_relations"]
+        assert len(links) == 1
+        assert links[0]["withdrawn"] is True
+        assert links[0]["inspection_status"] == "unknown"
+        assert links[0]["independent_verification"] is None
+        assert links[0]["passages"][0]["content_sha256"] == "a" * 64
+        assert verifier.passage_permissions.call_args.kwargs["record"] is record
+        assert (
+            research_metrics.passage_development(record, {**row, "status": "failed"}, body) is None
+        )
+        verifier.passage_permissions.return_value = set()
+        denied = research_metrics.passage_development(record, row, body)
+        assert denied is not None and not denied["validated_citation_relations"]
+    with patch.object(research_metrics, "find_spec", return_value=None):
+        assert research_metrics.passage_development(record, row, body) is None
+
+
+def _test_independent_rq() -> None:
+    from sigma import rq_benchmarks as rq
+
+    projects = rq.benchmark_projects()
+    assert len(projects) == 6
+    assert {item["state"]["domain"] for item in projects} == {
+        "deductive",
+        "empirical",
+        "computational",
+    }
+    assert sum(item["state"]["partition"] == "held_out" for item in projects) == 3
+    assert projects == rq.benchmark_projects()
+    state = projects[0]["state"]
+    original = deepcopy(state)
+    digest = rq.freeze(state)
+
+    def review(identifier: str, kind: str, importance: str) -> dict[str, Any]:
+        return {
+            "finding_id": identifier,
+            "reviewer_kind": "human",
+            "reviewer_id": "fixture-independent",
+            "kind": kind,
+            "rigor": "supported",
+            "importance": importance,
+            "alignment": "objective",
+            "evidence_ids": ["e"],
+            "rationale": "Synthetic independent evidence judgment.",
+        }
+
+    substantive = review("a", "new", "material")
+    correction = review("b", "correction", "material")
+    repeated = review("c", "repetition", "minor")
+    meaningful = rq.evaluate(
+        [substantive, correction, repeated],
+        finding_ids={"a", "b", "c"},
+        evidence_ids={"e"},
+        total_tokens=200_000,
+    )
+    assert meaningful["material_supported_objective_contributions"] == 2
+    assert meaningful["contributions_per_100k_tokens"] == 1
+    assert meaningful["material_supported_contribution_kinds"]["correction"] == 1
+    superficial = rq.evaluate([repeated], finding_ids={"c"}, evidence_ids={"e"}, total_tokens=10)
+    assert superficial["contributions_per_100k_tokens"] == 0
+    unknown = rq.evaluate(
+        [{**substantive, "reviewer_kind": "supervisor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert unknown["contributions_per_100k_tokens"] is None
+    conflict = rq.evaluate(
+        [substantive, {**substantive, "importance": "minor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert conflict["unassessed_or_conflicting"] == 1
+    assert rq.validated_evaluation(conflict) == conflict
+    forged = {**unknown, "contributions_per_100k_tokens": 100}
+    assert rq.validated_evaluation(forged) is None
+    assert rq.advisory([forged] * 3, [])["state"] == "insufficient_independent_evidence"
+    empty = rq.evaluate([], finding_ids=set(), evidence_ids=set(), total_tokens=100)
+    assert empty["contributions_per_100k_tokens"] is None
+    assert rq.advisory([superficial] * 3, [])["state"] == "review_possible_diminishing_returns"
+    assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
+    assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
+    assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
+    rates = research_metrics.obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "alias_ids": ["legacy"],
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "timestamp": "2026-01-01T01:10:00+00:00"},
+                        {"status": "unresolved", "timestamp": "2026-01-01T01:20:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert rates["unique_created"] == rates["unique_addressed"] == rates["unique_reopened"] == 1
+    assert rates["observed_aliases_all_time"] == 1
+    assert rates["deduplication_rate"] is None
+    assert rates["creation_per_hour"] == 1
+    unordered = research_metrics.obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "observed_at": "2026-01-01T01:20:00+00:00"},
+                        {"status": "unresolved", "observed_at": "2026-01-01T01:10:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert unordered["status"] == "incomplete"
+    assert unordered["resolution_per_hour"] is None
+    assert unordered["unique_reopened"] == 0
+    observed = research_metrics.project_obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "disposition_history_complete": True,
+            "observed_window": {
+                "status": "available",
+                "window_start": "2026-01-01T01:00:00+00:00",
+                "window_end": "2026-01-01T02:00:00+00:00",
+                "incomplete_session_count": 0,
+            },
+            "obligations": [
+                {
+                    "obligation_id": "canonical",
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "observed_at": "2026-01-01T02:00:00+00:00"},
+                    ],
+                }
+            ],
+        }
+    )
+    assert observed["unique_created"] == 1
+    assert observed["unique_addressed"] == 1
+    assert observed["resolution_per_hour"] == 1
+    assert observed["deduplication_rate"] is None
+    assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
+
+    def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
+        output = {
+            "findings": [variant],
+            "finding_ids": evaluation["finding_ids"],
+            "evidence_ids": evaluation["evidence_ids"],
+        }
+        return {
+            "seed": seed,
+            "starting_sha256": digest,
+            "mode": "offline",
+            "controls": {"model": "fixture", "effort": "fixed"},
+            "variant_settings": {"variant": variant},
+            "output": output,
+            "reviewed_output_sha256": rq.freeze(output),
+            "evaluation": evaluation,
+        }
+
+    a = [observation(1, "a", superficial), observation(2, "a", superficial)]
+    b = [observation(1, "b", meaningful), observation(2, "b", meaningful)]
+    matched = rq.compare(state, a, b)
+    assert matched["mean_rate_delta"] == 1
+    assert matched["sample_rate_delta_stddev"] == 0
+    assert state == original
+    assert rq.decode_evaluation(rq.encode_evaluation(meaningful)) == meaningful
+    fixture = {
+        "artifacts": [{"id": "a", "claim_or_question": "Synthetic result"}],
+        "steps": [{"id": "e", "status": "completed", "output": {"argument": "fixture"}}],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {"input_tokens": {"total": 70}, "output_tokens": {"total": 30}}
+                }
+            }
+        },
+    }
+    fixture_original = deepcopy(fixture)
+    observation_digest = rq.freeze(rq.replay_output(fixture))
+    replayed = rq.replay_observation(
+        state,
+        fixture,
+        [substantive],
+        seed=1,
+        controls={"model": "fixture"},
+        variant_settings={"variant": "a"},
+        reviewed_output_sha256=observation_digest,
+    )
+    assert replayed["evaluation"]["total_tokens"] == 100
+    assert replayed["evaluation"]["contributions_per_100k_tokens"] == 1000
+    assert fixture == fixture_original
+    partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
+    assert partial["rate_pairs_available"] == 1
+    for invalid in (
+        [observation(1, "b", forged), b[1]],
+        [b[0], {**b[1], "variant_settings": {"variant": "a"}}],
+        [b[0], {**b[1], "controls": {"model": "different"}}],
+        [b[0], {**b[1], "output": {**b[1]["output"], "findings": ["tampered"]}}],
+    ):
+        try:
+            rq.compare(state, a, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Tampered or heterogeneous comparison accepted")
+    try:
+        rq.compare(state, a, [{**b[0], "starting_sha256": "bad"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Different starting states accepted")
+    try:
+        rq.compare(state, a, [{**b[0], "mode": "live"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Live benchmark observation accepted")
+
+
+def run_integrated_measurement_checks() -> None:
+    """Mandatory combined-tree fixture; missing peer code is a failure, not a skip."""
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    quality = import_module("sigma.research_source_quality")
+    note = "Verify whether a conditional boundary is sufficient"
+    group = lifecycle.group_digest(note, strategy_id="strategy", assumptions=[])
+    legacy = lifecycle.legacy_digest(
+        note, project_id="project", strategy_id="strategy", assumptions=[]
+    )
+    identity_state = json.dumps(
+        {"next": 2, "by_digest": {legacy: "o1"}, "groups": {group: "o1"}}
+    ).encode()
+    records = [
+        {
+            "id": "session",
+            "project_id": "project",
+            "created_at": _at(0).isoformat(),
+            "updated_at": _at(3600).isoformat(),
+            "artifacts": [
+                {
+                    "id": "artifact",
+                    "strategy_id": "strategy",
+                    "created_at": _at(100).isoformat(),
+                    "open_obligations": [note],
+                }
+            ],
+        }
+    ]
+    original = deepcopy(records)
+    rates = research_metrics.frozen_obligation_rates(records, identity_state=identity_state)
+    assert rates["unique_created"] == 1
+    assert rates["creation_per_hour"] == 1
+    assert rates["deduplication_rate"] is None
+    assert records == original
+
+    source_text = "The saved spectral boundary is a conditional mathematical claim."
+    record = {
+        "optional_external_evidence": [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source_text,
+                "excerpt_sha256": hashlib.sha256(source_text.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+    }
+    found = quality.lookup_saved_passages(record, query="spectral boundary")
+    assert found["status"] == "available"
+    context = {"retrieved_source_passages": found["passages"]}
+    passage = found["passages"][0]
+    claim: dict[str, Any] = {"basis_passage_ids": [passage["id"]]}
+    claim["passage_basis"] = quality.claim_basis(claim, context, record=record)
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": {"reasoning_steps": [claim]},
+    }
+    body = {"input": json.dumps(context)}
+    result = research_metrics.passage_development(record, row, body)
+    assert result is not None and len(result["validated_citation_relations"]) == 1
+    assert result["validated_citation_relations"][0]["inspection_status"] == "unknown"
+    altered = deepcopy(context)
+    altered["retrieved_source_passages"][0]["text"] = "untrusted alteration"
+    denied = research_metrics.passage_development(record, row, {"input": json.dumps(altered)})
+    assert denied is not None and not denied["validated_citation_relations"]
+    print("PASS integrated canonical obligation and trusted-source measurement")
+
+
 if __name__ == "__main__":
+    if "--integrated" in sys.argv:
+        run_integrated_measurement_checks()
     run()
     print("PASS session observability")

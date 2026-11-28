@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
+from sigma import research_source_quality
+
 _MAX_URL_LENGTH = 2048
 _MAX_RESPONSE_BYTES = 192_000
 _MAX_EXCERPT_CHARS = 3200
@@ -152,6 +154,8 @@ def freeze_reference_content(url: str) -> dict[str, object]:
         "excerpt_sha256": None,
         "excerpt": None,
         "reason": None,
+        "retrieval_status": "unavailable",
+        "extraction_quality": research_source_quality.assess_extraction(None),
     }
     current = url
     try:
@@ -164,15 +168,24 @@ def freeze_reference_content(url: str) -> dict[str, object]:
                 continue
             if status != 200:
                 raise ValueError(f"http_{status}")
+            result.update(
+                retrieval_status="retrieved",
+                retrieved_at=datetime.now(UTC).isoformat(),
+                content_sha256=hashlib.sha256(payload).hexdigest(),
+            )
             document = payload.decode("utf-8", errors="replace")
+            shape = None
             if "text/html" in content_type:
                 parser = _ReadableHTML()
                 parser.feed(document)
                 text = parser.text()
+                shape = research_source_quality.html_shape(document)
             else:
                 text = " ".join(document.split())
-            if len(text) < 80:
-                raise ValueError("insufficient_readable_content")
+            quality = research_source_quality.assess_extraction(text, shape=shape)
+            result["extraction_quality"] = quality
+            if quality["state"] == "inadequate":
+                raise ValueError(quality["reason"])
             excerpt = text[:_MAX_EXCERPT_CHARS]
             if current != url:
                 result["requested_url"] = url

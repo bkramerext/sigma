@@ -263,6 +263,7 @@ def _conflicts(first: dict[str, Any], second: dict[str, Any]) -> bool:
         "resume_sequence",
         "execution_settings",
         "observed_cached_input_tokens",
+        "observed_reasoning_tokens",
         "observed_cache_metadata_status",
         "provider_response_observed",
         "_observed_audit_integrity",
@@ -713,6 +714,19 @@ def cache_metadata_status(row: dict[str, Any]) -> str:
         if type(cached) is int and type(inp) is int and 0 <= cached <= inp
         else "malformed"
     )
+
+
+def observed_reasoning(raw: Any) -> int | None:
+    """Responses API reasoning tokens are a subset of reported output."""
+    usage = raw.get("usage") if isinstance(raw, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("output_tokens_details")
+    value = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    output = usage.get("output_tokens")
+    if type(value) is int and type(output) is int and 0 <= value <= output:
+        return value
+    return None
 
 
 def observed_cache(raw: Any) -> dict[str, Any]:

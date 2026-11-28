@@ -368,7 +368,7 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or snapshot["availability"] not in {"retained", "partial", "unavailable"}
             or snapshot["coverage"] != "best_effort_not_complete"
             or not isinstance(snapshot["saved_evidence"], dict)
-            or set(snapshot["saved_evidence"])
+            or set(snapshot["saved_evidence"]) - {"economics"}
             != {
                 "steps",
                 "request_audits",
@@ -380,7 +380,7 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or any(
                 value is not None and (type(value) is not int or value < 0)
                 for key, value in snapshot["saved_evidence"].items()
-                if key != "cost_status"
+                if key not in {"cost_status", "economics"}
             )
             or snapshot["saved_evidence"]["cost_status"]
             not in {None, "available", "unavailable", "estimated", "unknown"}
@@ -389,6 +389,14 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             or (snapshot["availability"] == "unavailable" and snapshot["events"])
         ):
             raise BundleError("Invalid diagnostic snapshot schema")
+        economics = snapshot["saved_evidence"].get("economics")
+        if "economics" in snapshot["saved_evidence"] and (
+            not isinstance(economics, dict)
+            or economics.get("version") != 1
+            or len(_json(economics)) > 2_000_000
+            or _clean(economics) != economics
+        ):
+            raise BundleError("Invalid or unsafe diagnostic economics projection")
         for event in snapshot["events"]:
             if (
                 not isinstance(event, dict)
@@ -533,7 +541,7 @@ def read_passive(
     return passive
 
 
-def _saved_evidence(raw: bytes) -> dict[str, Any]:
+def _saved_evidence(raw: bytes, *, project_rates: dict[str, Any] | None = None) -> dict[str, Any]:
     """Index existing durable fields without copying or manufacturing provider history."""
     record = json.loads(raw)
     steps = record.get("steps")
@@ -547,8 +555,34 @@ def _saved_evidence(raw: bytes) -> dict[str, Any]:
             return None
         return sum(isinstance(step, dict) and isinstance(step.get(key), dict) for step in steps)
 
+    from sigma import research_metrics
+    from sigma.research_sessions import _estimate_cost, _expand_role_input_audit
+
+    # Bound diagnostic projection work before allocating or serializing a large result.
+    row_count = sum(
+        len(value)
+        for key in ("steps", "supervisor_reviews")
+        if isinstance(value := record.get(key), list)
+    )
+    compiler = record.get("reference_compilation")
+    compiler_rows = compiler.get("attempts") if isinstance(compiler, dict) else None
+    if isinstance(compiler_rows, list):
+        row_count += len(compiler_rows)
+    if row_count > 512:
+        economics = {"version": 1, "status": "unavailable_size_limit"}
+    else:
+        economics = _clean(
+            research_metrics.from_saved_record(
+                record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
+            )
+        )
+        if project_rates is not None:
+            economics["project_obligation_rates"] = _clean(project_rates)
+        if len(_json(economics)) > research_metrics.MAX_EXPORT_BYTES:
+            economics = {"version": 1, "status": "unavailable_size_limit"}
     cost = record.get("cost_status")
     return {
+        "economics": economics,
         "steps": count("steps"),
         "request_audits": step_count("provider_input_audit"),
         "context_manifests": step_count("context_manifest"),
@@ -615,6 +649,18 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
 
     project_id, session_ids = _session_ids(members)
     passive = read_passive(source, members, budget=budget)
+    from sigma import research_metrics
+
+    records = [
+        members[f"research-sessions/{session_id}.json"] for session_id in sorted(session_ids)
+    ]
+    if len(records) > 512 or sum(map(len, records)) > 16_000_000:
+        project_rates = {"status": "unavailable", "reason": "session_inventory_size_limit"}
+    else:
+        project_rates = research_metrics.frozen_obligation_rates(
+            [json.loads(raw) for raw in records],
+            identity_state=members.get("research-sessions/obligation-ids.json"),
+        )
     for session_id in sorted(session_ids):
         target = session_log.log_path(str(source), project_id, session_id)
         events: list[dict[str, Any]] = []
@@ -659,7 +705,9 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
                 "source_session_id": session_id,
                 "availability": availability,
                 "coverage": "best_effort_not_complete",
-                "saved_evidence": _saved_evidence(members[f"research-sessions/{session_id}.json"]),
+                "saved_evidence": _saved_evidence(
+                    members[f"research-sessions/{session_id}.json"], project_rates=project_rates
+                ),
                 "events": events,
             }
         )

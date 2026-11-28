@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -412,7 +415,474 @@ def test_validated_link_import_survives_network_failure() -> None:
         assert compiled["requested_url"] == original
 
 
+def test_extraction_quality_and_passages() -> None:
+    from sigma import research_source_quality
+
+    url = "https://example.org/source"
+    for html, reason in [
+        ("<html><h1>Doctrine document</h1></html>", "headings_only"),
+        ("<main><a href='/paper'>Read the paper</a></main>", "navigation_or_index_only"),
+        ("<div id='app'></div><script>boot()</script>", "no_extractable_text"),
+        ("<p>Access denied.</p>", "access_or_script_interstitial"),
+    ]:
+        result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
+        assert result["retrieval_status"] == "retrieved"
+        assert result["status"] == "unavailable"
+        assert result["extraction_quality"]["reason"] == reason
+        assert result["content_sha256"] and result["retrieved_at"]
+    for html in ["<p>命題成立。</p>", "<table><tr><td>x = 2</td></tr></table>"]:
+        result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
+        assert result["extraction_quality"]["state"] == "adequate"
+        assert result["status"] == "retrieved"
+    assert (
+        research_source_quality.assess_extraction("Claim A", incomplete=True)["state"] == "partial"
+    )
+    source = research_supplied_evidence.read_link(
+        url,
+        (
+            ("History. " * 500 + " Target qualification. " + "Context. " * 500).encode(),
+            "text/plain",
+            url,
+        ),
+    )
+    source["id"] = "source-a"
+    passages = research_source_quality.query_passages(source, "qualification")
+    assert passages and len(passages) <= 4
+    for passage in passages:
+        assert passage["text"] == source["excerpt"][passage["start"] : passage["end"]]
+        assert (
+            passage["context"]
+            == source["excerpt"][passage["context_start"] : passage["context_end"]]
+        )
+        assert passage["publication_date"] is None
+    assert research_source_quality.query_passages(source, "qualification") == passages
+    assert not research_source_quality.query_passages(
+        {**source, "excerpt": "tampered"}, "qualification"
+    )
+    legacy = research_source_quality.source_readiness([{"id": "legacy"}])
+    assert legacy["material_gaps"] == ["legacy"]
+    assert legacy["sources"][0]["quality"] == "unknown"
+    assert legacy["advisory_only"]
+    advisory = research_source_quality.evidence_gap_advisory({})
+    assert advisory["optional"]["status"] == "no_external_prerequisite_declared"
+    assert advisory["optional"]["material_gaps"] == []
+    stage: dict = {}
+    for _ in range(70):
+        research_source_quality.record_source_failure(
+            stage, {"id": "source-a", "status": "unavailable"}, recorded_at="recorded"
+        )
+    assert len(stage["failure_history"]) == 64
+    assert stage["failure_history_omitted_count"] == 6
+    assert stage["failure_history"][-1]["attempt_number"] == 70
+    assert stage["failure_history"][-1]["cause"] == "retrieval_unavailable"
+
+
+def test_relevant_link_policy() -> None:
+    from sigma import research_source_quality
+
+    base = "https://example.org/index"
+    approved = frozenset({"https://example.org/paper", "https://example.org/index"})
+    html = (
+        "<a href='/paper'>Doctrine study</a>"
+        "<a href='/index'>Doctrine index</a>"
+        "<a href='http://127.0.0.1/'>Doctrine secret</a>"
+        "<a href='/unknown'>Doctrine unknown</a>"
+    )
+    assert research_source_quality.relevant_links(html, base, "doctrine", approved) == [
+        "https://example.org/paper"
+    ]
+
+
+def test_bounded_optional_acquisition_and_lookup() -> None:
+    from sigma import research_sessions, research_source_quality
+
+    base = "https://example.org/index"
+    target = "https://example.org/paper"
+    denied = "https://example.org/private"
+    approved = frozenset({base, target, "https://example.org/third"})
+    session_id = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional.sigma"
+        initialize_project(path, "Optional evidence", "Investigate")
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+            calls = []
+
+            def fetch(url: str):
+                calls.append(url)
+                if url == base:
+                    return b"<nav><a href='/paper'>Evidence study</a></nav>", "text/html", url
+                return b"Evidence study: qualified claim.", "text/plain", url
+
+            def acquire(url: str):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=approved,
+                    attempt_limit=2,
+                    transport=fetch,
+                )
+
+            assert acquire(denied)["status"] == "denied"
+            result = acquire(base)
+            assert result["status"] == "available"
+            assert calls == [base, target]
+            assert result["sources"][0]["retrieval_status"] == "retrieved"
+            assert result["sources"][1]["acquisition_parent_url"] == base
+            assert acquire(target)["status"] == "available"
+            assert acquire(base)["status"] == "available"
+            assert acquire("https://example.org/third")["status"] == "exhausted"
+            assert calls == [base, target]
+            record = {"optional_external_evidence": result["sources"]}
+            lookup = research_source_quality.lookup_saved_passages(record, query="evidence")
+            assert lookup["status"] == "available"
+            row = lookup["passages"][0]
+            wire = {"retrieved_source_passages": [row]}
+            assert research_source_quality.passage_permissions(wire, record=record) == {row["id"]}
+            assert (
+                research_source_quality.claim_basis(
+                    {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]},
+                    wire,
+                    record=record,
+                )["epistemic_basis"]
+                == "assumption"
+            )
+            assert not research_source_quality.passage_permissions(
+                {"retrieved_source_passages": [row, {**row, "text": "fake"}]}, record=record
+            )
+            assert not research_source_quality.passage_permissions(wire)
+            forged = {
+                **row,
+                "text": "x" * len(row["text"]),
+                "context": "x" * len(row["context"]),
+            }
+            forged["passage_sha256"] = hashlib.sha256(forged["text"].encode()).hexdigest()
+            forged["context_sha256"] = hashlib.sha256(forged["context"].encode()).hexdigest()
+            assert research_source_quality.valid_passage(forged)
+            assert not research_source_quality.passage_permissions(
+                {"retrieved_source_passages": [forged]}, record=record
+            )
+            corrupt = {**result["sources"][1], "excerpt": "tampered"}
+            withdrawn = {**result["sources"][1], "retracted": True}
+            for bad in (corrupt, withdrawn):
+                invalid = {"optional_external_evidence": [bad]}
+                assert not research_source_quality.passage_permissions(wire, record=invalid)
+                assert (
+                    research_source_quality.lookup_saved_passages(invalid, query="evidence")[
+                        "status"
+                    ]
+                    == "inaccessible"
+                )
+            conflicting = {"optional_external_evidence": [result["sources"][1], withdrawn]}
+            assert not research_source_quality.passage_permissions(wire, record=conflicting)
+            original = research_source_quality.read_saved_extract(
+                record,
+                source_id=row["source_id"],
+                content_sha256=row["content_sha256"],
+                extract_sha256=row["extract_sha256"],
+            )
+            assert original["excerpt"] == result["sources"][1]["excerpt"]
+            assert (
+                research_source_quality.lookup_saved_passages(
+                    record, query="evidence", byte_limit=1
+                )["status"]
+                == "omitted"
+            )
+
+
+def test_optional_failure_retry_and_interruption() -> None:
+    from sigma import research_source_quality
+
+    session_id = "11111111-1111-4111-8111-111111111111"
+    urls = frozenset(
+        {
+            "https://example.org/transient",
+            "https://example.org/permanent",
+            "https://example.org/utf",
+        }
+    )
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional-retry.sigma"
+        initialize_project(path, "Retry optional evidence", "Investigate")
+        transient = "https://example.org/transient"
+        permanent = "https://example.org/permanent"
+        malformed = "https://example.org/utf"
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+            def acquire(url: str, fetch, *, retry: bool = False):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=urls,
+                    attempt_limit=4,
+                    transport=fetch,
+                    retry_failed=retry,
+                )
+
+            def unavailable(_url: str):
+                raise OSError("temporary_failure")
+
+            failed = acquire(transient, unavailable)
+            assert failed["sources"][0]["retryable_failure"] is True
+            recovered = acquire(
+                transient, lambda url: (b"Evidence recovered", "text/plain", url), retry=True
+            )
+            assert recovered["status"] == "available"
+
+            def forbidden(_url: str):
+                raise ValueError("http_403")
+
+            failed = acquire(permanent, forbidden)
+            assert failed["sources"][0]["retryable_failure"] is False
+            again = acquire(
+                permanent,
+                lambda _url: (_ for _ in ()).throw(AssertionError("refetched")),
+                retry=True,
+            )
+            assert again == failed
+
+            bad = acquire(malformed, lambda url: (bytes([255]), "text/html", url))
+            assert bad["sources"][0]["retrieval_status"] == "retrieved"
+            assert bad["sources"][0]["extraction_quality"]["state"] == "inadequate"
+            assert (
+                research_source_quality.evidence_gap_advisory(
+                    {"optional_external_evidence": bad["sources"]}
+                )["optional"]["status"]
+                == "advisory_gaps"
+            )
+
+
+def test_optional_acquisition_pending_is_not_replayed() -> None:
+    url = "https://example.org/evidence"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "pending.sigma"
+        initialize_project(path, "Interrupted optional source", "Investigate")
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+            def acquire(transport=None):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=frozenset({url}),
+                    attempt_limit=2,
+                    transport=transport,
+                )
+
+            assert acquire()["status"] == "denied"
+
+            def must_not_fetch(_url: str):
+                raise AssertionError("duplicate network attempt")
+
+            def interrupted(_url: str):
+                # The reservation must already be visible to another requester.
+                assert acquire(must_not_fetch)["status"] == "pending"
+                raise KeyboardInterrupt
+
+            try:
+                acquire(interrupted)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("interruption swallowed")
+            # Restart/re-entry must retain the durable uncertain attempt.
+            assert acquire(must_not_fetch)["status"] == "pending"
+
+
+def test_optional_role_request_authority() -> None:
+    from sigma import research_source_quality
+
+    url = "https://example.org/evidence"
+    forbidden = "https://example.org/not-approved"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    project_id = "project"
+    strategy_id = "strategy"
+    record: dict = {
+        "id": session_id,
+        "project_id": project_id,
+        "research_context_version": 3,
+        "status": "running",
+        "cycle_limit": 3,
+        "strategy_runs": [
+            {
+                "strategy_id": strategy_id,
+                "status": "running",
+                "cycle": 1,
+                "pending_investigation": {"context_requests": []},
+                "current_question": "Find the missing qualification.",
+            }
+        ],
+    }
+    policy = {
+        "project_id": project_id,
+        "session_id": session_id,
+        "approved_urls": [url],
+        "attempt_limit": 1,
+        "allow_live": True,
+    }
+    calls = []
+
+    def resolve(_record, _role, _cycle):
+        return [
+            {
+                "request_id": hashlib.sha256(target.encode()).hexdigest(),
+                "kind": "external_evidence",
+                "target": target,
+            }
+            for target in (forbidden, url)
+        ]
+
+    def fetch(target: str):
+        calls.append(target)
+        return b"The qualification is x > 0.", "text/plain", target
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional-role.sigma"
+        view = initialize_project(path, "Role evidence", "Investigate")
+        record["project_id"] = view.project.id
+        record["project_path"] = str(path.resolve())
+        policy["project_id"] = view.project.id
+        policy["project_path"] = str(path.resolve())
+        with (
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_sessions, "_save"),
+        ):
+
+            def service():
+                asyncio.run(
+                    research_supplied_evidence.service_optional_role_evidence(
+                        str(path),
+                        session_id,
+                        strategy_id,
+                        "skeptic",
+                        1,
+                        asyncio.Lock(),
+                        request_resolver=resolve,
+                        transport=fetch,
+                    )
+                )
+
+            with patch.dict("os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": ""}):
+                record["optional_evidence_authority"] = policy
+                service()
+                assert not calls
+                assert all(
+                    item["status"] == "unavailable"
+                    and item["reason"] == "trusted_authority_unavailable"
+                    for item in record["optional_external_evidence_requests"]
+                )
+            with patch.dict(
+                "os.environ",
+                {
+                    "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(
+                        {**policy, "session_id": "other"}
+                    )
+                },
+            ):
+                service()
+                assert not calls
+            with patch.dict(
+                "os.environ",
+                {
+                    "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(
+                        {**policy, "project_path": str(path.with_name("copied.sigma"))}
+                    )
+                },
+            ):
+                service()
+                assert not calls
+            with patch.dict(
+                "os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
+            ):
+                with research_supplied_evidence.optional_acquisition_offline():
+                    service()
+                    assert not calls
+                service()
+                service()
+            assert calls == [url]
+            assert [item["status"] for item in record["optional_external_evidence_requests"]] == [
+                "denied",
+                "available",
+            ]
+            assert len(record["optional_external_evidence"]) == 1
+            lookup = research_source_quality.lookup_saved_passages(record, query=url)
+            assert lookup["status"] == "available"
+            assert lookup["passages"][0]["text"] == "The qualification is x > 0."
+
+
+def test_optional_authority_revocation_blocks_link_follow() -> None:
+    url = "https://example.org/index"
+    linked = "https://example.org/paper"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    calls = []
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "revoked.sigma"
+        initialize_project(path, "Revoked evidence", "Investigate")
+
+        def fetch(target: str):
+            calls.append(target)
+            os.environ["SIGMA_TEST_OPTIONAL_AUTHORITY"] = "revoked"
+            return b"<a href='/paper'>Evidence study</a>", "text/html", target
+
+        with (
+            patch.object(research_sessions, "_read", return_value={"id": session_id}),
+            patch.dict("os.environ", {"SIGMA_TEST_OPTIONAL_AUTHORITY": "approved"}),
+        ):
+            result = research_supplied_evidence.acquire_external_evidence(
+                str(path),
+                session_id,
+                url,
+                query="evidence",
+                approved_urls=frozenset({url, linked}),
+                attempt_limit=2,
+                transport=fetch,
+                authority_check=lambda: os.environ["SIGMA_TEST_OPTIONAL_AUTHORITY"] == "approved",
+            )
+            assert calls == [url]
+            assert result["sources"][1]["reason"] == "external_authority_revoked"
+
+
+def test_method_reference_relevance() -> None:
+    from sigma import research_reference_compiler, research_source_quality
+
+    def row(identifier: str, title: str, tier: str = "general") -> dict:
+        excerpt = title + " guidance"
+        return {
+            "id": identifier,
+            "url": "https://example.org/" + identifier,
+            "title": title,
+            "tier": tier,
+            "retrieval": {
+                "status": "retrieved",
+                "excerpt": excerpt,
+                "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            },
+        }
+
+    rows = [row("relevant", "Statistical inference"), row("irrelevant", "Botanical taxonomy")]
+    research_source_quality.rank_method_sources(rows, "Statistical inference confidence")
+    assert [r["id"] for r in research_reference_compiler.compilation_eligible_sources(rows)] == [
+        "relevant"
+    ]
+    assert len(rows) == 2
+    assert rows[1]["method_candidate"] == "not_selected"
+
+
 if __name__ == "__main__":
+    test_optional_authority_revocation_blocks_link_follow()
+    test_optional_role_request_authority()
+    test_optional_acquisition_pending_is_not_replayed()
+    test_optional_failure_retry_and_interruption()
+    test_method_reference_relevance()
+    test_bounded_optional_acquisition_and_lookup()
+    test_extraction_quality_and_passages()
+    test_relevant_link_policy()
     test_project_evidence_lifecycle()
     test_project_collaborator_can_remove_another_users_source_material()
     test_source_material_removal_rejects_guest()

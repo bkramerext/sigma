@@ -1,0 +1,460 @@
+"""Provider-free Wave 2 context allocation contracts."""
+
+import asyncio
+from copy import deepcopy
+from importlib import import_module
+from importlib.util import find_spec
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+from sigma import research_sessions as sessions
+from sigma.research_context_access import (
+    attach_current_peer,
+    deduplicate_dispatch_notes,
+    reconcile_retrieval_results,
+    role_retrieval_requests,
+    select_requested_history,
+)
+
+
+def run() -> None:
+    peer = {"response": "Substantive independent argument. " * 8_500, "objections": ["x", "x+"]}
+    record = {
+        "strategy_id": "s",
+        "artifacts": [{"id": "a", "strategy_id": "s", "skeptic_output": peer}],
+    }
+    context = {"context_manifest": {"sources": []}, "prior_artifacts": []}
+    attach_current_peer(context, record, "investigator", 2)
+    assert context["previous_skeptic_output"] == peer
+    original = deepcopy(context)
+    assert not sessions.compact_dispatch_context(context, limit=10_000)
+    assert context["previous_skeptic_output"] == original["previous_skeptic_output"]
+    assert record["artifacts"][0]["skeptic_output"] == peer
+
+    investigation = {"claim": "Claim", "method": "Long derivation " * 20_000}
+    review = {
+        "context_manifest": {"sources": []},
+        "investigator_output": investigation,
+        "investigator_step_id": "accepted-step",
+    }
+    attach_current_peer(review, record, "skeptic", 2)
+    assert not sessions.compact_dispatch_context(review, limit=10_000)
+    assert review["investigator_output"] == investigation
+    assert review["current_peer_access"]["status"] == "complete_saved_output_supplied"
+
+    artifacts = [
+        {
+            "id": "old",
+            "claim_or_question": "spectral curvature boundary",
+            "assumptions": ["x", "x", "x+"],
+        },
+        *[{"id": f"new-{i}", "claim_or_question": "unrelated arithmetic"} for i in range(30)],
+    ]
+    selected, _ = sessions._select_context_artifacts(
+        artifacts, "investigator", None, [], query="spectral curvature boundary"
+    )
+    assert "old" in {row["id"] for row in selected}
+    notes = {"prior_artifacts": selected, "context_manifest": {}}
+    deduplicate_dispatch_notes(notes)
+    assert next(row for row in selected if row["id"] == "old")["assumptions"] == ["x", "x+"]
+    assert artifacts[0]["assumptions"] == ["x", "x", "x+"]
+
+    request = {"requested_by": "skeptic", "kind": "historical_artifact", "target": "old"}
+    rows, results = select_requested_history(
+        [request, {**request, "target": "unknown"}, {**request, "kind": "external_evidence"}],
+        [("own", artifacts[0])],
+        unavailable_history=False,
+    )
+    assert results[0]["status"] == "selected_for_dispatch"
+    assert results[1]["status"] == "not_found_or_inaccessible"
+    assert results[2]["status"] == "external_service_unavailable"
+    assert rows[0][1]["assumptions"] == artifacts[0]["assumptions"]
+    retrieved = {
+        "prior_artifacts": [rows[0][1]],
+        "context_retrieval_results": results,
+    }
+    reconcile_retrieval_results(retrieved)
+    assert results[0]["status"] == "selected_for_dispatch"
+    retrieved["prior_artifacts"] = [
+        {"id": "old", "evidence_availability": "pointer_only_original_not_supplied"}
+    ]
+    reconcile_retrieval_results(retrieved)
+    assert results[0]["status"] == "omitted_dispatch_budget"
+    partial = {**artifacts[0], "evidence_availability": "pointer_only_original_not_supplied"}
+    rows, outcomes = select_requested_history(
+        [request], [("own", partial)], unavailable_history=False
+    )
+    assert not rows and outcomes[0]["status"] == "saved_original_not_available"
+    rows, outcomes = select_requested_history(
+        [request], [("own", artifacts[0]), ("prior", artifacts[0])], unavailable_history=False
+    )
+    assert not rows and outcomes[0]["status"] == "ambiguous_saved_identity"
+
+    causal = {
+        "id": "session",
+        "strategy_id": "s",
+        "pending_investigation": {"context_requests": [request]},
+        "artifacts": [
+            {
+                "id": "previous",
+                "strategy_id": "s",
+                "sequence": 1,
+                "skeptic_output": {"context_requests": [request]},
+            }
+        ],
+    }
+    first = role_retrieval_requests(causal, "skeptic", 2)
+    assert first == role_retrieval_requests(deepcopy(causal), "skeptic", 2)
+    assert first[0]["destination_cycle"] == 2
+    following = role_retrieval_requests(causal, "investigator", 2)
+    assert following[0]["request_id"] != first[0]["request_id"]
+    assert not role_retrieval_requests(causal, "investigator", 3)
+
+    record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
+    payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})
+    encoded = sessions._serialized_role_request(payload)
+    audit = sessions._role_input_audit(record, "investigator", {"problem": 'λ"\\'}, None)
+    assert audit["request_body_bytes"] == len(encoded)
+    assert audit["request_body_byte_limit"] >= len(encoded)
+    legacy_schema = payload["text"]["format"]["schema"]
+    assert "context_requests" not in legacy_schema["properties"]
+    updated = sessions._role_request_payload(
+        record, "investigator", {"problem": "small", "current_peer_access": {}}
+    )
+    assert "context_requests" in updated["text"]["format"]["schema"]["properties"]
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 100):
+        try:
+            sessions._role_request_payload(
+                record, "investigator", {"problem": "small", "current_peer_access": {}}
+            )
+        except sessions.ResearchContextLimitError as exc:
+            assert "including instructions and schema" in str(exc)
+        else:
+            raise AssertionError("The serialized request envelope exceeded its guard")
+    assert "continuation_reviews" not in updated["text"]["format"]["schema"]["properties"]
+    assert "human_guidance_reviews" not in updated["text"]["format"]["schema"]["properties"]
+
+    # Exercise the production context assembler, catalog and serialized request.
+    history = [
+        {
+            "id": f"history-{i}",
+            "strategy_id": "s",
+            "sequence": i,
+            "claim_or_question": f"Saved mathematical finding {i}",
+            "method": "Exact method " * 400,
+        }
+        for i in range(1, 20)
+    ]
+    history[-1]["skeptic_output"] = {
+        "response": "Complete next research proposal. " * 250,
+        "context_requests": [{"kind": "historical_artifact", "target": "history-1"}],
+    }
+    live = {
+        **record,
+        "id": "session",
+        "strategy_id": "s",
+        "strategy_title": "Mathematical approach",
+        "strategy_text": "Investigate a boundary",
+        "current_question": "Test the newest candidate",
+        "problem": "Establish the scope of the theorem.",
+        "research_context_version": 3,
+        "scheduler_version": 2,
+        "session_number": 2,
+        "artifacts": history,
+        "prior_session_findings": [],
+        "prior_session_failures": [],
+        "prior_session_obligations": [],
+        "strategy_snapshot": [],
+    }
+    with patch.object(sessions, "MAX_CONTEXT_ARTIFACTS", 4):
+        first = sessions._agent_context(live, "investigator", 20)
+        assert first["previous_skeptic_output"] == history[-1]["skeptic_output"]
+        assert first["context_retrieval_results"][0]["status"] == "selected_for_dispatch"
+        assert "history-1" in first["context_artifact_ids"]
+        assert first["context_manifest"]["final_evidence_selection"]["own"]["extract"]["count"] > 0
+        assert "history-1" not in first["context_manifest"]["final_evidence_selection"]["own"].get(
+            "omitted", {}
+        ).get("ids", [])
+        audit = sessions._role_input_audit(live, "investigator", first, None)
+        assert audit["context_retrieval_outcomes"][0]["request_id"]
+        assert "target" not in audit["context_retrieval_outcomes"][0]
+        assert sessions._agent_context(deepcopy(live), "investigator", 20) == first
+        changed = deepcopy(live)
+        changed["artifacts"][0]["method"] = "A materially different saved version."
+        changed["steps"] = [
+            {
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "provider_input_audit": audit,
+            }
+        ]
+        retry = sessions._agent_context(changed, "investigator", 20)
+        assert retry["context_retrieval_results"][0]["status"] == (
+            "source_changed_since_previous_attempt"
+        )
+
+    live["pending_investigation"] = {
+        "claim": "A scoped claim",
+        "method": "A complete current method.",
+        "reasoning_steps": [{"argument": "Full derivation. " * 2500}],
+        "python_code": "x = 1",
+    }
+    live["steps"] = [
+        {"id": "accepted-step", "role": "investigator", "cycle": 20, "strategy_id": "s"}
+    ]
+    skeptic_context = sessions._agent_context(live, "skeptic", 20)
+    assert skeptic_context["investigator_output"] == live["pending_investigation"]
+    assert skeptic_context["current_peer_access"]["status"] == "complete_saved_output_supplied"
+    assert skeptic_context["current_peer_access"]["step_citable"] is True
+    assert sessions._role_input_audit(live, "skeptic", skeptic_context, None)["request_body_bytes"]
+    # Actual wire pressure: optional history gives way to the entire peer,
+    # including Unicode/escaped material and exact request accounting.
+    pressure = deepcopy(live)
+    pressure["artifacts"][-1]["skeptic_output"]["response"] = 'λ"\\' * 2_500
+    pressure["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    baseline = sessions._agent_context(pressure, "investigator", 20)
+    baseline_audit = sessions._role_input_audit(pressure, "investigator", baseline, None)
+    bound = baseline_audit["request_body_bytes"] - 4_000
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", bound):
+        smaller = sessions._agent_context(pressure, "investigator", 20)
+        assert smaller["previous_skeptic_output"] == baseline["previous_skeptic_output"]
+        smaller_audit = sessions._role_input_audit(pressure, "investigator", smaller, None)
+        assert smaller_audit["request_body_bytes"] <= bound
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 1_000):
+        try:
+            sessions._agent_context(pressure, "investigator", 20)
+        except sessions.ResearchContextLimitError:
+            pass
+        else:
+            raise AssertionError("Unfit protected peer must fail before dispatch")
+
+    # This runs against PURPLE's actual service after integration, not a
+    # fabricated provider response or live acquisition.
+    if find_spec("sigma.research_source_quality") is not None:
+        from hashlib import sha256
+
+        quality = import_module("sigma.research_source_quality")
+        source_text = "The saved spectral boundary is a conditional mathematical claim."
+        frozen = deepcopy(live)
+        frozen["optional_external_evidence"] = [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source_text,
+                "excerpt_sha256": sha256(source_text.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+        frozen["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+            {"kind": "external_evidence", "target": "spectral boundary"}
+        ]
+        supplied = sessions._agent_context(frozen, "investigator", 20)
+        passage = supplied["retrieved_source_passages"][0]
+        assert supplied["context_retrieval_results"][0]["status"] == "available"
+        assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
+        assert not quality.passage_permissions(supplied)
+        assert (
+            quality.claim_basis({"basis_passage_ids": [passage["id"]]}, supplied, record=frozen)[
+                "inspection_status"
+            ]
+            == "unknown"
+        )
+        tampered = deepcopy(supplied)
+        tampered["retrieved_source_passages"][0]["text"] = "untrusted substitution"
+        reconcile_retrieval_results(tampered, record=frozen)
+        assert not tampered["retrieved_source_passages"]
+        assert tampered["context_retrieval_results"][0]["status"] == ("omitted_or_invalid_passage")
+    # Stable components are comparable offline; this does not assert a cache hit.
+    stable_context = {"problem": "one", "current_peer_access": {}}
+    first_audit = sessions._role_input_audit(record, "investigator", stable_context, None)
+    second_audit = sessions._role_input_audit(
+        record, "investigator", {**stable_context, "problem": "two"}, None
+    )
+    assert first_audit["request_body_sha256"] != second_audit["request_body_sha256"]
+    assert (
+        first_audit["stable_instruction_schema_sha256"]
+        == second_audit["stable_instruction_schema_sha256"]
+    )
+    duplicate = {"id": "source", "excerpt": "A definition."}
+    notes = {
+        "context_manifest": {},
+        "uploaded_project_evidence": [duplicate, deepcopy(duplicate), {**duplicate, "id": "other"}],
+    }
+    deduplicate_dispatch_notes(notes)
+    assert len(notes["uploaded_project_evidence"]) == 2
+    assert notes["context_manifest"]["exact_duplicate_source_rows_removed"] == 1
+    _test_peer_restoration(live)
+    asyncio.run(_test_optional_preflight(live))
+    print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
+
+
+def _test_peer_restoration(live: dict[str, Any]) -> None:
+    original = deepcopy(live)
+    original["project_id"] = "project"
+    original["turns_per_round"] = 3
+    original["research_round_limit"] = 9
+    branch = {
+        "strategy_id": "s",
+        "strategy_title": "Own strategy",
+        "strategy_text": "Investigate the scope.",
+        "current_question": "Review the evidence.",
+        "pending_investigation": live["pending_investigation"],
+    }
+    peer_branch = {"strategy_id": "peer"}
+    original["strategy_runs"] = [branch, peer_branch]
+    peer = {
+        "id": "peer-older",
+        "project_id": "project",
+        "session_id": original["id"],
+        "strategy_id": "peer",
+        "sequence": 1,
+        "claim_or_question": "An exact independent peer claim",
+        "method": "A constructive proof attempt.",
+        "investigator_output": {
+            "claim": "A peer claim",
+            "method": "Full original method.",
+            "reasoning_steps": [{"argument": "Complete peer derivation."}],
+        },
+        "skeptic_output": {"response": "Complete peer critique."},
+    }
+    latest = {**deepcopy(peer), "id": "peer-latest", "sequence": 2}
+    previous = deepcopy(original)
+    previous["artifacts"] = [*previous["artifacts"][:-1], peer, latest]
+    with patch.object(sessions, "MAX_PEER_CONTEXT_ARTIFACTS", 1):
+        origin = sessions._portfolio_context(previous, branch, "skeptic", 19)
+        assert "peer-older" in origin["context_manifest"]["omitted_peer_evidence"]["artifact_ids"]
+        audit = sessions._role_input_audit(previous, "skeptic", origin, None)
+        original["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+            {"kind": "peer_artifact", "target": "peer-older"}
+        ]
+        original["artifacts"].extend([peer, latest])
+        original["steps"] = [
+            {
+                "id": "origin-skeptic",
+                "strategy_id": "s",
+                "role": "skeptic",
+                "cycle": 19,
+                "status": "completed",
+                "provider_input_audit": audit,
+            }
+        ]
+        branch["pending_investigation"] = None
+        result = sessions._portfolio_context(original, branch, "investigator", 20)
+        assert result["context_retrieval_results"][0]["status"] == "selected_for_dispatch"
+        assert result["evidence_catalog"]["peer"]["peer-older"]["availability"] == "complete"
+        assert result["evidence_catalog"]["peer"]["peer-older"]["closure_argument"]
+        restored = next(
+            row for row in result["other_strategy_evidence"] if row["artifact_id"] == "peer-older"
+        )
+        assert restored["investigator_output"] == peer["investigator_output"]
+        assert restored["skeptic_output"] == peer["skeptic_output"]
+        assert "peer-older" not in result["context_artifact_ids"]
+        resumed = sessions._portfolio_context(deepcopy(original), branch, "investigator", 20)
+        assert resumed == result
+        changed = deepcopy(original)
+        changed["artifacts"][-2]["investigator_output"]["method"] = "Changed source version."
+        stale = sessions._portfolio_context(changed, branch, "investigator", 20)
+        assert stale["context_retrieval_results"][0]["status"] == "peer_source_changed"
+        retracted = deepcopy(original)
+        retracted["artifacts"][-2]["retracted_by_artifact_ids"] = ["peer-latest"]
+        denied = sessions._portfolio_context(retracted, branch, "investigator", 20)
+        assert denied["context_retrieval_results"][0]["status"] == "peer_retracted_or_incomplete"
+        wrong = deepcopy(original)
+        wrong["artifacts"][-2]["strategy_id"] = "unapproved"
+        denied = sessions._portfolio_context(wrong, branch, "investigator", 20)
+        assert denied["context_retrieval_results"][0]["status"] == "peer_missing_or_inaccessible"
+        unknown = deepcopy(original)
+        unknown["artifacts"][18]["skeptic_output"]["context_requests"][0]["target"] = "unknown"
+        denied = sessions._portfolio_context(unknown, branch, "investigator", 20)
+        assert denied["context_retrieval_results"][0]["status"] == "peer_scope_denied"
+
+
+async def _test_optional_preflight(live: dict[str, Any]) -> None:
+    from sigma import research_supplied_evidence
+
+    saved = deepcopy(live)
+    saved.update(
+        {
+            "project_id": "project",
+            "status": "running",
+            "cycle_limit": 21,
+            "strategy_runs": [
+                {
+                    "strategy_id": "s",
+                    "cycle": 19,
+                    "status": "running",
+                    "current_question": "Find source material.",
+                }
+            ],
+        }
+    )
+    saved["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+        {"kind": "external_evidence", "target": "https://example.invalid/source"}
+    ]
+    saved["steps"] = []
+    lock = asyncio.Lock()
+    order: list[str] = []
+
+    async def service(*args: Any) -> None:
+        assert not lock.locked()
+        order.append("advisory")
+
+    async def auth() -> None:
+        assert order == ["advisory"]
+        raise RuntimeError("offline stop before provider")
+
+    with (
+        patch.object(sessions, "_read", side_effect=lambda *_: deepcopy(saved)),
+        patch.object(sessions, "_portfolio_context", return_value={}),
+        patch.object(sessions, "_snapshot", return_value=(object(), None)),
+        patch.object(sessions, "_same_session_project", return_value=True),
+        patch.object(sessions, "auth_context", new=AsyncMock(side_effect=auth)),
+        patch.object(
+            research_supplied_evidence,
+            "service_optional_role_evidence",
+            new=AsyncMock(side_effect=service),
+            create=True,
+        ) as adapter,
+    ):
+        try:
+            await sessions._portfolio_role_call(
+                "session", "unused", "s", "investigator", 20, asyncio.Semaphore(1), lock
+            )
+        except sessions.ProjectError as exc:
+            assert "offline stop before provider" in str(exc)
+        else:
+            raise AssertionError("Offline preflight did not stop")
+        adapter.assert_awaited_once_with("unused", "session", "s", "investigator", 20, lock)
+
+    if hasattr(research_supplied_evidence, "service_optional_role_evidence"):
+        # Combined-tree test: invoke the real adapter from the actual scheduler,
+        # but deny authority and stop before credential/provider access.
+        def save(_path: str, record: dict[str, Any]) -> None:
+            saved.clear()
+            saved.update(deepcopy(record))
+
+        with (
+            patch.object(sessions, "_read", side_effect=lambda *_: deepcopy(saved)),
+            patch.object(sessions, "_save", side_effect=save),
+            patch.object(sessions, "_portfolio_context", return_value={}),
+            patch.object(sessions, "_snapshot", return_value=(object(), None)),
+            patch.object(sessions, "_same_session_project", return_value=True),
+            patch.object(research_supplied_evidence, "_optional_authority", return_value=None),
+            patch.object(research_supplied_evidence, "acquire_external_evidence") as acquisition,
+            patch.object(
+                sessions, "auth_context", new=AsyncMock(side_effect=RuntimeError("offline stop"))
+            ),
+        ):
+            for _ in range(2):
+                try:
+                    await sessions._portfolio_role_call(
+                        "session", "unused", "s", "investigator", 20, asyncio.Semaphore(1), lock
+                    )
+                except sessions.ProjectError:
+                    pass
+            acquisition.assert_not_called()
+            outcomes = saved["optional_external_evidence_requests"]
+            assert len(outcomes) == 1
+            assert outcomes[0]["status"] == "unavailable"
+            assert outcomes[0]["reason"] == "trusted_authority_unavailable"

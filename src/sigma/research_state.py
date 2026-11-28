@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Literal, TypedDict
 
 from sigma.projects import inspect_project
+from sigma.research_continuity import bound_continuity, build_continuity
 from sigma.research_epistemics import verification_label
 from sigma.research_sessions import _obligation_identity, read_session_snapshot
 
@@ -79,6 +80,7 @@ class CurrentUnderstanding(TypedDict):
     changes: list[ResearchChange]
     failures: list[dict[str, Any]]
     limitations: list[str]
+    continuity: dict[str, Any]
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:
@@ -117,7 +119,11 @@ def _scope(artifact: dict[str, Any]) -> list[str]:
 
 
 def build_current_understanding(
-    project_id: str, sessions: list[dict[str, Any]], *, unavailable_records: int = 0
+    project_id: str,
+    sessions: list[dict[str, Any]],
+    *,
+    unavailable_records: int = 0,
+    current_desired_outcomes: str = "",
 ) -> CurrentUnderstanding:
     """Pure deterministic projection. Every displayed relationship has a source.
 
@@ -131,6 +137,9 @@ def build_current_understanding(
         s for s in sessions if s.get("project_id") == project_id and isinstance(s.get("id"), str)
     ]
     skipped = unavailable_records + len(sessions) - len(valid)
+    session_counts = Counter(item["id"] for item in valid)
+    skipped += sum(count for count in session_counts.values() if count > 1)
+    valid = [item for item in valid if session_counts[item["id"]] == 1]
     ordered = sorted(
         valid, key=lambda s: (_number(s.get("session_number")), _text(s.get("created_at")), s["id"])
     )
@@ -245,6 +254,8 @@ def build_current_understanding(
             "review_status": status,
             "status": "local_refutation_reported"
             if local_refutation
+            else "objective_retraction_reported"
+            if skeptic.get("objective_retracted") is True
             else "candidate_reported"
             if status == "achieved"
             else "partial_reported"
@@ -523,7 +534,8 @@ def build_current_understanding(
     current = [
         row["id"]
         for row in latest_by_strategy.values()
-        if row["status"] not in {"superseded_reported", "refuted_reported"}
+        if row["status"]
+        not in {"superseded_reported", "refuted_reported", "objective_retraction_reported"}
     ]
     next_questions = [
         {
@@ -551,6 +563,75 @@ def build_current_understanding(
         limitations.append(
             "Historical obligations without reliable ID-linked dispositions remain unreconciled; they are not automatically proposed as mandatory work."
         )
+    continuity = build_continuity(
+        entries,
+        ordered,
+        explicit_changes=changes,
+        current_desired_outcomes=current_desired_outcomes,
+    )
+    # A bounded projection for the existing Current Understanding read model.
+    # Every full record remains available in findings/obligations; the view
+    # never converts an agent's saved claim into independently established truth.
+    current_ids = set(current)
+    groups: dict[str, list[LocalFinding]] = {
+        "reported_candidates": [],
+        "partial_or_unassessed": [],
+        "disputed_or_retracted": [],
+    }
+    latest_unassessed = {
+        finding["source"]["strategy_id"]: finding["id"]
+        for finding in findings
+        if finding["source"]["strategy_id"] not in latest_by_strategy
+    }
+    for finding in findings:
+        if (
+            finding["status"]
+            in {
+                "local_refutation_reported",
+                "refuted_reported",
+                "superseded_reported",
+                "objective_retraction_reported",
+            }
+            or finding["related_by"]
+        ):
+            groups["disputed_or_retracted"].append(finding)
+        elif (
+            finding["id"] in current_ids
+            or latest_unassessed.get(finding["source"]["strategy_id"]) == finding["id"]
+        ):
+            key = (
+                "reported_candidates"
+                if finding["status"] == "candidate_reported"
+                else "partial_or_unassessed"
+            )
+            groups[key].append(finding)
+    continuity["compact_understanding"] = {
+        "established_findings": [],
+        "established_status": "No independent verification is established by this projection.",
+        "groups": {
+            key: {
+                "items": [
+                    {
+                        "finding_id": finding["id"],
+                        "preview": finding["text"][:400],
+                        "source": finding["source"],
+                        "verification": finding["verification"],
+                        "status": finding["status"],
+                    }
+                    for finding in reversed(rows[-8:])
+                ],
+                "omitted_count": max(0, len(rows) - 8),
+            }
+            for key, rows in groups.items()
+        },
+        "unresolved_questions": [
+            {**question, "question": question["question"][:400]} for question in next_questions[:8]
+        ],
+        "additional_unresolved_count": max(0, len(next_questions) - 8),
+        "historical_unreconciled_count": sum(
+            item["status"] == "historical_unreconciled" for item in obligations.values()
+        ),
+    }
     return {
         "version": 1,
         "project_id": project_id,
@@ -564,10 +645,16 @@ def build_current_understanding(
         "changes": list(reversed(changes)),
         "failures": failures,
         "limitations": limitations,
+        "continuity": bound_continuity(continuity),
     }
 
 
 def current_understanding(path: str) -> CurrentUnderstanding:
     view = inspect_project(path)
     records, unavailable = read_session_snapshot(path)
-    return build_current_understanding(view.project.id, records, unavailable_records=unavailable)
+    return build_current_understanding(
+        view.project.id,
+        records,
+        unavailable_records=unavailable,
+        current_desired_outcomes=view.project.desired_outcomes,
+    )

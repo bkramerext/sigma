@@ -186,6 +186,14 @@ def export(path: str) -> str:
         "Sanitized exportable errors (not the full append-only provider wire log).",
         "",
     ]
+    from sigma import research_metrics, research_sessions
+
+    ledger_reader = getattr(research_sessions, "project_obligation_ledger", None)
+    if callable(ledger_reader):
+        ledger = ledger_reader(path)
+        if isinstance(ledger, dict):
+            rates = research_metrics.project_obligation_rates(ledger)
+            lines.extend(["## Observed project obligation rates", "", json.dumps(rates), ""])
     for item in items:
         lines.extend(
             [
