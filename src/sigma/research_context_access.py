@@ -11,10 +11,11 @@ MAX_HISTORY_REQUESTS = 4
 MAX_HISTORY_RESULT_BYTES = 48_000
 MAX_HISTORY_TOTAL_BYTES = 96_000
 
-_STOP_WORDS = frozenset(
-    "the and for with that this from have what which when where into about "
-    "should would could current research question strategy investigate find".split()
-)
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "have", "what", "which",
+    "when", "where", "into", "about", "should", "would", "could", "current",
+    "research", "question", "strategy", "investigate", "find",
+})
 
 
 def relevance_terms(value: str) -> set[str]:
@@ -88,7 +89,11 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
             continue
         for key in ("assumptions", "objections", "open_obligations"):
             values = row.get(key)
-            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            if (
+                key in row.get("extract_truncated_fields", [])
+                or not isinstance(values, list)
+                or not all(isinstance(value, str) for value in values)
+            ):
                 continue
             unique = list(dict.fromkeys(values))
             removed += len(values) - len(unique)
@@ -104,9 +109,7 @@ def role_retrieval_requests(record: dict[str, Any], role: str) -> list[dict[str,
         outputs.append(("investigator", record.get("pending_investigation")))
     latest = _latest_artifact(record)
     if latest is not None:
-        outputs.extend(
-            (name, latest.get(f"{name}_output")) for name in ("skeptic", "investigator")
-        )
+        outputs.extend((name, latest.get(f"{name}_output")) for name in ("skeptic", "investigator"))
     result: list[dict[str, Any]] = []
     for name, output in outputs:
         if not isinstance(output, dict):

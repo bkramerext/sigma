@@ -333,11 +333,14 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
 
     compacted: dict[str, int] = {}
     pointers: dict[str, list[str]] = {}
-    for field, id_field in (
+    history_fields = (
         ("prior_artifacts", "id"),
         ("prior_session_findings", "id"),
         ("other_strategy_evidence", "artifact_id"),
-    ):
+    )
+    if "current_peer_access" in context:
+        history_fields = tuple(reversed(history_fields))
+    for field, id_field in history_fields:
         entries = context.get(field)
         if not isinstance(entries, list):
             continue

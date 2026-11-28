@@ -43,10 +43,7 @@ def run() -> None:
             "claim_or_question": "spectral curvature boundary",
             "assumptions": ["x", "x", "x+"],
         },
-        *[
-            {"id": f"new-{i}", "claim_or_question": "unrelated arithmetic"}
-            for i in range(30)
-        ],
+        *[{"id": f"new-{i}", "claim_or_question": "unrelated arithmetic"} for i in range(30)],
     ]
     selected, _ = sessions._select_context_artifacts(
         artifacts, "investigator", None, [], query="spectral curvature boundary"
@@ -85,9 +82,11 @@ def run() -> None:
     audit = sessions._role_input_audit(record, "investigator", {"problem": 'λ"\\'}, None)
     assert audit["request_body_bytes"] == len(encoded)
     assert audit["request_body_byte_limit"] >= len(encoded)
-    with patch.object(sessions, "MAX_AGENT_CONTEXT_BYTES", 100):
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 100):
         try:
-            sessions._role_request_payload(record, "investigator", {"problem": "small"})
+            sessions._role_request_payload(
+                record, "investigator", {"problem": "small", "current_peer_access": {}}
+            )
         except sessions.ResearchContextLimitError as exc:
             assert "including instructions and schema" in str(exc)
         else:
