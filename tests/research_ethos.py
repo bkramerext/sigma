@@ -803,6 +803,48 @@ def test_final_wire_gap_projection() -> None:
         "methodology_extraction_limited",
     } <= {row["kind"] for row in observation["researcher_access_blockers"]}
     assert "external_service_unavailable" in messages[0]["text"]
+
+    # Preserve the exact privacy-safe BLUE denial and PURPLE saved-source
+    # statuses; an unrecognized status and raw target must not leak.
+    statuses = ("not_found_or_inaccessible", "missing", "omitted", "unrecognized")
+    typed_context = {
+        "context_retrieval_results": [
+            {
+                "kind": "external_evidence",
+                "status": status,
+                "target": "DO NOT COPY PRIVATE TARGET",
+            }
+            for status in statuses
+        ]
+    }
+    typed_observation: dict = {}
+    typed_messages = research_sessions._supervisor_pair_input(
+        {"steps": [accepted("investigator", typed_context), accepted("skeptic", {})]},
+        "a",
+        1,
+        observation=typed_observation,
+    )
+    assert typed_messages is not None
+    typed_access = typed_observation["participant_access"]["investigator"]["access"]
+    retrieval = typed_access["final_wire_access"]["retrieval"]
+    assert retrieval["status_counts"] == {
+        "not_found_or_inaccessible": 1,
+        "missing": 1,
+        "omitted": 1,
+        "unknown": 1,
+    }
+    assert [row["status"] for row in retrieval["gap_examples"]] == [
+        "not_found_or_inaccessible",
+        "missing",
+        "omitted",
+        "unknown",
+    ]
+    assert "DO NOT COPY PRIVATE TARGET" not in typed_messages[0]["text"]
+    assert "unrecognized" not in typed_messages[0]["text"]
+    assert any(
+        row["kind"] == "final_retrieval_gap"
+        for row in typed_observation["researcher_access_blockers"]
+    )
     print("PASS exact saved-wire typed access gaps and legacy unknown")
 
 
