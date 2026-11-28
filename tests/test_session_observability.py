@@ -945,7 +945,7 @@ def _test_independent_rq() -> None:
     assert rq.decode_evaluation(rq.encode_evaluation(meaningful)) == meaningful
     assert rq.decode_observation(rq.encode_observation(a[0])) == a[0]
     assert rq.validated_observation(meaningful) is None
-    fixture = {
+    fixture: dict[str, Any] = {
         "artifacts": [{"id": "a", "claim_or_question": "Synthetic result"}],
         "steps": [{"id": "e", "status": "completed", "output": {"argument": "fixture"}}],
         "outcome": {
@@ -984,8 +984,8 @@ def _test_independent_rq() -> None:
     assert not rq.validate_replay_output({**replayed["output"], "evidence_digests": {}})
     assert replayed["evaluation"]["contributions_per_100k_tokens"] == 1000
     assert fixture == fixture_original
-    saved_records = []
-    windows = []
+    saved_records: list[dict[str, Any]] = []
+    windows: list[dict[str, Any]] = []
     for number in (1, 2, 3):
         saved = deepcopy(fixture)
         saved.update(
@@ -1079,6 +1079,7 @@ def run_integrated_measurement_checks() -> None:
             "project_id": "project",
             "created_at": _at(0).isoformat(),
             "updated_at": _at(3600).isoformat(),
+            "steps": [],
             "artifacts": [
                 {
                     "id": "artifact",
@@ -1133,8 +1134,134 @@ def run_integrated_measurement_checks() -> None:
     print("PASS integrated canonical obligation and trusted-source measurement")
 
 
+async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
+    """Production scheduler and durable records under the existing offline transport."""
+    from uuid import uuid4
+
+    import httpx
+    from provider_replay import synthetic_transport
+    from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+    from sigma import research_sessions
+
+    view, strategy, credential, config = await setup(path)
+    limits = {
+        **research_sessions.NEW_DEFAULT_LIMITS,
+        "research_rounds": 2 if passage else 1,
+        "turns_per_round": 1,
+        "model_calls": 4 if passage else 2,
+    }
+    calls = []
+    source = "A saved spectral boundary is a conditional mathematical claim."
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"]
+        calls.append((cycle, role))
+        if role == "research_investigator":
+            output = investigation(cycle)
+            if passage and cycle == 2:
+                supplied = context["retrieved_source_passages"]
+                assert supplied
+                output["reasoning_steps"][0]["basis_passage_ids"] = [supplied[0]["id"]]
+        else:
+            output = skeptic(cycle)
+            if passage and cycle == 1:
+                output["context_requests"] = [
+                    {"kind": "external_evidence", "target": "spectral boundary"}
+                ]
+        raw = provider_response(output)
+        if not passage:
+            raw["usage"] = {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}
+        return httpx.Response(200, json=raw)
+
+    async def defer_worker(*_args: Any) -> None:
+        return None
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(research_sessions, "get_limits", return_value=limits),
+        patch.object(research_sessions, "_worker", new=defer_worker),
+    ):
+        started = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+    if passage:
+        record = research_sessions._read(str(path), started["id"])
+        assert record["research_context_version"] == 3
+        record["optional_external_evidence"] = [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source,
+                "excerpt_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+        research_sessions._save(str(path), record)
+    with synthetic_transport(credential, config, handler):
+        await research_sessions._worker(started["id"], str(path))
+        finished = await wait_for(path, started["id"])
+    saved = research_sessions._read(str(path), started["id"])
+    economics = finished["outcome"]["metrics"]["economics"]
+    if passage:
+        assert len(calls) == 4 and finished["status"] == "ended"
+        accepted = next(
+            row for row in saved["steps"] if row["role"] == "investigator" and row["cycle"] == 2
+        )
+        assert (
+            accepted["output"]["reasoning_steps"][0]["passage_basis"]["inspection_status"]
+            == "unknown"
+        )
+        measured = next(
+            row for row in economics["attempts"] if row["attempt_id"] == accepted["id"]
+        )
+        links = measured["passage_development"]["validated_citation_relations"]
+        assert links and links[0]["passages"][0]["source_id"] == "saved-source"
+        assert links[0]["inspection_status"] == "unknown"
+    else:
+        assert calls
+        first = saved["steps"][0]
+        assert first["observed_token_usage"]["input_tokens"] == 17
+        assert first["observed_token_usage"]["output_tokens"] is None
+        assert first["token_usage_status"] == "unavailable"
+        assert economics["session"]["input_tokens"]["known_subtotal"] == 17
+        assert economics["session"]["output_tokens"]["total"] is None
+        assert first.get("hard_budget_status") == "unknown_usage_reserved"
+    print("PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement")
+
+
+def _run_production_measurement(*, passage: bool) -> None:
+    import asyncio
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="sigma-production-measurement-") as directory:
+        root = Path(directory)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ):
+            asyncio.run(
+                _production_measurement_fixture(root / "projects" / "measure.sigma", passage=passage)
+            )
+
+
 if __name__ == "__main__":
     if "--integrated" in sys.argv:
         run_integrated_measurement_checks()
+        _run_production_measurement(passage=True)
     run()
+    _run_production_measurement(passage=False)
     print("PASS session observability")

@@ -1067,6 +1067,7 @@ def frozen_obligation_rates(
     if identity_state is None:
         return {"status": "unavailable", "reason": "canonical_identity_snapshot_missing"}
     artifacts = []
+    accepted_steps = []
     for record in sorted(records, key=lambda item: str(item.get("created_at", ""))):
         raw = record.get("artifacts")
         if not isinstance(raw, list):
@@ -1082,10 +1083,24 @@ def frozen_obligation_rates(
             artifact.setdefault("session_id", record.get("id"))
             artifact.setdefault("project_id", record.get("project_id"))
             artifacts.append(artifact)
+        steps = record.get("steps")
+        if isinstance(steps, list):
+            if len(accepted_steps) + len(steps) > 4096:
+                return {"status": "unavailable", "reason": "accepted_step_inventory_size_limit"}
+            for step in steps:
+                if isinstance(step, dict) and step.get("status") == "completed":
+                    accepted_steps.append({**step, "session_id": record.get("id")})
+    from inspect import signature
+
     from sigma.projects import ProjectError
 
     try:
-        ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
+        if "accepted_steps" in signature(sessions.obligation_ledger_view).parameters:
+            ledger = sessions.obligation_ledger_view(
+                artifacts, identity_state=identity_state, accepted_steps=accepted_steps
+            )
+        else:
+            ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
     except ProjectError:
         return {"status": "unavailable", "reason": "canonical_identity_snapshot_invalid"}
     ledger["unavailable_session_count"] = unavailable
