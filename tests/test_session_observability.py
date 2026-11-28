@@ -1210,12 +1210,12 @@ def _test_canonical_resolution_export(path: Any) -> None:
     """Actual path-backed and immutable snapshot readers agree on accepted closure."""
     from uuid import uuid4
 
-    from sigma import research_sessions
     from sigma.project_bundle import read_file, write_file
     from sigma.projects import initialize_project
     from sigma.research_evidence_catalog import build_catalog
 
     lifecycle = import_module("sigma.obligation_lifecycle")
+    research_sessions = import_module("sigma.research_sessions")
     view = initialize_project(
         path, "Canonical rate fixture", "Verify a scoped claim.", research_mode="mathematical"
     )
@@ -1292,6 +1292,7 @@ def _test_canonical_resolution_export(path: Any) -> None:
     }
     record = {
         "id": sid,
+        "session_number": 1,
         "project_id": project_id,
         "project_path": view.path,
         "strategy_id": strategy_id,
