@@ -68,6 +68,7 @@ from sigma.research_budget import (
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    finalize_access_manifest,
     history_relevance,
     reconcile_retrieval_results,
     relevance_terms,
@@ -401,12 +402,22 @@ class Skeptic(BaseModel):
     continuation_reviews: list[ContinuationReview] = Field(default_factory=list, max_length=8)
 
 
+class ContextReasoningStep(ResearchReasoningStep):
+    basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+
+
+class ContextReasoningAssessment(ReasoningAssessment):
+    basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+
+
 class ContextInvestigator(Investigator):
     context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
+    reasoning_steps: list[ContextReasoningStep] = Field(max_length=24)
 
 
 class ContextSkeptic(Skeptic):
     context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
+    reasoning_assessments: list[ContextReasoningAssessment] = Field(max_length=24)
     response: str = Field(min_length=1, max_length=12000)
     argument_summary: str = Field(max_length=12000)
 
@@ -4254,7 +4265,9 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "or external_evidence. Results arrive on a subsequent ordinary role turn; "
             "no additional model call is implied. Use [] when unnecessary. "
             "A result pointer or unavailable status is not evidence; rely only on "
-            "actual supplied content and the final evidence permissions."
+            "actual supplied content and the final evidence permissions. "
+            "For basis_passage_ids use only exact supplied retrieved_source_passages IDs; "
+            "otherwise use an empty array. Passage access does not independently verify a claim."
             if "current_peer_access" in context
             else ""
         )
@@ -4385,6 +4398,20 @@ def _role_input_audit(
         "request_body_sha256": hashlib.sha256(encoded).hexdigest(),
         "request_body_bytes": len(encoded),
         "request_body_byte_limit": _agent_wire_guard_bytes(record),
+        **(
+            {
+                "context_retrieval_outcomes": [
+                    {key: value for key, value in result.items() if key != "target"}
+                    for result in context.get("context_retrieval_results", [])
+                ],
+                "final_context_access": deepcopy(
+                    context.get("context_manifest", {}).get("final_evidence_selection", {})
+                ),
+                "wire_guard_enforced": True,
+            }
+            if "current_peer_access" in context
+            else {}
+        ),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
             {"evidence_provenance": audit_inventory(context)}
@@ -9308,6 +9335,19 @@ async def _call_provider(
         if role == "investigator"
         else validated.get("reasoning_assessments", [])
     )
+    if "current_peer_access" in context:
+        for item in reasoning_items:
+            if item.get("basis_passage_ids"):
+                from importlib import import_module
+                from importlib.util import find_spec
+
+                if find_spec("sigma.research_source_quality") is None:
+                    raise ProjectError("Passage citation service is unavailable")
+                try:
+                    basis = import_module("sigma.research_source_quality").claim_basis(item, context)
+                except ValueError as exc:
+                    raise ProjectError("Research reasoning cited a passage not supplied") from exc
+                item["passage_basis"] = basis
     if any(
         not set(item.get("basis_artifact_ids", [])) <= supplied_reasoning_sources
         for item in reasoning_items
@@ -9601,9 +9641,11 @@ async def _call(
     return result
 
 
-def _attach_requested_history(record: dict[str, Any], context: dict[str, Any], role: str) -> None:
+def _attach_requested_history(
+    record: dict[str, Any], context: dict[str, Any], role: str, cycle: int
+) -> None:
     """Resolve role requests against authorized, read-only project history."""
-    requests = role_retrieval_requests(record, role)
+    requests = role_retrieval_requests(record, role, cycle)
     if not requests:
         return
     strategy_id = record.get("strategy_id")
@@ -9625,6 +9667,13 @@ def _attach_requested_history(record: dict[str, Any], context: dict[str, Any], r
                 session.get("id") == record.get("id")
                 or session.get("project_id") != record.get("project_id")
                 or session.get("status") not in {"completed", "ended", "stopped"}
+                or (
+                    isinstance(record.get("session_number"), int)
+                    and (
+                        not isinstance(session.get("session_number"), int)
+                        or session["session_number"] >= record["session_number"]
+                    )
+                )
             ):
                 continue
             candidates.extend(
@@ -10128,7 +10177,7 @@ def _agent_context(
     if record.get("research_context_version") == 3:
         attach_current_peer(context, record, role, cycle)
         deduplicate_dispatch_notes(context)
-        _attach_requested_history(record, context, role)
+        _attach_requested_history(record, context, role, cycle)
     if packet:
         from sigma.continuations import compact_dispatch_packet
 
@@ -10324,6 +10373,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         context["desired_outcomes"] = record["desired_outcomes"]
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context)
+    finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
     if isinstance(access, dict) and access.get("role") in {"investigator", "skeptic"}:
@@ -10347,6 +10397,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
                 target = min(MAX_AGENT_CONTEXT_BYTES, max(1, limit // 2))
                 finalize_dispatch_evidence(context, limit=target)
                 reconcile_retrieval_results(context)
+                finalize_access_manifest(context)
                 _refresh_context_manifest_bytes(context)
 
 

@@ -8,6 +8,7 @@ from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
     reconcile_retrieval_results,
+    role_retrieval_requests,
     select_requested_history,
 )
 
@@ -75,6 +76,35 @@ def run() -> None:
     ]
     reconcile_retrieval_results(retrieved)
     assert results[0]["status"] == "omitted_dispatch_budget"
+    partial = {**artifacts[0], "evidence_availability": "pointer_only_original_not_supplied"}
+    rows, outcomes = select_requested_history(
+        [request], [("own", partial)], unavailable_history=False
+    )
+    assert not rows and outcomes[0]["status"] == "saved_original_not_available"
+    rows, outcomes = select_requested_history(
+        [request], [("own", artifacts[0]), ("prior", artifacts[0])], unavailable_history=False
+    )
+    assert not rows and outcomes[0]["status"] == "ambiguous_saved_identity"
+
+    causal = {
+        "id": "session",
+        "strategy_id": "s",
+        "pending_investigation": {"context_requests": [request]},
+        "artifacts": [
+            {
+                "id": "previous",
+                "strategy_id": "s",
+                "sequence": 1,
+                "skeptic_output": {"context_requests": [request]},
+            }
+        ],
+    }
+    first = role_retrieval_requests(causal, "skeptic", 2)
+    assert first == role_retrieval_requests(deepcopy(causal), "skeptic", 2)
+    assert first[0]["destination_cycle"] == 2
+    following = role_retrieval_requests(causal, "investigator", 2)
+    assert following[0]["request_id"] != first[0]["request_id"]
+    assert not role_retrieval_requests(causal, "investigator", 3)
 
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})

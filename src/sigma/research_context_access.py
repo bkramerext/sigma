@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from copy import deepcopy
@@ -10,6 +11,7 @@ from typing import Any
 MAX_HISTORY_REQUESTS = 4
 MAX_HISTORY_RESULT_BYTES = 48_000
 MAX_HISTORY_TOTAL_BYTES = 96_000
+POINTER = "pointer_only_original_not_supplied"
 
 _STOP_WORDS = frozenset(
     {
@@ -67,6 +69,22 @@ def _latest_artifact(record: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+def _partial(row: dict[str, Any]) -> bool:
+    return bool(
+        row.get("extract_truncated_fields")
+        or row.get("extract_complete") is False
+        or row.get("reasoning_steps_omitted")
+        or str(row.get("evidence_availability", "")).endswith("original_not_supplied")
+        or row.get("investigator_output_extract_complete") is False
+    )
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
 def attach_current_peer(
     context: dict[str, Any], record: dict[str, Any], role: str, cycle: int
 ) -> None:
@@ -74,20 +92,23 @@ def attach_current_peer(
     peer = "investigator" if role == "skeptic" else "skeptic"
     access: dict[str, Any] = {"role": peer, "status": "not_yet_available"}
     if role == "skeptic":
-        if isinstance(context.get("investigator_output"), dict):
+        output = context.get("investigator_output")
+        if isinstance(output, dict) and output and output.get("claim") and output.get("method"):
             access = {
                 "role": peer,
                 "status": "complete_saved_output_supplied",
                 "field": "investigator_output",
                 "step_id": context.get("investigator_step_id"),
             }
+            if _partial(output) or context.get("investigator_output_extract_complete") is False:
+                access["status"] = "partial_saved_output_supplied"
         else:
             access["status"] = "saved_peer_output_unavailable"
     else:
         latest = _latest_artifact(record)
         if latest is not None:
             output = latest.get("skeptic_output")
-            if isinstance(output, dict) and output:
+            if isinstance(output, dict) and output.get("response"):
                 context["previous_skeptic_output"] = deepcopy(output)
                 access = {
                     "role": peer,
@@ -95,6 +116,8 @@ def attach_current_peer(
                     "field": "previous_skeptic_output",
                     "artifact_id": latest.get("id"),
                 }
+                if _partial(output):
+                    access["status"] = "partial_saved_output_supplied"
             else:
                 access["status"] = "saved_peer_output_unavailable"
         elif cycle > 1:
@@ -124,22 +147,28 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
         context["context_manifest"]["exact_duplicate_history_notes_removed"] = removed
 
 
-def role_retrieval_requests(record: dict[str, Any], role: str) -> list[dict[str, Any]]:
-    """Only already accepted role outputs from this strategy may request material."""
-    outputs: list[tuple[str, Any]] = []
+def role_retrieval_requests(
+    record: dict[str, Any], role: str, cycle: int
+) -> list[dict[str, Any]]:
+    """Resolve requests only for the immediate destination slot, including retries."""
+    outputs: list[tuple[str, int, Any]] = []
     if role == "skeptic":
-        outputs.append(("investigator", record.get("pending_investigation")))
-    latest = _latest_artifact(record)
-    if latest is not None:
-        outputs.extend((name, latest.get(f"{name}_output")) for name in ("skeptic", "investigator"))
+        outputs.append(("investigator", cycle, record.get("pending_investigation")))
+    else:
+        latest = _latest_artifact(record)
+        if latest is not None and latest.get("strategy_cycle", latest.get("sequence")) == cycle - 1:
+            outputs.extend(
+                (name, cycle - 1, latest.get(f"{name}_output"))
+                for name in ("skeptic", "investigator")
+            )
     result: list[dict[str, Any]] = []
-    for name, output in outputs:
+    for name, origin_cycle, output in outputs:
         if not isinstance(output, dict):
             continue
         requests = output.get("context_requests")
         if not isinstance(requests, list):
             continue
-        for request in requests[:2]:
+        for index, request in enumerate(requests[:2]):
             if not isinstance(request, dict):
                 continue
             kind, target = request.get("kind"), request.get("target")
@@ -150,7 +179,18 @@ def role_retrieval_requests(record: dict[str, Any], role: str) -> list[dict[str,
                 or not target.strip()
             ):
                 continue
-            entry = {"requested_by": name, "kind": kind, "target": target}
+            identity = [
+                record.get("id"), record.get("strategy_id"), origin_cycle, name, index, kind, target
+            ]
+            entry = {
+                "request_id": _digest(identity),
+                "requested_by": name,
+                "origin_cycle": origin_cycle,
+                "destination_role": role,
+                "destination_cycle": cycle,
+                "kind": kind,
+                "target": target,
+            }
             if entry not in result:
                 result.append(entry)
     return result
@@ -175,6 +215,12 @@ _HISTORY_FIELDS = (
     "scientific_objective_review",
     "coordinator_decision",
     "retracted_by_artifact_ids",
+    "evidence_availability",
+    "extract_complete",
+    "extract_truncated_fields",
+    "reasoning_steps_omitted",
+    "investigator_output_extract_complete",
+    "source_session_id",
 )
 
 
@@ -230,9 +276,16 @@ def select_requested_history(
                 category, row = by_id[identifier]
                 result["artifact_id"] = identifier
                 result["category"] = category
+                if _partial(row) or any(
+                    isinstance(row.get(field), dict) and _partial(row[field])
+                    for field in ("investigator_output", "skeptic_output")
+                ):
+                    result["status"] = "saved_original_not_available"
+                    results.append(result)
+                    continue
                 projected = {key: row[key] for key in _HISTORY_FIELDS if key in row}
                 projected["retrieval_requested"] = True
-                projected["evidence_availability"] = "saved_substantive_fields"
+                result["source_digest"] = _digest(projected)
                 size = len(json.dumps(projected, ensure_ascii=False).encode("utf-8"))
                 if identifier in selected:
                     result["status"] = "selected_for_dispatch"
@@ -247,7 +300,12 @@ def select_requested_history(
 
 
 def reconcile_retrieval_results(context: dict[str, Any]) -> None:
-    """A selected result is available only while its original remains on the wire."""
+    """A retrieval never expands permissions or promotes a partial original."""
+    from sigma.research_evidence_catalog import build_catalog
+
+    catalog = context.get("evidence_catalog")
+    if not isinstance(catalog, dict):
+        catalog = build_catalog(context)
     for result in context.get("context_retrieval_results", []):
         if result.get("status") != "selected_for_dispatch":
             continue
@@ -259,5 +317,58 @@ def reconcile_retrieval_results(context: dict[str, Any]) -> None:
             for row in context.get(field, [])
             if isinstance(row, dict)
         )
+        source = catalog.get(result.get("category"), {}).get(result.get("artifact_id"), {})
         if not available:
             result["status"] = "omitted_dispatch_budget"
+        elif source.get("conflicted"):
+            result["status"] = "conflicting_source_identity"
+        elif source.get("availability") not in {"complete", "extract"}:
+            result["status"] = "saved_original_not_available"
+
+
+def finalize_access_manifest(context: dict[str, Any]) -> None:
+    """Expose actual final representation separately from initial selection diagnostics."""
+    if "current_peer_access" not in context:
+        return
+    catalog = context["evidence_catalog"]
+    access = context["current_peer_access"]
+    if access["role"] == "investigator":
+        source = catalog["current_investigator"]
+        access["step_citable"] = source.get("step_id") is not None
+        if source["availability"] != "complete" and access["status"] == "complete_saved_output_supplied":
+            access["status"] = (
+                "partial_saved_output_supplied"
+                if source["availability"] == "extract"
+                else "saved_peer_output_unavailable"
+            )
+    else:
+        source = catalog["own"].get(access.get("artifact_id"), {})
+        access["artifact_citable"] = (
+            source.get("availability") in {"complete", "extract"} and not source.get("conflicted")
+        )
+    manifest = context["context_manifest"]
+    manifest["current_peer_access"] = dict(access)
+    manifest["selection_diagnostics_scope"] = (
+        "sources and initial omission counts describe initial selection; "
+        "final_evidence_selection and evidence_catalog describe the actual wire"
+    )
+    summary: dict[str, Any] = {}
+    for category in ("own", "prior", "peer", "continuation"):
+        rows = catalog[category]
+        groups: dict[str, list[str]] = {}
+        for identifier, source in rows.items():
+            label = "conflicted" if source["conflicted"] else source["availability"]
+            groups.setdefault(label, []).append(identifier)
+        candidates = getattr(context, "candidates", {}).get(category, [])
+        omitted = [identifier for identifier in candidates if identifier not in rows]
+        if omitted:
+            groups["omitted"] = omitted
+        summary[category] = {
+            label: {
+                "count": len(ids),
+                "ids": ids[:4],
+                "unlisted_count": max(0, len(ids) - 4),
+            }
+            for label, ids in groups.items()
+        }
+    manifest["final_evidence_selection"] = summary
