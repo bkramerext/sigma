@@ -118,16 +118,17 @@ def _claims(
     """Combine current observations with durable prior ownership."""
     groups = state.get("groups", {})
     lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
-    owner_by_id: dict[str, str] = {
-        identifier: key for key, identifier in groups.items()
-    }
+    owner_by_id: dict[str, str] = {identifier: key for key, identifier in groups.items()}
     owners = state.get("digest_groups", {})
     claims: dict[str, set[str]] = {}
     for key, digests in requested.items():
         for digest in digests:
             candidates = claims.setdefault(digest, set())
             candidates.add(key)
-            prior = owners.get(digest) or owner_by_id.get(lookup.get(digest))
+            identifier = lookup.get(digest)
+            prior = owners.get(digest) or (
+                owner_by_id.get(identifier) if isinstance(identifier, str) else None
+            )
             if prior is not None:
                 candidates.add(prior)
     ambiguous = set(state.get("ambiguous_digests", []))
@@ -284,10 +285,10 @@ def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, st
 
 def assign_project_obligation_groups(
     path: str, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Allocate canonical groups and expose immutable prior compact aliases."""
     if not requested:
-        return {}, {}
+        return {}, AliasLookup({}, set())
     selected: dict[str, str] = {}
     legacy = AliasLookup({}, set())
 
@@ -305,7 +306,7 @@ def assign_project_obligation_groups(
 
 def read_project_obligation_groups(
     path: str, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Passive lookup: never allocate IDs or create missing storage."""
     project = project_path(path)
     if project.suffix == ".json":
@@ -320,7 +321,7 @@ def read_project_obligation_groups(
 
 def read_obligation_groups(
     raw: bytes | None, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Project-scoped immutable alias snapshot lookup for offline export/replay."""
     state = _state(raw)
     groups = state.get("groups", {})

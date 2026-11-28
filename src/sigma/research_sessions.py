@@ -10775,6 +10775,8 @@ def _accepted_obligation_basis(
         body = payload["input"]
         if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict):
             body = body[0].get("content")
+        if not isinstance(body, str):
+            return "accepted_basis_unavailable"
         context = json.loads(body)
         if (
             not isinstance(context, dict)

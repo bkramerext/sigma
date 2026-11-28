@@ -377,9 +377,7 @@ def validate_review_dependencies(
         else "unknown"
         for identifier, item in supplied.items()
     }
-    invalidated = {
-        review["obligation_id"] for review in reviews if review["status"] != "addressed"
-    }
+    invalidated = {review["obligation_id"] for review in reviews if review["status"] != "addressed"}
     reviewed: set[str] = set()
     for review in reviews:
         identifier = review["obligation_id"]

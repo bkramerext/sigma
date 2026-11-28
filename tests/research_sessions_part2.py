@@ -3952,9 +3952,7 @@ def test_wave2_obligation_lifecycle(path: Path):
         else:
             raise AssertionError("A retracted prerequisite cannot support closure")
     supplied[prerequisite]["justification_status"] = "accepted_exact_wire"
-    validate_review_dependencies(
-        supplied, [review(dependent, "addressed")], require_supported=True
-    )
+    validate_review_dependencies(supplied, [review(dependent, "addressed")], require_supported=True)
     for unavailable in (
         {dependent: supplied[dependent]},
         {**supplied, prerequisite: {"status": "addressed"}},
@@ -4119,23 +4117,35 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert accepted["counts"]["addressed"] == 1, accepted
     assert accepted_by_id[prerequisite]["justification_status"] == "accepted_exact_wire"
     assert accepted["chronology_unknown_count"] == 0
-    assert research_sessions.obligation_ledger_view(
-        [proof, second, closed], identity_state=frozen, accepted_steps=[step]
-    ) == accepted
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, second, closed], identity_state=frozen, accepted_steps=[step]
+        )
+        == accepted
+    )
     bad_step = deepcopy(step)
     bad_step["provider_input_audit"]["request_body_sha256"] = "0" * 64
-    assert research_sessions.obligation_ledger_view(
-        [proof, closed], identity_state=frozen, accepted_steps=[bad_step]
-    )["counts"]["addressed"] == 0
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, closed], identity_state=frozen, accepted_steps=[bad_step]
+        )["counts"]["addressed"]
+        == 0
+    )
     forged = deepcopy(closed)
     forged["skeptic_output"]["obligation_reviews"][0]["basis_artifact_ids"] = ["absent"]
-    assert research_sessions.obligation_ledger_view(
-        [proof, forged], identity_state=frozen, accepted_steps=[step]
-    )["counts"]["addressed"] == 0
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, forged], identity_state=frozen, accepted_steps=[step]
+        )["counts"]["addressed"]
+        == 0
+    )
     revoked = {**proof, "retracted_by_artifact_ids": ["later"]}
-    assert research_sessions.obligation_ledger_view(
-        [revoked, closed], identity_state=frozen, accepted_steps=[step]
-    )["counts"]["addressed"] == 0
+    assert (
+        research_sessions.obligation_ledger_view(
+            [revoked, closed], identity_state=frozen, accepted_steps=[step]
+        )["counts"]["addressed"]
+        == 0
+    )
     later_offset = artifact(
         "offset-reopen", [distinct], "2026-01-04T00:30:00-05:00", session_id=sid
     )
