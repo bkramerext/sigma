@@ -10,14 +10,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
 import socket
 import ssl
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from urllib.parse import unquote, urljoin, urlsplit
+from uuid import UUID
 
 from sigma import project_evidence, research_reference_content, research_source_quality
 from sigma.projects import project_write_lock
@@ -31,10 +34,15 @@ _BINARY_PDF_MEDIA_TYPES = {"application/octet-stream", "binary/octet-stream", "a
 _SUPPORTED_MEDIA_TYPES = {"application/pdf", "text/plain", "text/html"} | _BINARY_PDF_MEDIA_TYPES
 
 
-def _fetch_url_once(url: str) -> tuple[bytes, str, str]:
+def _fetch_url_once(
+    url: str, *, approved_urls: frozenset[str] | None = None,
+    max_bytes: int = MAX_REMOTE_BYTES,
+) -> tuple[bytes, str, str]:
     current = url
     deadline = time.monotonic() + MAX_LINK_SECONDS
     for redirect_count in range(3):
+        if approved_urls is not None and not _approved_external_url(current, approved_urls):
+            raise ValueError("unapproved_external_destination")
         host, host_header, _, path, address_info = research_reference_content._public_endpoint(
             current, allow_http=True
         )
@@ -79,20 +87,22 @@ def _fetch_url_once(url: str) -> tuple[bytes, str, str]:
                 if content_type not in _SUPPORTED_MEDIA_TYPES:
                     raise ValueError("unsupported_media_type")
                 declared = response.getheader("Content-Length")
-                if declared and int(declared) > MAX_REMOTE_BYTES:
+                if declared and int(declared) > max_bytes:
                     raise ValueError("document_too_large")
                 payload = bytearray()
-                while len(payload) <= MAX_REMOTE_BYTES:
+                while len(payload) <= max_bytes:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("evidence_fetch_deadline")
                     secure.settimeout(remaining)
-                    chunk = response.read1(min(16384, MAX_REMOTE_BYTES + 1 - len(payload)))
+                    chunk = response.read1(min(16384, max_bytes + 1 - len(payload)))
                     if not chunk:
                         break
                     payload.extend(chunk)
-                if len(payload) > MAX_REMOTE_BYTES:
+                if len(payload) > max_bytes:
                     raise ValueError("document_too_large")
+                if declared is not None and len(payload) != int(declared):
+                    raise ValueError("incomplete_http_document")
                 data = bytes(payload)
                 # GitHub raw and other file hosts serve valid PDFs with a generic
                 # binary media type. Accept only PDF-magic bytes, never arbitrary
@@ -461,3 +471,185 @@ def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict
             "provenance": "User-supplied external document; extracted assertions are unverified.",
         }
     return {**entry, "status": "unavailable", "reason": "unsupported_source_type"}
+
+
+MAX_OPTIONAL_ATTEMPTS = 4
+MAX_OPTIONAL_BYTES = 2 * 1024 * 1024
+
+
+def _approved_external_url(url: str, approved_urls: frozenset[str]) -> bool:
+    """Exact trusted operator allowlist, never a model-supplied authority."""
+    if url not in approved_urls or len(url) > 2048 or any(ord(c) < 32 for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+            or parts.port not in {None, 443}
+            or parts.hostname.lower().rstrip(".") == "localhost"
+        ):
+            return False
+        try:
+            return ipaddress.ip_address(parts.hostname).is_global
+        except ValueError:
+            return True  # Live transport still performs pinned public DNS validation.
+    except ValueError:
+        return False
+
+
+def acquire_external_evidence(
+    path: str,
+    session_id: str,
+    url: str,
+    *,
+    query: str,
+    approved_urls: frozenset[str],
+    attempt_limit: int,
+    transport: Callable[[str], tuple[bytes, str, str]] | None = None,
+    allow_live: bool = False,
+    retry_failed: bool = False,
+) -> dict:
+    """Acquire optional evidence with explicit scope, durable bounded attempts.
+
+    Trusted application code supplies approved_urls, the cap and live authority;
+    neither a model nor an imported session can grant them. The injected
+    transport is for offline tests. Pending reservations never auto-replay.
+    At most one relevant approved link is followed from an inadequate index.
+    """
+    if not _approved_external_url(url, approved_urls):
+        return {"status": "denied", "reason": "unapproved_external_destination", "sources": []}
+    if transport is None and not allow_live:
+        return {"status": "denied", "reason": "live_acquisition_not_authorized", "sources": []}
+    if type(attempt_limit) is not int or not 1 <= attempt_limit <= MAX_OPTIONAL_ATTEMPTS:
+        return {"status": "denied", "reason": "invalid_acquisition_budget", "sources": []}
+    try:
+        if str(UUID(session_id)) != session_id:
+            raise ValueError("noncanonical_session_id")
+    except (ValueError, TypeError):
+        return {"status": "denied", "reason": "invalid_session_id", "sources": []}
+    project_evidence._require_source_editor()
+    # Validate real project/session membership before consulting or writing a ledger.
+    from sigma import research_sessions
+
+    research_sessions._read(path, session_id)
+    prefix = f"artifacts/source_material/snapshots/{session_id}/optional"
+    ledger_path = prefix + "/acquisition.json"
+
+    def read_ledger() -> dict:
+        raw = project_evidence._read(path, ledger_path)
+        if raw is None:
+            return {"version": 1, "attempt_limit": attempt_limit, "attempts": []}
+        ledger = json.loads(raw)
+        if (
+            not isinstance(ledger, dict)
+            or ledger.get("version") != 1
+            or type(ledger.get("attempt_limit")) is not int
+            or not 1 <= ledger["attempt_limit"] <= MAX_OPTIONAL_ATTEMPTS
+            or not isinstance(ledger.get("attempts"), list)
+            or len(ledger["attempts"]) > ledger["attempt_limit"]
+            or any(
+                not isinstance(row, dict)
+                or row.get("number") != index
+                or not isinstance(row.get("url"), str)
+                or row.get("status") not in {"pending", "finished"}
+                for index, row in enumerate(ledger["attempts"], 1)
+            )
+        ):
+            raise ValueError("invalid_optional_acquisition_ledger")
+        return ledger
+
+    def encoded(ledger: dict) -> bytes:
+        return json.dumps(ledger, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+    def acquire(target: str, parent: str | None) -> tuple[dict, bytes | None]:
+        if not _approved_external_url(target, approved_urls):
+            return {"status": "denied", "reason": "unapproved_external_destination"}, None
+        with project_write_lock(path):
+            ledger = read_ledger()
+            rows = [row for row in ledger["attempts"] if row["url"] == target]
+            if rows:
+                previous = rows[-1]
+                if previous["status"] == "pending":
+                    return {"status": "pending", "reason": "interrupted_or_in_progress"}, None
+                saved = previous.get("source")
+                if not isinstance(saved, dict):
+                    raise ValueError("invalid_optional_source_checkpoint")
+                if saved.get("status") == "retrieved" or not retry_failed:
+                    return saved, None
+            cap = min(ledger["attempt_limit"], attempt_limit)
+            if len(ledger["attempts"]) >= cap:
+                return {"status": "exhausted", "reason": "acquisition_budget_exhausted"}, None
+            number = len(ledger["attempts"]) + 1
+            ledger["attempts"].append(
+                {"number": number, "url": target, "parent_url": parent, "status": "pending"}
+            )
+            project_evidence._write(path, {ledger_path: encoded(ledger)})
+        payload = None
+        try:
+            fetched = (
+                transport(target)
+                if transport is not None
+                else _fetch_url_once(
+                    target, approved_urls=approved_urls, max_bytes=MAX_OPTIONAL_BYTES
+                )
+            )
+            data, media_type, resolved = fetched
+            if (
+                len(data) > MAX_OPTIONAL_BYTES
+                or media_type not in _SUPPORTED_MEDIA_TYPES
+                or not _approved_external_url(resolved, approved_urls)
+            ):
+                raise ValueError("optional_source_outside_policy")
+            payload = data
+            result = read_link(target, fetched)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            result = {
+                "status": "unavailable", "url": target,
+                "retrieval_status": "unavailable",
+                "extraction_quality": research_source_quality.assess_extraction(None),
+                "reason": str(exc)[:160],
+            }
+        result["id"] = "external:" + hashlib.sha256(target.encode("utf-8")).hexdigest()
+        result["acquisition_parent_url"] = parent
+        result["publication_date"] = None
+        result["provenance"] = "Optional external source; assertions are unverified evidence."
+        with project_write_lock(path):
+            ledger = read_ledger()
+            row = ledger["attempts"][number - 1]
+            if row["url"] != target or row["status"] != "pending":
+                raise ValueError("optional_acquisition_checkpoint_changed")
+            updates = {}
+            if payload is not None:
+                member = f"{prefix}/{number}.bin"
+                updates[member] = payload
+                result["snapshot_path"] = member
+            row.update(status="finished", source=result)
+            updates[ledger_path] = encoded(ledger)
+            project_evidence._write(path, updates)
+        return result, payload
+
+    first, payload = acquire(url, None)
+    results = [first]
+    if (
+        payload is not None
+        and first.get("content_type") == "text/html"
+        and first.get("extraction_quality", {}).get("reason")
+        in {"navigation_or_index_only", "headings_only"}
+    ):
+        candidates = research_source_quality.relevant_links(
+            payload.decode("utf-8"), first.get("resolved_url", url), query, approved_urls
+        )
+        if candidates:
+            linked, _ = acquire(candidates[0], url)
+            results.append(linked)
+    return {
+        "status": "available" if any(
+            row.get("status") == "retrieved" for row in results
+        ) else first["status"],
+        "sources": results,
+    }

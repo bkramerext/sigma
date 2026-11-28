@@ -478,7 +478,61 @@ def test_relevant_link_policy() -> None:
     ]
 
 
+
+def test_bounded_optional_acquisition_and_lookup() -> None:
+    from sigma import research_sessions, research_source_quality
+
+    base = "https://example.org/index"
+    target = "https://example.org/paper"
+    denied = "https://example.org/private"
+    approved = frozenset({base, target, "https://example.org/third"})
+    session_id = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional.sigma"
+        initialize_project(path, "Optional evidence", "Investigate")
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+            calls = []
+
+            def fetch(url: str):
+                calls.append(url)
+                if url == base:
+                    return b"<a href='/paper'>Evidence study</a>", "text/html", url
+                return b"Evidence study: qualified claim.", "text/plain", url
+
+            def acquire(url: str):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path), session_id, url, query="evidence", approved_urls=approved,
+                    attempt_limit=2, transport=fetch,
+                )
+
+            assert acquire(denied)["status"] == "denied"
+            result = acquire(base)
+            assert result["status"] == "available"
+            assert calls == [base, target]
+            assert result["sources"][0]["retrieval_status"] == "retrieved"
+            assert result["sources"][1]["acquisition_parent_url"] == base
+            assert acquire(target)["status"] == "available"
+            assert acquire("https://example.org/third")["status"] == "exhausted"
+            assert calls == [base, target]
+            record = {"optional_external_evidence": result["sources"]}
+            lookup = research_source_quality.lookup_saved_passages(record, query="evidence")
+            assert lookup["status"] == "available"
+            row = lookup["passages"][0]
+            wire = {"retrieved_source_passages": [row]}
+            assert research_source_quality.passage_permissions(wire) == {row["id"]}
+            assert research_source_quality.claim_basis(
+                {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]}, wire
+            )["epistemic_basis"] == "assumption"
+            assert not research_source_quality.passage_permissions(
+                {"retrieved_source_passages": [row, {**row, "text": "fake"}]}
+            )
+            assert research_source_quality.lookup_saved_passages(
+                record, query="evidence", byte_limit=1
+            )["status"] == "omitted"
+
+
 if __name__ == "__main__":
+    test_bounded_optional_acquisition_and_lookup()
     test_extraction_quality_and_passages()
     test_relevant_link_policy()
     test_project_evidence_lifecycle()

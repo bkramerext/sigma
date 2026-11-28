@@ -7,6 +7,7 @@ of the underlying document. No network, model, or mutable index is required.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from html.parser import HTMLParser
@@ -131,9 +132,7 @@ def source_readiness(sources: list[dict[str, Any]]) -> dict[str, Any]:
         )
     return {
         "sources": rows,
-        "material_gaps": [
-            row["id"] for row in rows if row["quality"] != "adequate"
-        ],
+        "material_gaps": [row["id"] for row in rows if row["quality"] != "adequate"],
         "advisory_only": True,
     }
 
@@ -227,9 +226,11 @@ def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]
                 "start": start,
                 "end": stop,
                 "text": text[start:stop],
+                "passage_sha256": _digest(text[start:stop]),
                 "context_start": context_start,
                 "context_end": context_stop,
                 "context": text[context_start:context_stop],
+                "context_sha256": _digest(text[context_start:context_stop]),
                 "publication_date": source.get("publication_date"),
                 "retrieved_at": source.get("retrieved_at"),
                 "source_incomplete": source.get("incomplete_extract"),
@@ -237,3 +238,127 @@ def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]
             }
         )
     return results
+
+
+def lookup_saved_passages(
+    record: Mapping[str, Any], *, query: str, limit: int = 4, byte_limit: int = 12000
+) -> dict[str, Any]:
+    """Lookup only this record's frozen sources, never perform network I/O."""
+    stage = record.get("supplied_evidence_compilation")
+    sources = (
+        stage.get("sources") if isinstance(stage, Mapping) else None
+    )
+    if not isinstance(sources, list):
+        sources = record.get("uploaded_project_evidence", [])
+    optional = record.get("optional_external_evidence", [])
+    if not isinstance(sources, list):
+        sources = []
+    if not isinstance(optional, list):
+        optional = []
+    rows = [row for row in [*sources, *optional] if isinstance(row, Mapping)]
+    if not rows:
+        return {"status": "missing", "passages": [], "omitted_count": 0}
+    candidates = {}
+    for row in rows:
+        for passage in query_passages(row, query):
+            candidates[passage["id"]] = passage
+    if not candidates:
+        status = "inaccessible" if any(
+            row.get("status") != "retrieved" or not row.get("excerpt") for row in rows
+        ) else "missing"
+        return {"status": status, "passages": [], "omitted_count": 0}
+    terms = _terms(query[:1000])
+    ranked = sorted(
+        candidates.values(),
+        key=lambda row: (-len(terms & _terms(row["text"])), row["id"]),
+    )
+    selected: list[dict[str, Any]] = []
+    cap = min(max(0, byte_limit), 32000)
+    for row in ranked:
+        if len(selected) >= min(max(0, limit), MAX_PASSAGES):
+            break
+        encoded = json.dumps([*selected, row], ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) <= cap:
+            selected.append(row)
+    return {
+        "status": "available" if selected else "omitted",
+        "passages": selected,
+        "omitted_count": len(ranked) - len(selected),
+    }
+
+
+def valid_passage(row: Any) -> bool:
+    """Validate a supplied exact-span representation, not its scientific truth."""
+    if not isinstance(row, Mapping):
+        return False
+    strings = (
+        "id", "source_id", "content_sha256", "extract_sha256",
+        "text", "passage_sha256", "context", "context_sha256",
+    )
+    if any(not isinstance(row.get(key), str) or not row[key] for key in strings):
+        return False
+    if any(
+        not re.fullmatch(r"[0-9a-f]{64}", row[key])
+        for key in ("content_sha256", "extract_sha256", "passage_sha256", "context_sha256")
+    ):
+        return False
+    keys = ("start", "end", "context_start", "context_end")
+    if any(type(row.get(key)) is not int for key in keys):
+        return False
+    start, end, left, right = (row[key] for key in keys)
+    if not 0 <= left <= start < end <= right <= MAX_SOURCE_CHARS:
+        return False
+    text, context = row["text"], row["context"]
+    return bool(
+        end - start == len(text) <= MAX_PASSAGE_CHARS
+        and right - left == len(context) <= MAX_PASSAGE_CHARS + 600
+        and context[start - left:end - left] == text
+        and _digest(text) == row["passage_sha256"]
+        and _digest(context) == row["context_sha256"]
+        and row["id"] == "passage:" + _digest(
+            f"{row['source_id']}:{row['content_sha256']}:{row['extract_sha256']}:{start}:{end}"
+        )
+    )
+
+
+def passage_permissions(context: Mapping[str, Any]) -> set[str]:
+    """Only supplied, structurally exact, nonconflicting passage rows are citable.
+
+    Permission applies to the visible passage, never an entire original source,
+    proof, or obligation closure. A pointer or lookup history is insufficient.
+    """
+    rows = context.get("retrieved_source_passages")
+    if not isinstance(rows, list):
+        return set()
+    accepted: dict[str, Any] = {}
+    denied = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or not isinstance(row.get("id"), str):
+            continue
+        identifier = row["id"]
+        if not valid_passage(row) or (identifier in accepted and accepted[identifier] != row):
+            denied.add(identifier)
+        else:
+            accepted[identifier] = row
+    return set(accepted) - denied
+
+
+def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
+    """Record inspected source basis separately from the step's epistemic status."""
+    ids = step.get("basis_passage_ids", [])
+    if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
+        raise ValueError("invalid_passage_citations")
+    if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context):
+        raise ValueError("passage_citation_not_supplied")
+    epistemic = step.get("epistemic_status")
+    classification = {
+        "deduction": "deductive",
+        "assumption": "assumption",
+        "computation": "computational",
+        "conjecture": "speculative",
+    }.get(epistemic, "unverified")
+    return {
+        "epistemic_basis": classification,
+        "inspected_passage_ids": ids,
+        "independently_verified": False,
+    }
