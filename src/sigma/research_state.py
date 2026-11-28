@@ -119,7 +119,11 @@ def _scope(artifact: dict[str, Any]) -> list[str]:
 
 
 def build_current_understanding(
-    project_id: str, sessions: list[dict[str, Any]], *, unavailable_records: int = 0
+    project_id: str,
+    sessions: list[dict[str, Any]],
+    *,
+    unavailable_records: int = 0,
+    current_desired_outcomes: str = "",
 ) -> CurrentUnderstanding:
     """Pure deterministic projection. Every displayed relationship has a source.
 
@@ -530,9 +534,7 @@ def build_current_understanding(
     current = [
         row["id"]
         for row in latest_by_strategy.values()
-        if row["status"] not in {
-            "superseded_reported", "refuted_reported", "objective_retraction_reported"
-        }
+        if row["status"] not in {"superseded_reported", "refuted_reported", "objective_retraction_reported"}
     ]
     next_questions = [
         {
@@ -560,7 +562,12 @@ def build_current_understanding(
         limitations.append(
             "Historical obligations without reliable ID-linked dispositions remain unreconciled; they are not automatically proposed as mandatory work."
         )
-    continuity = build_continuity(entries, ordered, explicit_changes=changes)
+    continuity = build_continuity(
+        entries,
+        ordered,
+        explicit_changes=changes,
+        current_desired_outcomes=current_desired_outcomes,
+    )
     # A bounded projection for the existing Current Understanding read model.
     # Every full record remains available in findings/obligations; the view
     # never converts an agent's saved claim into independently established truth.
@@ -638,4 +645,9 @@ def build_current_understanding(
 def current_understanding(path: str) -> CurrentUnderstanding:
     view = inspect_project(path)
     records, unavailable = read_session_snapshot(path)
-    return build_current_understanding(view.project.id, records, unavailable_records=unavailable)
+    return build_current_understanding(
+        view.project.id,
+        records,
+        unavailable_records=unavailable,
+        current_desired_outcomes=view.project.desired_outcomes,
+    )
