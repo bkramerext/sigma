@@ -252,9 +252,7 @@ def read_obligation_groups(
             {
                 lookup[digest]
                 for digest in digests
-                if digest in lookup
-                and digest not in ambiguous
-                and len(claims[lookup[digest]]) == 1
+                if digest in lookup and digest not in ambiguous and len(claims[lookup[digest]]) == 1
             }
             - occupied,
             key=lambda value: int(value[1:]),
