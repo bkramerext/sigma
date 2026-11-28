@@ -209,7 +209,7 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
         status = item.get("status") if isinstance(item, dict) else None
         # Keep material retractions alongside unresolved obligations; an
         # old unresolved note must not displace a newer negative finding.
-        tier = 0 if _active_obligation_status(status) or status == "retracted" else 1
+        tier = 0 if active_obligation_status(status) or status == "retracted" else 1
         return tier, -index
 
     priority = sorted(range(len(ledger)), key=priority_for)
@@ -283,7 +283,7 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
     }
 
 
-def _active_obligation_status(status: Any) -> bool:
+def active_obligation_status(status: Any) -> bool:
     # GREEN owns lifecycle semantics. The older standalone branch has only
     # unresolved; new states become active when its additive module is present.
     if status == "unresolved":
@@ -708,7 +708,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         if isinstance(refs, list):
             obligation["source_refs"] = visible_refs(refs)
         obligation.pop("evidence_review_status", None)
-        if _active_obligation_status(obligation.get("status")) and not (
+        if active_obligation_status(obligation.get("status")) and not (
             obligation.get("supplied_source_artifact_ids")
             or obligation.get("source_step_ids")
             or obligation.get("basis_artifact_ids")
@@ -716,7 +716,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         ):
             obligation["source_artifact_availability"] = POINTER
             obligation["evidence_review_status"] = "no_supplied_basis; investigate or defer"
-        elif _active_obligation_status(obligation.get("status")) and not (
+        elif active_obligation_status(obligation.get("status")) and not (
             adequate_arguments.intersection(obligation.get("supplied_source_artifact_ids", []))
             or adequate_arguments.intersection(obligation.get("basis_artifact_ids", []))
             or catalog["current_investigator"]["closure_argument"]

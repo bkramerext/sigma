@@ -72,8 +72,8 @@ from sigma.research_context_access import (
     history_relevance,
     peer_retrieval_lineage,
     reconcile_retrieval_results,
-    requested_peer_argument,
     relevance_terms,
+    requested_peer_argument,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -4100,7 +4100,7 @@ def _research_schema_validation_reason(exc: ValidationError) -> str:
     return "Research response failed JSON schema validation: " + "; ".join(problems)
 
 
-def _research_schema(model: type[BaseModel]) -> dict[str, Any]:
+def _research_schema(model: type[BaseModel], *, legacy_obligations: bool = True) -> dict[str, Any]:
     """Normalize every object in the provider wire schema, including $defs.
 
     Pydantic defaults are application-side parsing behavior, not valid strict
@@ -4109,6 +4109,13 @@ def _research_schema(model: type[BaseModel]) -> dict[str, Any]:
     all scientific-evidence constraints after decoding.
     """
     schema = model.model_json_schema()
+    if legacy_obligations:
+        review = schema.get("$defs", {}).get("ObligationReview")
+        if isinstance(review, dict):
+            props = review["properties"]
+            props.pop("depends_on", None)
+            props.pop("dependency_rationale", None)
+            props["status"]["pattern"] = "^(unresolved|addressed|superseded|retracted|unknown)$"
 
     def normalize(node: Any) -> None:
         if isinstance(node, dict):
@@ -4151,8 +4158,12 @@ def _inactive_role_lists(role: str, context: dict[str, Any]) -> set[str]:
     return fields
 
 
-def _role_wire_schema(role: str, context: dict[str, Any]) -> dict[str, Any]:
-    schema = _research_schema(_role_schema_model(role, context))
+def _role_wire_schema(
+    role: str, context: dict[str, Any], *, legacy_obligations: bool = True
+) -> dict[str, Any]:
+    schema = _research_schema(
+        _role_schema_model(role, context), legacy_obligations=legacy_obligations
+    )
     inactive = _inactive_role_lists(role, context)
     if "current_peer_access" not in context:
         return schema
@@ -4432,7 +4443,9 @@ def _role_request_payload(
                 "type": "json_schema",
                 "name": f"research_{role}",
                 "strict": True,
-                "schema": _role_wire_schema(role, context),
+                "schema": _role_wire_schema(
+                    role, context, legacy_obligations=record.get("obligation_lifecycle_version") != 1
+                ),
             }
         },
     }
@@ -11428,7 +11441,7 @@ def _select_context_artifacts(
     unresolved_source_ids: set[str] = set()
     source_omissions: list[dict[str, Any]] = []
     for item in obligation_ledger:
-        if item.get("status") != "unresolved":
+        if not research_context_budget.active_obligation_status(item.get("status")):
             continue
         sources = [
             value
@@ -11899,7 +11912,7 @@ def _restore_requested_peers(
             None,
         )
         audit = origin.get("provider_input_audit") if origin else None
-        previous_lineage = {}
+        previous_lineage: dict[str, Any] = {}
         if isinstance(audit, dict):
             decoded = dict(audit)
             decoded.pop("request_body", None)
@@ -11927,7 +11940,9 @@ def _restore_requested_peers(
                     metadata = provenance.get("historical_omission_metadata", {})
                     stored = metadata.get("peer_retrieval_lineage", {})
                     previous_lineage = {
-                        key: value for key, value in stored.items() if key in visible
+                        key: value
+                        for key, value in stored.items()
+                        if isinstance(key, str) and key in visible
                     }
         restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
         if restored is not None:
@@ -13183,7 +13198,9 @@ async def _portfolio_role_call(
     if not _same_session_project(record_for_preflight, view):
         raise ProjectError("Project identity changed; session paused before a new call.")
     if record_for_preflight.get("research_context_version") == 3:
-        await _service_optional_role_evidence(path, session_id, strategy_id, role, cycle, state_lock)
+        await _service_optional_role_evidence(
+            path, session_id, strategy_id, role, cycle, state_lock
+        )
     try:
         credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
     except Exception as exc:

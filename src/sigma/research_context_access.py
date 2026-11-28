@@ -198,7 +198,8 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
                 continue
             kind, target = request.get("kind"), request.get("target")
             if (
-                kind not in (
+                kind
+                not in (
                     "historical_artifact",
                     "historical_query",
                     "external_evidence",
@@ -383,9 +384,9 @@ def reconcile_retrieval_results(
             result["status"] = "omitted_dispatch_budget"
         elif source.get("conflicted"):
             result["status"] = "conflicting_source_identity"
-        elif source.get("availability") not in {"complete", "extract"}:
-            result["status"] = "saved_original_not_available"
-        elif category == "peer" and source.get("availability") != "complete":
+        elif source.get("availability") not in {"complete", "extract"} or (
+            category == "peer" and source.get("availability") != "complete"
+        ):
             result["status"] = "saved_original_not_available"
 
 
@@ -439,6 +440,7 @@ def finalize_access_manifest(context: dict[str, Any]) -> None:
             for label, ids in groups.items()
         }
     manifest["final_evidence_selection"] = summary
+
 
 def complete_peer_projection(row: dict[str, Any]) -> dict[str, Any] | None:
     """Only a complete, unretracted saved pair can be requested as a whole argument."""
@@ -533,7 +535,10 @@ def requested_peer_argument(
         projection = complete_peer_projection(matches[0])
         if projection is None:
             result["status"] = "peer_retracted_or_incomplete"
-        elif len(json.dumps(projection, ensure_ascii=False).encode("utf-8")) > MAX_HISTORY_RESULT_BYTES:
+        elif (
+            len(json.dumps(projection, ensure_ascii=False).encode("utf-8"))
+            > MAX_HISTORY_RESULT_BYTES
+        ):
             result["status"] = "omitted_result_budget"
         else:
             result.update(
