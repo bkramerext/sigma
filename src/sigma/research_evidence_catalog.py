@@ -439,8 +439,10 @@ def _compatible_text(
 
 def _compatible_inspections(first: dict[str, Any], second: dict[str, Any]) -> bool:
     for field in ("sha256", "size_bytes", "media_type", "execution_id"):
-        if field in first and field in second and (
-            type(first[field]) is not type(second[field]) or first[field] != second[field]
+        if (
+            field in first
+            and field in second
+            and (type(first[field]) is not type(second[field]) or first[field] != second[field])
         ):
             return False
     a, b = first.get("inspection"), second.get("inspection")
@@ -522,8 +524,10 @@ def _compatible_executions(first: dict[str, Any], second: dict[str, Any]) -> boo
         "stdout_base64",
         "stderr_base64",
     ):
-        if field in first and field in second and (
-            type(first[field]) is not type(second[field]) or first[field] != second[field]
+        if (
+            field in first
+            and field in second
+            and (type(first[field]) is not type(second[field]) or first[field] != second[field])
         ):
             return False
     for field in ("stdout", "stderr"):
