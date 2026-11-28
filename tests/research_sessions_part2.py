@@ -3829,10 +3829,12 @@ def test_wave2_obligation_lifecycle(path: Path):
     rows = research_sessions.obligation_ledger_view(
         [first, second, third, fourth], identity_path=view.path
     )
-    assert rows["counts"]["addressed"] == 1, rows
+    assert rows["counts"]["addressed"] == 0, rows
+    assert rows["reported_counts"]["addressed"] == 1, rows
     assert rows["counts"]["blocked"] == 2, rows
     by_id = {row["obligation_id"]: row for row in rows["obligations"]}
-    assert by_id[dependent]["blocking_dependencies"] == []  # no automatic closure
+    assert by_id[dependent]["blocking_dependencies"] == [prerequisite]
+    assert by_id[prerequisite]["justification_status"] == "accepted_basis_unavailable"
     assert by_id[dependent]["status"] == "blocked"
     assert by_id[dependent]["rejected_dispositions"]
     assert by_id[prerequisite]["rejected_dispositions"]
@@ -3857,6 +3859,20 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert subset_group[key1] == fresh_groups[key1]
     assert raw not in subset_aliases
     assert raw in _state(subset_raw)["ambiguous_digests"]
+
+    # Disjoint allocation must detect a collision against the prior owner,
+    # including passive reads before the second allocation and after restart.
+    for earlier, later_key in ((key1, key2), (key2, key1)):
+        first_state, first_ids, _ = _group_update(legacy, {earlier: [raw]})
+        passive, old_aliases = read_obligation_groups(first_state, {later_key: [raw]})
+        assert not passive and raw not in old_aliases
+        later_state, later_ids, old_aliases = _group_update(first_state, {later_key: [raw]})
+        assert later_ids[later_key] != first_ids[earlier]
+        assert raw not in old_aliases and "o1" in old_aliases.ambiguous_ids
+        assert raw in _state(later_state)["ambiguous_digests"]
+        both, aliases = read_obligation_groups(later_state, {earlier: [raw], later_key: [raw]})
+        assert both == {**first_ids, **later_ids} and raw not in aliases
+        assert "o1" not in aliases.group_aliases.get(later_key, [])
 
     # Two distinct digests pointing to one old compact ID are equally
     # ambiguous. Neither ordering may arbitrarily claim the historic ID.
@@ -3925,6 +3941,32 @@ def test_wave2_obligation_lifecycle(path: Path):
             )
     supplied[prerequisite]["status"] = "addressed"
     validate_review_dependencies(supplied, [review(dependent, "addressed")])
+    for ordered in (
+        [review(prerequisite, "retracted"), review(dependent, "addressed")],
+        [review(dependent, "addressed"), review(prerequisite, "retracted")],
+    ):
+        try:
+            validate_review_dependencies(supplied, ordered)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("A retracted prerequisite cannot support closure")
+    supplied[prerequisite]["justification_status"] = "accepted_exact_wire"
+    validate_review_dependencies(
+        supplied, [review(dependent, "addressed")], require_supported=True
+    )
+    for unavailable in (
+        {dependent: supplied[dependent]},
+        {**supplied, prerequisite: {"status": "addressed"}},
+    ):
+        try:
+            validate_review_dependencies(
+                unavailable, [review(dependent, "addressed")], require_supported=True
+            )
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Omitted or unsupported prerequisite must not close a dependent")
 
     source = {
         "id": "external:fixture",
@@ -3951,6 +3993,45 @@ def test_wave2_obligation_lifecycle(path: Path):
     blockers = acquisition_blockers(attempts)
     assert len(blockers) == 3 and len(blockers[0]["attempts"]) == 2
     assert all(row["status"] == "blocked" for row in blockers)
+    recovered = acquisition_blockers(
+        [
+            *attempts,
+            {
+                "session_id": "second",
+                "number": 3,
+                "status": "finished",
+                "source": {**source, "status": "retrieved"},
+            },
+            {
+                "session_id": "second",
+                "number": 4,
+                "status": "pending",
+                "source": {"id": source["id"], "status": "unavailable", "reason": "pending"},
+            },
+        ]
+    )
+    assert len(recovered) == 4
+    assert recovered[2]["status"] == "recovered"
+    assert recovered[1]["access_recovery"] == "different_version_available"
+    assert recovered[-1]["status"] == "unknown"
+    assert recovered[-1]["attempts"][0]["number"] == 4
+
+    # Only explicit immutable source/version/cause references can group access
+    # notes beyond literal text. Distinct versions or causes remain distinct.
+    source_id = "external:" + "c" * 64
+    access_note = f"Retrieve missing source {source_id} version {'a' * 64} cause {'b' * 64}"
+    same_access = access_note.replace("Retrieve", "Obtain")
+    access_rows, _, _ = research_sessions._obligation_ledger(
+        [
+            artifact("access1", [access_note]),
+            artifact("access2", [same_access, same_access.replace("b" * 64, "d" * 64)]),
+        ],
+        identity_path=view.path,
+        unbounded_for_admission=True,
+    )
+    assert len(access_rows) == 2
+    assert access_rows[0]["acquisition_reference"]["source_id"] == source_id
+    assert access_rows[0]["source_artifact_count"] == 2
 
     # Offline consumers must use the frozen identity map rather than infer
     # compact aliases from current filesystem state.
@@ -3980,6 +4061,128 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert observations[0]["observed_at"] == "2026-01-02T00:00:00Z"
     assert observations[0]["merge_at"] is None
     assert read_file(view.path, "research-sessions/obligation-ids.json") == frozen
+
+    # A complete recorded request and matching accepted Skeptic step support
+    # a closure, while a forged/unsupplied basis or corrupted audit cannot.
+    from sigma.research_evidence_catalog import build_catalog
+
+    sid = str(uuid4())
+    proof = {
+        **first,
+        "session_id": sid,
+        "reasoning_steps": [{"argument": "An explicit complete supporting argument."}],
+    }
+    close_review = review(prerequisite, "addressed")
+    closed = artifact(
+        "accepted-close",
+        [],
+        "2026-01-04T00:00:00Z",
+        session_id=sid,
+        strategy_cycle=4,
+        obligation_lifecycle_version=1,
+        skeptic_output={"obligation_reviews": [close_review]},
+    )
+    wire_context = {
+        "strategy_id": strategy_id,
+        "scheduler_version": 2,
+        "prior_artifacts": [proof],
+        "obligation_ledger": [{"obligation_id": prerequisite, "status": "unresolved"}],
+        "context_manifest": {},
+    }
+    wire_context["evidence_catalog"] = build_catalog(wire_context)
+    research_sessions._refresh_context_manifest_bytes(wire_context)
+    audit = research_sessions._role_input_audit(
+        {
+            "model": "gpt-6-sol",
+            "reasoning_effort": "medium",
+            "mode": "chatgpt",
+            "obligation_lifecycle_version": 1,
+        },
+        "skeptic",
+        wire_context,
+        None,
+    )
+    audit["status"] = "provider_response_received"
+    step = {
+        "role": "skeptic",
+        "status": "completed",
+        "strategy_id": strategy_id,
+        "session_id": sid,
+        "cycle": 4,
+        "output": {"obligation_reviews": [close_review]},
+        "provider_input_audit": audit,
+    }
+    accepted = research_sessions.obligation_ledger_view(
+        [closed, second, proof], identity_state=frozen, accepted_steps=[step]
+    )
+    accepted_by_id = {row["obligation_id"]: row for row in accepted["obligations"]}
+    assert accepted["counts"]["addressed"] == 1, accepted
+    assert accepted_by_id[prerequisite]["justification_status"] == "accepted_exact_wire"
+    assert accepted["chronology_unknown_count"] == 0
+    assert research_sessions.obligation_ledger_view(
+        [proof, second, closed], identity_state=frozen, accepted_steps=[step]
+    ) == accepted
+    bad_step = deepcopy(step)
+    bad_step["provider_input_audit"]["request_body_sha256"] = "0" * 64
+    assert research_sessions.obligation_ledger_view(
+        [proof, closed], identity_state=frozen, accepted_steps=[bad_step]
+    )["counts"]["addressed"] == 0
+    forged = deepcopy(closed)
+    forged["skeptic_output"]["obligation_reviews"][0]["basis_artifact_ids"] = ["absent"]
+    assert research_sessions.obligation_ledger_view(
+        [proof, forged], identity_state=frozen, accepted_steps=[step]
+    )["counts"]["addressed"] == 0
+    revoked = {**proof, "retracted_by_artifact_ids": ["later"]}
+    assert research_sessions.obligation_ledger_view(
+        [revoked, closed], identity_state=frozen, accepted_steps=[step]
+    )["counts"]["addressed"] == 0
+    later_offset = artifact(
+        "offset-reopen", [distinct], "2026-01-04T00:30:00-05:00", session_id=sid
+    )
+    result = research_sessions.obligation_ledger_view(
+        [later_offset, closed, proof], identity_state=frozen, accepted_steps=[step]
+    )
+    assert result["counts"]["addressed"] == 0
+
+    # Carry a supported prerequisite through the actual saved-session index.
+    # A later session can review its dependent without re-proving that basis.
+    dependent_observation = artifact(
+        "dependency",
+        [],
+        "2026-01-04T01:00:00Z",
+        session_id=sid,
+        obligation_dispositions=[
+            review(
+                dependent,
+                "blocked",
+                depends_on=[prerequisite],
+                dependency_rationale="Requires the earlier bound.",
+            )
+        ],
+    )
+    research_sessions._save(
+        view.path,
+        {
+            "id": sid,
+            "project_id": project_id,
+            "project_path": view.path,
+            "strategy_id": strategy_id,
+            "status": "ended",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-04T01:00:00Z",
+            "artifacts": [proof, closed, dependent_observation],
+            "steps": [step],
+        },
+    )
+    snapshot, _, _, _, _, _ = research_sessions._prior_session_obligations_index(
+        view.path, str(uuid4()), [strategy_id]
+    )
+    by_snapshot = {row["obligation_id"]: row for row in snapshot}
+    assert by_snapshot[prerequisite]["justification_status"] == "accepted_exact_wire"
+    assert by_snapshot[dependent]["depends_on"] == [prerequisite]
+    validate_review_dependencies(
+        by_snapshot, [review(dependent, "addressed")], require_supported=True
+    )
 
     records = [
         {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},
