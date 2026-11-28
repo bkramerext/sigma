@@ -460,7 +460,8 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
         row.get("code") == "provider_or_strategy_failure" for row in continuity["blockers"]
     )
     coverage = continuity["desired_outcomes"][0]
-    assert coverage["coverage"] == "assessment_reported"
+    assert coverage["coverage"] == "partial_assessment_reported"
+    assert coverage["unassessed_text_lines"] == ["Explain the construction"]
     assert coverage["reports"][0]["matched_requirements"] == ["Establish the bound"]
     assert coverage["reports"][0]["basis_state"] == "recorded_basis_available"
     assert "Explain the construction" in coverage["text"]
@@ -474,7 +475,15 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
     assert empty["continuity"]["changes"] == []
     assert empty["continuity"]["compact_understanding"]["established_findings"] == []
     unassessed = {**synthetic_session([]), "desired_outcomes": "An unassessed objective"}
-    assert build_current_understanding("project", [unassessed])["continuity"]["desired_outcomes"][0]["coverage"] == "unassessed"
+    assert (
+        build_current_understanding("project", [unassessed])["continuity"]["desired_outcomes"][0][
+            "coverage"
+        ]
+        == "unassessed"
+    )
+    current = build_current_understanding("project", [], current_desired_outcomes="New goal")
+    assert current["continuity"]["desired_outcomes"][0]["current"] is True
+    assert current["continuity"]["desired_outcomes"][0]["coverage"] == "unassessed"
 
 
 def test_wave2_selective_peer_sharing_and_compact_bounds():
