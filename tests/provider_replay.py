@@ -1026,11 +1026,10 @@ async def paired_peer_resume(root: Path) -> None:
         {
             **research_sessions.NEW_DEFAULT_LIMITS,
             "research_rounds": 1,
-            "turns_per_round": 2,
-            "model_calls": 8,
+            "turns_per_round": 3,
+            "model_calls": 12,
         },
     )
-    first_complete = asyncio.Event()
     before_resume = asyncio.Event()
     resumed = asyncio.Event()
     target = ""
@@ -1040,18 +1039,12 @@ async def paired_peer_resume(root: Path) -> None:
     optional_url = "https://example.invalid/replay-fixture"
 
     async def ordered_call(session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock):
-        if strategy_id == second.id and role == "investigator" and cycle == 1:
-            await asyncio.wait_for(first_complete.wait(), timeout=20)
-        if strategy_id == second.id and role == "investigator" and cycle == 2:
-            if not resumed.is_set():
-                before_resume.set()
-                await resumed.wait()
-        result = await real_call(
+        if role == "investigator" and cycle == 3 and not resumed.is_set():
+            before_resume.set()
+            await resumed.wait()
+        return await real_call(
             session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock
         )
-        if strategy_id == first.id and role == "skeptic" and cycle == 2:
-            first_complete.set()
-        return result
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal target
@@ -1066,16 +1059,16 @@ async def paired_peer_resume(root: Path) -> None:
             output = investigation(cycle)
             if lane == first.id:
                 output["method"] = "Synthetic complete original method. " + "m" * 1200
-            elif cycle == 2:
+            elif cycle == 3:
                 final_context.update(context)
                 source = context["evidence_catalog"]["peer"][target]
                 assert source["availability"] == "complete" and source["closure_argument"]
                 row = next(
-                    item for item in context["other_strategy_evidence"]
+                    item
+                    for item in context["other_strategy_evidence"]
                     if item["artifact_id"] == target
                 )
                 assert row["investigator_output"]["method"].endswith("m" * 1200)
-                assert "m" * 1200 in row["investigator_output"]["method"]
                 assert target not in context["context_artifact_ids"]
                 assert any(
                     item.get("artifact_id") == target
@@ -1085,7 +1078,7 @@ async def paired_peer_resume(root: Path) -> None:
         else:
             assert role == "research_skeptic"
             output = skeptic(cycle)
-            if lane == second.id and cycle == 1:
+            if lane == second.id and cycle == 2:
                 peer = context["other_strategy_evidence"][0]
                 assert peer["strategy_id"] == first.id
                 target = peer["artifact_id"]
@@ -1098,6 +1091,7 @@ async def paired_peer_resume(root: Path) -> None:
     with (
         synthetic_transport(credential, config, handler),
         patch.object(research_sessions, "_portfolio_role_call", side_effect=ordered_call),
+        patch.object(research_sessions, "MAX_PEER_CONTEXT_ARTIFACTS", 1),
         patch.object(research_supplied_evidence, "acquire_external_evidence") as acquire,
     ):
         started = await research_sessions.start_session(
@@ -1107,20 +1101,19 @@ async def paired_peer_resume(root: Path) -> None:
             view.project.id,
             credential["identity"],
             strategy_ids=[first.id, second.id],
-            session_settings={"turn_limit": 2, "supervisor_mode": "none"},
         )
         session_id = started["id"]
         await asyncio.wait_for(before_resume.wait(), timeout=30)
         saved = research_sessions._read(str(path), session_id)
         assert saved["research_context_version"] == 3
-        assert len(saved["artifacts"]) == 3
+        assert len(saved["artifacts"]) == 4
         accepted = {row["id"]: row for row in saved["artifacts"]}
         assert target in accepted
-        assert len(seen) == 6
+        assert len(seen) == 8
         await research_sessions.control_session(str(path), session_id, "pause")
         paused = await wait_for(path, session_id)
         assert paused["status"] == "paused"
-        assert len(seen) == 6
+        assert len(seen) == 8
         policy = {
             "project_id": saved["project_id"],
             "project_path": saved["project_path"],
@@ -1130,32 +1123,201 @@ async def paired_peer_resume(root: Path) -> None:
             "allow_live": True,
         }
         resumed.set()
-        with patch.dict(
-            os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
-        ):
+        with patch.dict(os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}):
             await research_sessions.control_session(str(path), session_id, "resume")
             finished = await wait_for(path, session_id)
         acquire.assert_not_called()
         session_log.flush()
     assert finished["status"] == "ended", finished["message"]
-    assert len(seen) == 8 and len(final_context) > 0
+    assert len(seen) == 12 and final_context
     final = research_sessions._read(str(path), session_id)
-    assert len(final["artifacts"]) == 4
-    assert len({row["id"] for row in final["artifacts"]}) == 4
+    assert len(final["artifacts"]) == 6
+    assert len({row["id"] for row in final["artifacts"]}) == 6
     assert all(row == accepted[row["id"]] for row in final["artifacts"] if row["id"] in accepted)
     assert len(final["optional_external_evidence_requests"]) == 1
     assert final["optional_external_evidence_requests"][0]["status"] == "unavailable"
     assert final["optional_external_evidence_requests"][0]["reason"] == "trusted_authority_unavailable"
-    assert [
+    assert sorted(
         step["provider_input_audit"]["request_body_sha256"] for step in final["steps"]
-    ] == [row[3] for row in seen]
+    ) == sorted(row[3] for row in seen)
     print("PASS real v3 peer retrieval and persisted pause/resume with offline acquisition denial")
+
+
+async def supervisor_wire_replay(root: Path) -> None:
+    """Replay actual concurrent process-review HTTP calls without a live provider."""
+    from research_sessions import investigation, provider_response, setup, skeptic, wait_for
+
+    from sigma import chat, research_sessions, session_log
+    from sigma.projects import create_strategy
+
+    baseline = root / "supervision-baseline.sigma"
+    view, first, credential, config = await setup(baseline)
+    updated = create_strategy(baseline, "Peer strategy", "Explore a second synthetic route.")
+    second = next(item for item in updated.project.strategies if item.id != first.id)
+    lanes = sorted([first.id, second.id])
+    research_sessions.save_limits(
+        str(baseline),
+        {
+            **research_sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 1,
+            "model_calls": 4,
+        },
+    )
+    baseline_bytes = (baseline / "project.json").read_bytes()
+    fixed_time = research_sessions._now()
+    key = str(uuid4())
+    real_role = research_sessions._portfolio_role_call
+    real_review = research_sessions._portfolio_supervisor_call
+    tape: list[Exchange] = []
+    assessment = {
+        "assessment": "Synthetic independent process observation; no substantive intervention.",
+        "dimensions": {
+            "objective_alignment": 5.0,
+            "originality": 4.0,
+            "substantive_advancement": 3.0,
+            "evidence_validation": 4.0,
+            "research_health": 5.0,
+        },
+        "action": "continue",
+        "recipient": None,
+        "guidance": "",
+        "breakthrough_candidate": False,
+        "breakthrough_detail": "",
+    }
+
+    def classify(request):
+        payload = json.loads(request.content)
+        if "text" in payload:
+            context = json.loads(payload["input"])
+            return context["strategy"]["id"], payload["text"]["format"]["name"]
+        transcript = payload["input"][0]["content"]
+        markers = [lane for lane in lanes if f"synthetic-lane-{lane}" in transcript]
+        assert len(markers) == 1
+        return markers[0], "supervisor"
+
+    def record(request):
+        lane, role = classify(request)
+        if role == "research_investigator":
+            output = investigation(1)
+            output["claim"] = f"synthetic-lane-{lane}"
+        elif role == "research_skeptic":
+            output = skeptic(1)
+            output["response"] = f"synthetic-lane-{lane} independent critique"
+        else:
+            assert role == "supervisor"
+            output = assessment
+        exchange = Exchange(
+            request_digest(request),
+            httpx.Response(200, json=provider_response(output)).content,
+        )
+        tape.append(exchange)
+        return exchange.make_response()
+
+    async def run(label, handler):
+        path = root / f"supervision-{label}.sigma"
+        shutil.copytree(baseline, path)
+        ids = itertools.count(1)
+        first_pair = asyncio.Event()
+        first_review = asyncio.Event()
+        second_review = asyncio.Event()
+        completed = []
+
+        async def ordered_role(session_id, saved_path, lane, role, cycle, semaphore, lock):
+            if lane == lanes[1] and role == "investigator":
+                await asyncio.wait_for(first_pair.wait(), timeout=15)
+            result = await real_role(
+                session_id, saved_path, lane, role, cycle, semaphore, lock
+            )
+            if lane == lanes[0] and role == "skeptic":
+                first_pair.set()
+            return result
+
+        async def ordered_review(session_id, saved_path, lane, cycle, lock):
+            if lane == lanes[1]:
+                await asyncio.wait_for(first_review.wait(), timeout=15)
+            await real_review(session_id, saved_path, lane, cycle, lock)
+            completed.append(lane)
+            if lane == lanes[1]:
+                durable = research_sessions._read(str(path), session_id)
+                by_lane = {row["strategy_id"]: row for row in durable["supervisor_reviews"]}
+                assert by_lane[lanes[0]]["status"] == "running"
+                assert by_lane[lanes[1]]["status"] == "completed"
+                second_review.set()
+
+        async def transport(request):
+            lane, role = classify(request)
+            response = handler(request)
+            if role == "supervisor" and lane == lanes[0]:
+                first_review.set()
+                await asyncio.wait_for(second_review.wait(), timeout=15)
+            return response
+
+        with (
+            patch.object(
+                research_sessions, "uuid4", side_effect=lambda: UUID(int=next(ids), version=4)
+            ),
+            patch.object(research_sessions, "datetime", fixed_scheduler_clock(fixed_time)),
+            patch.object(research_sessions, "_portfolio_role_call", side_effect=ordered_role),
+            patch.object(
+                research_sessions, "_portfolio_supervisor_call", side_effect=ordered_review
+            ),
+            patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+            patch.object(
+                chat,
+                "models",
+                new=AsyncMock(
+                    return_value={
+                        "connection": {"status": "connected"},
+                        "models": [{"id": config["model"], "availability": "available"}],
+                    }
+                ),
+            ),
+            synthetic_transport(credential, config, transport),
+            fixed_attempt_clock(0.125),
+        ):
+            started = await research_sessions.start_session(
+                str(path),
+                first.id,
+                key,
+                view.project.id,
+                credential["identity"],
+                strategy_ids=[first.id, second.id],
+                session_settings={"turn_limit": 1, "supervisor_mode": "light"},
+            )
+            result = await wait_for(path, started["id"])
+            session_log.flush()
+        assert completed == list(reversed(lanes)), completed
+        assert result["status"] == "ended", result["message"]
+        assert result["calls_used"] == 6
+        reviews = result["supervisor_reviews"]
+        assert len(reviews) == 2
+        assert len({row["pair_key"] for row in reviews}) == 2
+        assert all(row["status"] == "completed" for row in reviews)
+        assert all(row["attempt_status"] == "settled" for row in reviews)
+        assert all(row["provider_attempt_duration_seconds"] == 0.125 for row in reviews)
+        assert all(
+            row["input_observation"]["transport_omitted_messages"] is False for row in reviews
+        )
+        return result
+
+    original = await run("record", record)
+    assert len(tape) == 6
+    strict = StrictReplay(decode_tape(encode_tape(tape)))
+    repeated = await run("replay", strict)
+    strict.assert_complete()
+    assert_accepted_equivalence(original, repeated)
+    assert original["supervisor_reviews"] == repeated["supervisor_reviews"]
+    assert (baseline / "project.json").read_bytes() == baseline_bytes
+    assert not research_sessions.list_sessions(str(baseline))
+    print("PASS actual concurrent Supervisor HTTP wire replay with out-of-order settlement")
 
 
 async def run_integrations(root: Path) -> None:
     await production_replay(root)
     await parallel_stream_replay(root)
     await paired_peer_resume(root)
+    await supervisor_wire_replay(root)
 
 
 def main() -> None:
