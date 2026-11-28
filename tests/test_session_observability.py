@@ -8,7 +8,7 @@ from itertools import permutations
 from typing import Any
 from unittest.mock import patch
 
-from sigma import research_metrics
+from sigma import research_budget, research_metrics
 from sigma import session_observability as obs
 
 
@@ -617,6 +617,30 @@ def _test_economics() -> None:
     )
     assert changes["change_counts"] == {"repetition": 2, "refinement_recorded": 1}
     assert changes["independent_advancement_rate"] is None
+
+    # Non-ASCII estimates use exact serialized UTF-8 bytes, not character count.
+    ledger = research_budget.new_ledger(
+        call_limit=3,
+        input_token_limit=100_000,
+        output_tokens_per_call=10,
+        cost_limit_usd=1,
+        input_price_per_million=2,
+        output_price_per_million=4,
+    )
+    raw = json.dumps({"input": "λ漢字"}, ensure_ascii=False).encode()
+    reservation = research_budget.reserve_before_dispatch(ledger, call_id="call", request_body=raw)
+    assert reservation["estimated_input_tokens"] == (len(raw) + 3) // 4
+    assert reservation["input_token_bound"] == len(raw) + 8192
+    assert reservation["estimate_input_price_per_million"] == 2
+    assert reservation["estimate_price_basis"] == "session_frozen_budget_rates_uncached"
+    research_budget.settle_after_response(ledger, call_id="call", input_tokens=9, output_tokens=3)
+    research_budget.reserve_before_dispatch(ledger, call_id="uncertain", request_body=raw)
+    research_budget.mark_unknown(ledger, call_id="uncertain")
+    estimates = research_metrics.reservation_estimates({"hard_budget_ledger": ledger})
+    assert estimates["observed_pairs"] == 1
+    assert estimates["entries"][0]["actual_minus_estimate"] == 9 - (len(raw) + 3) // 4
+    assert estimates["entries"][1]["settled_input_tokens"] is None
+    assert estimates["entries"][1]["actual_minus_estimate"] is None
 
 
 def _test_independent_rq() -> None:

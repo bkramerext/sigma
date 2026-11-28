@@ -64,3 +64,9 @@ have unknown advancement rates. Export reserves the per-request expansion
 ceiling before decompressing and reports skipped wire analyses. Skipped review
 slots are preserved independently of paid attempts; missing/out-of-order
 obligation transitions cannot establish rates.
+
+The reservation diagnostic retains the actual session-frozen rates used by
+its estimate and compares only settled input usage to the original estimate.
+Unknown/failed/rejected usage is not a zero estimation error. The conservative
+hard reservation still uses the exact serialized request byte length plus its
+existing safety overhead; no change to authorization or retry policy.

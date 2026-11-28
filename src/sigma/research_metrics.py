@@ -300,6 +300,9 @@ def project(
             "cycle": cycle,
             "receipt": receipt,
             "status": _safe_label(row.get("status")),
+            "attempt_status": _safe_label(row.get("attempt_status")),
+            "usage_status": _safe_label(row.get("token_usage_status")),
+            "failure_kind": _safe_label(row.get("failure_kind")),
             "resume_sequence": (
                 row.get("resume_sequence") if type(row.get("resume_sequence")) is int else None
             ),
@@ -385,7 +388,7 @@ def project(
         "version": 1,
         "definitions": {
             "price_basis": PRICE_BASIS,
-            "token_subsets": "cached input is part of input; reasoning is part of output",
+            "usage_subsets": "cached input is part of input; reasoning is part of output",
             "context_estimate": (
                 "byte-weighted allocation of reported input; not exact tokenizer attribution"
             ),
@@ -412,6 +415,13 @@ def project(
         ],
         "attempts": entries,
         "unrecorded_attempts": unrecorded_attempts,
+        "not_dispatched_attempts": sum(
+            row.get("attempt_status") == "not_dispatched" for row in rows
+        ),
+        "attempts_without_reported_usage": sum(
+            entry["input_tokens"] is None or entry["output_tokens"] is None for entry in entries
+        ),
+        "predispatch_estimates": reservation_estimates(record),
         "analyzed_wire_bytes": analyzed_wire_bytes,
         "wire_attempts_skipped_at_size_limit": skipped_wire_attempts,
         "receipt_counts": {
@@ -491,6 +501,47 @@ def from_saved_record(
     )
 
 
+def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
+    """Compare frozen advisory estimates to reported settlement, never authorize dispatch."""
+    ledger = record.get("hard_budget_ledger")
+    calls = ledger.get("calls") if isinstance(ledger, dict) else None
+    if not isinstance(calls, list):
+        return {"status": "unavailable", "observed_pairs": 0}
+    entries = []
+    errors: list[int] = []
+    for row in calls:
+        if not isinstance(row, dict):
+            continue
+        estimated = row.get("estimated_input_tokens")
+        if type(estimated) is not int or estimated < 0:
+            estimated = None
+        actual = row.get("input_tokens") if row.get("status") == "settled" else None
+        if type(actual) is not int or actual < 0:
+            actual = None
+        delta = actual - estimated if actual is not None and estimated is not None else None
+        if delta is not None:
+            errors.append(delta)
+        entries.append(
+            {
+                "call_id": _safe_label(row.get("call_id")),
+                "estimated_input_tokens": estimated,
+                "settled_input_tokens": actual,
+                "actual_minus_estimate": delta,
+                "estimate_basis": _safe_label(row.get("estimate_basis")),
+                "price_basis": _safe_label(row.get("estimate_price_basis")),
+            }
+        )
+    return {
+        "status": "recorded" if errors else "insufficient_settled_pairs",
+        "observed_pairs": len(errors),
+        "mean_absolute_input_error": sum(abs(error) for error in errors) / len(errors)
+        if errors
+        else None,
+        "entries": entries,
+        "qualification": "Advisory uncalibrated estimates; hard bounds and actual usage prevail.",
+    }
+
+
 def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
     """Use PURPLE's saved source-quality metadata; legacy extraction is unknown."""
     compilation = record.get("supplied_evidence_compilation")
@@ -509,9 +560,7 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
             continue
         digest = row.get("content_sha256") or row.get("sha256")
         version = (
-            digest
-            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
-            else None
+            digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
         )
         quality = row.get("extraction_quality")
         state = quality.get("state") if isinstance(quality, dict) else None
