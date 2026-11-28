@@ -13261,9 +13261,6 @@ async def _portfolio_role_call(
                 "provider_response_received"
             ):
                 response_received = True
-                partial = response_audit.get("observed_token_usage")
-                if isinstance(partial, dict) and response_usage is None:
-                    step["observed_token_usage"] = partial
                 if response_usage is None and isinstance(response_audit.get("usage"), dict):
                     response_usage = response_audit["usage"]
                 provider_response_id = response_audit.get("provider_response_id")
@@ -13276,6 +13273,10 @@ async def _portfolio_role_call(
                         if item["strategy_id"] == strategy_id
                     )
                     step = next(item for item in record["steps"] if item["id"] == step_id)
+                    if exc.usage is None and isinstance(response_audit, dict):
+                        partial = response_audit.get("observed_token_usage")
+                        if isinstance(partial, dict):
+                            step["observed_token_usage"] = partial
                     step.update(
                         {
                             "status": "incomplete",
@@ -13431,6 +13432,10 @@ async def _portfolio_role_call(
                         step["response_validation_kind"] = validation_kind
                     if response_usage is not None:
                         step["token_usage"] = response_usage
+                    elif isinstance(response_audit, dict):
+                        partial = response_audit.get("observed_token_usage")
+                        if isinstance(partial, dict):
+                            step["observed_token_usage"] = partial
                 input_tokens = response_usage.get("input_tokens") if response_usage else None
                 output_tokens = response_usage.get("output_tokens") if response_usage else None
                 reported_usage = (
@@ -17692,6 +17697,10 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     "provider_response_status": provider_response_status,
                     "validation_failure": validation_failure,
                     "token_usage": usage,
+                    **(
+                        {"observed_token_usage": partial}
+                        if usage is None and partial is not None else {}
+                    ),
                     "usage_status": usage_status,
                     "retry_decision": retry_decision,
                     "retry_delay_seconds": retry_delay_seconds,

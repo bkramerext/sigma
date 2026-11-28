@@ -499,9 +499,7 @@ def project(
                 skipped_wire_attempts += 1
         if units is None or role == "unknown" or strategy is None:
             uncertain_history.add(scope)
-        if units is None:
-            pass
-        else:
+        if units is not None:
             seen = history.setdefault(scope, set())
             current: set[str] = set()
             categories: dict[str, int] = {}
@@ -515,7 +513,12 @@ def project(
                 elif fingerprint in seen:
                     kind = "repeated"
                 elif (
-                    any(possibly_same_scope(scope, prior) for prior in uncertain_history)
+                    role == "unknown"
+                    or strategy is None
+                    or any(
+                        candidate in uncertain_history
+                        for candidate in (scope, (role, None), ("unknown", strategy), ("unknown", None))
+                    )
                     or not inventory_complete
                 ):
                     kind = "unknown"
@@ -713,6 +716,7 @@ def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
 
     def numeric(value: Any) -> int | float | None:
         return value if type(value) in (int, float) and 0 <= value < math.inf else None
+
     for row in calls:
         if not isinstance(row, dict):
             continue
@@ -763,9 +767,11 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
     known_optional = isinstance(optional, list)
     if not known_mandatory and not known_optional:
         return {"status": "unavailable", "independent_claim_verification": None}
-    rows = (mandatory if known_mandatory else []) + (optional if known_optional else [])
+    rows = (mandatory if isinstance(mandatory, list) else []) + (
+        optional if isinstance(optional, list) else []
+    )
     versions: dict[tuple[str, str | None], set[str]] = {}
-    retrieval_counts: dict[str, set[str]] = {}
+    retrieval_counts: dict[tuple[str, str | None], set[str]] = {}
     unidentified = 0
     for row in rows:
         if not isinstance(row, dict):
@@ -784,9 +790,13 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
         if state not in ("adequate", "inadequate", "unavailable") or version is None:
             state = "unknown"
         versions.setdefault((identifier, version), set()).add(state)
-        retrieval = row.get("retrieval_status") or row.get("status")
-        retrieval = retrieval if retrieval in ("retrieved", "unavailable", "failed", "not_requested") else "unknown"
-        retrieval_counts.setdefault(identifier + ":" + str(version), set()).add(retrieval)
+        raw_retrieval = row.get("retrieval_status") or row.get("status")
+        retrieval = (
+            raw_retrieval
+            if raw_retrieval in ("retrieved", "unavailable", "failed", "not_requested")
+            else "unknown"
+        )
+        retrieval_counts.setdefault((identifier, version), set()).add(retrieval)
     counts: dict[str, int] = dict.fromkeys(("adequate", "inadequate", "unavailable", "unknown"), 0)
     for values in versions.values():
         state = next(iter(values)) if len(values) == 1 else "unknown"

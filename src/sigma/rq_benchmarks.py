@@ -235,8 +235,13 @@ def replay_observation(
     output = replay_output(result)
     if reviewed_output_sha256 != freeze(output):
         raise ValueError("Independent reviewer output digest does not match the replay result")
+    if any(
+        row.get("reviewed_output_sha256", reviewed_output_sha256) != reviewed_output_sha256
+        for row in assessments
+    ):
+        raise ValueError("Independent review refers to a different saved output")
     evaluation = evaluate(
-        assessments,
+        [{**row, "reviewed_output_sha256": reviewed_output_sha256} for row in assessments],
         finding_ids=set(output["finding_ids"]),
         evidence_ids=set(output["evidence_ids"]),
         total_tokens=output["reported_total_tokens"],
@@ -259,7 +264,7 @@ def bind_observation(
         "mode": "offline",
         "controls": deepcopy(controls),
         "variant_settings": deepcopy(variant_settings),
-        "output": output,
+        "output": deepcopy(output),
         "reviewed_output_sha256": reviewed_output_sha256,
         "evaluation": deepcopy(evaluation),
     }
@@ -375,6 +380,10 @@ def validated_observation(value: Any) -> dict[str, Any] | None:
         evaluation is None
         or evaluation["total_tokens"] != output["reported_total_tokens"]
         or any(evaluation[key] != output[key] for key in ("finding_ids", "evidence_ids"))
+        or any(
+            row.get("reviewed_output_sha256") != value["reviewed_output_sha256"]
+            for row in evaluation["review_observations"]
+        )
     ):
         return None
     try:
@@ -551,9 +560,18 @@ def advisory(
     recent = windows[-3:]
     verified: list[dict[str, Any]] = []
     if saved_records is not None and len(recent) == 3:
-        records = {row.get("id"): row for row in saved_records if isinstance(row.get("id"), str)}
+        records = {row["id"]: row for row in saved_records if isinstance(row.get("id"), str)}
+        if len(records) != len(saved_records):
+            return {
+                "state": "prerequisite_review" if blockers else "insufficient_independent_evidence",
+                "blockers": blockers,
+                "automatic_stop": False,
+                "limitations": "Saved session identities are ambiguous.",
+            }
         try:
             for window in recent:
+                if not isinstance(window, dict):
+                    break
                 record = records.get(window.get("session_id"))
                 if record is None or observed_window([record], window["observation"]) != window:
                     break
