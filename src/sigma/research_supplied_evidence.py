@@ -19,7 +19,7 @@ import time
 from datetime import UTC, datetime
 from urllib.parse import unquote, urljoin, urlsplit
 
-from sigma import project_evidence, research_reference_content
+from sigma import project_evidence, research_reference_content, research_source_quality
 from sigma.projects import project_write_lock
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024
@@ -138,9 +138,19 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
         "reason": None,
         "retrieved_at": None,
         "incomplete_extract": True,
+        "retrieval_status": "unavailable",
+        "extraction_quality": research_source_quality.assess_extraction(None),
     }
     try:
         payload, content_type, resolved = fetched if fetched is not None else _fetch_url(url)
+        result.update(
+            retrieval_status="retrieved",
+            resolved_url=resolved,
+            content_type=content_type,
+            content_sha256=hashlib.sha256(payload).hexdigest(),
+            retrieved_at=datetime.now(UTC).isoformat(),
+        )
+        shape = None
         if content_type == "application/pdf":
             if not payload.startswith(b"%PDF-"):
                 raise ValueError("invalid_pdf")
@@ -152,13 +162,18 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
                 parser = research_reference_content._ReadableHTML()
                 parser.feed(decoded)
                 text = parser.text()
+                shape = research_source_quality.html_shape(decoded)
             else:
                 text = decoded
             if len(text) > MAX_EXTRACT:
                 raise ValueError("document_exceeds_text_extraction_limit")
             truncated = False
-        if not text.strip():
-            raise ValueError("no_extractable_text")
+        quality = research_source_quality.assess_extraction(
+            text, incomplete=truncated, shape=shape
+        )
+        result["extraction_quality"] = quality
+        if quality["state"] == "inadequate":
+            raise ValueError(quality["reason"])
         result.update(
             status="retrieved",
             resolved_url=resolved,
@@ -179,6 +194,14 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
         project_evidence.ProjectError,
     ) as exc:
         result["reason"] = str(exc)[:160] or type(exc).__name__
+        if (
+            result["retrieval_status"] == "retrieved"
+            and result["extraction_quality"]["state"] == "unknown"
+        ):
+            result["extraction_quality"] = {
+                "state": "inadequate",
+                "reason": "extraction_failed",
+            }
     return result
 
 
@@ -335,6 +358,11 @@ def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict
             return {
                 **entry,
                 "status": "retrieved",
+                "retrieval_status": "retrieved",
+                "content_sha256": entry["sha256"],
+                "extraction_quality": research_source_quality.assess_extraction(
+                    text, incomplete=truncated
+                ),
                 "pages": pages,
                 "excerpt": text,
                 "excerpt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
@@ -369,7 +397,11 @@ def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict
                         and saved["sha256"] == hashlib.sha256(binary).hexdigest()
                     ):
                         fetched = (binary, saved["content_type"], saved["resolved_url"])
-                        import_metadata = saved.get("import_metadata", {})
+                        import_metadata = {
+                            **saved.get("import_metadata", {}),
+                            # Old snapshots have no reliable retrieval timestamp.
+                            "retrieved_at": saved.get("retrieved_at"),
+                        }
                 except (ValueError, KeyError, TypeError):
                     pass
             if fetched is None:
@@ -414,6 +446,7 @@ def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict
                                     "content_type": content_type,
                                     "sha256": hashlib.sha256(binary).hexdigest(),
                                     "import_metadata": import_metadata,
+                                    "retrieved_at": result["retrieved_at"],
                                 },
                                 sort_keys=True,
                             ).encode(),
