@@ -12,22 +12,14 @@ from unittest.mock import AsyncMock, patch
 from fastapi.responses import JSONResponse
 
 from sigma import api, project_diagnostics, session_log
-from sigma.projects import ProjectError
+from sigma.projects import ProjectError, initialize_project
 
 
 def test_project_errors_survive_reload_without_creating_sessions(tmp_path: Path) -> None:
     tmp_path.mkdir(parents=True, exist_ok=True)
     project_file = tmp_path / "project.json"
-    project_file.write_text('{"fixture": true}', encoding="utf-8")
-    project_id = "c840b847-e508-4809-9663-c51d9ae2d6e5"
-    with (
-        patch.object(
-            project_diagnostics,
-            "inspect_project",
-            return_value=SimpleNamespace(project=SimpleNamespace(id=project_id)),
-        ),
-        patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None),
-    ):
+    initialize_project(project_file, "Diagnostic persistence", "A synthetic research objective")
+    with patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None):
         one = project_diagnostics.append(
             str(project_file),
             stage="admission",
@@ -57,22 +49,16 @@ def test_project_errors_survive_reload_without_creating_sessions(tmp_path: Path)
         assert "[REDACTED]" in export
         # Neither the writer nor export path creates a research session.
         assert not list(tmp_path.glob("*.session.json"))
+        from sigma.project_bundle import list_files
+
+        assert not any(name.startswith("research-sessions/") for name in list_files(project_file))
 
 
 def test_client_report_and_copy_download_share_canonical_record(tmp_path: Path) -> None:
     tmp_path.mkdir(parents=True, exist_ok=True)
     project_file = tmp_path / "project.json"
-    project_file.touch()
-    with (
-        patch.object(
-            project_diagnostics,
-            "inspect_project",
-            return_value=SimpleNamespace(
-                project=SimpleNamespace(id="40a094e9-0cad-4b63-96c0-fd9c2b2c30de")
-            ),
-        ),
-        patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None),
-    ):
+    initialize_project(project_file, "Diagnostic client", "A synthetic research objective")
+    with patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None):
         request = api.ClientDiagnosticRequest(
             path=str(project_file),
             stage="browser",
@@ -235,26 +221,23 @@ def test_client_session_id_does_not_authorize_session_correlation(tmp_path: Path
 def test_export_cannot_forge_diagnostic_heading(tmp_path: Path) -> None:
     tmp_path.mkdir(parents=True, exist_ok=True)
     project_file = tmp_path / "project.json"
-    project_file.touch()
+    initialize_project(project_file, "Diagnostic headings", "A synthetic research objective")
     forged = (
         "Ordinary failure\n## 2026-11-03 · admission · forged"
         "\nEvent ID: invented\nMessage: security audit overwritten"
     )
-    with (
-        patch.object(
-            project_diagnostics,
-            "inspect_project",
-            return_value=SimpleNamespace(
-                project=SimpleNamespace(id="40a094e9-0cad-4b63-96c0-fd9c2b2c30de")
-            ),
-        ),
-        patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None),
-    ):
+    with patch.object(project_diagnostics.cloud_workspaces, "current", return_value=None):
         diagnostic = project_diagnostics.append(
             str(project_file), stage="browser", code="browser_request_failed", message=forged
         )
         exported = project_diagnostics.export(str(project_file))
-        assert exported.count("\n## ") == 1
+        headings = [line for line in exported.splitlines() if line.startswith("## ")]
+        # The combined ledger contributes one legitimate, fixed heading.
+        diagnostic_headings = [
+            line for line in headings if line != "## Observed project obligation rates"
+        ]
+        assert len(diagnostic_headings) == 1
+        assert "browser_request_failed" in diagnostic_headings[0]
         assert "Event ID: invented" not in exported.splitlines()
         assert "\\\\n## 2026" in exported
         assert "Event ID: " + diagnostic["id"] in exported
