@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
 from statistics import mean, stdev
 from typing import Any
 
@@ -234,22 +236,58 @@ def replay_observation(
     output = replay_output(result)
     if reviewed_output_sha256 != freeze(output):
         raise ValueError("Independent reviewer output digest does not match the replay result")
+    if any(
+        isinstance(row, dict)
+        and row.get("reviewed_output_sha256", reviewed_output_sha256) != reviewed_output_sha256
+        for row in assessments
+    ):
+        raise ValueError("Independent review refers to a different saved output")
     evaluation = evaluate(
-        assessments,
+        [
+            {**row, "reviewed_output_sha256": reviewed_output_sha256}
+            for row in assessments
+            if isinstance(row, dict)
+        ],
         finding_ids=set(output["finding_ids"]),
         evidence_ids=set(output["evidence_ids"]),
         total_tokens=output["reported_total_tokens"],
     )
-    return {
+    return _bind_observation(
+        frozen,
+        output,
+        evaluation,
+        seed=seed,
+        controls=controls,
+        variant_settings=variant_settings,
+        reviewed_output_sha256=reviewed_output_sha256,
+    )
+
+
+def _bind_observation(
+    frozen: dict[str, Any],
+    output: dict[str, Any],
+    evaluation: dict[str, Any],
+    *,
+    seed: int,
+    controls: dict[str, Any],
+    variant_settings: dict[str, Any],
+    reviewed_output_sha256: str,
+) -> dict[str, Any]:
+    """Package an explicitly attested review, not an authenticated reviewer identity."""
+    observation = {
         "starting_sha256": freeze(frozen),
         "seed": seed,
         "mode": "offline",
         "controls": deepcopy(controls),
         "variant_settings": deepcopy(variant_settings),
-        "output": output,
+        "output": deepcopy(output),
         "reviewed_output_sha256": reviewed_output_sha256,
-        "evaluation": evaluation,
+        "evaluation": deepcopy(evaluation),
     }
+    observation["review_binding_sha256"] = freeze(observation)
+    if validated_observation(observation) is None:
+        raise ValueError("Invalid output-bound independent observation")
+    return observation
 
 
 def replay_output(result: dict[str, Any]) -> dict[str, Any]:
@@ -285,6 +323,13 @@ def replay_output(result: dict[str, Any]) -> dict[str, Any]:
         return count if type(count) is int and count >= 0 else None
 
     inp, out = total("input_tokens"), total("output_tokens")
+    cost_row = session.get("api_rate_equivalent_usd") if isinstance(session, dict) else None
+    cost = cost_row.get("total") if isinstance(cost_row, dict) else None
+    cost = (
+        cost
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < math.inf
+        else None
+    )
     return {
         "finding_ids": sorted(findings),
         "evidence_ids": sorted(evidence),
@@ -293,11 +338,121 @@ def replay_output(result: dict[str, Any]) -> dict[str, Any]:
             key: freeze({"value": value}) for key, value in sorted(evidence.items())
         },
         "reported_total_tokens": inp + out if inp is not None and out is not None else None,
+        "reported_api_rate_equivalent_usd": cost,
     }
 
 
+def _sha(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def validate_replay_output(output: Any) -> bool:
+    """Exact digest inventory and explicit unknown usage, never caller scores."""
+    if not isinstance(output, dict) or set(output) != {
+        "finding_ids",
+        "evidence_ids",
+        "finding_digests",
+        "evidence_digests",
+        "reported_total_tokens",
+        "reported_api_rate_equivalent_usd",
+    }:
+        return False
+    for field in ("finding", "evidence"):
+        identifiers = output[field + "_ids"]
+        digests = output[field + "_digests"]
+        if (
+            not isinstance(identifiers, list)
+            or any(not isinstance(item, str) or not item for item in identifiers)
+            or identifiers != sorted(set(identifiers))
+            or not isinstance(digests, dict)
+            or set(digests) != set(identifiers)
+            or not all(_sha(value) for value in digests.values())
+        ):
+            return False
+    tokens = output["reported_total_tokens"]
+    cost = output["reported_api_rate_equivalent_usd"]
+    return (
+        set(output["finding_ids"]) <= set(output["evidence_ids"])
+        and (tokens is None or (type(tokens) is int and tokens >= 0))
+        and (cost is None or (type(cost) in (int, float) and 0 <= cost < math.inf))
+    )
+
+
+def validated_observation(value: Any) -> dict[str, Any] | None:
+    """Verify immutable attestation envelope, not authenticity or offline execution."""
+    if not isinstance(value, dict) or set(value) != {
+        "starting_sha256",
+        "seed",
+        "mode",
+        "controls",
+        "variant_settings",
+        "output",
+        "reviewed_output_sha256",
+        "evaluation",
+        "review_binding_sha256",
+    }:
+        return None
+    output = value["output"]
+    if (
+        not _sha(value["starting_sha256"])
+        or type(value["seed"]) is not int
+        or value["mode"] != "offline"
+        or not isinstance(value["controls"], dict)
+        or not isinstance(value["variant_settings"], dict)
+        or not validate_replay_output(output)
+    ):
+        return None
+    evaluation = validated_evaluation(value["evaluation"])
+    if (
+        evaluation is None
+        or evaluation["total_tokens"] != output["reported_total_tokens"]
+        or any(evaluation[key] != output[key] for key in ("finding_ids", "evidence_ids"))
+        or any(
+            row.get("reviewed_output_sha256") != value["reviewed_output_sha256"]
+            for row in evaluation["review_observations"]
+        )
+    ):
+        return None
+    try:
+        if value["reviewed_output_sha256"] != freeze(output):
+            return None
+        if value["review_binding_sha256"] != freeze(
+            {key: item for key, item in value.items() if key != "review_binding_sha256"}
+        ):
+            return None
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        return None
+    return deepcopy(value)
+
+
+def encode_observation(observation: dict[str, Any]) -> bytes:
+    """Private bounded bound-observation export, including controls and review."""
+    verified = validated_observation(observation)
+    if verified is None:
+        raise ValueError("Invalid output-bound independent observation")
+    raw = json.dumps(
+        verified, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    if len(raw) > MAX_EVALUATION_BYTES:
+        raise ValueError("Independent observation exceeds export limit")
+    return raw
+
+
+def decode_observation(raw: bytes) -> dict[str, Any]:
+    if len(raw) > MAX_EVALUATION_BYTES:
+        raise ValueError("Independent observation exceeds export limit")
+    verified = validated_observation(json.loads(raw))
+    if verified is None or encode_observation(verified) != raw:
+        raise ValueError("Invalid or noncanonical independent observation")
+    return verified
+
+
 def encode_evaluation(evaluation: dict[str, Any]) -> bytes:
-    """Explicit offline export of reviewed evidence; not an automatic public upload."""
+    """Export an UNBOUND rubric evaluation; not comparable without a bound observation."""
     verified = validated_evaluation(evaluation)
     if verified is None:
         raise ValueError("Independent evaluation is inconsistent")
@@ -333,37 +488,13 @@ def compare(
     def collect(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
         result: dict[int, dict[str, Any]] = {}
         for row in rows:
-            seed = row.get("seed")
-            if (
-                row.get("starting_sha256") != digest
-                or row.get("mode") != "offline"
-                or type(seed) is not int
-                or seed in result
-                or not isinstance(row.get("controls"), dict)
-                or not isinstance(row.get("variant_settings"), dict)
-                or not isinstance(row.get("output"), dict)
-                or not isinstance(row.get("evaluation"), dict)
-                or row["evaluation"].get("rubric") != RUBRIC_VERSION
-            ):
-                raise ValueError("Invalid, unpaired or non-offline benchmark observation")
-            evaluation = row["evaluation"]
-            if row.get("reviewed_output_sha256") != freeze(row["output"]):
-                raise ValueError("Independent review output digest mismatch")
-            for key in ("finding_ids", "evidence_ids"):
-                identifiers = evaluation.get(key)
-                if (
-                    not isinstance(identifiers, list)
-                    or any(not isinstance(item, str) for item in identifiers)
-                    or identifiers != row["output"].get(key)
-                ):
-                    raise ValueError("Independent review is not bound to the saved output IDs")
-            verified = validated_evaluation(evaluation)
-            if verified is None or (
-                "reported_total_tokens" in row["output"]
-                and verified["total_tokens"] != row["output"]["reported_total_tokens"]
-            ):
-                raise ValueError("Benchmark evaluation does not match independent evidence")
-            result[seed] = {**row, "evaluation": verified}
+            verified = validated_observation(row)
+            if verified is None or verified["starting_sha256"] != digest:
+                raise ValueError("Invalid output-bound offline benchmark observation")
+            seed = verified["seed"]
+            if seed in result:
+                raise ValueError("Duplicate matched seed")
+            result[seed] = verified
         return result
 
     a, b = collect(variant_a), collect(variant_b)
@@ -422,21 +553,109 @@ def compare(
     }
 
 
-def advisory(windows: list[dict[str, Any]], blockers: list[dict[str, Any]]) -> dict[str, Any]:
-    """Flag a review opportunity only; never recommend automatic termination."""
-    recent = [validated_evaluation(item) for item in windows[-3:]]
-    evaluated = len(recent) == 3 and all(
-        item is not None
-        and item["assessment_complete"]
-        and type(item["total_tokens"]) is int
-        and item["total_tokens"] > 0
-        for item in recent
+def observed_window(records: list[dict[str, Any]], observation: dict[str, Any]) -> dict[str, Any]:
+    """Bind a review to complete, consecutive saved session records, not a clock guess."""
+    verified = validated_observation(observation)
+    if verified is None or not records:
+        raise ValueError("Window requires a bound observation and saved session records")
+    # A window currently covers one complete saved session. Adjacent windows
+    # must have distinct consecutive session numbers in the same project.
+    if len(records) != 1:
+        raise ValueError("Window requires exactly one saved session")
+    record = records[0]
+    number = record.get("session_number")
+    start, end = _window_time(record.get("created_at")), _window_time(record.get("updated_at"))
+    if (
+        not isinstance(record.get("project_id"), str)
+        or not isinstance(record.get("id"), str)
+        or type(number) is not int
+        or number < 1
+        or record.get("status") not in ("ended", "completed")
+        or start is None
+        or end is None
+        or start >= end
+        or replay_output(record) != verified["output"]
+    ):
+        raise ValueError("Review does not identify the complete saved session")
+    return {
+        "project_id": record["project_id"],
+        "session_id": record["id"],
+        "session_number": number,
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
+        "observation": verified,
+    }
+
+
+def _window_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def advisory(
+    windows: list[dict[str, Any]],
+    blockers: list[dict[str, Any]],
+    *,
+    saved_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Human-initiated, saved-session window review; never automatic termination."""
+    recent = windows[-3:]
+    verified: list[dict[str, Any]] = []
+    if saved_records is not None and len(recent) == 3:
+        records = {row["id"]: row for row in saved_records if isinstance(row.get("id"), str)}
+        if len(records) != len(saved_records):
+            return {
+                "state": "prerequisite_review" if blockers else "insufficient_independent_evidence",
+                "blockers": blockers,
+                "automatic_stop": False,
+                "limitations": "Saved session identities are ambiguous.",
+            }
+        try:
+            for window in recent:
+                if not isinstance(window, dict):
+                    break
+                record = records.get(window.get("session_id"))
+                if record is None or observed_window([record], window["observation"]) != window:
+                    break
+                observation = validated_observation(window["observation"])
+                if observation is None:
+                    break
+                verified.append(observation["evaluation"])
+        except (ValueError, KeyError, TypeError):
+            verified = []
+    evidence: set[str] = set()
+    overlap = False
+    for item in verified:
+        ids = set(item["evidence_ids"])
+        overlap = overlap or bool(evidence & ids)
+        evidence.update(ids)
+    evaluated = (
+        len(verified) == 3
+        and not overlap
+        and len({row["session_id"] for row in recent}) == 3
+        and len({row["project_id"] for row in recent}) == 1
+        and all(
+            recent[i]["session_number"] + 1 == recent[i + 1]["session_number"]
+            and datetime.fromisoformat(recent[i]["window_end"])
+            <= datetime.fromisoformat(recent[i + 1]["window_start"])
+            for i in (0, 1)
+        )
+        and all(
+            item["assessment_complete"]
+            and type(item["total_tokens"]) is int
+            and item["total_tokens"] > 0
+            for item in verified
+        )
     )
     if blockers:
         state = "prerequisite_review"
     elif evaluated and all(
-        item is not None and item["material_supported_objective_contributions"] == 0
-        for item in recent
+        item["material_supported_objective_contributions"] == 0 for item in verified
     ):
         state = "review_possible_diminishing_returns"
     elif evaluated:

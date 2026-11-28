@@ -20,6 +20,20 @@ from sigma.projects import ProjectError, _stage, project_path, project_write_loc
 _MEMBER = "research-sessions/obligation-ids.json"
 
 
+class AliasLookup(dict[str, str]):
+    """Unambiguous aliases and separately qualified historical compact IDs."""
+
+    def __init__(
+        self,
+        values: dict[str, str],
+        ambiguous_ids: set[str],
+        group_aliases: dict[str, list[str]] | None = None,
+    ):
+        super().__init__(values)
+        self.ambiguous_ids = ambiguous_ids
+        self.group_aliases = group_aliases or {}
+
+
 def _state(raw: bytes | None) -> dict[str, Any]:
     try:
         state = json.loads(raw) if raw is not None else {"next": 1, "by_digest": {}}
@@ -28,10 +42,19 @@ def _state(raw: bytes | None) -> dict[str, Any]:
         groups = state.get("groups", {})
         aliases = state.get("digest_aliases", {})
         ambiguous = state.get("ambiguous_digests", [])
+        owners = state.get("digest_groups", {})
         if (
             type(next_value) is not int
             or next_value < 1
             or not all(isinstance(value, dict) for value in (mapping, groups, aliases))
+            or not isinstance(owners, dict)
+            or any(
+                not isinstance(key, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", key)
+                or not isinstance(value, str)
+                or value not in groups
+                for key, value in owners.items()
+            )
             or not isinstance(ambiguous, list)
             or any(
                 not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
@@ -89,26 +112,95 @@ def _update(raw: bytes | None, identities: list[str]) -> tuple[bytes, dict[str, 
     return _encode_state(state), {digest: lookup[digest] for digest in identities}
 
 
+def _claims(
+    state: dict[str, Any], requested: dict[str, list[str]]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Combine current observations with durable prior ownership."""
+    groups = state.get("groups", {})
+    lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
+    owner_by_id: dict[str, str] = {identifier: key for key, identifier in groups.items()}
+    owners = state.get("digest_groups", {})
+    claims: dict[str, set[str]] = {}
+    for key, digests in requested.items():
+        for digest in digests:
+            candidates = claims.setdefault(digest, set())
+            candidates.add(key)
+            identifier = lookup.get(digest)
+            prior = owners.get(digest) or (
+                owner_by_id.get(identifier) if isinstance(identifier, str) else None
+            )
+            if prior is not None:
+                candidates.add(prior)
+    ambiguous = set(state.get("ambiguous_digests", []))
+    ambiguous.update(digest for digest, keys in claims.items() if len(keys) > 1)
+    return claims, ambiguous
+
+
+def _alias_result(
+    state: dict[str, Any],
+    requested: dict[str, list[str]],
+    ambiguous: set[str],
+    selected: dict[str, str],
+) -> AliasLookup:
+    lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
+    groups = {**state.get("groups", {}), **selected}
+    owners = state.get("digest_groups", {})
+    claims, _ = _claims(state, requested)
+    owners_by_id = {identifier: key for key, identifier in groups.items()}
+    ambiguous_ids = {lookup[digest] for digest in ambiguous if digest in lookup}
+    id_claims: dict[str, set[str]] = {}
+    digest_owners: dict[str, str] = {}
+    for digest, identifier in lookup.items():
+        if digest in ambiguous:
+            continue
+        keys = claims.get(digest, set())
+        owner = owners.get(digest) or owners_by_id.get(identifier)
+        if owner is not None:
+            keys = keys | {owner}
+        if len(keys) != 1:
+            continue
+        key = next(iter(keys))
+        digest_owners[digest] = key
+        id_claims.setdefault(identifier, set()).add(key)
+    ambiguous_ids.update(identifier for identifier, keys in id_claims.items() if len(keys) > 1)
+    group_aliases: dict[str, list[str]] = {}
+    values: dict[str, str] = {}
+    for digest, key in digest_owners.items():
+        if key not in selected:
+            continue
+        canonical = selected[key]
+        values[digest] = canonical
+        aliases = group_aliases.setdefault(key, [])
+        aliases.append(digest)
+        historical = lookup[digest]
+        if (
+            historical != canonical
+            and historical not in ambiguous_ids
+            and historical not in groups.values()
+        ):
+            aliases.append(historical)
+    return AliasLookup(
+        values,
+        ambiguous_ids,
+        {key: list(dict.fromkeys(values)) for key, values in group_aliases.items()},
+    )
+
+
 def _group_update(
     raw: bytes | None, requested: dict[str, list[str]]
-) -> tuple[bytes, dict[str, str], dict[str, str]]:
+) -> tuple[bytes, dict[str, str], AliasLookup]:
     state = _state(raw)
     mapping = state["by_digest"]
     aliases = state.setdefault("digest_aliases", {})
     groups = state.setdefault("groups", {})
+    owners = state.setdefault("digest_groups", {})
     lookup = {**mapping, **aliases}
     occupied = set(groups.values())
-    claims: dict[str, set[str]] = {}
+    claims, ambiguous = _claims(state, requested)
     id_claims: dict[str, set[str]] = {}
-    for key, digests in requested.items():
-        for digest in digests:
-            claims.setdefault(digest, set()).add(key)
-            if digest in lookup:
-                id_claims.setdefault(lookup[digest], set()).add(key)
-    # Remember collisions permanently: a later context may contain only one
-    # member of an ambiguous group and cannot safely resolve the old digest.
-    ambiguous = set(state.get("ambiguous_digests", []))
-    ambiguous.update(digest for digest, owners in claims.items() if len(owners) > 1)
+    for digest, keys in claims.items():
+        if digest in lookup:
+            id_claims.setdefault(lookup[digest], set()).update(keys)
     if ambiguous:
         state["ambiguous_digests"] = sorted(ambiguous)
     for key, digests in requested.items():
@@ -131,20 +223,15 @@ def _group_update(
             occupied.add(groups[key])
         identifier = groups[key]
         for digest in digests:
-            if digest not in lookup and digest not in ambiguous:
-                aliases[digest] = identifier
-                lookup[digest] = identifier
-    requested_ids = {
-        lookup[digest] for digests in requested.values() for digest in digests if digest in lookup
-    }
+            if digest not in ambiguous:
+                owners[digest] = key
+                if digest not in lookup:
+                    aliases[digest] = identifier
+                    lookup[digest] = identifier
     return (
         _encode_state(state),
         {key: groups[key] for key in requested},
-        {
-            digest: identifier
-            for digest, identifier in lookup.items()
-            if identifier in requested_ids
-        },
+        _alias_result(state, requested, ambiguous, {key: groups[key] for key in requested}),
     )
 
 
@@ -198,17 +285,19 @@ def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, st
 
 def assign_project_obligation_groups(
     path: str, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Allocate canonical groups and expose immutable prior compact aliases."""
     if not requested:
-        return {}, {}
+        return {}, AliasLookup({}, set())
     selected: dict[str, str] = {}
-    legacy: dict[str, str] = {}
+    legacy = AliasLookup({}, set())
 
     def update(raw: bytes | None) -> bytes:
         encoded, groups, aliases = _group_update(raw, requested)
         selected.update(groups)
         legacy.update(aliases)
+        legacy.ambiguous_ids.update(aliases.ambiguous_ids)
+        legacy.group_aliases.update(aliases.group_aliases)
         return encoded
 
     _transaction(path, update)
@@ -217,7 +306,7 @@ def assign_project_obligation_groups(
 
 def read_project_obligation_groups(
     path: str, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Passive lookup: never allocate IDs or create missing storage."""
     project = project_path(path)
     if project.suffix == ".json":
@@ -232,7 +321,7 @@ def read_project_obligation_groups(
 
 def read_obligation_groups(
     raw: bytes | None, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], AliasLookup]:
     """Project-scoped immutable alias snapshot lookup for offline export/replay."""
     state = _state(raw)
     groups = state.get("groups", {})
@@ -243,7 +332,7 @@ def read_obligation_groups(
         for digest in digests:
             if digest in lookup:
                 claims.setdefault(lookup[digest], set()).add(key)
-    ambiguous = set(state.get("ambiguous_digests", []))
+    _, ambiguous = _claims(state, requested)
     found = {key: groups[key] for key in requested if key in groups}
     for key, digests in requested.items():
         if key in found:
@@ -260,12 +349,7 @@ def read_obligation_groups(
         if known:
             found[key] = known[0]
             occupied.add(known[0])
-    requested_ids = {
-        lookup[digest] for digests in requested.values() for digest in digests if digest in lookup
-    }
-    return found, {
-        digest: identifier for digest, identifier in lookup.items() if identifier in requested_ids
-    }
+    return found, _alias_result(state, requested, ambiguous, found)
 
 
 def _record_fingerprints(record: dict[str, Any]) -> list[tuple[str, str]]:
@@ -336,6 +420,9 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
                 if new_digest not in lookup:
                     aliases[new_digest] = identifier
                     lookup[new_digest] = identifier
+            owners = state.get("digest_groups", {})
+            if old_digest in owners and old_digest not in ambiguous:
+                owners[new_digest] = old_group
             if old_group in groups:
                 identifier = groups[old_group]
                 if new_group in rebased_groups and rebased_groups[new_group] != identifier:
@@ -356,6 +443,11 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
         raise ProjectError("Copied obligation group collision")
     if groups:
         state["groups"] = {**retained, **rebased_groups}
+    owners = state.get("digest_groups", {})
+    if owners:
+        state["digest_groups"] = {
+            digest: rebased_keys.get(key, key) for digest, key in owners.items()
+        }
     if ambiguous:
         state["ambiguous_digests"] = sorted(ambiguous)
     encoded = _encode_state(state)

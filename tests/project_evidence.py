@@ -424,16 +424,34 @@ def test_extraction_quality_and_passages() -> None:
         ("<main><a href='/paper'>Read the paper</a></main>", "navigation_or_index_only"),
         ("<div id='app'></div><script>boot()</script>", "no_extractable_text"),
         ("<p>Access denied.</p>", "access_or_script_interstitial"),
+        (
+            "<title>Access denied</title><p>" + "Boilerplate. " * 80 + "</p><h1>Access denied</h1>",
+            "access_or_script_interstitial",
+        ),
     ]:
         result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
         assert result["retrieval_status"] == "retrieved"
         assert result["status"] == "unavailable"
         assert result["extraction_quality"]["reason"] == reason
         assert result["content_sha256"] and result["retrieved_at"]
-    for html in ["<p>命題成立。</p>", "<table><tr><td>x = 2</td></tr></table>"]:
+    for html in [
+        "<p>命題成立。</p>",
+        "<table><tr><td>x = 2</td></tr></table>",
+        "<title>Access denied in security experiments</title><p>The response says Access denied.</p>",
+    ]:
         result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
         assert result["extraction_quality"]["state"] == "adequate"
         assert result["status"] == "retrieved"
+    fallback = research_supplied_evidence.read_link(
+        url,
+        (
+            b"<script>boot()</script><noscript><article><p>Qualified lemma x > 0.</p></article></noscript>",
+            "text/html",
+            url,
+        ),
+    )
+    assert fallback["status"] == "retrieved"
+    assert fallback["extraction_method"] == "noscript_static_fallback"
     assert (
         research_source_quality.assess_extraction("Claim A", incomplete=True)["state"] == "partial"
     )
@@ -456,6 +474,21 @@ def test_extraction_quality_and_passages() -> None:
         )
         assert passage["publication_date"] is None
     assert research_source_quality.query_passages(source, "qualification") == passages
+    partial = {**source, "incomplete_extract": True}
+    record = {"optional_external_evidence": [partial]}
+    target = (
+        f"source-extract:{partial['id']}:{partial['content_sha256']}:"
+        f"{partial['excerpt_sha256']}:1600"
+    )
+    found = research_source_quality.lookup_saved_passages(record, query=target)
+    assert found["status"] == "available"
+    assert found["passages"][0]["start"] == 1600
+    assert found["source_access"]["document_remainder_status"] == "unavailable_in_saved_extract"
+    assert found["source_access"]["next_extract_offset"] == 3200
+    assert (
+        research_source_quality.lookup_saved_passages(record, query=target, byte_limit=1)["status"]
+        == "omitted"
+    )
     assert not research_source_quality.query_passages(
         {**source, "excerpt": "tampered"}, "qualification"
     )
@@ -548,6 +581,26 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
                 )["epistemic_basis"]
                 == "assumption"
             )
+            claimed = research_source_quality.claim_basis(
+                {
+                    "epistemic_status": "observation",
+                    "basis_passage_ids": [row["id"]],
+                    "claimed_inspected_passage_ids": [row["id"]],
+                },
+                wire,
+                record=record,
+            )
+            assert claimed["inspection_status"] == "model_reported"
+            assert claimed["evidence_relation"] == "validated_passage_citation"
+            assert not claimed["independently_verified"]
+            try:
+                research_source_quality.claim_basis(
+                    {"claimed_inspected_passage_ids": [row["id"]]}, wire, record=record
+                )
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Inspection without validated citation accepted")
             assert not research_source_quality.passage_permissions(
                 {"retrieved_source_passages": [row, {**row, "text": "fake"}]}, record=record
             )
@@ -915,6 +968,91 @@ def test_optional_authority_revocation_blocks_link_follow() -> None:
             assert result["sources"][1]["reason"] == "external_authority_revoked"
 
 
+def test_supplied_landing_approved_alternatives() -> None:
+    base = "https://example.org/index"
+    denied = "https://example.org/a"
+    useful = "https://example.org/b"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    entry = {"id": "uploaded-link:" + "a" * 32, "url": base}
+    seed = (
+        b"<nav><a href='/a'>Evidence study</a><a href='/b'>Evidence study</a></nav>",
+        "text/html",
+        base,
+    )
+    calls = []
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "landing.sigma"
+        view = initialize_project(path, "Landing evidence", "Evidence study")
+        record = {
+            "id": session_id,
+            "project_id": view.project.id,
+            "project_path": str(path.resolve()),
+            "status": "running",
+            "problem": "Evidence study",
+            "uploaded_project_evidence": [entry],
+            "supplied_evidence_compilation": {"status": "running", "sources": []},
+        }
+        policy = {
+            "project_id": view.project.id,
+            "project_path": str(path.resolve()),
+            "session_id": session_id,
+            "approved_urls": [base, denied, useful],
+            "attempt_limit": 3,
+            "allow_live": True,
+        }
+
+        def fetch(target):
+            calls.append(target)
+            if target == denied:
+                raise ValueError("http_403")
+            assert target == useful
+            return (
+                b"<noscript><article><p>Evidence study proves a qualified lemma.</p></article></noscript>",
+                "text/html",
+                target,
+            )
+
+        with (
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_supplied_evidence, "_fetch_url", return_value=seed),
+            patch.dict("os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": ""}),
+        ):
+            result = research_supplied_evidence.compile_entry(
+                str(path), entry, session_id, alternative_transport=fetch
+            )
+            assert result["status"] == "unavailable"
+            assert not calls
+            with patch.dict(
+                "os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
+            ):
+                result = research_supplied_evidence.compile_entry(
+                    str(path), entry, session_id, alternative_transport=fetch
+                )
+                assert result["status"] == "unavailable"  # mandatory root unchanged
+                alternatives = result["approved_alternative_discovery"]
+                assert alternatives["status"] == "available"
+                assert not alternatives["premise_replacement"]
+                assert calls == [denied, useful]
+                from sigma.project_bundle import read_file
+
+                ledger = json.loads(
+                    read_file(
+                        str(path),
+                        f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json",
+                    )
+                )
+                assert len(ledger["attempts"]) == 3
+                assert (
+                    ledger["attempts"][2]["source"]["extraction_method"]
+                    == "noscript_static_fallback"
+                )
+                again = research_supplied_evidence.compile_entry(
+                    str(path), entry, session_id, alternative_transport=fetch
+                )
+                assert again["approved_alternative_discovery"] == alternatives
+                assert calls == [denied, useful]
+
+
 def test_method_reference_relevance() -> None:
     from sigma import research_reference_compiler, research_source_quality
 
@@ -933,16 +1071,27 @@ def test_method_reference_relevance() -> None:
             },
         }
 
-    rows = [row("relevant", "Statistical inference"), row("irrelevant", "Botanical taxonomy")]
+    rows = [
+        row("relevant", "Statistical inference"),
+        row("irrelevant", "Botanical taxonomy", "discipline"),
+        row("common", "Research methods and guidance", "branch"),
+    ]
     research_source_quality.rank_method_sources(rows, "Statistical inference confidence")
     assert [r["id"] for r in research_reference_compiler.compilation_eligible_sources(rows)] == [
         "relevant"
     ]
-    assert len(rows) == 2
-    assert rows[1]["method_candidate"] == "not_selected"
+    assert len(rows) == 3
+    assert all(r["method_candidate"] == "not_selected" for r in rows[1:])
+    assert not research_reference_compiler.compilation_eligible_sources([])
+    conflict = row("relevant", "Statistical inference")
+    conflict["retrieval"]["content_sha256"] = "b" * 64
+    rows.append(conflict)
+    research_source_quality.rank_method_sources(rows, "Statistical inference confidence")
+    assert not research_reference_compiler.compilation_eligible_sources(rows)
 
 
 if __name__ == "__main__":
+    test_supplied_landing_approved_alternatives()
     test_optional_role_supersession_blocks_link_follow()
     test_optional_authority_revocation_blocks_link_follow()
     test_optional_role_request_authority()

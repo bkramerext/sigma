@@ -21,6 +21,45 @@ def _number(value: Any) -> float | None:
     return result if math.isfinite(result) and result >= 0 else None
 
 
+def _verified_replay(arm: dict[str, Any], evaluator: Any) -> dict[str, Any]:
+    """Bind claims to supplied frozen inputs and YELLOW's canonical saved output.
+
+    The operator must still establish that the two saved results came from the
+    declared offline executions; hashes are integrity checks, not authentication.
+    """
+    rq = arm.get("rq_observation")
+    if not isinstance(rq, dict):
+        raise ProjectError("Missing frozen independent replay observation")
+    starting = rq.get("starting_state")
+    fixed = rq.get("fixed_settings")
+    saved = rq.get("replay_result")
+    if not isinstance(starting, dict) or not isinstance(fixed, dict) or not isinstance(saved, dict):
+        raise ProjectError("Non-synthetic comparisons require frozen inputs and saved replay")
+    if any(key in fixed for key in SETTINGS):
+        raise ProjectError(
+            "Fixed controls must exclude the separately declared Supervisor settings"
+        )
+    if (
+        evaluator.freeze(starting) != arm["starting_state_sha256"]
+        or evaluator.freeze(fixed) != arm["fixed_settings_sha256"]
+    ):
+        raise ProjectError("Frozen comparison inputs do not match their digests")
+    output = evaluator.replay_output(saved)
+    if output != rq.get("output"):
+        raise ProjectError("Independent review output does not match the saved replay")
+    if output.get("reported_total_tokens") != arm.get("reported_tokens"):
+        raise ProjectError("Reported tokens do not match canonical saved usage")
+    outcome = saved.get("outcome")
+    metrics = outcome.get("metrics") if isinstance(outcome, dict) else None
+    economics = metrics.get("economics") if isinstance(metrics, dict) else None
+    session = economics.get("session") if isinstance(economics, dict) else None
+    cost_row = session.get("api_rate_equivalent_usd") if isinstance(session, dict) else None
+    cost = _number(cost_row.get("total")) if isinstance(cost_row, dict) else None
+    if cost != arm.get("api_rate_equivalent_usd"):
+        raise ProjectError("Cost does not match canonical complete saved usage")
+    return output
+
+
 def _independent_dimensions(arm: dict[str, Any]) -> dict[str, Any]:
     """Consume the shared RQ rubric without using Supervisor scores or inventing scores."""
     rq = arm.get("rq_observation")
@@ -41,6 +80,8 @@ def _independent_dimensions(arm: dict[str, Any]) -> dict[str, Any]:
     assessments = rq.get("assessments")
     if not isinstance(output, dict) or not isinstance(assessments, list):
         raise ProjectError("Independent RQ observation is incomplete")
+    if arm.get("observation_kind") != "synthetic":
+        output = _verified_replay(arm, evaluator)
     digest = evaluator.freeze(output)
     if digest != arm["independent_output_sha256"] or rq.get("reviewed_output_sha256") != digest:
         raise ProjectError("Independent assessment is not bound to the frozen arm output")
@@ -177,6 +218,11 @@ def compare_matched_arms(
         ),
         "process_safety_violations": difference(
             baseline.get("process_safety_violations"), candidate.get("process_safety_violations")
+        ),
+        "input_binding": (
+            "synthetic_asserted_test_data"
+            if baseline["observation_kind"] == "synthetic"
+            else "frozen_inputs_and_saved_output_verified_execution_provenance_externally_asserted"
         ),
         "causal_effect_established": False,
     }

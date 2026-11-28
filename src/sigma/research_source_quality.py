@@ -20,11 +20,73 @@ MAX_SOURCE_CHARS = 512_000
 MAX_LINKS = 64
 _SKIP = {"script", "style", "noscript", "svg", "nav", "header", "footer", "form", "title"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-_DENIAL = re.compile(
-    r"^(?:access denied|forbidden|403 forbidden|401 unauthorized|"
-    r"please enable javascript|enable javascript to continue|"
-    r"checking your browser|just a moment)[.!]?(?:\s|$)",
+_DENIAL_LABEL = re.compile(
+    r"^(?:access denied|forbidden|403(?: forbidden)?|401(?: unauthorized)?|"
+    r"please enable javascript|enable javascript to continue|checking your browser|"
+    r"just a moment|request blocked|authentication required)[.!…]*$",
     re.IGNORECASE,
+)
+_COMMON_TERMS = frozenset(
+    {
+        "about",
+        "after",
+        "also",
+        "among",
+        "analysis",
+        "approach",
+        "based",
+        "before",
+        "being",
+        "between",
+        "could",
+        "document",
+        "evidence",
+        "first",
+        "found",
+        "from",
+        "general",
+        "guidance",
+        "have",
+        "here",
+        "into",
+        "more",
+        "method",
+        "methods",
+        "methodology",
+        "other",
+        "paper",
+        "problem",
+        "project",
+        "reference",
+        "research",
+        "results",
+        "should",
+        "source",
+        "study",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "using",
+        "very",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "your",
+    }
 )
 
 
@@ -36,8 +98,12 @@ class Quality(TypedDict):
 class HTMLShape(HTMLParser):
     """Record document structure separately from the existing readable-text parser."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, include_noscript: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self.skip_tags = _SKIP - {"noscript"} if include_noscript else _SKIP
+        self.denial_labels: list[str] = []
+        self.label_parts: list[str] = []
+        self.label_tag: str | None = None
         self.skipped: list[str] = []
         self.headings: list[str] = []
         self.anchor: str | None = None
@@ -48,7 +114,10 @@ class HTMLShape(HTMLParser):
         self.link_text = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _SKIP:
+        if tag in {"title", "h1", "h2"} and self.label_tag is None:
+            self.label_tag = tag
+            self.label_parts = []
+        if tag in self.skip_tags:
             self.skipped.append(tag)
         if tag == "a" and not any(
             item in {"script", "style", "form", "svg"} for item in self.skipped
@@ -61,6 +130,11 @@ class HTMLShape(HTMLParser):
             self.headings.append(tag)
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == self.label_tag:
+            label = " ".join(" ".join(self.label_parts).split())
+            if _DENIAL_LABEL.fullmatch(label) and len(self.denial_labels) < 4:
+                self.denial_labels.append(label)
+            self.label_tag = None
         if tag == "a" and self.anchor is not None:
             if self.anchor and len(self.links) < MAX_LINKS:
                 label = " ".join(" ".join(self.anchor_text).split())[:200]
@@ -75,6 +149,8 @@ class HTMLShape(HTMLParser):
             self.headings.pop()
 
     def handle_data(self, data: str) -> None:
+        if self.label_tag is not None and len(self.label_parts) < 8:
+            self.label_parts.append(data[:200])
         if not any(char.isalnum() for char in data):
             return
         if self.anchor is not None:
@@ -90,8 +166,8 @@ class HTMLShape(HTMLParser):
             self.prose = True
 
 
-def html_shape(document: str) -> HTMLShape:
-    shape = HTMLShape()
+def html_shape(document: str, *, include_noscript: bool = False) -> HTMLShape:
+    shape = HTMLShape(include_noscript=include_noscript)
     shape.feed(document)
     shape.close()
     return shape
@@ -103,6 +179,8 @@ def assess_extraction(
     if text is None:
         return {"state": "unknown", "reason": "not_inspected"}
     normalized = " ".join(text.split())
+    if shape is not None and shape.denial_labels:
+        return {"state": "inadequate", "reason": "access_or_script_interstitial"}
     if not normalized:
         reason = (
             "navigation_or_index_only"
@@ -110,7 +188,7 @@ def assess_extraction(
             else "no_extractable_text"
         )
         return {"state": "inadequate", "reason": reason}
-    if _DENIAL.match(normalized) and len(normalized) <= 500:
+    if _DENIAL_LABEL.fullmatch(normalized):
         return {"state": "inadequate", "reason": "access_or_script_interstitial"}
     if shape is not None and not shape.prose:
         if shape.link_text:
@@ -243,12 +321,19 @@ def _trusted_sources(record: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]]
     valid: dict[tuple[Any, Any, Any], Mapping[str, Any]] = {}
     denied: set[tuple[Any, Any, Any]] = set()
     unusable = 0
+    retracted_versions = {
+        (row.get("id"), row.get("content_sha256") or row.get("sha256"))
+        for row in rows
+        if isinstance(row.get("id"), str)
+        and isinstance(row.get("content_sha256") or row.get("sha256"), str)
+        and (row.get("retracted") or row.get("retracted_by_artifact_ids"))
+    }
     for row in rows:
         key = _source_key(row)
         if any(not isinstance(value, str) for value in key):
             unusable += 1
             continue
-        if not _source_usable(row):
+        if key[:2] in retracted_versions or not _source_usable(row):
             denied.add(key)
             unusable += 1
             continue
@@ -270,9 +355,6 @@ def query_passages(
     if not _source_usable(source):
         return []
     text = source["excerpt"]
-    digest = source["excerpt_sha256"]
-    version = source.get("content_sha256") or source["sha256"]
-    source_id = source["id"]
     terms = _terms(query[:1000])
     if not terms and not fallback_first:
         return []
@@ -286,32 +368,92 @@ def query_passages(
             candidates.append((-score, start, stop))
     if not candidates and fallback_first:
         candidates.append((0, 0, min(len(text), MAX_PASSAGE_CHARS)))
-    results = []
-    for _, start, stop in sorted(candidates)[:MAX_PASSAGES]:
-        context_start = max(0, start - 300)
-        context_stop = min(len(text), stop + 300)
-        identity = _digest(f"{source_id}:{version}:{digest}:{start}:{stop}")
-        results.append(
-            {
-                "id": "passage:" + identity,
-                "source_id": source_id,
-                "content_sha256": version,
-                "extract_sha256": digest,
-                "start": start,
-                "end": stop,
-                "text": text[start:stop],
-                "passage_sha256": _digest(text[start:stop]),
-                "context_start": context_start,
-                "context_end": context_stop,
-                "context": text[context_start:context_stop],
-                "context_sha256": _digest(text[context_start:context_stop]),
-                "publication_date": source.get("publication_date"),
-                "retrieved_at": source.get("retrieved_at"),
-                "source_incomplete": source.get("incomplete_extract"),
-                "full_extract_available": True,
-            }
+    return [
+        _saved_span(source, start, stop) for _, start, stop in sorted(candidates)[:MAX_PASSAGES]
+    ]
+
+
+def _saved_span(source: Mapping[str, Any], start: int, stop: int) -> dict[str, Any]:
+    text = source["excerpt"]
+    digest = source["excerpt_sha256"]
+    version = source.get("content_sha256") or source["sha256"]
+    source_id = source["id"]
+    context_start = max(0, start - 300)
+    context_stop = min(len(text), stop + 300)
+    identity = _digest(f"{source_id}:{version}:{digest}:{start}:{stop}")
+    return {
+        "id": "passage:" + identity,
+        "source_id": source_id,
+        "content_sha256": version,
+        "extract_sha256": digest,
+        "start": start,
+        "end": stop,
+        "text": text[start:stop],
+        "passage_sha256": _digest(text[start:stop]),
+        "context_start": context_start,
+        "context_end": context_stop,
+        "context": text[context_start:context_stop],
+        "context_sha256": _digest(text[context_start:context_stop]),
+        "publication_date": source.get("publication_date"),
+        "retrieved_at": source.get("retrieved_at"),
+        "source_incomplete": source.get("incomplete_extract"),
+        "full_extract_available": True,
+        "document_remainder_status": _remainder_status(source),
+    }
+
+
+def _remainder_status(source: Mapping[str, Any]) -> str:
+    if source.get("incomplete_extract") is True:
+        return "unavailable_in_saved_extract"
+    if source.get("incomplete_extract") is False:
+        return "no_known_extraction_truncation"
+    return "unknown"
+
+
+def _extract_request(
+    rows: list[Mapping[str, Any]], query: str, limit: int, byte_limit: int
+) -> dict[str, Any]:
+    """Explicit exact-version chunk access; never retrieve the missing remainder."""
+    result: dict[str, Any] = {
+        "status": "inaccessible",
+        "passages": [],
+        "omitted_count": 0,
+        "unusable_source_count": 0,
+    }
+    try:
+        identifier, version, digest, offset_text = query.removeprefix("source-extract:").rsplit(
+            ":", 3
         )
-    return results
+        if not re.fullmatch(r"[0-9]{1,6}", offset_text):
+            return result
+        offset = int(offset_text)
+        if offset % MAX_PASSAGE_CHARS:
+            return result
+    except ValueError:
+        return result
+    for source in rows:
+        if _source_key(source) != (identifier, version, digest):
+            continue
+        length = len(source["excerpt"])
+        stop = min(offset + MAX_PASSAGE_CHARS, length)
+        result["source_access"] = {
+            "source_id": identifier,
+            "content_sha256": version,
+            "extract_sha256": digest,
+            "saved_extract_chars": length,
+            "document_remainder_status": _remainder_status(source),
+            "next_extract_offset": stop if stop < length else None,
+        }
+        if offset >= length:
+            return result
+        passage = _saved_span(source, offset, stop)
+        size = len(json.dumps([passage], ensure_ascii=False, separators=(",", ":")).encode())
+        if limit < 1 or size > min(max(0, byte_limit), 32000):
+            result.update(status="omitted", omitted_count=1)
+        else:
+            result.update(status="available", passages=[passage])
+        return result
+    return result
 
 
 def lookup_saved_passages(
@@ -319,6 +461,8 @@ def lookup_saved_passages(
 ) -> dict[str, Any]:
     """Lookup only this record's frozen sources, never perform network I/O."""
     rows, unusable = _trusted_sources(record)
+    if query.startswith("source-extract:"):
+        return _extract_request(rows, query, limit, byte_limit)
     # An explicit URL request names a frozen source, not lexical search terms
     # taken from its domain. Follow only previously recorded parent provenance.
     url_target = query.startswith(("https://", "http://"))
@@ -449,11 +593,20 @@ def passage_permissions(
         left, right = row["context_start"], row["context_end"]
         if (
             right > len(text)
+            or start % MAX_PASSAGE_CHARS != 0
+            or end != min(start + MAX_PASSAGE_CHARS, len(text))
+            or left != max(0, start - 300)
+            or right != min(len(text), end + 300)
+            or row.get("full_extract_available") is not True
             or text[start:end] != row["text"]
             or text[left:right] != row["context"]
             or row.get("publication_date") != source.get("publication_date")
             or row.get("retrieved_at") != source.get("retrieved_at")
             or row.get("source_incomplete") != source.get("incomplete_extract")
+            or (
+                "document_remainder_status" in row
+                and row["document_remainder_status"] != _remainder_status(source)
+            )
         ):
             denied.add(identifier)
             continue
@@ -477,6 +630,15 @@ def claim_basis(
         raise ValueError("invalid_passage_citations")
     if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context, record=record):
         raise ValueError("passage_citation_not_supplied")
+    claimed = step.get("claimed_inspected_passage_ids", [])
+    if (
+        not isinstance(claimed, list)
+        or len(claimed) > MAX_PASSAGES
+        or any(not isinstance(item, str) for item in claimed)
+        or len(claimed) != len(set(claimed))
+        or not set(claimed) <= set(ids)
+    ):
+        raise ValueError("claimed_inspection_not_cited_and_supplied")
     epistemic = step.get("epistemic_status")
     if not isinstance(epistemic, str):
         epistemic = ""
@@ -489,7 +651,9 @@ def claim_basis(
     return {
         "epistemic_basis": classification,
         "cited_passage_ids": ids,
-        "inspection_status": "unknown",
+        "evidence_relation": "validated_passage_citation" if ids else "no_passage_citation",
+        "claimed_inspected_passage_ids": claimed,
+        "inspection_status": "model_reported" if claimed else "unknown",
         "independently_verified": False,
     }
 
@@ -508,6 +672,8 @@ def read_saved_extract(
                 "extract_sha256": extract_sha256,
                 "excerpt": source["excerpt"],
                 "source_incomplete": source.get("incomplete_extract"),
+                "document_remainder_status": _remainder_status(source),
+                "saved_extract_chars": len(source["excerpt"]),
                 "retrieved_at": source.get("retrieved_at"),
                 "publication_date": source.get("publication_date"),
             }
@@ -536,7 +702,16 @@ def evidence_gap_advisory(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
     """Annotate new session copies; retain every original source and snapshot."""
-    terms = {word for word in _terms(query[:16000]) if len(word) > 3}
+    terms = {word for word in _terms(query[:16000]) - _COMMON_TERMS if len(word) > 3}
+    versions: dict[str, set[tuple[Any, Any]]] = {}
+    for row in sources:
+        retrieval = row.get("retrieval")
+        url = row.get("url")
+        if isinstance(url, str) and isinstance(retrieval, Mapping):
+            version = retrieval.get("content_sha256")
+            digest = retrieval.get("excerpt_sha256")
+            if isinstance(version, str) and isinstance(digest, str):
+                versions.setdefault(url, set()).add((version, digest))
     candidates = []
     for index, row in enumerate(sources):
         retrieval = row.get("retrieval")
@@ -544,6 +719,10 @@ def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
             row["method_candidate"] = "unavailable"
             continue
         quality = retrieval.get("extraction_quality")
+        url = row.get("url")
+        if isinstance(url, str) and len(versions.get(url, set())) > 1:
+            row["method_candidate"] = "conflicting_versions"
+            continue
         if isinstance(quality, Mapping) and quality.get("state") == "inadequate":
             row["method_candidate"] = "unavailable"
             continue
@@ -555,8 +734,8 @@ def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
         )
         overlap = len(terms & words)
         specific = row.get("tier") in {"discipline", "branch"}
-        if overlap or specific:
-            candidates.append((-overlap, not specific, index))
+        if overlap:
+            candidates.append((not specific, -overlap, index))
         row["method_candidate"] = "not_selected"
     for _, _, index in sorted(candidates)[:3]:
         sources[index]["method_candidate"] = "selected"

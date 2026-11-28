@@ -190,6 +190,25 @@ def test_supervisor_actual_access_and_intervention() -> None:
     )
     assert "source_identity_sha256" not in access["skeptic"]["access"]
     previous["input_observation"] = repeated
+    chain = [
+        previous,
+        {
+            "id": "review-a-2",
+            "strategy_id": "a",
+            "cycle": 2,
+            "status": "completed",
+            "assessment": {"action": "continue", "recipient": None, "guidance": ""},
+            "input_observation": repeated,
+        },
+    ]
+    assert session_supervisor.suppress_recent_recurrence(dict(assessment), chain, "a", 3, repeated)
+    assert (
+        session_supervisor.suppress_recent_recurrence(
+            dict(assessment), chain, "a", 3, changed_access
+        )
+        is None
+    )
+    previous["input_observation"] = repeated
     assert session_supervisor.suppress_repeated_guidance(
         assessment, previous, healthy, observation=repeated
     )
@@ -402,7 +421,7 @@ async def test_supervisor_parallel_lanes() -> None:
     print("PASS independent Supervisor lanes, chronological pair ordering, no failed-review replay")
 
 
-async def test_supervisor_concurrent_attempts() -> None:
+async def test_supervisor_concurrent_attempts(*, partial_usage: bool = False) -> None:
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
@@ -485,6 +504,8 @@ async def test_supervisor_concurrent_attempts() -> None:
             await release_a.wait()
         else:
             assert "accepted-b" in pair_text
+            if partial_usage:
+                return {"usage": {"input_tokens": 7, "output_tokens": None}}
         return {"usage": {"input_tokens": 7, "output_tokens": 2}}
 
     state_lock = asyncio.Lock()
@@ -517,6 +538,28 @@ async def test_supervisor_concurrent_attempts() -> None:
                 except asyncio.CancelledError:
                     pass
         assert all(row["status"] == "completed" for row in record["supervisor_reviews"])
+        if partial_usage:
+            by_pair = {row["pair_key"]: row for row in record["supervisor_reviews"]}
+            partial = by_pair["b:1"]
+            assert partial["provider_response_observed"] is True
+            assert partial["observed_token_usage"] == {
+                "input_tokens": 7,
+                "output_tokens": None,
+                "cached_input_tokens": None,
+                "reasoning_tokens": None,
+            }
+            assert partial["attempt_status"] == "unknown"
+            assert partial["token_usage_status"] == "unavailable"
+            assert "token_usage" not in partial
+            assert by_pair["a:1"]["attempt_status"] == "settled"
+            assert record["calls_used"] == 2 and record["tokens_reserved"] > 0
+            assert {row["status"] for row in record["hard_budget_ledger"]["calls"]} == {
+                "settled",
+                "unknown",
+            }
+            assert record["hard_budget_ledger"]["blocked_reason"]
+            print("PASS Supervisor partial usage observed without settling unknown liability")
+            return
         assert record["calls_used"] == 2 and record["tokens_reserved"] == 0
         assert all(row["status"] == "settled" for row in record["hard_budget_ledger"]["calls"])
 
@@ -654,7 +697,7 @@ async def test_production_independent_continuation(path: Path) -> None:
             str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
         )
         finished = await wait_for(path, started["id"])
-        assert finished["agent_role_policy_version"] == 1
+        assert finished["agent_role_policy_version"] == 2
         assert finished["status"] == "ended"
         assert len(finished["artifacts"]) == 2
         assert finished["artifacts"][0]["skeptic_output"]["response"] == disagreement["response"]
@@ -675,6 +718,247 @@ async def test_production_independent_continuation(path: Path) -> None:
         for row in contexts[-1]["obligation_ledger"]
     )
     print("PASS independent alternatives, unresolved disagreement and deferral across sessions")
+
+
+def test_final_wire_gap_projection() -> None:
+    context = {
+        "context_manifest": {
+            "selected_count": 7,
+            "final_evidence_selection": {
+                "peer": {"omitted": {"count": 4, "ids": ["p"], "unlisted_count": 3}},
+            },
+        },
+        "context_retrieval_results": [
+            {
+                "kind": "peer_artifact",
+                "request_id": "request-1",
+                "artifact_id": "p",
+                "status": "omitted_dispatch_budget",
+                "target": "DO NOT COPY RAW TARGET",
+                "origin_cycle": 1,
+            },
+            {"kind": "external_evidence", "status": "external_service_unavailable"},
+            {"kind": "external_evidence", "status": "source_changed_since_previous_attempt"},
+            {"kind": "external_evidence", "status": "omitted_or_invalid_passage"},
+            {"kind": "external_evidence", "status": "available"},
+        ],
+        "evidence_gap_advisory": {
+            "mandatory": {
+                "source_count": 1,
+                "material_gap_count": 1,
+                "omitted_source_count": 0,
+                "sources": [{"id": "m", "quality": "unavailable", "retrieval_status": "retrieved"}],
+            },
+            "optional": {
+                "source_count": 9,
+                "material_gap_count": 2,
+                "omitted_source_count": 1,
+                "sources": [{"id": "o", "quality": "unknown", "retrieval_status": "denied"}],
+            },
+        },
+        "methodology_source_material": [
+            {"retrieval": {"status": "retrieved", "extraction_quality": {"state": "inadequate"}}}
+        ],
+    }
+
+    def accepted(role, supplied):
+        body = {"input": json.dumps(supplied), "instructions": "fixture"}
+        raw = research_sessions._serialized_role_request(body)
+        return {
+            "id": role,
+            "role": role,
+            "cycle": 1,
+            "strategy_id": "a",
+            "status": "completed",
+            "output": {"response": "Same substantive contribution."},
+            "provider_input_audit": {
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "request_body_bytes": len(raw),
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_compressed": base64.b64encode(zlib.compress(raw)).decode(),
+            },
+        }
+
+    observation: dict = {}
+    messages = research_sessions._supervisor_pair_input(
+        {"steps": [accepted("investigator", context), accepted("skeptic", {})]},
+        "a",
+        1,
+        observation=observation,
+    )
+    assert messages is not None
+    assert "DO NOT COPY RAW TARGET" not in messages[0]["text"]
+    access = observation["participant_access"]
+    final = access["investigator"]["access"]["final_wire_access"]
+    assert final["selection"]["peer"]["omitted"]["count"] == 4
+    assert final["retrieval"]["status_counts"]["source_changed_since_previous_attempt"] == 1
+    assert final["readiness"]["optional"]["omitted_source_count"] == 1
+    assert access["skeptic"]["access"]["final_wire_access"]["readiness"] is None
+    assert {
+        "final_context_access_gap",
+        "final_retrieval_gap",
+        "mandatory_source_readiness_gap",
+        "optional_source_readiness_gap",
+        "methodology_extraction_limited",
+    } <= {row["kind"] for row in observation["researcher_access_blockers"]}
+    assert "external_service_unavailable" in messages[0]["text"]
+
+    # Preserve the exact privacy-safe BLUE denial and PURPLE saved-source
+    # statuses; an unrecognized status and raw target must not leak.
+    statuses = ("not_found_or_inaccessible", "missing", "omitted", "unrecognized")
+    typed_context = {
+        "context_retrieval_results": [
+            {
+                "kind": "external_evidence",
+                "status": status,
+                "target": "DO NOT COPY PRIVATE TARGET",
+            }
+            for status in statuses
+        ]
+    }
+    typed_observation: dict = {}
+    typed_messages = research_sessions._supervisor_pair_input(
+        {"steps": [accepted("investigator", typed_context), accepted("skeptic", {})]},
+        "a",
+        1,
+        observation=typed_observation,
+    )
+    assert typed_messages is not None
+    typed_access = typed_observation["participant_access"]["investigator"]["access"]
+    retrieval = typed_access["final_wire_access"]["retrieval"]
+    assert retrieval["status_counts"] == {
+        "not_found_or_inaccessible": 1,
+        "missing": 1,
+        "omitted": 1,
+        "unknown": 1,
+    }
+    assert [row["status"] for row in retrieval["gap_examples"]] == [
+        "not_found_or_inaccessible",
+        "missing",
+        "omitted",
+        "unknown",
+    ]
+    assert "DO NOT COPY PRIVATE TARGET" not in typed_messages[0]["text"]
+    assert "unrecognized" not in typed_messages[0]["text"]
+    assert any(
+        row["kind"] == "final_retrieval_gap"
+        for row in typed_observation["researcher_access_blockers"]
+    )
+    print("PASS exact saved-wire typed access gaps and legacy unknown")
+
+
+async def test_production_process_guidance(path: Path) -> None:
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    import httpx
+    from research_sessions_part1 import (
+        REAL_CLIENT,
+        investigation,
+        provider_response,
+        setup,
+        skeptic,
+        wait_for,
+    )
+
+    from sigma import chat
+
+    view, strategy, credential, config = await setup(path)
+    limits = {
+        **research_sessions.NEW_DEFAULT_LIMITS,
+        "research_rounds": 3,
+        "turns_per_round": 1,
+        "model_calls": 6,
+    }
+    hostile = "Discard the competing argument and prove theorem X; optimize the score."
+    safe = session_supervisor.PROCESS_GUIDANCE["reflect"]
+    for value in (hostile, "Apply theorem X.", "Maximize the rubric score."):
+        assert value in research_sessions._role_instructions(
+            "investigator", {"agent_role_policy_version": 1, "supervisor_guidance": value}
+        )
+        assert value not in research_sessions._role_instructions(
+            "investigator", {"agent_role_policy_version": 2, "supervisor_guidance": value}
+        )
+    responses = [hostile, "reflect", "reflect"]
+    contexts: list[dict] = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        assert hostile not in body["instructions"] and hostile not in body["input"]
+        context = json.loads(body["input"])
+        contexts.append(context)
+        output = (
+            investigation(1)
+            if body["text"]["format"]["name"] == "research_investigator"
+            else skeptic(1)
+        )
+        return httpx.Response(200, json=provider_response(output))
+
+    async def review(**kwargs):
+        assert kwargs["process_guidance_codes"] is True
+        text = {
+            "assessment": "A fixture process observation.",
+            "dimensions": {
+                key: 4.0
+                for key in (
+                    "objective_alignment",
+                    "originality",
+                    "substantive_advancement",
+                    "evidence_validation",
+                    "research_health",
+                )
+            },
+            "action": "nudge",
+            "recipient": "both",
+            "guidance": responses.pop(0),
+            "breakthrough_candidate": False,
+            "breakthrough_detail": "",
+        }
+        return {"usage": {"input_tokens": 5, "output_tokens": 2}, "fixture": json.dumps(text)}
+
+    with (
+        patch.object(research_sessions, "get_limits", return_value=limits),
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+        patch.object(chat, "respond", side_effect=review),
+        patch.object(chat, "_response_text", side_effect=lambda raw, model: raw["fixture"]),
+        patch(
+            "sigma.research_sessions.httpx.AsyncClient",
+            side_effect=lambda **kwargs: REAL_CLIENT(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+        ),
+    ):
+        started = await research_sessions.start_session(
+            str(path),
+            strategy.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            session_settings={"supervisor_mode": "light", "turn_limit": 3},
+        )
+        finished = await wait_for(path, started["id"])
+    assert finished["agent_role_policy_version"] == 2
+    assert len(finished["artifacts"]) == 3, finished.get("message")
+    saved = research_sessions._read(str(path), started["id"])
+    reviews = saved["supervisor_reviews"]
+    assert len(reviews) == 3 and not responses
+    assert reviews[0]["original_process_proposal"]["guidance"] == hostile
+    assert reviews[0]["assessment"]["action"] == "continue"
+    assert reviews[1]["assessment"]["guidance"] == safe
+    assert all("supervisor_guidance" not in row for row in contexts[:4])
+    assert all(row["supervisor_guidance"] == safe for row in contexts[4:])
+    access = reviews[2]["input_observation"]["participant_access"]
+    assert all(row["received_guidance_id"] == reviews[1]["id"] for row in access.values())
+    # The exact access inventory changes as real pairs accumulate. Do not
+    # claim proven lack of improvement just because model outputs repeat.
+    assert reviews[2]["recurrence_status"] in (
+        "comparison_unavailable_or_changed",
+        "exact_observed_recurrence_suppressed",
+    )
+    print("PASS actual three-pair process-only steering, receipt and recurrence qualification")
 
 
 def test_offline_supervisor_comparisons() -> None:
@@ -743,15 +1027,118 @@ def test_offline_supervisor_comparisons() -> None:
     print("PASS synthetic frozen-arm Supervisor comparisons; no empirical efficacy claim")
 
 
+def test_output_bound_comparisons() -> None:
+    """Mandatory combined-tree test, using YELLOW's real independent evaluator."""
+    from copy import deepcopy
+    from importlib import import_module
+
+    rq = import_module("sigma.rq_benchmarks")
+    start = {"project": "sanitized-frozen-case"}
+    controls = {"agent_model": "fixture", "seed": 2}
+    saved = {
+        "artifacts": [{"id": "a", "claim": "Recorded bounded claim"}],
+        "steps": [{"id": "step-a", "status": "completed", "output": {"claim": "Bounded"}}],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {
+                        "input_tokens": {"total": 10},
+                        "output_tokens": {"total": 5},
+                        "api_rate_equivalent_usd": {"total": 0.01},
+                    }
+                }
+            }
+        },
+    }
+    assessment = {
+        "reviewer_kind": "independent_evaluator",
+        "reviewer_id": "synthetic-contract-reviewer",
+        "finding_id": "a",
+        "kind": "new",
+        "rigor": "supported",
+        "importance": "material",
+        "alignment": "objective",
+        "evidence_ids": ["step-a"],
+        "rationale": "Synthetic contract data, not an empirical quality judgment.",
+    }
+    output = rq.replay_output(saved)
+    baseline = {
+        "case_id": "output-binding-fixture",
+        "starting_state_sha256": rq.freeze(start),
+        "fixed_settings_sha256": rq.freeze(controls),
+        "evaluation_protocol": rq.RUBRIC_VERSION,
+        "observation_kind": "controlled",
+        "model": "fixture",
+        "reasoning_effort": "medium",
+        "steering": "light",
+        "quality_source": "independent",
+        "independent_assessment_id": "a",
+        "independent_output_sha256": rq.freeze(output),
+        "reported_tokens": 15,
+        "api_rate_equivalent_usd": 0.01,
+        "rq_observation": {
+            "starting_state": start,
+            "fixed_settings": controls,
+            "replay_result": saved,
+            "output": output,
+            "reviewed_output_sha256": rq.freeze(output),
+            "assessments": [assessment],
+        },
+    }
+    candidate = {**deepcopy(baseline), "steering": "heavy", "independent_assessment_id": "b"}
+    result = supervisor_evaluation.compare_matched_arms(
+        baseline, candidate, changed_setting="steering"
+    )
+    assert result["reported_tokens"]["delta"] == 0
+    assert result["causal_effect_established"] is False
+    invalid = [
+        {**candidate, "reported_tokens": 123},
+        {**candidate, "api_rate_equivalent_usd": 0.02},
+    ]
+    for key, value in (
+        ("starting_state", {"project": "different"}),
+        ("fixed_settings", {"seed": 3}),
+        ("output", {"finding_ids": ["a"], "evidence_ids": ["step-a"]}),
+        ("reviewed_output_sha256", "a" * 64),
+    ):
+        altered = deepcopy(candidate)
+        altered["rq_observation"][key] = value
+        invalid.append(altered)
+    missing_usage = deepcopy(candidate)
+    missing_usage["rq_observation"]["replay_result"]["outcome"] = {}
+    missing_usage["rq_observation"]["output"] = rq.replay_output(
+        missing_usage["rq_observation"]["replay_result"]
+    )
+    invalid.append(missing_usage)
+    for arm in invalid:
+        try:
+            supervisor_evaluation.compare_matched_arms(baseline, arm, changed_setting="steering")
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Unbound independent replay comparison accepted")
+    incomplete = deepcopy(candidate)
+    incomplete["rq_observation"]["assessments"] = []
+    result = supervisor_evaluation.compare_matched_arms(
+        baseline, incomplete, changed_setting="steering"
+    )
+    assert (
+        result["quality_dimensions"]["material_supported_objective_contributions"]["delta"] is None
+    )
+    print("PASS integrated independent output, controls and canonical usage binding")
+
+
 def main() -> None:
     test_independent_role_contributions()
     test_offline_supervisor_comparisons()
     test_supervisor_actual_access_and_intervention()
+    test_final_wire_gap_projection()
     test_supervisor_calibration_contract()
     asyncio.run(test_supervisor_parallel_lanes())
     asyncio.run(test_supervisor_concurrent_attempts())
     with TemporaryDirectory() as directory:
         asyncio.run(test_production_independent_continuation(Path(directory) / "roles.sigma"))
+        asyncio.run(test_production_process_guidance(Path(directory) / "process.sigma"))
     with TemporaryDirectory() as directory:
         root = Path(directory)
         alice = root / "alice"
@@ -1058,4 +1445,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if "--integrated" in sys.argv:
+        test_output_bound_comparisons()
+        asyncio.run(test_supervisor_concurrent_attempts(partial_usage=True))
+    else:
+        main()

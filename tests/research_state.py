@@ -399,6 +399,8 @@ def test_wave2_recorded_continuity_and_foundations():
     )
     assert stable["latest_source"]["session_id"] == "session-two"
     assert stable["occurrences"] == 4
+    assert stable["current_recorded_slot_version"] is True
+    assert stable["latest_slot_transition_from"] == versions[1]["version_id"]
     # Ambiguous session identity cannot establish two competing originals.
     assert not build_current_understanding("project", [record, deepcopy(record)])["findings"]
 
@@ -554,11 +556,35 @@ def test_wave2_selective_peer_sharing_and_compact_bounds():
     # irrelevant older rows; unconstrained small histories remain intact.
     with patch("sigma.research_sessions.MAX_PEER_CONTEXT_ARTIFACTS", 4):
         selected, omitted = _select_peer_artifacts(
-            rows, query="Spectral bound", receiving_strategy_id="receiver"
+            rows,
+            query="Spectral bound",
+            receiving_strategy_id="receiver",
+            receiving_artifacts=[synthetic_artifact("target", 0, strategy="receiver")],
         )
     assert {row["id"] for row in selected} == {"related", "other", "linked", "newest"}
     assert set(omitted) == {"irrelevant", "latest"}
     assert rows == before
+    with patch("sigma.research_sessions.MAX_PEER_CONTEXT_ARTIFACTS", 3):
+        selected, _ = _select_peer_artifacts(
+            rows, query="Spectral bound", receiving_strategy_id="receiver"
+        )
+        assert {row["id"] for row in selected} == {"related", "other", "newest"}
+        target = synthetic_artifact("target", 0, strategy="receiver")
+        selected, _ = _select_peer_artifacts(
+            rows,
+            query="Spectral bound",
+            receiving_strategy_id="receiver",
+            receiving_artifacts=[target],
+        )
+        assert {row["id"] for row in selected} == {"linked", "other", "newest"}
+        target["retracted_by_artifact_ids"] = ["withdrawal"]
+        selected, _ = _select_peer_artifacts(
+            rows,
+            query="Spectral bound",
+            receiving_strategy_id="receiver",
+            receiving_artifacts=[target],
+        )
+        assert {row["id"] for row in selected} == {"related", "other", "newest"}
     many = [
         synthetic_artifact(str(index), index, strategy=f"branch-{index}", text="x" * 4000)
         for index in range(20)
@@ -661,6 +687,24 @@ def test_wave2_review_adversaries():
     )
     session.pop("optional_external_evidence")
     assert not any(row["kind"] == "optional_source_access_gap" for row in coverage()["blockers"])
+    session["supplied_evidence_compilation"] = {
+        "sources": [
+            {
+                "id": "unavailable",
+                "retrieval_status": "retrieved",
+                "extraction_quality": {"state": "unavailable"},
+            },
+            {
+                "id": "unknown",
+                "retrieval_status": "retrieved",
+                "extraction_quality": {"state": "unknown"},
+            },
+        ]
+    }
+    assert {row["code"] for row in coverage()["blockers"]} >= {
+        "extraction_unavailable",
+        "extraction_unknown",
+    }
 
     long_peer = {"method": "m" * 2000, "reasoning_steps": [{"argument": "p" * 2000}] * 6}
     extract = _peer_argument_extract(long_peer)
@@ -684,6 +728,158 @@ def test_wave2_review_adversaries():
     assert len(json.dumps(continuity, ensure_ascii=False).encode("utf-8")) <= MAX_PROJECTION_BYTES
 
 
+def test_wave2_cross_session_coverage_and_historical_issues():
+    import hashlib
+
+    from sigma.research_evidence_catalog import build_catalog
+    from sigma.research_sessions import _outcome_conclusion, _serialized_role_request
+
+    first = synthetic_artifact("basis", 1, obligations=["Earlier unresolved condition"])
+    first["objections"] = ["Earlier objection"]
+    second = synthetic_artifact("review", 1)
+    second.update(session_id="session-two", strategy_cycle=1)
+    evidence = {
+        "objective_requirements": ["Test goal"],
+        "rationale": "Reported assessment only.",
+        "basis_artifact_ids": ["basis"],
+        "basis_step_numbers": [],
+    }
+    second["skeptic_output"]["scientific_evidence_review"] = evidence
+    old = synthetic_session([first])
+    new = synthetic_session([second])
+    new.update(id="session-two", session_number=2, desired_outcomes="Test goal")
+    context: dict = {"prior_session_findings": [first]}
+
+    def wire():
+        context["evidence_catalog"] = build_catalog(context)
+        body = {"input": json.dumps(context)}
+        raw = _serialized_role_request(body)
+        new["steps"] = [
+            {
+                "role": "skeptic",
+                "status": "completed",
+                "strategy_id": "strategy",
+                "cycle": 1,
+                "output": second["skeptic_output"],
+                "provider_input_audit": {
+                    "kind": "exact_provider_request_body",
+                    "status": "provider_response_received",
+                    "request_body": body,
+                    "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                    "request_body_bytes": len(raw),
+                },
+            }
+        ]
+
+    def report(records):
+        result = build_current_understanding("project", records)
+        return result["continuity"]["desired_outcomes"][0]["reports"][0]
+
+    wire()
+    assert report([old, new])["basis_state"] == "basis_supplied_not_independently_inspected"
+    context["prior_session_findings"] = [{**first, "session_id": "foreign"}]
+    wire()
+    assert report([old, new])["basis_state"] == "basis_not_supplied_or_conflicted"
+    context["prior_session_findings"] = []
+    wire()
+    assert report([old, new])["basis_state"] == "basis_not_supplied_or_conflicted"
+    duplicate = synthetic_artifact("basis", 2)
+    old["artifacts"].append(duplicate)
+    context["prior_session_findings"] = [first]
+    wire()
+    assert report([old, new])["basis_state"] == "basis_invalid_or_withdrawn"
+    old["artifacts"].pop()
+    context["prior_session_findings"] = [first]
+    wire()
+    third = synthetic_artifact("correction", 1)
+    third.update(session_id="session-three")
+    third["finding_relations"] = [
+        {
+            "source_session_id": "session",
+            "source_artifact_id": "basis",
+            "relation": "supersedes",
+            "basis_artifact_ids": ["correction"],
+            "rationale": "Reported later correction.",
+        }
+    ]
+    later = synthetic_session([third])
+    later.update(id="session-three", session_number=3)
+    first["retracted_by_artifact_ids"] = ["correction"]
+    after = report([old, new, later])
+    assert after["basis_state"] == "basis_supplied_not_independently_inspected"
+    assert (
+        after["basis_current_applicability"] == "withdrawal_reported_current_applicability_unknown"
+    )
+    # Newest local review may be satisfactory without resolving older objections.
+    followup = synthetic_artifact("followup", 2)
+    old["artifacts"].append(followup)
+    synthesis = session_synthesis(old, old["artifacts"])
+    assert any(
+        "Earlier objection" in issue["notes"] for issue in synthesis["historical_open_issues"]
+    )
+    conclusion = _outcome_conclusion(old, {"continuity_synthesis": synthesis})
+    assert "Historical, artifact 1" in conclusion
+    compact = build_current_understanding("project", [old])["continuity"]["compact_understanding"]
+    assert any(
+        row["question"] == "Earlier objection" for row in compact["nonactionable_unresolved"]
+    )
+
+
+def test_wave2_bounded_projection_work():
+    import time
+    import tracemalloc
+
+    from sigma import research_continuity
+
+    rows = []
+    saved = synthetic_session([])
+    saved["desired_outcomes"] = "Test goal"
+    for index in range(600):
+        artifact = synthetic_artifact(str(index), index, text="Argument " * 500)
+        artifact["method"] = f"Method {index}"
+        artifact["skeptic_output"]["scientific_evidence_review"] = {
+            "objective_requirements": ["Test goal"],
+            "rationale": "Recorded assessment.",
+            "basis_artifact_ids": [],
+            "basis_step_numbers": [],
+        }
+        source = {
+            "project_id": "project",
+            "session_id": "session",
+            "strategy_id": "strategy",
+            "artifact_id": str(index),
+            "record_path": f"artifacts/{index}",
+        }
+        rows.append((saved, artifact, source))
+    tracemalloc.start()
+    start = time.perf_counter()
+    try:
+        with (
+            patch.object(
+                research_continuity,
+                "_desired_basis_state",
+                wraps=research_continuity._desired_basis_state,
+            ) as audit,
+            patch.object(
+                research_continuity,
+                "recorded_changes",
+                wraps=research_continuity.recorded_changes,
+            ) as comparisons,
+        ):
+            result = research_continuity.build_continuity(rows, [saved])
+            assert audit.call_count == research_continuity.MAX_DESIRED_REPORTS
+            assert len(comparisons.call_args.args[0]) == research_continuity.MAX_COMPARISON_ENTRIES
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert result["comparison_history_omitted"] == 88
+    assert result["desired_outcomes"][0]["report_count"] == 600
+    assert result["desired_outcomes"][0]["reports_omitted"] == 592
+    assert len(result["changes"]) <= research_continuity.MAX_PROJECTION_ROWS
+    assert rows[0][1]["claim_or_question"] == "Argument " * 500
+    print(f"CONTINUITY 600 records: {time.perf_counter() - start:.3f}s, peak {peak} bytes")
+
+
 def main():
     test_historical_archives()
     test_explicit_dispositions_and_no_semantic_matching()
@@ -693,6 +889,8 @@ def main():
     test_wave2_advisory_scope_blockers_coverage_and_peer_relations()
     test_wave2_selective_peer_sharing_and_compact_bounds()
     test_wave2_review_adversaries()
+    test_wave2_cross_session_coverage_and_historical_issues()
+    test_wave2_bounded_projection_work()
     print(
         "PASS read-only current understanding: original archives, explicit dispositions/relations, no semantic matching, stable ordering/IDs, path isolation, missing/failed history, no provider work"
     )

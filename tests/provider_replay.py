@@ -1136,7 +1136,9 @@ async def paired_peer_resume(root: Path) -> None:
     assert all(row == accepted[row["id"]] for row in final["artifacts"] if row["id"] in accepted)
     assert len(final["optional_external_evidence_requests"]) == 1
     assert final["optional_external_evidence_requests"][0]["status"] == "unavailable"
-    assert final["optional_external_evidence_requests"][0]["reason"] == "trusted_authority_unavailable"
+    assert (
+        final["optional_external_evidence_requests"][0]["reason"] == "trusted_authority_unavailable"
+    )
     assert sorted(
         step["provider_input_audit"]["request_body_sha256"] for step in final["steps"]
     ) == sorted(row[3] for row in seen)
@@ -1192,8 +1194,21 @@ async def supervisor_wire_replay(root: Path) -> None:
             context = json.loads(payload["input"])
             return context["strategy"]["id"], payload["text"]["format"]["name"]
         transcript = payload["input"][0]["content"]
-        markers = [lane for lane in lanes if f"synthetic-lane-{lane}" in transcript]
-        assert len(markers) == 1
+        try:
+            current = transcript.rsplit("\n\nAI #1:\n", 1)[1]
+            investigator, skeptic_text = current.split("\n\nAI #2:\n", 1)
+            claim = json.loads(investigator)["claim"]
+            response = json.loads(skeptic_text)["response"]
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise ReplayMismatch("Supervisor current-pair frames missing or invalid") from exc
+        markers = [
+            lane
+            for lane in lanes
+            if claim == f"synthetic-lane-{lane}"
+            and response == f"synthetic-lane-{lane} independent critique"
+        ]
+        if len(markers) != 1:
+            raise ReplayMismatch("Supervisor current-pair lane identities differ")
         return markers[0], "supervisor"
 
     def record(request):
@@ -1207,9 +1222,29 @@ async def supervisor_wire_replay(root: Path) -> None:
         else:
             assert role == "supervisor"
             output = assessment
+        if role == "supervisor":
+            # Supervisor has a distinct strict schema. Do not inject research
+            # Skeptic defaults through provider_response(assessment).
+            raw = {
+                "model": config["model"],
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 80,
+                    "input_tokens_details": {"cached_tokens": 20},
+                },
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(output)}],
+                    }
+                ],
+            }
+        else:
+            raw = provider_response(output)
         exchange = Exchange(
             request_digest(request),
-            httpx.Response(200, json=provider_response(output)).content,
+            httpx.Response(200, json=raw).content,
         )
         tape.append(exchange)
         return exchange.make_response()
@@ -1222,13 +1257,12 @@ async def supervisor_wire_replay(root: Path) -> None:
         first_review = asyncio.Event()
         second_review = asyncio.Event()
         completed = []
+        ordering_failures = []
 
         async def ordered_role(session_id, saved_path, lane, role, cycle, semaphore, lock):
             if lane == lanes[1] and role == "investigator":
                 await asyncio.wait_for(first_pair.wait(), timeout=15)
-            result = await real_role(
-                session_id, saved_path, lane, role, cycle, semaphore, lock
-            )
+            result = await real_role(session_id, saved_path, lane, role, cycle, semaphore, lock)
             if lane == lanes[0] and role == "skeptic":
                 first_pair.set()
             return result
@@ -1239,11 +1273,29 @@ async def supervisor_wire_replay(root: Path) -> None:
             await real_review(session_id, saved_path, lane, cycle, lock)
             completed.append(lane)
             if lane == lanes[1]:
-                durable = research_sessions._read(str(path), session_id)
-                by_lane = {row["strategy_id"]: row for row in durable["supervisor_reviews"]}
-                assert by_lane[lanes[0]]["status"] == "running"
-                assert by_lane[lanes[1]]["status"] == "completed"
-                second_review.set()
+                try:
+                    durable = research_sessions._read(str(path), session_id)
+                    by_lane = {row["strategy_id"]: row for row in durable["supervisor_reviews"]}
+                    diagnostic = {
+                        key: {
+                            field: row.get(field)
+                            for field in (
+                                "pair_key",
+                                "status",
+                                "attempt_status",
+                                "reason",
+                                "failure_exception_type",
+                            )
+                        }
+                        for key, row in by_lane.items()
+                    }
+                    assert by_lane[lanes[0]]["status"] == "running", diagnostic
+                    assert by_lane[lanes[1]]["status"] == "completed", diagnostic
+                except (AssertionError, KeyError) as exc:
+                    ordering_failures.append(str(exc))
+                    raise
+                finally:
+                    second_review.set()
 
         async def transport(request):
             lane, role = classify(request)
@@ -1287,13 +1339,22 @@ async def supervisor_wire_replay(root: Path) -> None:
             )
             result = await wait_for(path, started["id"])
             session_log.flush()
+        assert not ordering_failures, ordering_failures
         assert completed == list(reversed(lanes)), completed
         assert result["status"] == "ended", result["message"]
         assert result["calls_used"] == 6
         reviews = result["supervisor_reviews"]
         assert len(reviews) == 2
         assert len({row["pair_key"] for row in reviews}) == 2
-        assert all(row["status"] == "completed" for row in reviews)
+        assert all(row["status"] == "completed" for row in reviews), [
+            (
+                row["strategy_id"],
+                row.get("status"),
+                row.get("reason"),
+                row.get("failure_exception_type"),
+            )
+            for row in reviews
+        ]
         assert all(row["attempt_status"] == "settled" for row in reviews)
         assert all(row["provider_attempt_duration_seconds"] == 0.125 for row in reviews)
         assert all(

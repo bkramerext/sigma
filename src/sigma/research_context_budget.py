@@ -10,7 +10,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sigma.research_context_access import history_relevance, relevance_terms
+from sigma.research_context_access import (
+    history_relevance,
+    prune_dispatch_note_pool,
+    prune_dispatch_source_pool,
+    relevance_terms,
+    remember_dispatch_sources,
+)
 from sigma.research_evidence_catalog import (
     POINTER,
     Catalog,
@@ -306,6 +312,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     """
     # v2 ledgers grow across rounds even when the total packet initially fits.
     # Bound them proactively rather than waiting for the 256 KB failure edge.
+    if "current_peer_access" in context:
+        remember_dispatch_sources(context)
     _bound_v2_obligation_ledger(context, limit=limit)
     if _bytes(context) <= limit:
         return True
@@ -329,6 +337,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     # late-round Investigator/Skeptic turns.
     if _bytes(context) > limit and methods and not compiled_methods:
         selected = context.pop("methodology_source_material")
+        if "current_peer_access" in context:
+            prune_dispatch_source_pool(context)
         context["methodology_source_status"] = "omitted_due_to_context_limit"
         manifest["methodology_sources_not_supplied"] = {
             "count": len(selected) if isinstance(selected, list) else 0,
@@ -403,10 +413,26 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
                     index,
                 )
             ranked.append((priority, field, id_field, index))
+    if modern:
+        for index, row in enumerate(context.get("retrieved_source_passages", [])):
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                # Explicitly requested trusted passages compete with historical
+                # evidence rather than being discarded before routine history.
+                ranked.append(((1, 0, 0, index, 3), "retrieved_source_passages", "id", index))
     for _, field, id_field, index in sorted(ranked):
         if _bytes(context) <= limit:
             break
         entry = context[field][index]
+        if field == "retrieved_source_passages":
+            context[field][index] = None
+            for result in context.get("context_retrieval_results", []):
+                if result.get("status") == "available" and entry[id_field] in result.get(
+                    "passage_ids", []
+                ):
+                    result["status"] = "omitted_dispatch_budget"
+            compacted[field] = compacted.get(field, 0) + 1
+            pointers.setdefault(field, []).append(entry[id_field])
+            continue
         marker = {
             id_field: entry[id_field],
             "evidence_availability": "pointer_only_original_not_supplied",
@@ -422,6 +448,13 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
         context[field][index] = marker
         compacted[field] = compacted.get(field, 0) + 1
         pointers.setdefault(field, []).append(entry[id_field])
+
+    if modern and isinstance(context.get("retrieved_source_passages"), list):
+        context["retrieved_source_passages"] = [
+            row for row in context["retrieved_source_passages"] if row is not None
+        ]
+    if modern:
+        prune_dispatch_note_pool(context)
 
     # A pointer is discoverable history, not a supplied source suitable as
     # evidence for an argument, cross-strategy link or obligation closure.

@@ -605,6 +605,12 @@ def build_current_understanding(
                 else "partial_or_unassessed"
             )
             groups[key].append(finding)
+    nonactionable = [
+        item
+        for item in obligations.values()
+        if not item["actionable"]
+        and item["status"] in {"challenged_reported", "historical_unreconciled"}
+    ]
     continuity["compact_understanding"] = {
         "established_findings": [],
         "established_status": "No independent verification is established by this projection.",
@@ -617,6 +623,8 @@ def build_current_understanding(
                         "source": finding["source"],
                         "verification": finding["verification"],
                         "status": finding["status"],
+                        "objection_count": len(finding["objections"]),
+                        "assumption_count": len(finding["assumptions"]),
                     }
                     for finding in reversed(rows[-8:])
                 ],
@@ -628,6 +636,17 @@ def build_current_understanding(
             {**question, "question": question["question"][:400]} for question in next_questions[:8]
         ],
         "additional_unresolved_count": max(0, len(next_questions) - 8),
+        "nonactionable_unresolved": [
+            {
+                "obligation_id": item["id"],
+                "question": item["text"][:400],
+                "source": item["sources"][-1],
+                "status": item["status"],
+                "qualification": "Historical or challenged issue; not mandatory work.",
+            }
+            for item in nonactionable[-8:]
+        ],
+        "additional_nonactionable_unresolved": max(0, len(nonactionable) - 8),
         "historical_unreconciled_count": sum(
             item["status"] == "historical_unreconciled" for item in obligations.values()
         ),

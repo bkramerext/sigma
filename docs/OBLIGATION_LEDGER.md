@@ -40,3 +40,29 @@ ledger remains bounded by the existing context limits; original history stays
 in saved records. Project copies preserve prior aliases; legacy incomplete
 information and ambiguous collisions are not fabricated. Native whole-process
 memory and combined integration evidence remain subject to CI and final replay.
+
+
+## Recorded versus supported disposition (projection version 2)
+
+`reported_counts` preserves saved disposition claims. Effective `counts` and
+`status` distinguish a currently supported closure from a merely reported
+closure. `accepted_exact_wire` means the completed saved Skeptic output
+matches the review and the integrity-checked request provides the required
+basis under the applicable catalog. It is not independent scientific proof.
+`accepted_basis_unavailable` includes old records with no adequate request
+audit. Retraction or invalidated prerequisites block current support without
+erasing the recorded disposition. No new provider work is performed.
+
+Offline callers supply frozen session-scoped Skeptic steps via
+`accepted_steps`; without them the view is conservative. The bounded
+prior-session snapshot prioritizes supported prerequisite rows alongside open
+dependents. Missing/omitted prerequisites cannot enable closure. Chronology
+uses timezone-aware saved artifact times, and unknown cross-session ordering
+is disclosed rather than inferred from session creation order.
+
+Operational source blockers retain pending and historical attempts, distinguish
+same-version access recovery from a different/unknown version, and never
+convert recovery into scientific resolution. Access notes with an explicit
+immutable source ID, version digest and cause digest may share a conservative
+identity; unqualified prose is not assumed to refer to the same source.
+No additional mandatory structured output is introduced.

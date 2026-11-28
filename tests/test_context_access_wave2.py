@@ -7,11 +7,14 @@ from importlib.util import find_spec
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
     reconcile_retrieval_results,
+    resolve_dispatch_source_excerpt,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -113,6 +116,14 @@ def run() -> None:
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})
     encoded = sessions._serialized_role_request(payload)
+    # The private gateway forwards its decoded payload using httpx json=.
+    # Compare the actual encoder, without making a network request.
+    worker_payload = sessions._role_request_payload(
+        {**record, "mode": "chatgpt"}, "investigator", {"problem": 'λ漢字"\\'}
+    )
+    assert httpx.Request(
+        "POST", "https://example.invalid", json=worker_payload
+    ).content == sessions._serialized_role_request(worker_payload)
     audit = sessions._role_input_audit(record, "investigator", {"problem": 'λ"\\'}, None)
     assert audit["request_body_bytes"] == len(encoded)
     assert audit["request_body_byte_limit"] >= len(encoded)
@@ -189,6 +200,21 @@ def run() -> None:
                 "provider_input_audit": audit,
             }
         ]
+        unavailable_audit = deepcopy(audit)
+        unavailable_result = unavailable_audit["context_retrieval_outcomes"][0]
+        unavailable_result.pop("source_digest")
+        unavailable_result["status"] = "history_unavailable"
+        changed["steps"].insert(
+            0, {**changed["steps"][0], "provider_input_audit": unavailable_audit}
+        )
+        first_available = deepcopy(live)
+        first_available["steps"] = changed["steps"][:1]
+        assert (
+            sessions._agent_context(first_available, "investigator", 20)[
+                "context_retrieval_results"
+            ][0]["status"]
+            == "selected_for_dispatch"
+        )
         retry = sessions._agent_context(changed, "investigator", 20)
         assert retry["context_retrieval_results"][0]["status"] == (
             "source_changed_since_previous_attempt"
@@ -253,7 +279,42 @@ def run() -> None:
         passage = supplied["retrieved_source_passages"][0]
         assert supplied["context_retrieval_results"][0]["status"] == "available"
         assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
+        supplied_audit = sessions._role_input_audit(frozen, "investigator", supplied, None)
+        with patch.object(
+            sessions,
+            "MAX_AGENT_DISPATCH_HEADROOM_BYTES",
+            supplied_audit["request_body_bytes"] - 2000,
+        ):
+            compacted = sessions._agent_context(frozen, "investigator", 20)
+        assert quality.passage_permissions(compacted, record=frozen) == {passage["id"]}
         assert not quality.passage_permissions(supplied)
+        request_target = (
+            f"source-extract:{passage['source_id']}:{passage['content_sha256']}:"
+            f"{passage['extract_sha256']}:0"
+        )
+        extract = deepcopy(frozen)
+        extract["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+            {"kind": "external_evidence", "target": request_target}
+        ]
+        extract_context = sessions._agent_context(extract, "investigator", 20)
+        extract_result = extract_context["context_retrieval_results"][0]
+        assert extract_result["status"] == "available"
+        assert extract_result["source_access"]["extract_sha256"] == passage["extract_sha256"]
+        cited: dict[str, Any] = {
+            "basis_passage_ids": [passage["id"]],
+            "claimed_inspected_passage_ids": [passage["id"]],
+        }
+        sessions._validate_role_passage_basis(cited, supplied, frozen)
+        assert cited["passage_basis"]["inspection_status"] == "model_reported"
+        assert cited["passage_basis"]["independently_verified"] is False
+        try:
+            sessions._validate_role_passage_basis(
+                {"claimed_inspected_passage_ids": [passage["id"]]}, supplied, frozen
+            )
+        except sessions.ProjectError:
+            pass
+        else:
+            raise AssertionError("Inspection without a cited and supplied passage was accepted")
         assert (
             quality.claim_basis({"basis_passage_ids": [passage["id"]]}, supplied, record=frozen)[
                 "inspection_status"
@@ -265,6 +326,31 @@ def run() -> None:
         reconcile_retrieval_results(tampered, record=frozen)
         assert not tampered["retrieved_source_passages"]
         assert tampered["context_retrieval_results"][0]["status"] == ("omitted_or_invalid_passage")
+        changed_source = deepcopy(frozen)
+        changed_text = source_text + " A new version."
+        changed_source["optional_external_evidence"][0].update(
+            excerpt=changed_text,
+            excerpt_sha256=sha256(changed_text.encode()).hexdigest(),
+            content_sha256="b" * 64,
+        )
+        first_missing = deepcopy(supplied_audit)
+        first_missing_result = first_missing["context_retrieval_outcomes"][0]
+        first_missing_result.pop("source_digest")
+        first_missing_result.update(status="missing", passage_ids=[])
+        changed_source["steps"] = [
+            {
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "provider_input_audit": observed_audit,
+            }
+            for observed_audit in (first_missing, supplied_audit)
+        ]
+        rejected = sessions._agent_context(changed_source, "investigator", 20)
+        assert rejected["context_retrieval_results"][0]["status"] == (
+            "source_changed_since_previous_attempt"
+        )
+        assert not rejected.get("retrieved_source_passages")
     # Stable components are comparable offline; this does not assert a cache hit.
     stable_context = {"problem": "one", "current_peer_access": {}}
     first_audit = sessions._role_input_audit(record, "investigator", stable_context, None)
@@ -284,6 +370,59 @@ def run() -> None:
     deduplicate_dispatch_notes(notes)
     assert len(notes["uploaded_project_evidence"]) == 2
     assert notes["context_manifest"]["exact_duplicate_source_rows_removed"] == 1
+    shared = ("An exact derived mathematical assumption, independently attributed. " * 3).strip()
+    pooled = deepcopy(live)
+    pooled["artifacts"][0]["assumptions"] = [shared]
+    pooled["artifacts"][-2]["assumptions"] = [shared, shared + " distinct"]
+    pooled["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    from hashlib import sha256 as source_sha256
+
+    excerpt = "A separately attributed exact evidence excerpt. " * 12
+    pooled["uploaded_project_evidence"] = [
+        {"id": "source-a", "excerpt": excerpt, "sha256": "a" * 64},
+        {"id": "source-b", "excerpt": excerpt + "distinct", "sha256": "b" * 64},
+    ]
+    pooled["research_method_sources"] = {
+        "sources": [
+            {
+                "id": "method-a",
+                "url": "https://example.invalid/method",
+                "retrieval": {
+                    "status": "retrieved",
+                    "excerpt": excerpt,
+                    "excerpt_sha256": source_sha256(excerpt.encode()).hexdigest(),
+                    "content_sha256": "c" * 64,
+                },
+            }
+        ]
+    }
+    with patch.object(sessions, "MAX_CONTEXT_ARTIFACTS", 30):
+        packet = sessions._agent_context(pooled, "investigator", 20)
+    assert shared in packet.get("dispatch_note_text_pool", {}).values()
+    assert packet["previous_skeptic_output"] == pooled["artifacts"][-1]["skeptic_output"]
+    assert "history-1" in packet["context_artifact_ids"]
+    assert "history-18" in packet["context_artifact_ids"]
+    assert pooled["artifacts"][0]["assumptions"] == [shared]
+    upload = packet["uploaded_project_evidence"][0]
+    method = packet["methodology_source_material"][0]
+    assert upload["id"] == "source-a" and method["id"] == "method-a"
+    assert upload["excerpt"] == method["retrieval"]["excerpt"]
+    assert resolve_dispatch_source_excerpt(packet, upload["excerpt"]) == excerpt
+    assert packet["uploaded_project_evidence"][1]["excerpt"] == excerpt + "distinct"
+    assert pooled["uploaded_project_evidence"][0]["excerpt"] == excerpt
+    assert method["retrieval"]["content_sha256"] == "c" * 64
+    pooled_audit = sessions._role_input_audit(pooled, "investigator", packet, None)
+    assert (
+        pooled_audit["final_dispatch_inventory"]["prior_artifacts"]["entries"]["history-1"][
+            "status"
+        ]
+        == "extract"
+    )
+    assert "context_requests" in sessions._potential_truncation_fields(
+        "investigator",
+        {"context_requests": [{"kind": "historical_query", "target": "one"}] * 2},
+        context_version=3,
+    )
     _test_peer_restoration(live)
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

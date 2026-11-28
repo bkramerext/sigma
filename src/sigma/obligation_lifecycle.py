@@ -31,6 +31,14 @@ _OPERATORS = (
 
 def proposition(text: str) -> tuple[str, str]:
     value = text.strip()
+    access = re.fullmatch(
+        r"(?i:retrieve|obtain|recover) (?:the )?(?:missing )?source "
+        r"((?:external|document):[0-9a-f]{32,64}) "
+        r"version ([0-9a-f]{64}) cause ([0-9a-f]{64})[.]?",
+        value,
+    )
+    if access:
+        return "access", " ".join(access.groups())
     for pattern, operator in _OPERATORS:
         match = pattern.match(value)
         if match and value[match.end() :].strip():
@@ -164,19 +172,55 @@ def classify(text: str) -> tuple[str, str]:
     return "unknown", "No unambiguous typed action; retain as a research question."
 
 
-def observation_time(artifact: dict[str, Any]) -> str | None:
-    value = artifact.get("created_at")
+def parsed_time(value: Any) -> datetime | None:
     if isinstance(value, str):
         try:
-            if datetime.fromisoformat(value).tzinfo is not None:
-                return value
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo is not None:
+                return timestamp
         except ValueError:
             pass
     return None
 
 
+def observation_time(artifact: dict[str, Any]) -> str | None:
+    value = artifact.get("created_at")
+    return value if isinstance(value, str) and parsed_time(value) is not None else None
+
+
+def ordered_artifacts(
+    artifacts: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Order comparable accepted artifact times; keep unknown rows at saved positions.
+
+    Unknown timestamps cannot establish cross-session chronology. The returned
+    uncertainty count qualifies the projection rather than inventing dates.
+    """
+    known = []
+    missing = 0
+    for position, artifact in enumerate(artifacts):
+        stamp = parsed_time(artifact.get("created_at"))
+        if stamp is None:
+            missing += 1
+        else:
+            known.append((stamp, position, artifact))
+    ordered = iter(row for _, _, row in sorted(known))
+    return [
+        next(ordered) if parsed_time(row.get("created_at")) is not None else row
+        for row in artifacts
+    ], missing
+
+
 def observe(item: dict[str, Any], text: str, artifact: dict[str, Any], *, history: bool) -> None:
     kind, reason = classify(text)
+    operator, identity = proposition(text)
+    if operator == "access":
+        source_id, version, cause = identity.split()
+        item["acquisition_reference"] = {
+            "source_id": source_id,
+            "content_sha256": version,
+            "cause_sha256": cause,
+        }
     if kind != "unknown":
         previous = item.get("kind", kind)
         item["kind"] = kind if previous == kind else "mixed"
@@ -237,6 +281,9 @@ def disposition(
     entries: dict[str, dict[str, Any]],
     *,
     history: bool,
+    prerequisite_states: dict[str, Any] | None = None,
+    invalidated: set[str] | None = None,
+    basis_validation: str | None = None,
 ) -> bool:
     """Validate explicit local lifecycle metadata without granting evidence access."""
     state = review.get("status")
@@ -277,15 +324,21 @@ def disposition(
                 seen.add(dependency)
                 pending.extend(entries[dependency].get("depends_on", []))
     effective = dependencies if dependencies is not None else item.get("depends_on", [])
+    states = (
+        prerequisite_states
+        if prerequisite_states is not None
+        else {key: row.get("status") for key, row in entries.items()}
+    )
     if state == "addressed" and any(
-        entries.get(dependency, {}).get("status") != "addressed" for dependency in effective
+        states.get(dependency) != "addressed" or dependency in (invalidated or set())
+        for dependency in effective
     ):
         return False
     if dependencies is not None:
         item["depends_on"] = dependencies
         item["dependency_rationale"] = review["dependency_rationale"][:500]
     if state == "addressed":
-        item["justification_status"] = (
+        item["justification_status"] = basis_validation or (
             "recorded_unverified"
             if isinstance(rationale, str) and rationale.strip()
             else "legacy_justification_unavailable"
@@ -295,17 +348,22 @@ def disposition(
             {
                 "status": state,
                 "artifact_id": artifact.get("id"),
+                "session_id": artifact.get("session_id"),
                 "observed_at": observation_time(artifact),
                 "basis_artifact_ids": review.get("basis_artifact_ids", []),
                 "basis_step_ids": review.get("basis_step_ids", []),
                 "rationale": rationale,
+                "basis_validation": basis_validation or "unverified",
             }
         )
     return True
 
 
 def validate_review_dependencies(
-    supplied: dict[str, dict[str, Any]], reviews: list[dict[str, Any]]
+    supplied: dict[str, dict[str, Any]],
+    reviews: list[dict[str, Any]],
+    *,
+    require_supported: bool = False,
 ) -> None:
     """Validate optional declared edges against the actual dispatched ledger.
 
@@ -313,7 +371,13 @@ def validate_review_dependencies(
     because its prerequisite has been resolved.
     """
     graph = {identifier: list(item.get("depends_on", [])) for identifier, item in supplied.items()}
-    states = {identifier: item.get("status") for identifier, item in supplied.items()}
+    states = {
+        identifier: item.get("status")
+        if not require_supported or item.get("justification_status") == "accepted_exact_wire"
+        else "unknown"
+        for identifier, item in supplied.items()
+    }
+    invalidated = {review["obligation_id"] for review in reviews if review["status"] != "addressed"}
     reviewed: set[str] = set()
     for review in reviews:
         identifier = review["obligation_id"]
@@ -349,20 +413,42 @@ def validate_review_dependencies(
                 seen.add(dependency)
                 pending.extend(graph.get(dependency, []))
         if review["status"] == "addressed" and any(
-            states.get(dependency) != "addressed" for dependency in graph[identifier]
+            states.get(dependency) != "addressed" or dependency in invalidated
+            for dependency in graph[identifier]
         ):
             raise ProjectError("Addressed obligation has an unresolved prerequisite")
+
+
+def invalidate_closed_dependencies(entries: dict[str, dict[str, Any]]) -> None:
+    """A reopened/retracted prerequisite invalidates support, not the saved claim."""
+    changed = True
+    while changed:
+        changed = False
+        for row in entries.values():
+            if row.get("status") == "addressed" and any(
+                entries.get(dependency, {}).get("status") != "addressed"
+                for dependency in row.get("depends_on", [])
+            ):
+                row["reported_status"] = "addressed"
+                row["status"] = "blocked"
+                row["justification_status"] = "prerequisite_unavailable_or_invalidated"
+                changed = True
 
 
 def ledger_projection(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Read-only graph/count projection; no automatic closure or research ranking."""
     counts = dict.fromkeys(sorted(STATES), 0)
+    reported_counts = dict.fromkeys(sorted(STATES), 0)
     by_id = {item["obligation_id"]: item for item in items}
     rows = []
     for item in items:
         row = dict(item)
         state = row.get("status", "unknown")
         counts[state if isinstance(state, str) and state in STATES else "unknown"] += 1
+        reported = row.get("reported_status", state)
+        reported_counts[
+            reported if isinstance(reported, str) and reported in STATES else "unknown"
+        ] += 1
         dependencies = row.get("depends_on", [])
         row["blocking_dependencies"] = [
             value for value in dependencies if by_id.get(value, {}).get("status") != "addressed"
@@ -382,17 +468,28 @@ def ledger_projection(items: list[dict[str, Any]]) -> dict[str, Any]:
         row["kind"] = row.get("kind", "unknown")
         row["kind_reason"] = row.get("kind_reason", "No unambiguous typed action.")
         rows.append(row)
-    return {"version": 1, "counts": counts, "obligations": rows}
+    return {
+        "version": 2,
+        "counts": counts,
+        "reported_counts": reported_counts,
+        "obligations": rows,
+    }
 
 
 def acquisition_blockers(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group explicitly recorded operational failures, never scientific conclusions.
-
-    Unknown versions remain explicitly unknown. A changed version, extraction
-    digest, or failure cause is a distinct blocker; a repeated attempt is not.
-    """
+    """Retain failure history and distinguish access recovery from scientific resolution."""
     groups: dict[tuple[str, str | None, str | None, str], dict[str, Any]] = {}
-    for attempt in attempts:
+    # Use comparable recorded timestamps across sessions. Within a saved attempt
+    # stream the persisted ordinal supplies order even when timestamps are absent.
+    indexed = list(enumerate(attempts))
+    timed = [
+        (stamp, position, row)
+        for position, row in indexed
+        if (stamp := parsed_time(row.get("observed_at"))) is not None
+    ]
+    if len(timed) == len(indexed):
+        indexed = [(position, row) for _, position, row in sorted(timed)]
+    for _, attempt in indexed:
         source = attempt.get("source")
         if not isinstance(source, dict):
             continue
@@ -401,21 +498,56 @@ def acquisition_blockers(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]
             continue
         quality = source.get("extraction_quality")
         quality = quality if isinstance(quality, dict) else {}
-        if (
-            source.get("status") == "retrieved"
-            and not source.get("incomplete_extract")
-            and quality.get("state") not in {"inadequate", "partial"}
-        ):
-            continue
         version = source.get("content_sha256") or source.get("sha256")
         extract = source.get("excerpt_sha256")
         version = version if isinstance(version, str) else None
         extract = extract if isinstance(extract, str) else None
+        pointer = {
+            "session_id": attempt.get("session_id"),
+            "number": attempt.get("number"),
+            "observed_at": attempt.get("observed_at"),
+            "attempt_status": attempt.get("status"),
+        }
+        adequate = (
+            source.get("status") == "retrieved"
+            and not source.get("incomplete_extract")
+            and quality.get("state") not in {"inadequate", "partial"}
+        )
+        if adequate:
+            for (old_id, old_version, _, _), row in groups.items():
+                if old_id != identifier:
+                    continue
+                previous = row["attempts"][-1]
+                same_session = previous.get("session_id") == pointer["session_id"]
+                previous_time = parsed_time(previous.get("observed_at"))
+                current_time = parsed_time(pointer["observed_at"])
+                comparable = (
+                    previous_time is not None
+                    and current_time is not None
+                    and current_time >= previous_time
+                ) or same_session
+                if not comparable:
+                    row["status"] = "unknown"
+                    row["access_recovery"] = "chronology_unavailable"
+                elif old_version is not None and version is not None and old_version != version:
+                    row["access_recovery"] = "different_version_available"
+                else:
+                    row["status"] = "recovered"
+                    row["access_recovery"] = (
+                        "same_version"
+                        if old_version is not None and old_version == version
+                        else "version_unassessed"
+                    )
+                    row["recovery_attempt"] = pointer
+            continue
+        pending = attempt.get("status") == "pending"
         reason = source.get("reason") or quality.get("reason")
         if not isinstance(reason, str) or not reason:
-            reason = "incomplete_extract" if source.get("incomplete_extract") else "unknown"
-        # Never send raw error messages, URLs, or credentials to a provider
-        # through this projection.
+            reason = (
+                "pending"
+                if pending
+                else ("incomplete_extract" if source.get("incomplete_extract") else "unknown")
+            )
         cause = hashlib.sha256(reason.encode("utf-8")).hexdigest()
         key = (identifier, version, extract, cause)
         row = groups.setdefault(
@@ -427,17 +559,13 @@ def acquisition_blockers(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "cause_sha256": cause,
                 "retrieval_status": source.get("retrieval_status", "unknown"),
                 "quality": quality.get("state", "unknown"),
-                "status": "blocked",
                 "kind": "context_access",
                 "attempts": [],
             },
         )
-        pointer = {
-            "session_id": attempt.get("session_id"),
-            "number": attempt.get("number"),
-            "observed_at": attempt.get("observed_at"),
-            "attempt_status": attempt.get("status"),
-        }
+        row["status"] = "unknown" if pending else "blocked"
+        row.pop("access_recovery", None)
+        row.pop("recovery_attempt", None)
         if pointer not in row["attempts"]:
             row["attempts"].append(pointer)
     return list(groups.values())

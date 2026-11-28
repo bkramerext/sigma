@@ -57,3 +57,33 @@ No independently authorized live acquisition is implied. Cross-source text
 pooling and broader semantic deduplication are deliberately not enabled
 without exact provenance and behavioral evidence. Local checkout/formatter
 are unavailable in the worker executor; exact-head CI is required.
+
+## Reverse-review corrections
+
+Versioned retrieval outcomes bind the first known digest or passage IDs, even
+when an earlier outcome was unavailable. A later contradictory bound outcome
+cannot authorize replacement. Retrieved passages compete with optional history
+at the outer wire guard. Exact derived note reuse retains row IDs and original
+saved text; complete peer arguments, requested originals and trusted source
+passages are not pooled. Frozen prior-session and optional peer relevance use
+lexical overlap behind materiality and retain legacy defaults. Exact non-passage excerpts may share a dispatch-only source text pool across
+uploaded evidence and retrieved method notes; identity, version and extraction
+metadata remain on each source row. Trusted passage rows remain unchanged,
+so no text alias can grant passage permission. Broader trusted-passage pooling
+remains unverified pending a compatible permission contract.
+
+The private Personal worker RPC serializes the wrapper separately; its gateway
+posts the decoded payload through httpx `json=`. The pinned httpx 0.28.1
+encoder uses compact non-ASCII UTF-8; the provider-free test compares its
+actual encoded request bytes with SIGMA's audited bytes. The gateway's
+ASCII-escaped 1 MB validation bound is separate and conservative; no provider
+call or permission change is involved. Durable pre-compaction and final
+source inventories store bounded identifiers/reasons, not retrieval targets;
+unidentified and over-limit entries are explicitly counted. The provider's
+manifest remains bounded.
+
+PURPLE's exact-version source-extract request and explicit reported-inspection
+subset are now available through the v3 role schema and caller. These fields
+are absent from old schemas and inactive passage procedures. Supplied source
+versions remain authoritative; self-reported inspection is not independent
+verification. Combined real-service and scheduler tests remain required.

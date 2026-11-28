@@ -10,8 +10,9 @@ Supervisor scores are not independent research-quality measures.
 1. Freeze a sanitized starting project/session snapshot and exact build/settings,
    including objective, enabled strategies, agent models/efforts, role and context
    policies, evidence versions, budget, provider permissions and replay fixture.
-   Compute SHA-256 of the starting-state bytes and a canonical fixed-settings record
-   excluding exactly the Supervisor setting being tested.
+   Compute the shared canonical JSON digest of the starting-state object and
+   fixed-settings object. Keep the three separately recorded Supervisor settings
+   outside fixed settings; exactly one may differ between arms.
 2. Use a matched case identifier and vary **one** of Supervisor model, reasoning effort
    or steering (Light versus Heavy). In cheaper-model investigations, compare actual
    recorded model and reasoning-effort pairs; lower effort is a candidate, not proof
@@ -48,10 +49,15 @@ evaluation_protocol, observation_kind (synthetic/historical/controlled). Arms co
 model, reasoning_effort, steering, quality_source="independent",
 independent_assessment_id (distinct per arm) and independent_output_sha256 (SHA-256
 of that arm's output). For historical or controlled observations, provide
-rq_observation with the frozen output (including finding_ids and evidence_ids)
-and the independent assessments. The comparator verifies the output digest
-and calls YELLOW's rq_benchmarks.evaluate; absent evaluator or mismatched
-protocol fails explicitly. Only synthetic contract fixtures may use manually
+rq_observation with starting_state, fixed_settings, replay_result (saved result),
+output (YELLOW's replay_output projection), reviewed_output_sha256, and independent
+assessments. The comparator recomputes both control digests and the output from the
+saved result, verifies the independent review's exact output digest, and checks
+reported_tokens and API-rate equivalent cost against canonical complete saved
+economics (unknown must remain null). It calls YELLOW's rq_benchmarks.evaluate;
+absent evaluator or mismatched protocol fails explicitly. The provenance of an
+offline execution is still externally established; matching digests are not
+authentication or evidence of a causal model effect. Only synthetic contract fixtures may use manually
 specified quality_dimensions. Optional numeric observations:
 reported_tokens, api_rate_equivalent_usd, received_interventions,
 process_safety_violations. The result is a per-dimension/per-observation comparison
@@ -74,9 +80,27 @@ exports, propose exposing the read-only access limitations next to the existing
 Supervisor observation (not in the participant instructions) and obtain approval
 before implementing. No new polling or model requests.
 
-The role-policy revision is frozen for newly created paired sessions; historical
-sessions retain their legacy instructions. Repeated process guidance is suppressed
+New paired sessions freeze role-policy version 2. Version 1 and unversioned
+historical sessions retain their legacy instructions and guidance wire behavior.
+Version 2 requests an exact process code (clarify, reflect, uncertainty,
+independence, evidence); the server renders fixed non-domain prompts and
+never forwards arbitrary proposed guidance. The original proposal is retained
+for human inspection, with an explicit not-delivered disposition if invalid.
+The final dispatch boundary rejects unrecognized text. No domain blacklist,
+additional calls or scientific steering. The saved observation distinguishes
+initial selection from bounded final catalog, retrieval and readiness gaps.
+Repeated process guidance is suppressed
 only when exact action, target and text match a durably received intervention,
 and the saved accepted pair output digests and observed access are unchanged,
 with no recorded access blocker. This is a conservative recurrence observation,
 not a claim of causal effectiveness; unknown or changed conditions do not qualify.
+A bounded chain of completed continue reviews may preserve the original
+confirmed receipt; any changed/unknown access or output invalidates the chain.
+Real accumulating research can change evidence despite repeated output, so
+recurrence comparison may be unavailable and is reported as such.
+
+On the combined tree run `uv run --locked --no-sync python tests/research_ethos.py --integrated`
+without skipping: this exercises the actual shared independent evaluator and
+frozen-state/output/usage negative controls. The standalone suite also checks
+three accepted pairs under process-only guidance and actual saved-wire access.
+These scripted contract cases are not actual matched model judgments.

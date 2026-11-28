@@ -27,15 +27,16 @@ _SKIPPED_TAGS = {"script", "style", "noscript", "svg", "nav", "header", "footer"
 
 
 class _ReadableHTML(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, include_noscript: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._skipped_tags = _SKIPPED_TAGS - {"noscript"} if include_noscript else _SKIPPED_TAGS
         self._skip = 0
         self._main = 0
         self._body: list[str] = []
         self._primary: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _SKIPPED_TAGS:
+        if tag in self._skipped_tags:
             self._skip += 1
         if tag in {"main", "article"}:
             self._main += 1
@@ -43,7 +44,7 @@ class _ReadableHTML(HTMLParser):
             self.handle_data("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _SKIPPED_TAGS:
+        if tag in self._skipped_tags:
             self._skip = max(0, self._skip - 1)
         if tag in {"main", "article"}:
             self._main = max(0, self._main - 1)

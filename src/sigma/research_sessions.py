@@ -76,12 +76,16 @@ from sigma.research_budget import (
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    final_dispatch_inventory,
     finalize_access_manifest,
     history_relevance,
     peer_retrieval_lineage,
+    pool_dispatch_notes,
+    pool_dispatch_source_excerpts,
     reconcile_retrieval_results,
     relevance_terms,
     requested_peer_argument,
+    resolve_dispatch_source_excerpt,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -418,10 +422,12 @@ class Skeptic(BaseModel):
 
 class ContextReasoningStep(ResearchReasoningStep):
     basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+    claimed_inspected_passage_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 class ContextReasoningAssessment(ReasoningAssessment):
     basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+    claimed_inspected_passage_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 ContextInvestigator = create_model(
@@ -1780,6 +1786,23 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
                 for note in issue["notes"][:2]:
                     lines.append(f"- Open, artifact {source['artifact_sequence']}: {note[:200]}")
             lines.append("Unlisted historical issues are not presumed resolved.")
+        historical = continuity.get("historical_open_issues", [])
+        if historical:
+            count = len(historical) + continuity.get("additional_historical_open_issues", 0)
+            lines.append(
+                f"- {count} historical artifact(s) report open issues; current disposition unassessed."
+            )
+            for issue in historical[-2:]:
+                source = issue["source"]
+                for note in issue["notes"][:1]:
+                    lines.append(
+                        f"- Historical, artifact {source['artifact_sequence']}: {note[:200]}"
+                    )
+        omitted_history = continuity.get("comparison_history_omitted", 0)
+        if omitted_history:
+            lines.append(
+                f"- {omitted_history} older artifacts remain outside this bounded comparison; originals preserved."
+            )
         if continuity.get("blockers"):
             for blocker in continuity["blockers"][-2:]:
                 kind = blocker["kind"].replace("_", " ")
@@ -3909,7 +3932,7 @@ def _usage(raw: Any) -> dict[str, int | None] | None:
     if any(type(value) is not int or value < 0 for value in (input_tokens, output_tokens)):
         return None
     if cached is not None and (type(cached) is not int or cached < 0 or cached > input_tokens):
-        return None
+        cached = None
     result = {
         "input_tokens": cast(int, input_tokens),
         "cached_input_tokens": cast(int | None, cached),
@@ -4259,7 +4282,7 @@ def _role_wire_schema(
     if not context.get("retrieved_source_passages"):
         for definition in schema.get("$defs", {}).values():
             if "basis_passage_ids" in definition.get("properties", {}):
-                drop_fields(definition, {"basis_passage_ids"})
+                drop_fields(definition, {"basis_passage_ids", "claimed_inspected_passage_ids"})
     # Retain only reachable definitions; strict provider schemas remain
     # closed and fully required for every field actually offered.
     definitions = schema.get("$defs", {})
@@ -4345,7 +4368,12 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         if role == "investigator"
         else SKEPTIC_GUIDANCE + brainstorm_peer_guidance
     )
-    independent_policy = context.get("agent_role_policy_version") == 1
+    independent_policy = context.get("agent_role_policy_version") in (1, 2)
+    supervisor_guidance = context.get("supervisor_guidance")
+    if context.get("agent_role_policy_version") == 2:
+        from sigma.session_supervisor import safe_guidance_text
+
+        supervisor_guidance = safe_guidance_text(supervisor_guidance)
     if independent_policy and role == "skeptic":
         guidance = guidance.replace(
             "unresolved objective requirement or material objection. Choose stop only with an actual "
@@ -4387,10 +4415,10 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + process_guidance
         + (
             " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
-            + str(context["supervisor_guidance"])
+            + str(supervisor_guidance)
             + " This is only a request for clarity or reflection; do not treat "
             "it as a research direction, a verified finding, or a stop command. "
-            if context.get("supervisor_guidance")
+            if supervisor_guidance
             else ""
         )
         + ethos
@@ -4460,14 +4488,35 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "information from substantive disagreement. Optional context_requests "
             "may ask for a historical_artifact by exact ID, a historical_query, "
             "external_evidence, or peer_artifact by exact previously supplied peer ID. "
+            "For another saved source extract chunk, external_evidence may name "
+            "source-extract:<source_id>:<content_sha256>:<extract_sha256>:<offset> "
+            "using the exact supplied identity and a 1600-character aligned offset. "
+            "Only the saved extract is available; this cannot fetch an unavailable remainder. "
             "Results arrive on a subsequent ordinary role turn; "
             "no additional model call is implied. Use [] when unnecessary. "
             "A result pointer or unavailable status is not evidence; rely only on "
             "actual supplied content and the final evidence permissions. "
             "For basis_passage_ids use only exact supplied retrieved_source_passages IDs; "
-            "when that field is offered. Passage access does not independently verify a claim. "
+            "when that field is offered. claimed_inspected_passage_ids, if offered, "
+            "is only the subset of your cited IDs you actually report inspecting. "
+            "Neither a citation nor reported inspection independently verifies a claim. "
             "The strict schema omits procedures with no authorized input; do not add them."
             if "current_peer_access" in context
+            else ""
+        )
+        + (
+            " Derived history notes may use {$sigma_text: Nn}; resolve each exact "
+            "reference through dispatch_note_text_pool. Attribution stays with its row. "
+            "This is text reuse, not verification or a new citation permission."
+            if context.get("dispatch_note_text_pool")
+            else ""
+        )
+        + (
+            " A source excerpt represented by {$sigma_source_text: En} resolves "
+            "through dispatch_source_text_pool. Its own row retains source identity, "
+            "version, extraction limits and provenance; exact text reuse is not "
+            "a claim that two sources are independent or verified."
+            if context.get("dispatch_source_text_pool")
             else ""
         )
         + retry_guidance
@@ -4507,8 +4556,14 @@ def _role_request_payload(
     context.pop("_session_log_attribution", None)
     context.pop("_provider_response_audit", None)
     instructions_context = dict(context)
-    if record.get("agent_role_policy_version") == 1:
-        instructions_context["agent_role_policy_version"] = 1
+    policy_version = record.get("agent_role_policy_version")
+    if policy_version in (1, 2):
+        instructions_context["agent_role_policy_version"] = policy_version
+    if policy_version == 2 and context.get("supervisor_guidance"):
+        from sigma.session_supervisor import safe_guidance_text
+
+        if not safe_guidance_text(context["supervisor_guidance"]):
+            raise ProjectError("Unrecognized Supervisor guidance at the final dispatch boundary.")
     if isinstance(record.get("research_ethos"), dict):
         instructions_context["research_ethos"] = record["research_ethos"]
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
@@ -4616,6 +4671,7 @@ def _role_input_audit(
                     context.get("context_manifest", {}).get("final_evidence_selection", {})
                 ),
                 "wire_guard_enforced": True,
+                "final_dispatch_inventory": final_dispatch_inventory(context),
                 "stable_instruction_schema_sha256": hashlib.sha256(
                     _serialized_role_request(
                         {
@@ -4699,7 +4755,7 @@ def _assert_saved_role_input_matches(
 def _potential_truncation_fields(
     role: str, output: dict[str, Any], *, context_version: Any = None
 ) -> list[str]:
-    """Flag structured strings that reached the actual versioned schema maxLength boundary."""
+    """Flag values reaching an actual versioned schema length or item boundary."""
     schema = _research_schema(
         _role_schema_model(role, {"current_peer_access": {}} if context_version == 3 else {})
     )
@@ -4719,6 +4775,9 @@ def _potential_truncation_fields(
                 if isinstance(child_shape, dict):
                     visit(child, child_shape, f"{path}.{key}" if path else key)
         elif isinstance(value, list) and isinstance(shape.get("items"), dict):
+            max_items = shape.get("maxItems")
+            if context_version == 3 and isinstance(max_items, int) and len(value) >= max_items:
+                flagged.append(path)
             for index, child in enumerate(value):
                 visit(child, shape["items"], f"{path}[{index}]")
 
@@ -7984,7 +8043,7 @@ async def start_session(
             # New paired sessions freeze the independent-role policy. Legacy
             # request bodies retain their original instructions on Resume.
             if paired_scheduler:
-                record["agent_role_policy_version"] = 1
+                record["agent_role_policy_version"] = 2
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -8094,6 +8153,11 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
+                query=(
+                    str(record.get("problem", ""))
+                    if record.get("research_context_version") == 3
+                    else ""
+                ),
             )
             followups = _saved_followup_questions(
                 records, selected_ids, record["prior_session_findings"]
@@ -9214,6 +9278,27 @@ def _catalog_addressed_basis(
     return False
 
 
+def _validate_role_passage_basis(
+    item: dict[str, Any], context: dict[str, Any], record: dict[str, Any]
+) -> None:
+    if not (item.get("basis_passage_ids") or item.get("claimed_inspected_passage_ids")):
+        return
+    from importlib import import_module
+    from importlib.util import find_spec
+
+    if find_spec("sigma.research_source_quality") is None:
+        raise ProjectError("Passage citation service is unavailable")
+    try:
+        basis = import_module("sigma.research_source_quality").claim_basis(
+            item, context, record=record
+        )
+    except ValueError as exc:
+        raise ProjectError(
+            "Research reasoning cited or claimed inspection of an unsupplied passage"
+        ) from exc
+    item["passage_basis"] = basis
+
+
 async def _call_provider(
     record: dict[str, Any],
     role: str,
@@ -9289,8 +9374,21 @@ async def _call_provider(
                     if isinstance(item, dict)
                     and isinstance(item.get("retrieval"), dict)
                     and item["retrieval"].get("status") == "retrieved"
-                    and isinstance(item["retrieval"].get("excerpt"), str)
-                    and item["retrieval"]["excerpt"] in serialized_request
+                    and (
+                        (
+                            isinstance(
+                                excerpt := resolve_dispatch_source_excerpt(
+                                    context, item["retrieval"].get("excerpt")
+                                ),
+                                str,
+                            )
+                            and hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+                            == item["retrieval"].get("excerpt_sha256")
+                        )
+                        if "current_peer_access" in context
+                        else isinstance(item["retrieval"].get("excerpt"), str)
+                        and item["retrieval"]["excerpt"] in serialized_request
+                    )
                 ],
                 "peer_evidence_in_actual_request": sorted(_supplied_peer_artifact_ids(context)),
                 "peer_arguments_in_actual_request": [
@@ -9443,6 +9541,11 @@ async def _call_provider(
                 and content.get("type") == "output_text"
                 and isinstance(content.get("text"), str)
             ]
+            context["_provider_response_audit"] = {
+                "status": "provider_response_incomplete",
+                "usage": _usage(raw),
+                "observed_token_usage": session_observability.partial_provider_usage(raw),
+            }
             raise IncompleteResearchResponse(
                 "Provider clipped the response at the configured output-token limit.",
                 partial_text="\n".join(texts),
@@ -9455,10 +9558,12 @@ async def _call_provider(
     # the returned JSON or a local evidence rule is invalid. Audit and usage
     # must be recorded before parsing or validating any of that content.
     usage_for_log = _usage(raw)
+    partial_usage = session_observability.partial_provider_usage(raw)
     response_id = raw.get("id")
     context["_provider_response_audit"] = {
         "status": "provider_response_received",
         "usage": usage_for_log,
+        "observed_token_usage": partial_usage,
         "provider_response_id": response_id
         if isinstance(response_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
         else None,
@@ -9581,19 +9686,7 @@ async def _call_provider(
     )
     if "current_peer_access" in context:
         for item in reasoning_items:
-            if item.get("basis_passage_ids"):
-                from importlib import import_module
-                from importlib.util import find_spec
-
-                if find_spec("sigma.research_source_quality") is None:
-                    raise ProjectError("Passage citation service is unavailable")
-                try:
-                    basis = import_module("sigma.research_source_quality").claim_basis(
-                        item, context, record=record
-                    )
-                except ValueError as exc:
-                    raise ProjectError("Research reasoning cited a passage not supplied") from exc
-                item["passage_basis"] = basis
+            _validate_role_passage_basis(item, context, record)
     if any(
         not set(item.get("basis_artifact_ids", [])) <= supplied_reasoning_sources
         for item in reasoning_items
@@ -9690,7 +9783,9 @@ async def _call_provider(
                 }
             )
         obligation_lifecycle.validate_review_dependencies(
-            supplied_obligations, validated["obligation_reviews"]
+            supplied_obligations,
+            validated["obligation_reviews"],
+            require_supported=record.get("obligation_lifecycle_version") == 1,
         )
         reviewed_obligations: set[str] = set()
         for review in validated["obligation_reviews"]:
@@ -9956,7 +10051,15 @@ def _attach_requested_history(
                 found = lookup(record, query=result["target"], limit=2, byte_limit=8000)
                 result["status"] = found["status"]
                 result["passage_ids"] = [row["id"] for row in found["passages"]]
+                if found["passages"]:
+                    result["source_digest"] = hashlib.sha256(
+                        json.dumps(found["passages"], ensure_ascii=False, sort_keys=True).encode(
+                            "utf-8"
+                        )
+                    ).hexdigest()
                 result["omitted_count"] = found["omitted_count"]
+                if isinstance(found.get("source_access"), dict):
+                    result["source_access"] = found["source_access"]
                 if not found["passages"]:
                     saved = next(
                         (
@@ -9977,7 +10080,7 @@ def _attach_requested_history(
             context["retrieved_source_passages"] = list(passages.values())
     # Exact pre-dispatch audits survive retries and restarts. Do not silently
     # substitute a different source/version for the same causal request.
-    previous = {}
+    previous: dict[str, list[dict[str, Any]]] = {}
     for step in record.get("steps", []):
         if (
             step.get("strategy_id") == strategy_id
@@ -9986,15 +10089,28 @@ def _attach_requested_history(
         ):
             audit = step.get("provider_input_audit") or {}
             for result in audit.get("context_retrieval_outcomes", []):
-                previous.setdefault(result["request_id"], result)
+                identifier = result.get("request_id")
+                if (
+                    isinstance(identifier, str)
+                    and result.get("status")
+                    in {
+                        "selected_for_dispatch",
+                        "available",
+                        "omitted_dispatch_budget",
+                        "omitted_result_budget",
+                    }
+                    and (result.get("source_digest") or result.get("passage_ids"))
+                ):
+                    previous.setdefault(identifier, []).append(result)
     for result in results:
-        earlier = previous.get(result["request_id"])
+        earlier = previous.get(result["request_id"], [])
         if result.get("kind") == "peer_artifact":
             # Peer restoration validates its immutable origin-slot lineage after
             # the portfolio context is assembled, not against this local lookup.
             continue
-        if earlier and any(
-            earlier.get(key) and earlier.get(key) != result.get(key)
+        if any(
+            bound.get(key) and bound.get(key) != result.get(key)
+            for bound in earlier
             for key in ("source_digest", "passage_ids")
         ):
             result["status"] = "source_changed_since_previous_attempt"
@@ -10116,6 +10232,7 @@ def _agent_context(
         if record.get("obligation_id_format") == "compact-v1"
         else None,
         legacy_wire=record.get("obligation_lifecycle_version") != 1,
+        accepted_steps=record.get("steps", []),
     )
     incomplete_unresolved_count = sum(
         item.get("status") in obligation_lifecycle.OPEN_STATES
@@ -10496,7 +10613,6 @@ def _agent_context(
             context["investigator_output"] = pending
     if record.get("research_context_version") == 3:
         attach_current_peer(context, record, role, cycle)
-        deduplicate_dispatch_notes(context)
         _attach_requested_history(record, context, role, cycle)
         from importlib import import_module
         from importlib.util import find_spec
@@ -10710,6 +10826,10 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     context.pop("_provider_response_audit", None)
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
+    if "current_peer_access" in context:
+        deduplicate_dispatch_notes(context)
+        pool_dispatch_notes(context)
+        pool_dispatch_source_excerpts(context)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
@@ -10728,11 +10848,6 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             excess = max(0, wire_size - limit, size - _agent_dispatch_guard_bytes(record))
             if not excess:
                 return
-            if context.get("retrieved_source_passages"):
-                context.pop("retrieved_source_passages")
-                for result in context.get("context_retrieval_results", []):
-                    if result.get("passage_ids"):
-                        result["status"] = "omitted_dispatch_budget"
             target = min(MAX_AGENT_CONTEXT_BYTES, max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
@@ -11253,6 +11368,120 @@ def _legacy_wire_obligation_ledger(
     )
 
 
+def _accepted_obligation_basis(
+    artifact: dict[str, Any],
+    review: dict[str, Any],
+    steps: list[dict[str, Any]],
+) -> str:
+    """Recheck the accepted exact request and matching saved Skeptic output.
+
+    This validates recorded evidence access, not scientific truth. An artifact
+    alone, imported assertion, or legacy audit without a catalog is insufficient.
+    """
+    matches = [
+        step
+        for step in steps
+        if step.get("role") == "skeptic"
+        and step.get("status") == "completed"
+        and step.get("strategy_id") == artifact.get("strategy_id")
+        and step.get("session_id", artifact.get("session_id")) == artifact.get("session_id")
+        and step.get("cycle") == artifact.get("strategy_cycle", artifact.get("sequence"))
+        and isinstance(step.get("output"), dict)
+        and review in step["output"].get("obligation_reviews", [])
+    ]
+    if len(matches) != 1:
+        return "accepted_basis_unavailable"
+    step = matches[0]
+    audit = step.get("provider_input_audit")
+    if (
+        not isinstance(audit, dict)
+        or audit.get("kind") != "exact_provider_request_body"
+        or audit.get("status") != "provider_response_received"
+    ):
+        return "accepted_basis_unavailable"
+    decoded = dict(audit)
+    decoded.pop("request_body", None)
+    _expand_role_input_audit(decoded)
+    try:
+        payload = decoded["request_body"]
+        if not isinstance(payload, dict):
+            return "accepted_basis_unavailable"
+        body = payload["input"]
+        if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict):
+            body = body[0].get("content")
+        if not isinstance(body, str):
+            return "accepted_basis_unavailable"
+        context = json.loads(body)
+        if (
+            not isinstance(context, dict)
+            or not isinstance(context.get("evidence_catalog"), dict)
+            or context.get("strategy_id") != artifact.get("strategy_id")
+            or payload.get("text", {}).get("format", {}).get("name") != "research_skeptic"
+        ):
+            return "accepted_basis_unavailable"
+        if context["evidence_catalog"] != build_catalog(context):
+            return "accepted_basis_unavailable"
+        if review["obligation_id"] not in {
+            row.get("obligation_id")
+            for row in context.get("obligation_ledger", [])
+            if isinstance(row, dict)
+        }:
+            return "accepted_basis_unavailable"
+        _validate_obligation_review_basis(context, review)
+        supplied = {
+            row["obligation_id"]: row
+            for row in context.get("obligation_ledger", [])
+            if isinstance(row, dict) and isinstance(row.get("obligation_id"), str)
+        }
+        obligation_lifecycle.validate_review_dependencies(
+            supplied,
+            step["output"]["obligation_reviews"],
+            require_supported=artifact.get("obligation_lifecycle_version") == 1,
+        )
+        if not (review["basis_artifact_ids"] or review["basis_step_ids"]):
+            return "accepted_basis_unavailable"
+        sources = {
+            row["id"]: row
+            for category in ("prior_artifacts", "prior_session_findings")
+            for row in context.get(category, [])
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        sources.update(
+            {
+                row["artifact_id"]: {**row, "id": row["artifact_id"]}
+                for row in context.get("other_strategy_evidence", [])
+                if isinstance(row, dict) and isinstance(row.get("artifact_id"), str)
+            }
+        )
+        packet = context.get("approved_continuation")
+        if isinstance(packet, dict):
+            sources.update(
+                {
+                    row["artifact_id"]: row["artifact"]
+                    for row in packet.get("sources", [])
+                    if isinstance(row, dict)
+                    and isinstance(row.get("artifact_id"), str)
+                    and isinstance(row.get("artifact"), dict)
+                }
+            )
+        if review["status"] == "addressed" and not _catalog_addressed_basis(
+            context, review, step["output"].get("computational_citations", []), sources
+        ):
+            return "accepted_basis_unavailable"
+        return "accepted_exact_wire"
+    except (KeyError, TypeError, ValueError, ProjectError, AttributeError):
+        return "accepted_basis_unavailable"
+
+
+def _session_obligation_steps(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {**step, "session_id": session.get("id")}
+        for session in sessions
+        for step in session.get("steps", [])
+        if isinstance(step, dict) and step.get("role") == "skeptic"
+    ]
+
+
 def _obligation_ledger(
     artifacts: list[dict[str, Any]],
     pending_investigation: Any = None,
@@ -11270,6 +11499,7 @@ def _obligation_ledger(
     legacy_wire: bool = False,
     identity_state: bytes | None = None,
     lifecycle_diagnostics: dict[str, Any] | None = None,
+    accepted_steps: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """Apply obligation events chronologically; missing later notes do not resolve."""
     if identity_state is not None and (identity_path is not None or legacy_wire):
@@ -11291,6 +11521,7 @@ def _obligation_ledger(
     legacy_ids: dict[str, set[str]] = {}
     assigned: dict[str, str] = {}
     assigned_aliases: dict[str, list[str]] = {}
+    ambiguous_legacy_ids: set[str] = set()
     groups: dict[str, str] = {}
     digest_claims: dict[str, set[str]] = {}
     group_index: dict[tuple[Any, str], str] = {}
@@ -11312,7 +11543,15 @@ def _obligation_ledger(
         scope = (source_project_id if isinstance(source_project_id, str) else None, group)
         obligation_id = group_index.get(scope)
         if obligation_id is None:
-            fallback = group if len(digest_claims.get(digest, set())) > 1 else digest
+            fallback = (
+                group
+                if len(digest_claims.get(digest, set())) > 1
+                or (
+                    (identity_path is not None or identity_state is not None)
+                    and digest not in assigned
+                )
+                else digest
+            )
             obligation_id = groups.get(group, fallback)
             if obligation_id in entries:
                 # Historical case-folded identities can collide.
@@ -11341,13 +11580,12 @@ def _obligation_ledger(
             },
         )
         legacy_ids.setdefault(legacy_id, set()).add(obligation_id)
-        historical_alias = assigned.get(digest)
-        for alias in (
-            digest,
-            historical_alias,
-            obligation_id,
-            *assigned_aliases.get(historical_alias or "", []),
-        ):
+        aliases_for_entry = [obligation_id]
+        if identity_path is None and identity_state is None:
+            aliases_for_entry.append(digest)
+        elif groups.get(group) == obligation_id:
+            aliases_for_entry.extend(assigned_aliases.get(group, []))
+        for alias in aliases_for_entry:
             if isinstance(alias, str):
                 aliases.setdefault(alias, set()).add(obligation_id)
                 if alias != obligation_id:
@@ -11430,8 +11668,8 @@ def _obligation_ledger(
                 groups, assigned = read_project_obligation_groups(identity_path, required)
             else:
                 groups, assigned = assign_project_obligation_groups(identity_path, required)
-        for digest, identifier in assigned.items():
-            assigned_aliases.setdefault(identifier, []).append(digest)
+        ambiguous_legacy_ids = set(getattr(assigned, "ambiguous_ids", set()))
+        assigned_aliases.update(getattr(assigned, "group_aliases", {}))
 
     # Prior-session obligations are frozen at session creation and seed the
     # current ledger. A later current-session note can explicitly reopen one.
@@ -11467,7 +11705,11 @@ def _obligation_ledger(
             scope = (source_project if isinstance(source_project, str) else None, group)
             group_index.setdefault(scope, item["obligation_id"])
         for alias in [item["obligation_id"], *item.get("alias_ids", [])]:
-            if isinstance(alias, str):
+            if isinstance(alias, str) and (
+                alias == item["obligation_id"]
+                or (isinstance(group, str) and alias in assigned_aliases.get(group, []))
+                or (identity_path is None and identity_state is None)
+            ):
                 aliases.setdefault(alias, set()).add(item["obligation_id"])
         if audit_originals is not None:
             known_source_refs[item["obligation_id"]] = {
@@ -11479,6 +11721,19 @@ def _obligation_ledger(
         if isinstance(legacy_id, str):
             legacy_ids.setdefault(legacy_id, set()).add(item["obligation_id"])
 
+    retracted = {
+        row.get("id")
+        for row in artifacts
+        if isinstance(row, dict)
+        and (
+            row.get("retracted_by_artifact_ids")
+            or row.get("coordinator_decision") == "stop_retracted_claim"
+            or (
+                isinstance(row.get("skeptic_output"), dict)
+                and row["skeptic_output"].get("stop_reason") == "claim_retracted"
+            )
+        )
+    }
     for artifact in artifacts:
         if not isinstance(artifact, dict):
             continue
@@ -11495,11 +11750,12 @@ def _obligation_ledger(
                 assumptions=assumptions,
             )
             add_source(item, artifact)
-            previous_status = item.get("status")
+            previous_status = item.get("reported_status", item.get("status"))
             if previous_status not in obligation_lifecycle.OPEN_STATES:
                 item["status"] = "unresolved"
                 if previous_status in obligation_lifecycle.CLOSED_STATES:
                     item["justification_status"] = "reopened"
+                    item["reported_status"] = "unresolved"
             item["epistemic_status"] = "not_reviewed_in_current_evidence"
             obligation_lifecycle.observe(item, note, artifact, history=lifecycle_history)
             if lifecycle_history:
@@ -11518,6 +11774,7 @@ def _obligation_ledger(
                         "event_type": "reopened",
                         "previous_status": previous_status,
                         "artifact_id": artifact.get("id"),
+                        "session_id": artifact.get("session_id"),
                         "observed_at": obligation_lifecycle.observation_time(artifact),
                         "rationale": "Explicitly restated in a later observation.",
                     }
@@ -11541,6 +11798,14 @@ def _obligation_ledger(
                 for item in coordinator_closures
                 if isinstance(item, dict)
             )
+        prerequisite_states = {key: item.get("status") for key, item in entries.items()}
+        invalidated = {
+            row["obligation_id"]
+            for row in dispositions
+            if isinstance(row, dict)
+            and isinstance(row.get("obligation_id"), str)
+            and row.get("status") != "addressed"
+        }
         for disposition in dispositions:
             if not isinstance(disposition, dict):
                 continue
@@ -11550,10 +11815,14 @@ def _obligation_ledger(
             key = disposition.get("obligation_id")
             target_ids: set[str] = set()
             if isinstance(key, str):
-                target_ids.update(aliases.get(key, set()))
-                target_ids.update(legacy_ids.get(key, set()))
-                if key in entries:
+                modern = artifact.get("obligation_lifecycle_version") == 1
+                if modern and key in entries:
                     target_ids.add(key)
+                elif key not in ambiguous_legacy_ids:
+                    target_ids.update(aliases.get(key, set()))
+                    target_ids.update(legacy_ids.get(key, set()))
+                    if key in entries:
+                        target_ids.add(key)
             elif isinstance(disposition.get("text"), str):
                 group = obligation_lifecycle.group_digest(
                     disposition["text"], strategy_id=source_strategy_id, assumptions=assumptions
@@ -11584,15 +11853,38 @@ def _obligation_ledger(
                 item = entries.get(obligation_id)
                 if item is None:
                     continue
+                basis_validation = (
+                    _accepted_obligation_basis(artifact, disposition, accepted_steps)
+                    if accepted_steps is not None and state in obligation_lifecycle.CLOSED_STATES
+                    else None
+                )
                 if not obligation_lifecycle.disposition(
-                    item, disposition, artifact, entries, history=lifecycle_history
+                    item,
+                    disposition,
+                    artifact,
+                    entries,
+                    history=lifecycle_history,
+                    prerequisite_states=prerequisite_states,
+                    invalidated=invalidated,
+                    basis_validation=basis_validation,
                 ):
                     if lifecycle_history:
                         item.setdefault("rejected_dispositions", []).append(
-                            {"artifact_id": artifact.get("id"), "status": state}
+                            {
+                                "artifact_id": artifact.get("id"),
+                                "status": state,
+                                "basis_validation": basis_validation or "unverified",
+                            }
                         )
                     continue
-                item["status"] = state
+                item["reported_status"] = state
+                item["status"] = (
+                    "unresolved"
+                    if basis_validation is not None and basis_validation != "accepted_exact_wire"
+                    else state
+                )
+                if basis_validation is not None:
+                    item["justification_status"] = basis_validation
                 item["basis_artifact_ids"] = disposition.get("basis_artifact_ids", [])
                 item["basis_step_ids"] = disposition.get("basis_step_ids", [])
                 item["rationale"] = disposition.get("rationale", "")
@@ -11602,6 +11894,16 @@ def _obligation_ledger(
                     if "obligation_id" in disposition
                     else "explicit_saved_disposition_unverified"
                 )
+        # A retracted basis cannot support a current closure. Historical claims
+        # and their accepted request remain available in the disposition log.
+        if accepted_steps is not None:
+            for item in entries.values():
+                if item.get("status") == "addressed" and retracted.intersection(
+                    item.get("basis_artifact_ids", [])
+                ):
+                    item["status"] = "blocked"
+                    item["justification_status"] = "basis_retracted"
+        obligation_lifecycle.invalidate_closed_dependencies(entries)
 
     if isinstance(pending_investigation, dict):
         assumptions = pending_investigation.get("assumptions", [])
@@ -11626,8 +11928,12 @@ def _obligation_ledger(
                 item["source_step_ids"].append(investigator_step_id)
             if item.get("status") not in obligation_lifecycle.OPEN_STATES:
                 item["status"] = "unresolved"
+            if item.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+                item["reported_status"] = "unresolved"
+                item["justification_status"] = "reopened"
             item["epistemic_status"] = "current_investigator_open_obligation"
 
+    obligation_lifecycle.invalidate_closed_dependencies(entries)
     result = list(entries.values())
     for item in result:
         item.pop("_seen_source_ids", None)
@@ -11689,21 +11995,40 @@ def obligation_ledger_view(
     *,
     identity_path: str | None = None,
     identity_state: bytes | None = None,
+    accepted_steps: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Passive saved history, with an optional immutable path-free identity snapshot."""
     diagnostics: dict[str, Any] = {}
+    ordered, missing = obligation_lifecycle.ordered_artifacts(artifacts)
     ledger, _, _ = _obligation_ledger(
-        artifacts,
+        ordered,
         unbounded_for_admission=True,
         lifecycle_history=True,
         identity_path=identity_path,
         read_only_identity=True,
         identity_state=identity_state,
         lifecycle_diagnostics=diagnostics,
+        accepted_steps=accepted_steps if accepted_steps is not None else [],
+    )
+    for row in ledger:
+        events = [*row.get("original_observations", []), *row.get("disposition_history", [])]
+        session_ids = {event.get("session_id") for event in events}
+        if len(session_ids) > 1 and any(
+            obligation_lifecycle.parsed_time(event.get("observed_at")) is None for event in events
+        ):
+            row["chronology_status"] = "cross_session_order_unavailable"
+            if row.get("status") in obligation_lifecycle.CLOSED_STATES:
+                row["reported_status"] = row["status"]
+                row["status"] = "unknown"
+                row["justification_status"] = "chronology_unavailable"
+    obligation_lifecycle.invalidate_closed_dependencies(
+        {row["obligation_id"]: row for row in ledger}
     )
     projection = obligation_lifecycle.ledger_projection(ledger)
     projection["unmapped_dispositions"] = diagnostics.get("unmapped_dispositions", [])
     projection["disposition_history_complete"] = not projection["unmapped_dispositions"]
+    projection["chronology_unknown_count"] = missing
+    projection["chronology_status"] = "partial" if missing else "comparable_saved_times"
     return projection
 
 
@@ -11718,12 +12043,25 @@ def project_obligation_ledger(path: str) -> dict[str, Any]:
                 artifact.setdefault("session_id", session.get("id"))
                 artifact.setdefault("project_id", session.get("project_id"))
                 artifacts.append(artifact)
-    result = obligation_ledger_view(artifacts, identity_path=path)
+    result = obligation_ledger_view(
+        artifacts, identity_path=path, accepted_steps=_session_obligation_steps(sessions)
+    )
     result["unavailable_session_count"] = unavailable
     result["observed_window"] = obligation_lifecycle.observed_window(sessions, unavailable)
     result["acquisition_blockers"], result["unavailable_acquisition_history_count"] = (
         _project_acquisition_blockers(path, sessions)
     )
+    for row in result["obligations"]:
+        reference = row.get("acquisition_reference")
+        if isinstance(reference, dict):
+            matches = [
+                blocker
+                for blocker in result["acquisition_blockers"]
+                if all(blocker.get(key) == value for key, value in reference.items())
+            ]
+            row["acquisition_link_status"] = "matched" if len(matches) == 1 else "unassessed"
+            if len(matches) == 1:
+                row["acquisition_access_status"] = matches[0]["status"]
     return result
 
 
@@ -11806,6 +12144,23 @@ def _project_acquisition_blockers(
             for row in rows:
                 if row["status"] == "finished" and isinstance(row.get("source"), dict):
                     attempts.append({**row, "session_id": session_id})
+                elif row["status"] == "pending" and isinstance(row.get("url"), str):
+                    identifier = "external:" + hashlib.sha256(row["url"].encode()).hexdigest()
+                    attempts.append(
+                        {
+                            "session_id": session_id,
+                            "number": row["number"],
+                            "status": "pending",
+                            "observed_at": row.get("started_at"),
+                            "source": {
+                                "id": identifier,
+                                "status": "unavailable",
+                                "reason": "pending",
+                            },
+                        }
+                    )
+                else:
+                    unavailable += 1
         except (BundleError, OSError, TypeError, ValueError):
             unavailable += 1
     return obligation_lifecycle.acquisition_blockers(attempts), unavailable
@@ -11823,6 +12178,7 @@ def _reconcile_artifact_open_obligations(record: dict[str, Any], artifact: dict[
         if record.get("obligation_id_format") == "compact-v1"
         else None,
         legacy_wire=record.get("obligation_lifecycle_version") != 1,
+        accepted_steps=record.get("steps", []),
     )
     strategy_id = artifact.get("strategy_id")
     unresolved = []
@@ -11875,6 +12231,7 @@ def _reconcile_skeptic_obligations(
         if record.get("obligation_id_format") == "compact-v1"
         else None,
         legacy_wire=record.get("obligation_lifecycle_version") != 1,
+        accepted_steps=record.get("steps", []),
     )
     review_status = {
         item.get("obligation_id"): item.get("status")
@@ -11921,12 +12278,19 @@ def _reconcile_skeptic_obligations(
         )
     ]
     reconciled_remaining = [note for note in raw_remaining if note not in removed]
-    added = [
-        note
-        for note in unresolved_investigator_notes
-        if _normalized_obligation_text(note)
-        not in {_normalized_obligation_text(item) for item in reconciled_remaining}
-    ]
+    if record.get("obligation_lifecycle_version") == 1:
+        # Case, scope and proposition bodies are significant in modern sessions.
+        existing_notes = {item.strip() for item in reconciled_remaining}
+        added = [
+            note for note in unresolved_investigator_notes if note.strip() not in existing_notes
+        ]
+    else:
+        added = [
+            note
+            for note in unresolved_investigator_notes
+            if _normalized_obligation_text(note)
+            not in {_normalized_obligation_text(item) for item in reconciled_remaining}
+        ]
     skeptic["model_remaining_obligations"] = raw_remaining
     skeptic["coordinator_removed_obligations"] = removed
     skeptic["coordinator_added_obligations"] = added
@@ -12713,10 +13077,16 @@ def _portfolio_context(
     if latest_review and not (
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
-        context["supervisor_guidance"] = latest_review["assessment"]["guidance"][:700]
-        review_id = latest_review.get("id")
-        if isinstance(review_id, str) and record.get("agent_role_policy_version") == 1:
-            context["supervisor_guidance_id"] = review_id
+        guidance_text = latest_review["assessment"]["guidance"][:700]
+        if record.get("agent_role_policy_version") == 2:
+            from sigma.session_supervisor import safe_guidance_text
+
+            guidance_text = safe_guidance_text(guidance_text)
+        if guidance_text:
+            context["supervisor_guidance"] = guidance_text
+            review_id = latest_review.get("id")
+            if isinstance(review_id, str) and record.get("agent_role_policy_version") in (1, 2):
+                context["supervisor_guidance_id"] = review_id
     if record.get("scheduler_version") == 2:
         research_round, paired_turn = _paired_round_position(record, cycle)
         context["research_round"] = research_round
@@ -12739,11 +13109,18 @@ def _portfolio_context(
     peer_artifacts, omitted_peer_ids = _select_peer_artifacts(
         peer_candidates,
         query=(
-            str(branch.get("current_question") or branch.get("strategy_text") or "")
+            branch["current_question"] + " " + branch["strategy_text"]
+            if record.get("research_context_version") == 3
+            else str(branch.get("current_question") or branch.get("strategy_text") or "")
             if record.get("scheduler_version") == 2
             else ""
         ),
         receiving_strategy_id=strategy_id if record.get("scheduler_version") == 2 else "",
+        receiving_artifacts=[
+            artifact
+            for artifact in record["artifacts"]
+            if artifact.get("strategy_id") == strategy_id
+        ],
     )
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
@@ -12874,6 +13251,7 @@ def _select_peer_artifacts(
     *,
     query: str = "",
     receiving_strategy_id: str = "",
+    receiving_artifacts: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Retain critical and latest independent peers; share older relevant findings selectively."""
     query_terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold())) - {
@@ -12888,6 +13266,56 @@ def _select_peer_artifacts(
         "what",
     }
 
+    own = receiving_artifacts or []
+    identity_counts: dict[str, int] = {}
+    targets: dict[str, dict[str, Any]] = {}
+    for candidate in [*artifacts, *own]:
+        identifier = candidate.get("id")
+        if isinstance(identifier, str):
+            identity_counts[identifier] = identity_counts.get(identifier, 0) + 1
+            if candidate.get("strategy_id") == receiving_strategy_id:
+                targets[identifier] = candidate
+    withdrawn_relations: dict[tuple[str, str], int] = {}
+    for candidate in artifacts:
+        output = candidate.get("skeptic_output")
+        sequence = candidate.get("sequence")
+        if not isinstance(output, dict) or type(sequence) is not int:
+            continue
+        identifiers = output.get("retracted_cross_strategy_source_artifact_ids")
+        if isinstance(identifiers, list):
+            for identifier in identifiers:
+                if isinstance(identifier, str):
+                    key = (str(candidate.get("strategy_id")), identifier)
+                    withdrawn_relations[key] = max(withdrawn_relations.get(key, -1), sequence)
+
+    def valid_relation(artifact: dict[str, Any], row: dict[str, Any]) -> bool:
+        identifier = row.get("artifact_id")
+        if not isinstance(identifier, str) or identity_counts.get(identifier) != 1:
+            return False
+        target = targets.get(identifier)
+        if (
+            target is None
+            or target.get("retracted_by_artifact_ids")
+            or target.get("coordinator_decision") == "stop_retracted_claim"
+            or target.get("session_id") != artifact.get("session_id")
+        ):
+            return False
+        output = target.get("skeptic_output")
+        if isinstance(output, dict) and output.get("objective_retracted") is True:
+            return False
+        left, right = target.get("sequence"), artifact.get("sequence")
+        withdrawal = withdrawn_relations.get(
+            (str(artifact.get("strategy_id")), str(artifact.get("id"))), -1
+        )
+        return (
+            type(left) is int
+            and type(right) is int
+            and left < right
+            and withdrawal <= right
+            and isinstance(row.get("rationale"), str)
+            and bool(row["rationale"].strip())
+        )
+
     def relevance(artifact: dict[str, Any]) -> int:
         skeptic = artifact.get("skeptic_output")
         relations = skeptic.get("cross_strategy_relations", []) if isinstance(skeptic, dict) else []
@@ -12898,6 +13326,7 @@ def _select_peer_artifacts(
                 isinstance(row, dict)
                 and row.get("strategy_id") == receiving_strategy_id
                 and row.get("relation") in {"supports", "contradicts", "complements", "overlaps"}
+                and valid_relation(artifact, row)
                 for row in relations
             )
         ):
@@ -13793,6 +14222,11 @@ def _commit_portfolio_review(
         "sequence": len(record["artifacts"]) + 1,
         "strategy_cycle": cycle,
         **(
+            {"obligation_lifecycle_version": 1}
+            if record.get("obligation_lifecycle_version") == 1
+            else {}
+        ),
+        **(
             {
                 "research_round": _paired_round_position(record, cycle)[0],
                 "paired_turn_in_round": _paired_round_position(record, cycle)[1],
@@ -14564,6 +14998,10 @@ async def _portfolio_role_call(
                         if item["strategy_id"] == strategy_id
                     )
                     step = next(item for item in record["steps"] if item["id"] == step_id)
+                    if exc.usage is None and isinstance(response_audit, dict):
+                        partial = response_audit.get("observed_token_usage")
+                        if isinstance(partial, dict):
+                            step["observed_token_usage"] = partial
                     step.update(
                         {
                             "status": "incomplete",
@@ -14719,6 +15157,10 @@ async def _portfolio_role_call(
                         step["response_validation_kind"] = validation_kind
                     if response_usage is not None:
                         step["token_usage"] = response_usage
+                    elif isinstance(response_audit, dict):
+                        partial = response_audit.get("observed_token_usage")
+                        if isinstance(partial, dict):
+                            step["observed_token_usage"] = partial
                 input_tokens = response_usage.get("input_tokens") if response_usage else None
                 output_tokens = response_usage.get("output_tokens") if response_usage else None
                 reported_usage = (
@@ -14998,6 +15440,11 @@ async def _portfolio_role_call(
                     estimated_cost_usd=estimate,
                 )
                 step["attempt_status"] = "usage_estimated" if estimate is not None else "unknown"
+            response_observation = context.get("_provider_response_audit")
+            if usage is None and isinstance(response_observation, dict):
+                partial = response_observation.get("observed_token_usage")
+                if isinstance(partial, dict):
+                    step["observed_token_usage"] = partial
             if usage is not None:
                 step["token_usage"] = usage
                 step["token_usage_status"] = (
@@ -16972,9 +17419,13 @@ async def _portfolio_supervisor_call(
             model = record["model"]
             effort = record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
+            safe_process_policy = record.get("agent_role_policy_version") == 2
             request_body = json.dumps(
                 {
-                    "instructions": session_supervisor.INSTRUCTIONS,
+                    "instructions": session_supervisor.INSTRUCTIONS
+                    + (
+                        session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if safe_process_policy else ""
+                    ),
                     "objective": objective,
                     "mode": mode,
                     "messages": pair,
@@ -17126,11 +17577,13 @@ async def _portfolio_supervisor_call(
 
         raw: dict[str, Any] | None = None
         assessment: dict[str, Any] | None = None
+        original_proposal: dict[str, Any] | None = None
         usage: dict[str, int | None] | None = None
         failure_reason = ""
         failure_fields: dict[str, Any] = {}
         cache_observation: dict[str, Any] = {}
         response_observed = False
+        partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
         try:
             # Fence the request BEFORE provider I/O. A restart after this point
@@ -17158,6 +17611,7 @@ async def _portfolio_supervisor_call(
                     else "Observation only; never inject nudges, redirects or guidance."
                 ),
                 session_supervision=True,
+                process_guidance_codes=safe_process_policy,
                 external_session_billing=True,
                 expected_mode=expected_mode,
                 expected_identity_hash=expected_identity,
@@ -17171,6 +17625,20 @@ async def _portfolio_supervisor_call(
                     "output_tokens": raw_usage.get("output_tokens"),
                 }
             cache_observation = session_observability.observed_cache(raw)
+            # The shared observational helper lands with the accounting owner.
+            observe_partial = getattr(session_observability, "partial_provider_usage", None)
+            if callable(observe_partial):
+                observed = observe_partial(raw)
+                if (
+                    isinstance(observed, dict)
+                    and set(observed)
+                    == {"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens"}
+                    and all(
+                        value is None or (type(value) is int and value >= 0)
+                        for value in observed.values()
+                    )
+                ):
+                    partial_usage = cast(dict[str, int | None], observed)
             reasoning = session_observability.observed_reasoning(raw)
             if reasoning is not None:
                 cache_observation["observed_reasoning_tokens"] = reasoning
@@ -17178,6 +17646,8 @@ async def _portfolio_supervisor_call(
             # assessment does not make a completed, metered response uncertain.
             text = chat._response_text(raw, model)
             assessment = session_supervisor.parse_assessment(text)
+            if safe_process_policy:
+                original_proposal = session_supervisor.constrain_guidance(assessment)
             # Observation-only steering never delivers model-suggested guidance.
             if mode == "none":
                 assessment["action"] = "continue"
@@ -17237,12 +17707,31 @@ async def _portfolio_supervisor_call(
                         None,
                     )
                     access = input_observation.get("participant_access", {})
-                    suppressed = session_supervisor.suppress_repeated_guidance(
-                        assessment, previous, access, observation=input_observation
-                    )
+                    if safe_process_policy:
+                        suppressed = session_supervisor.suppress_recent_recurrence(
+                            assessment,
+                            record["supervisor_reviews"],
+                            strategy_id,
+                            cycle,
+                            input_observation,
+                        )
+                    else:
+                        suppressed = session_supervisor.suppress_repeated_guidance(
+                            assessment, previous, access, observation=input_observation
+                        )
                     if suppressed is not None:
                         review["suppressed_intervention"] = suppressed
                     review["assessment"] = assessment
+                    if original_proposal is not None:
+                        review["original_process_proposal"] = original_proposal
+                    if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
+                        review["recurrence_status"] = (
+                            "comparison_unavailable_or_changed"
+                            if previous is not None
+                            else "no_adjacent_completed_review"
+                        )
+                    elif suppressed is not None:
+                        review["recurrence_status"] = "exact_observed_recurrence_suppressed"
                 if failure_reason:
                     review["reason"] = failure_reason
                 if valid_usage and usage is not None:
@@ -17256,6 +17745,8 @@ async def _portfolio_supervisor_call(
                 else:
                     review["attempt_status"] = "unknown"
                     review["token_usage_status"] = "unavailable"
+                    if partial_usage is not None:
+                        review["observed_token_usage"] = partial_usage
                 ledger = record.get("hard_budget_ledger")
                 if isinstance(ledger, dict):
                     if valid_usage and usage is not None:
@@ -17706,6 +18197,7 @@ def _prior_session_findings_index(
     *,
     strategy_ids: list[str] | None = None,
     obligation_source_ids: set[str] | None = None,
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -17858,7 +18350,8 @@ def _prior_session_findings_index(
                 else 2
             )
             candidates.append((priority, finding))
-    candidates.sort(key=lambda item: item[0])
+    terms = relevance_terms(query)
+    candidates.sort(key=lambda item: (item[0], -history_relevance(terms, item[1])))
     findings: list[dict[str, Any]] = []
     omitted_ids: list[str] = []
     for _, finding in candidates:
@@ -17917,6 +18410,8 @@ def _prior_session_obligations_index(
                 artifact.setdefault("session_id", session.get("id"))
                 artifact.setdefault("project_id", session.get("project_id"))
                 history.append(artifact)
+        if not legacy_wire:
+            history, _ = obligation_lifecycle.ordered_artifacts(history)
         ledger, _, _ = _obligation_ledger(
             history,
             project_id=None,
@@ -17924,15 +18419,36 @@ def _prior_session_obligations_index(
             unbounded_for_admission=True,
             identity_path=project_path,
             legacy_wire=legacy_wire,
+            accepted_steps=None if legacy_wire else _session_obligation_steps(sessions),
         )
         unresolved = [
             item for item in ledger if item.get("status") in obligation_lifecycle.OPEN_STATES
         ]
+        if not legacy_wire:
+            # Retain the already-supported prerequisite rows before dependents.
+            # If the bounded snapshot omits one, it remains visibly unavailable.
+            wanted = {
+                dependency for item in unresolved for dependency in item.get("depends_on", [])
+            }
+            by_id = {item["obligation_id"]: item for item in ledger}
+            pending = list(wanted)
+            while pending:
+                for dependency in by_id.get(pending.pop(), {}).get("depends_on", []):
+                    if dependency not in wanted:
+                        wanted.add(dependency)
+                        pending.append(dependency)
+            prerequisites = [
+                item
+                for item in ledger
+                if item["obligation_id"] in wanted and item.get("status") == "addressed"
+            ]
+        else:
+            prerequisites = []
         unresolved.sort(
             key=lambda item: (item.get("source_artifact_count", 0), item.get("obligation_id", "")),
             reverse=True,
         )
-        for obligation in unresolved:
+        for obligation in [*prerequisites, *unresolved]:
             compact = {
                 "obligation_id": obligation["obligation_id"],
                 "legacy_obligation_id": obligation.get("legacy_obligation_id"),
@@ -17953,6 +18469,9 @@ def _prior_session_obligations_index(
                         "importance",
                         "depends_on",
                         "dependency_rationale",
+                        "reported_status",
+                        "justification_status",
+                        "disposition_source_artifact_id",
                     )
                     if field in obligation
                 },
@@ -19014,6 +19533,11 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             if provider_error_code is not None:
                 stage["provider_error_code"] = provider_error_code
             usage = _usage(raw) if isinstance(raw, dict) else None
+            partial = session_observability.partial_provider_usage(raw)
+            if usage is None and partial is not None:
+                stage["observed_token_usage"] = partial
+            else:
+                stage.pop("observed_token_usage", None)
             estimated = _estimate_cost(latest["model"], usage) if usage is not None else None
             if usage is not None:
                 stage["token_usage"] = usage
@@ -19201,6 +19725,11 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     "provider_response_status": provider_response_status,
                     "validation_failure": validation_failure,
                     "token_usage": usage,
+                    **(
+                        {"observed_token_usage": partial}
+                        if usage is None and partial is not None
+                        else {}
+                    ),
                     "usage_status": usage_status,
                     "retry_decision": retry_decision,
                     "retry_delay_seconds": retry_delay_seconds,
@@ -20030,6 +20559,11 @@ async def _worker(session_id: str, path: str) -> None:
                 "_provider_attempt_duration_seconds"
             )
             _save_transcript_acceptance(step, context)
+            response_observation = context.get("_provider_response_audit")
+            if usage is None and isinstance(response_observation, dict):
+                partial = response_observation.get("observed_token_usage")
+                if isinstance(partial, dict):
+                    step["observed_token_usage"] = partial
             if usage is not None:
                 step["token_usage"] = usage
                 step["token_usage_status"] = (

@@ -383,12 +383,18 @@ def select_method_sources(
         from sigma.research_source_quality import rank_method_sources
 
         rank_method_sources(sources, relevance_text)
-    advisory = (
-        f"{len(sources)} research-method references are configured. Three or fewer "
-        "is recommended for focus; all selected references will still be supplied."
-        if len(sources) > RECOMMENDED_SOURCE_COUNT
-        else None
-    )
+    ranked = any("method_candidate" in row for row in sources)
+    advisory = None
+    if len(sources) > RECOMMENDED_SOURCE_COUNT:
+        selection_note = (
+            "only relevant eligible excerpts are selected"
+            if ranked
+            else "all selected references will still be supplied"
+        )
+        advisory = (
+            f"{len(sources)} research-method references are configured. Three or fewer "
+            f"is recommended for focus; {selection_note}."
+        )
     return {
         "version": CATALOG_VERSION,
         "status": status,
@@ -419,6 +425,8 @@ def select_method_sources(
         "selection_reason": (
             "Resolved common and inherited Project Types research references; "
             "all references are retained, with three as a nonbinding recommendation."
+            if not ranked
+            else "Configured references retained; relevant eligible excerpts selected, at most three."
         ),
     }
 
