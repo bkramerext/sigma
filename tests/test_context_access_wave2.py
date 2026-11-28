@@ -209,9 +209,12 @@ def run() -> None:
         )
         first_available = deepcopy(live)
         first_available["steps"] = changed["steps"][:1]
-        assert sessions._agent_context(first_available, "investigator", 20)[
-            "context_retrieval_results"
-        ][0]["status"] == "selected_for_dispatch"
+        assert (
+            sessions._agent_context(first_available, "investigator", 20)[
+                "context_retrieval_results"
+            ][0]["status"]
+            == "selected_for_dispatch"
+        )
         retry = sessions._agent_context(changed, "investigator", 20)
         assert retry["context_retrieval_results"][0]["status"] == (
             "source_changed_since_previous_attempt"
@@ -278,7 +281,9 @@ def run() -> None:
         assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
         supplied_audit = sessions._role_input_audit(frozen, "investigator", supplied, None)
         with patch.object(
-            sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", supplied_audit["request_body_bytes"] - 2000
+            sessions,
+            "MAX_AGENT_DISPATCH_HEADROOM_BYTES",
+            supplied_audit["request_body_bytes"] - 2000,
         ):
             compacted = sessions._agent_context(frozen, "investigator", 20)
         assert quality.passage_permissions(compacted, record=frozen) == {passage["id"]}
@@ -295,7 +300,7 @@ def run() -> None:
         extract_result = extract_context["context_retrieval_results"][0]
         assert extract_result["status"] == "available"
         assert extract_result["source_access"]["extract_sha256"] == passage["extract_sha256"]
-        cited = {
+        cited: dict[str, Any] = {
             "basis_passage_ids": [passage["id"]],
             "claimed_inspected_passage_ids": [passage["id"]],
         }
@@ -407,9 +412,12 @@ def run() -> None:
     assert pooled["uploaded_project_evidence"][0]["excerpt"] == excerpt
     assert method["retrieval"]["content_sha256"] == "c" * 64
     pooled_audit = sessions._role_input_audit(pooled, "investigator", packet, None)
-    assert pooled_audit["final_dispatch_inventory"]["prior_artifacts"]["entries"]["history-1"][
-        "status"
-    ] == "extract"
+    assert (
+        pooled_audit["final_dispatch_inventory"]["prior_artifacts"]["entries"]["history-1"][
+            "status"
+        ]
+        == "extract"
+    )
     assert "context_requests" in sessions._potential_truncation_fields(
         "investigator",
         {"context_requests": [{"kind": "historical_query", "target": "one"}] * 2},

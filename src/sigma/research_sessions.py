@@ -68,8 +68,8 @@ from sigma.research_budget import (
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
-    finalize_access_manifest,
     final_dispatch_inventory,
+    finalize_access_manifest,
     history_relevance,
     peer_retrieval_lineage,
     pool_dispatch_notes,
@@ -9141,7 +9141,9 @@ def _validate_role_passage_basis(
             item, context, record=record
         )
     except ValueError as exc:
-        raise ProjectError("Research reasoning cited or claimed inspection of an unsupplied passage") from exc
+        raise ProjectError(
+            "Research reasoning cited or claimed inspection of an unsupplied passage"
+        ) from exc
     item["passage_basis"] = basis
 
 
@@ -9887,9 +9889,9 @@ def _attach_requested_history(
                 result["passage_ids"] = [row["id"] for row in found["passages"]]
                 if found["passages"]:
                     result["source_digest"] = hashlib.sha256(
-                        json.dumps(
-                            found["passages"], ensure_ascii=False, sort_keys=True
-                        ).encode("utf-8")
+                        json.dumps(found["passages"], ensure_ascii=False, sort_keys=True).encode(
+                            "utf-8"
+                        )
                     ).hexdigest()
                 result["omitted_count"] = found["omitted_count"]
                 if isinstance(found.get("source_access"), dict):
