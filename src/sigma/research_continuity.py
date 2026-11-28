@@ -43,8 +43,7 @@ def _digest(value: Any) -> str:
 def _argument(artifact: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows = _rows(artifact.get("reasoning_steps"))
     return [
-        {key: value for key, value in row.items() if key != "research_artifact_id"}
-        for row in rows
+        {key: value for key, value in row.items() if key != "research_artifact_id"} for row in rows
     ]
 
 
@@ -70,7 +69,8 @@ def _signature(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "skeptic_stop_reason": skeptic.get("stop_reason"),
         "objective_retracted": skeptic.get("objective_retracted"),
         "evidence": artifact.get("evidence_status"),
-        "python_execution": investigator.get("python_execution") or artifact.get("python_execution"),
+        "python_execution": investigator.get("python_execution")
+        or artifact.get("python_execution"),
         "sage_execution": investigator.get("sage_execution") or artifact.get("sage_execution"),
         "scientific_review": artifact.get("scientific_objective_review"),
         "strategy_review": artifact.get("strategy_review"),
@@ -242,7 +242,11 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
     }
     for branch in [record, *_rows(record.get("strategy_runs"))]:
         code = _text(branch.get("termination_reason_code"))
-        if code in infrastructure and _text(branch.get("status")) in {"paused", "failed", "stopped"}:
+        if code in infrastructure and _text(branch.get("status")) in {
+            "paused",
+            "failed",
+            "stopped",
+        }:
             result.append(
                 {
                     "kind": "execution_prerequisite_unavailable",
@@ -406,11 +410,7 @@ def desired_outcome_coverage(
             )
         available[(session_id, _text(source.get("artifact_id")))] = source
     for row in versions.values():
-        assessed = {
-            item
-            for report in row["reports"]
-            for item in report["matched_requirements"]
-        }
+        assessed = {item for report in row["reports"] for item in report["matched_requirements"]}
         row["unassessed_text_lines"] = (
             []
             if row["text"] in assessed
@@ -508,10 +508,32 @@ def session_synthesis(
                 }
             )
     blockers = recorded_blockers(record, entries)
+
+    def local_pointer(source: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in source.items()
+            if key not in {"project_id", "session_id"}
+        }
+
+    # Outcome is already scoped to its owning session. Relative artifact
+    # pointers preserve historical equivalence across sample/import rekeying;
+    # project-wide Current Understanding supplies full composite identities.
+    for change in changes:
+        change["source"] = local_pointer(change["source"])
+        if change["earlier"] is not None:
+            change["earlier"] = local_pointer(change["earlier"])
+        change.pop("content_sha256")
+    for issue in unresolved:
+        issue["source"] = local_pointer(issue["source"])
+    for blocker in blockers:
+        blocker.pop("session_id", None)
+        if isinstance(blocker.get("source"), dict):
+            blocker["source"] = local_pointer(blocker["source"])
     return {
-        "session_id": session_id,
         "status": _text(record.get("status")) or "unknown",
-        "partial": _text(record.get("status")) in {"queued", "running", "paused", "stopped", "failed"},
+        "partial": _text(record.get("status"))
+        in {"queued", "running", "paused", "stopped", "failed"},
         "change_counts": dict(Counter(row["kind"] for row in changes)),
         "latest_changes": changes[-8:],
         "additional_changes": max(0, len(changes) - 8),

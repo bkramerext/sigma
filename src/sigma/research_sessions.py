@@ -1677,7 +1677,9 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
             )
 
     continuity = outcome.get("continuity_synthesis")
-    if isinstance(continuity, dict) and (continuity.get("latest_changes") or continuity.get("blockers")):
+    if isinstance(continuity, dict) and (
+        continuity.get("latest_changes") or continuity.get("blockers")
+    ):
         labels = {
             "first_recorded": "first saved finding",
             "new_claim_recorded": "different recorded claim",
@@ -1701,7 +1703,9 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
             4, len(continuity["latest_changes"])
         )
         if additional:
-            lines.append(f"- {additional} additional saved change record(s) remain in the saved evidence.")
+            lines.append(
+                f"- {additional} additional saved change record(s) remain in the saved evidence."
+            )
         if continuity.get("unresolved"):
             for issue in continuity["unresolved"][-2:]:
                 source = issue["source"]
@@ -11475,22 +11479,12 @@ def _peer_argument_extract(artifact: dict[str, Any]) -> dict[str, Any]:
         and isinstance(rows[index].get("argument"), str)
         and rows[index]["argument"].strip()
     ]
-    method = artifact.get("method") or investigation.get("method")
-    clipped_positions = [
-        index + 1
-        for index in indices
-        if isinstance(rows[index], dict)
-        and isinstance(rows[index].get("argument"), str)
-        and len(rows[index]["argument"].strip()) > 700
-    ]
     return {
-        "method": _bounded_note(method, 800),
+        "method": _bounded_note(artifact.get("method") or investigation.get("method"), 800),
         "reasoning_steps": supplied,
         "reasoning_steps_total": len(rows),
         "reasoning_steps_omitted": len(rows) - len(supplied),
-        "truncated_step_positions": clipped_positions,
-        "method_truncated": isinstance(method, str) and len(method.strip()) > 800,
-        "qualification": "Bounded unverified peer extract. The saved original is retained; omitted details are not supplied or citable as complete reasoning.",
+        "qualification": "Bounded saved peer argument, unverified; omitted details not supplied.",
     }
 
 
@@ -11568,8 +11562,12 @@ def _portfolio_context(
     ]
     peer_artifacts, omitted_peer_ids = _select_peer_artifacts(
         peer_candidates,
-        query=str(branch.get("current_question") or branch.get("strategy_text") or ""),
-        receiving_strategy_id=strategy_id,
+        query=(
+            str(branch.get("current_question") or branch.get("strategy_text") or "")
+            if record.get("scheduler_version") == 2
+            else ""
+        ),
+        receiving_strategy_id=strategy_id if record.get("scheduler_version") == 2 else "",
     )
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
@@ -11626,7 +11624,7 @@ def _portfolio_context(
     peer_group = _manifest_source_group(
         "peer_strategy_evidence",
         [item["artifact_id"] for item in context["other_strategy_evidence"]],
-        "Material counterexamples, retractions, latest independent peer findings and relevant older evidence; unverified extracts.",
+        "material counterexamples, retractions, and each peer strategy's latest artifact; unverified, domain-scoped extracts",
         "bounded_peer_extract",
     )
     if peer_group is not None:
@@ -11634,12 +11632,12 @@ def _portfolio_context(
     context["context_manifest"]["omitted_peer_evidence"] = {
         "count": len(peer_candidates) - len(peer_artifacts),
         "artifact_ids": omitted_peer_ids,
-        "reason": "Material findings and latest peer records take priority; optional older findings are selected by recorded relevance.",
+        "reason": "material counterexamples, retractions, and each peer strategy's latest artifact take priority over older optional peer summaries",
     }
     peer_omitted_group = _manifest_source_group(
         "peer_strategy_evidence",
         omitted_peer_ids,
-        "Peer source omitted under materiality, relevance and count policy; original retained",
+        "older peer source omitted under per-strategy materiality and count policy; original retained",
         "original_retained",
         "omitted",
     )
@@ -11715,11 +11713,15 @@ def _select_peer_artifacts(
     def relevance(artifact: dict[str, Any]) -> int:
         skeptic = artifact.get("skeptic_output")
         relations = skeptic.get("cross_strategy_relations", []) if isinstance(skeptic, dict) else []
-        if receiving_strategy_id and isinstance(relations, list) and any(
-            isinstance(row, dict)
-            and row.get("strategy_id") == receiving_strategy_id
-            and row.get("relation") in {"supports", "contradicts", "complements", "overlaps"}
-            for row in relations
+        if (
+            receiving_strategy_id
+            and isinstance(relations, list)
+            and any(
+                isinstance(row, dict)
+                and row.get("strategy_id") == receiving_strategy_id
+                and row.get("relation") in {"supports", "contradicts", "complements", "overlaps"}
+                for row in relations
+            )
         ):
             return len(query_terms) + 1
         text = " ".join(
@@ -11761,11 +11763,9 @@ def _select_peer_artifacts(
         key=lambda item: (item[0], item[1]),
         reverse=True,
     )
-    for score, _, artifact in older:
+    for _, _, artifact in older:
         if len(selected_ids) >= MAX_PEER_CONTEXT_ARTIFACTS:
             break
-        if query_terms and score == 0:
-            continue
         if isinstance(artifact.get("id"), str):
             selected_ids.add(artifact["id"])
     selected = [artifact for artifact in artifacts if artifact.get("id") in selected_ids]
@@ -11788,10 +11788,7 @@ def _peer_handoff_question(handoffs: list[dict[str, Any]]) -> str:
         "approach. Treat the peer finding as unverified."
         for item in handoffs
     ]
-    return (
-        " Consider these evidence-linked peer handoffs without abandoning independent inquiry: "
-        + " ".join(prompts)
-    )
+    return " Address each evidence-linked peer handoff: " + " ".join(prompts)
 
 
 def _queue_peer_handoffs(
@@ -11843,7 +11840,8 @@ def _queue_peer_handoffs(
             + [
                 item
                 for artifact in record.get("artifacts", [])
-                if isinstance(artifact, dict) and artifact.get("strategy_id") == target["strategy_id"]
+                if isinstance(artifact, dict)
+                and artifact.get("strategy_id") == target["strategy_id"]
                 for item in artifact.get("peer_handoffs_prompted", [])
                 if isinstance(item, dict)
             ]

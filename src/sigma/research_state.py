@@ -534,7 +534,8 @@ def build_current_understanding(
     current = [
         row["id"]
         for row in latest_by_strategy.values()
-        if row["status"] not in {"superseded_reported", "refuted_reported", "objective_retraction_reported"}
+        if row["status"]
+        not in {"superseded_reported", "refuted_reported", "objective_retraction_reported"}
     ]
     next_questions = [
         {
@@ -583,12 +584,16 @@ def build_current_understanding(
         if finding["source"]["strategy_id"] not in latest_by_strategy
     }
     for finding in findings:
-        if finding["status"] in {
-            "local_refutation_reported",
-            "refuted_reported",
-            "superseded_reported",
-            "objective_retraction_reported",
-        } or finding["related_by"]:
+        if (
+            finding["status"]
+            in {
+                "local_refutation_reported",
+                "refuted_reported",
+                "superseded_reported",
+                "objective_retraction_reported",
+            }
+            or finding["related_by"]
+        ):
             groups["disputed_or_retracted"].append(finding)
         elif (
             finding["id"] in current_ids

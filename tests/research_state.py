@@ -365,8 +365,9 @@ def test_wave2_recorded_continuity_and_foundations():
     assert continuity["changes"][3]["earlier"]["artifact_id"] == "c"
     assert continuity["objective_progress"][0]["state"] == "local_contribution_reported"
     versions = [
-        row for row in continuity["foundational_versions"] if row["kind"] == "argument_step"
-        and row["label"] == "Definition"
+        row
+        for row in continuity["foundational_versions"]
+        if row["kind"] == "argument_step" and row["label"] == "Definition"
     ]
     assert len(versions) == 2
     assert versions[0]["version_id"] != versions[1]["version_id"]
@@ -390,7 +391,8 @@ def test_wave2_recorded_continuity_and_foundations():
     across = build_current_understanding("project", [later_record, record])
     assert across["continuity"]["changes"][-1]["kind"] == "repetition"
     stable = next(
-        row for row in across["continuity"]["foundational_versions"]
+        row
+        for row in across["continuity"]["foundational_versions"]
         if row["version_id"] == versions[0]["version_id"]
     )
     assert stable["latest_source"]["session_id"] == "session-two"
@@ -406,18 +408,43 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
     fourth = synthetic_artifact("d", 4, strategy="two", text="A later qualification")
     fifth = synthetic_artifact("e", 5, strategy="one", text="A local breakthrough")
     second["skeptic_output"]["cross_strategy_relations"] = [
-        {"strategy_id": "one", "artifact_id": "a", "relation": "overlaps", "rationale": "Same scoped premise."},
-        {"strategy_id": "three", "artifact_id": "c", "relation": "complements", "rationale": "Future record is not available."},
+        {
+            "strategy_id": "one",
+            "artifact_id": "a",
+            "relation": "overlaps",
+            "rationale": "Same scoped premise.",
+        },
+        {
+            "strategy_id": "three",
+            "artifact_id": "c",
+            "relation": "complements",
+            "rationale": "Future record is not available.",
+        },
     ]
     third["skeptic_output"]["cross_strategy_relations"] = [
-        {"strategy_id": "one", "artifact_id": "a", "relation": "complements", "rationale": "Different method supplies a missing bound."},
-        {"strategy_id": "two", "artifact_id": ["malformed"], "relation": "overlaps", "rationale": "Invalid pointer."},
+        {
+            "strategy_id": "one",
+            "artifact_id": "a",
+            "relation": "complements",
+            "rationale": "Different method supplies a missing bound.",
+        },
+        {
+            "strategy_id": "two",
+            "artifact_id": ["malformed"],
+            "relation": "overlaps",
+            "rationale": "Invalid pointer.",
+        },
     ]
     fourth["skeptic_output"]["retracted_cross_strategy_source_artifact_ids"] = ["b"]
     fourth["skeptic_output"]["objective_retracted"] = True
-    fifth["strategy_review"] = {"assessment": "productive", "rationale": "Unexpected useful local theorem."}
+    fifth["strategy_review"] = {
+        "assessment": "productive",
+        "rationale": "Unexpected useful local theorem.",
+    }
     fifth["objective_review"]["blocking_reasons"] = [
-        "critical_reasoning_incomplete", "historical_obligation_context_omitted", "unknown_code"
+        "critical_reasoning_incomplete",
+        "historical_obligation_context_omitted",
+        "unknown_code",
     ]
     fifth["skeptic_output"]["scientific_evidence_review"] = {
         "objective_requirements": ["Establish the bound"],
@@ -431,8 +458,17 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
         status="paused",
         desired_outcomes="Establish the bound\nExplain the construction",
         strategy_runs=[
-            {"strategy_id": "three", "status": "paused", "termination_reason_code": "context_limit", "reason": "Mandatory source not available."},
-            {"strategy_id": "two", "status": "failed", "termination_reason_code": "provider_or_strategy_failure"},
+            {
+                "strategy_id": "three",
+                "status": "paused",
+                "termination_reason_code": "context_limit",
+                "reason": "Mandatory source not available.",
+            },
+            {
+                "strategy_id": "two",
+                "status": "failed",
+                "termination_reason_code": "provider_or_strategy_failure",
+            },
         ],
         supplied_evidence_compilation={"sources": [{"id": "source-a", "status": "failed"}]},
     )
@@ -468,8 +504,14 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
     assert continuity["objective_progress"][-1]["state"] == "local_contribution_reported"
     synthesis = session_synthesis(record, record["artifacts"])
     assert synthesis["partial"] and synthesis["status"] == "paused"
+    assert all(
+        "session_id" not in row["source"] and "project_id" not in row["source"]
+        for row in synthesis["latest_changes"]
+    )
     assert synthesis["change_counts"]["retraction_reported"] == 1
-    assert any(row["notes"] == ["Prove the remaining implication"] for row in synthesis["unresolved"])
+    assert any(
+        row["notes"] == ["Prove the remaining implication"] for row in synthesis["unresolved"]
+    )
     assert record == before
     empty = build_current_understanding("project", [synthetic_session([])])
     assert empty["continuity"]["changes"] == []
@@ -488,19 +530,29 @@ def test_wave2_advisory_scope_blockers_coverage_and_peer_relations():
 
 def test_wave2_selective_peer_sharing_and_compact_bounds():
     older_relevant = synthetic_artifact("related", 1, strategy="peer", text="Spectral bound")
-    older_irrelevant = synthetic_artifact("irrelevant", 2, strategy="peer", text="Unrelated topology")
+    older_irrelevant = synthetic_artifact(
+        "irrelevant", 2, strategy="peer", text="Unrelated topology"
+    )
     latest = synthetic_artifact("latest", 3, strategy="peer", text="Different avenue")
     independent = synthetic_artifact("other", 4, strategy="independent", text="Unexpected result")
     linked = synthetic_artifact("linked", 5, strategy="peer", text="Another topic")
     linked["skeptic_output"]["cross_strategy_relations"] = [
-        {"strategy_id": "receiver", "artifact_id": "target", "relation": "complements", "rationale": "Explicit scoped relation."}
+        {
+            "strategy_id": "receiver",
+            "artifact_id": "target",
+            "relation": "complements",
+            "rationale": "Explicit scoped relation.",
+        }
     ]
     newest = synthetic_artifact("newest", 6, strategy="peer", text="Latest independent work")
     rows = [older_relevant, older_irrelevant, latest, independent, linked, newest]
     before = deepcopy(rows)
-    selected, omitted = _select_peer_artifacts(
-        rows, query="Spectral bound", receiving_strategy_id="receiver"
-    )
+    # Under contention, related older evidence wins capacity over
+    # irrelevant older rows; unconstrained small histories remain intact.
+    with patch("sigma.research_sessions.MAX_PEER_CONTEXT_ARTIFACTS", 4):
+        selected, omitted = _select_peer_artifacts(
+            rows, query="Spectral bound", receiving_strategy_id="receiver"
+        )
     assert {row["id"] for row in selected} == {"related", "other", "linked", "newest"}
     assert set(omitted) == {"irrelevant", "latest"}
     assert rows == before
@@ -523,7 +575,7 @@ def main():
     test_wave2_recorded_continuity_and_foundations()
     test_wave2_advisory_scope_blockers_coverage_and_peer_relations()
     test_wave2_selective_peer_sharing_and_compact_bounds()
-    print("PASS Wave 2 continuity: exact recorded changes, immutable source versions, advisory scope and blockers, selective peer relations, bounded synthesis")
+
     print(
         "PASS read-only current understanding: original archives, explicit dispositions/relations, no semantic matching, stable ordering/IDs, path isolation, missing/failed history, no provider work"
     )
