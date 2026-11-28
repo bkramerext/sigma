@@ -426,6 +426,7 @@ def project(
         return (left[0] == right[0] or "unknown" in (left[0], right[0])) and (
             left[1] == right[1] or None in (left[1], right[1])
         )
+
     fingerprints = 0
     analyzed_wire_bytes = 0
     skipped_wire_attempts = expansion_skips
@@ -518,7 +519,10 @@ def project(
                     or any(
                         candidate in uncertain_history
                         for candidate in (
-                            scope, (role, None), ("unknown", strategy), ("unknown", None)
+                            scope,
+                            (role, None),
+                            ("unknown", strategy),
+                            ("unknown", None),
                         )
                     )
                     or not inventory_complete
@@ -555,8 +559,7 @@ def project(
     unknown_roles = any(entry["role"] == "unknown" for entry in entries)
     unknown_strategies = any(entry["strategy_id"] is None for entry in entries)
     unknown_cycles = {
-        (entry["role"], entry["strategy_id"])
-        for entry in entries if entry["cycle"] is None
+        (entry["role"], entry["strategy_id"]) for entry in entries if entry["cycle"] is None
     }
     changes = recorded_research_changes(continuity)
     source_metrics = source_coverage(record)
@@ -608,8 +611,7 @@ def project(
                         and key[1] is not None
                         and key[2] is not None
                         and not any(
-                            possibly_same_scope((key[0], key[1]), scope)
-                            for scope in unknown_cycles
+                            possibly_same_scope((key[0], key[1]), scope) for scope in unknown_cycles
                         )
                     ),
                 ),

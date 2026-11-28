@@ -17699,7 +17699,8 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     "token_usage": usage,
                     **(
                         {"observed_token_usage": partial}
-                        if usage is None and partial is not None else {}
+                        if usage is None and partial is not None
+                        else {}
                     ),
                     "usage_status": usage_status,
                     "retry_decision": retry_decision,

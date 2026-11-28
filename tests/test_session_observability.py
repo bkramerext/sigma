@@ -574,8 +574,20 @@ def _test_economics() -> None:
     interleaved = research_metrics.supervisor_slots(
         {"supervisor_reviews": [skipped]},
         [
-            {"id": "r3", "role": "supervisor", "strategy_id": "one", "cycle": 3, "status": "failed"},
-            {"id": "r1", "role": "supervisor", "strategy_id": "one", "cycle": 1, "status": "completed"},
+            {
+                "id": "r3",
+                "role": "supervisor",
+                "strategy_id": "one",
+                "cycle": 3,
+                "status": "failed",
+            },
+            {
+                "id": "r1",
+                "role": "supervisor",
+                "strategy_id": "one",
+                "cycle": 1,
+                "status": "completed",
+            },
         ],
     )
     assert [row["cycle"] for row in interleaved] == [1, 2, 3]
@@ -587,7 +599,10 @@ def _test_economics() -> None:
     partial["token_usage_status"] = "partial_reported"
     unknown_scope = research_metrics.project(
         {"strategy_runs": [{"strategy_id": "one"}, {"strategy_id": "two"}]},
-        [partial, first], [first], inventory_complete=True, unrecorded_attempts=0,
+        [partial, first],
+        [first],
+        inventory_complete=True,
+        unrecorded_attempts=0,
         estimate_cost=lambda model, usage: 0.1,
     )
     assert unknown_scope["session"]["input_tokens"]["total"] == 118
@@ -598,13 +613,18 @@ def _test_economics() -> None:
     assert unknown_scope["attempts"][0]["cached_input_tokens"] is None
     raw_partial = {"usage": {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}}
     assert obs.partial_provider_usage(raw_partial) == {
-        "input_tokens": 17, "output_tokens": None, "cached_input_tokens": None, "reasoning_tokens": None,
+        "input_tokens": 17,
+        "output_tokens": None,
+        "cached_input_tokens": None,
+        "reasoning_tokens": None,
     }
     from sigma import research_sessions
 
     assert research_sessions._usage(raw_partial) is None
     assert research_sessions._usage({"usage": {**raw_partial["usage"], "output_tokens": 2}}) == {
-        "input_tokens": 17, "output_tokens": 2, "cached_input_tokens": None,
+        "input_tokens": 17,
+        "output_tokens": 2,
+        "cached_input_tokens": None,
     }
 
     # The export path must not expand every compressed request before applying its bound.
@@ -649,13 +669,19 @@ def _test_economics() -> None:
     assert coverage["extraction_quality"]["inadequate"] == 1
     assert coverage["extraction_quality"]["unknown"] == 1
     assert coverage["inspected_claims"] is None
-    optional = research_metrics.source_coverage({
-        "supplied_evidence_compilation": {"sources": []},
-        "optional_external_evidence": [{
-            "id": "optional", "status": "retrieved", "content_sha256": "a" * 64,
-            "extraction_quality": {"state": "adequate"},
-        }],
-    })
+    optional = research_metrics.source_coverage(
+        {
+            "supplied_evidence_compilation": {"sources": []},
+            "optional_external_evidence": [
+                {
+                    "id": "optional",
+                    "status": "retrieved",
+                    "content_sha256": "a" * 64,
+                    "extraction_quality": {"state": "adequate"},
+                }
+            ],
+        }
+    )
     assert optional["inventory_scope"]["optional_saved_inventory"] is True
     assert optional["retrieval_status"]["retrieved"] == 1
     assert optional["source_versions"] == 1
@@ -695,8 +721,9 @@ def _test_economics() -> None:
     assert estimates["entries"][0]["estimate_input_price_per_million"] == 2
     assert estimates["entries"][0]["estimate_output_price_per_million"] == 4
     assert estimates["entries"][0]["reserved_output_tokens"] == 10
-    assert estimates["entries"][0]["estimated_cost_usd_uncached_output_reservation"] == (
-        reservation["estimated_cost_usd_uncached_output_reservation"]
+    assert (
+        estimates["entries"][0]["estimated_cost_usd_uncached_output_reservation"]
+        == (reservation["estimated_cost_usd_uncached_output_reservation"])
     )
     from sigma import project_diagnostic_bundle
 
@@ -920,17 +947,25 @@ def _test_independent_rq() -> None:
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
         result = {
             "artifacts": [
-                {"id": identifier, "claim": variant}
-                for identifier in evaluation["finding_ids"]
+                {"id": identifier, "claim": variant} for identifier in evaluation["finding_ids"]
             ],
             "steps": [{"id": "e", "status": "completed", "output": {"argument": variant}}],
-            "outcome": {"metrics": {"economics": {"session": {
-                "input_tokens": {"total": evaluation["total_tokens"]},
-                "output_tokens": {"total": 0},
-            }}}},
+            "outcome": {
+                "metrics": {
+                    "economics": {
+                        "session": {
+                            "input_tokens": {"total": evaluation["total_tokens"]},
+                            "output_tokens": {"total": 0},
+                        }
+                    }
+                }
+            },
         }
         return rq.replay_observation(
-            state, result, evaluation["review_observations"], seed=seed,
+            state,
+            result,
+            evaluation["review_observations"],
+            seed=seed,
             controls={"model": "fixture", "effort": "fixed"},
             variant_settings={"variant": variant},
             reviewed_output_sha256=rq.freeze(rq.replay_output(result)),
@@ -1008,7 +1043,12 @@ def _test_independent_rq() -> None:
             "importance": "minor",
         }
         observed = rq.replay_observation(
-            state, saved, [assessment], seed=number, controls={}, variant_settings={},
+            state,
+            saved,
+            [assessment],
+            seed=number,
+            controls={},
+            variant_settings={},
             reviewed_output_sha256=rq.freeze(rq.replay_output(saved)),
         )
         windows.append(rq.observed_window([saved], observed))
@@ -1030,9 +1070,12 @@ def _test_independent_rq() -> None:
     assert rq.advisory(overlap_windows, [], saved_records=overlap_records)["state"] == (
         "insufficient_independent_evidence"
     )
-    assert research_metrics.attach_independent_advisory({}, windows, saved_records=saved_records)[
-        "advisory"
-    ]["state"] == "review_possible_diminishing_returns"
+    assert (
+        research_metrics.attach_independent_advisory({}, windows, saved_records=saved_records)[
+            "advisory"
+        ]["state"]
+        == "review_possible_diminishing_returns"
+    )
     partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
     assert partial["rate_pairs_available"] == 1
     for invalid in (
@@ -1215,9 +1258,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
             accepted["output"]["reasoning_steps"][0]["passage_basis"]["inspection_status"]
             == "unknown"
         )
-        measured = next(
-            row for row in economics["attempts"] if row["attempt_id"] == accepted["id"]
-        )
+        measured = next(row for row in economics["attempts"] if row["attempt_id"] == accepted["id"])
         links = measured["passage_development"]["validated_citation_relations"]
         assert links and links[0]["passages"][0]["source_id"] == "saved-source"
         assert links[0]["inspection_status"] == "unknown"
@@ -1230,7 +1271,9 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         assert economics["session"]["input_tokens"]["known_subtotal"] == 17
         assert economics["session"]["output_tokens"]["total"] is None
         assert first.get("hard_budget_status") == "unknown_usage_reserved"
-    print("PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement")
+    print(
+        "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
+    )
 
 
 def _run_production_measurement(*, passage: bool) -> None:
@@ -1254,7 +1297,9 @@ def _run_production_measurement(*, passage: bool) -> None:
             },
         ):
             asyncio.run(
-                _production_measurement_fixture(root / "projects" / "measure.sigma", passage=passage)
+                _production_measurement_fixture(
+                    root / "projects" / "measure.sigma", passage=passage
+                )
             )
 
 

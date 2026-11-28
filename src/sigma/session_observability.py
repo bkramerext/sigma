@@ -580,7 +580,9 @@ def partial_provider_usage(raw: Any) -> dict[str, int | None] | None:
         {
             "input_tokens": usage.get("input_tokens"),
             "output_tokens": usage.get("output_tokens"),
-            "cached_input_tokens": details.get("cached_tokens") if isinstance(details, dict) else None,
+            "cached_input_tokens": details.get("cached_tokens")
+            if isinstance(details, dict)
+            else None,
             "reasoning_tokens": observed_reasoning(raw),
         }
     )
@@ -628,9 +630,13 @@ def partial_reported_usage(
     status = row.get("token_usage_status")
     if status in ("estimated", "unknown"):
         return None
-    if status == "unavailable" and audit_receipt_basis(row) is None and (
-        row.get("provider_response_observed") is not True
-        and row.get("provider_response_status") not in ("completed", "incomplete")
+    if (
+        status == "unavailable"
+        and audit_receipt_basis(row) is None
+        and (
+            row.get("provider_response_observed") is not True
+            and row.get("provider_response_status") not in ("completed", "incomplete")
+        )
     ):
         return None
     if not (
@@ -645,9 +651,13 @@ def partial_reported_usage(
     usage = row.get("token_usage")
     if not isinstance(usage, dict):
         return None
-    if row.get("attempt_status") == "usage_estimated" and status != "reported":
-        if audit_receipt_basis(row) is None and row.get("provider_response_observed") is not True:
-            return None
+    if (
+        row.get("attempt_status") == "usage_estimated"
+        and status != "reported"
+        and audit_receipt_basis(row) is None
+        and row.get("provider_response_observed") is not True
+    ):
+        return None
     values = dict(usage)
     if row.get("role") == "supervisor":
         if values.get("cached_input_tokens") is None:

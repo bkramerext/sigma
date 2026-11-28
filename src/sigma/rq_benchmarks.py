@@ -325,7 +325,11 @@ def replay_output(result: dict[str, Any]) -> dict[str, Any]:
     inp, out = total("input_tokens"), total("output_tokens")
     cost_row = session.get("api_rate_equivalent_usd") if isinstance(session, dict) else None
     cost = cost_row.get("total") if isinstance(cost_row, dict) else None
-    cost = cost if type(cost) in (int, float) and 0 <= cost < math.inf else None
+    cost = (
+        cost
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < math.inf
+        else None
+    )
     return {
         "finding_ids": sorted(findings),
         "evidence_ids": sorted(evidence),
@@ -549,9 +553,7 @@ def compare(
     }
 
 
-def observed_window(
-    records: list[dict[str, Any]], observation: dict[str, Any]
-) -> dict[str, Any]:
+def observed_window(records: list[dict[str, Any]], observation: dict[str, Any]) -> dict[str, Any]:
     """Bind a review to complete, consecutive saved session records, not a clock guess."""
     verified = validated_observation(observation)
     if verified is None or not records:
