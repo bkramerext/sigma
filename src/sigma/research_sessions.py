@@ -4339,11 +4339,17 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + _research_mode_guidance(context)
         + " "
         + AMBIENT_RESEARCH_RUBRIC
-        + " Methodology reference URLs alone are uninspected pointers; only explicitly frozen retrieved excerpts in context are inspected source text. Never claim access beyond those exact excerpts. "
+        + (
+            ""
+            if "current_peer_access" in context
+            else " Methodology reference URLs alone are uninspected pointers; only explicitly frozen retrieved excerpts in context are inspected source text. Never claim access beyond those exact excerpts. "
+        )
         + " Keep responses compact: do not duplicate open obligations or lengthy source text; "
         "retain the essential derivation and uncertainty, and fill every required JSON field. "
         + (
-            " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_artifact_ids may cite context_artifact_ids, prior_session_artifact_ids, or non-pointer other_strategy_evidence actually included in this request; identify peer evidence as unverified peer work, never as verified local proof. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
+            " For reasoning_steps, reasoning_assessments and obligation_reviews, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included, non-pointer other_strategy_evidence; omit absent IDs and identify peer evidence as unverified peer work, never as verified local proof. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. Review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
+            if context.get("scheduler_version") == 2 and "current_peer_access" in context
+            else            " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_artifact_ids may cite context_artifact_ids, prior_session_artifact_ids, or non-pointer other_strategy_evidence actually included in this request; identify peer evidence as unverified peer work, never as verified local proof. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
             if context.get("scheduler_version") == 2
             else " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, basis_artifact_ids must be drawn only from context_artifact_ids or prior_session_artifact_ids, and basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
         )
@@ -4390,10 +4396,10 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             else ""
         )
         + (
-            " A source excerpt represented by {$sigma_source_text: En} resolves "
-            "through dispatch_source_text_pool. Its own row retains source identity, "
-            "version, extraction limits and provenance; exact text reuse is not "
-            "a claim that two sources are independent or verified."
+            " A source excerpt or trusted passage text/context represented by "
+            "{$sigma_source_text: En} resolves through dispatch_source_text_pool. "
+            "Each row retains its own identity, version, span, extraction limits and provenance. "
+            "Text reuse neither transfers citation permission nor establishes independent verification."
             if context.get("dispatch_source_text_pool")
             else ""
         )
@@ -10646,7 +10652,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     if "current_peer_access" in context:
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
-        pool_dispatch_source_excerpts(context)
+        pool_dispatch_source_excerpts(context, record=record)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
