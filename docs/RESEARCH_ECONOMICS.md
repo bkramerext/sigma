@@ -70,3 +70,13 @@ its estimate and compares only settled input usage to the original estimate.
 Unknown/failed/rejected usage is not a zero estimation error. The conservative
 hard reservation still uses the exact serialized request byte length plus its
 existing safety overhead; no change to authorization or retry policy.
+
+Offline comparison observations require the independent reviewer's exact
+reviewed-output digest. The replay adapter consumes saved artifacts, completed
+step evidence identities, and canonical complete token totals from production
+replay results, never runs a second engine, and does not include raw scientific
+payloads in its digest-only output. A separate explicitly invoked bounded
+canonical JSON evaluation export/import retains reviewer rationale and evidence
+IDs; keep private evaluations private. This adapter alone does not establish
+that the caller ran production replay offline; GRAY's exact request-matched
+integration test provides that evidence.

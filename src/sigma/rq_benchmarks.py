@@ -14,6 +14,7 @@ from statistics import mean, stdev
 from typing import Any
 
 RUBRIC_VERSION = "rq-independent-v1"
+MAX_EVALUATION_BYTES = 2_000_000
 KINDS = {"new", "refinement", "correction", "repetition", "administrative", "unknown"}
 RIGOR = {"supported", "conditional", "unsupported", "unknown"}
 IMPORTANCE = {"material", "local", "minor", "unknown"}
@@ -214,6 +215,108 @@ def validated_evaluation(value: Any) -> dict[str, Any] | None:
         return None
 
 
+def replay_observation(
+    frozen: dict[str, Any],
+    result: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    *,
+    seed: int,
+    controls: dict[str, Any],
+    variant_settings: dict[str, Any],
+    reviewed_output_sha256: str,
+) -> dict[str, Any]:
+    """Bind an explicit independent review to an actual saved replay result.
+
+    The caller runs the existing strict production replay and supplies its
+    result. This adapter does not simulate the scheduler or invoke providers.
+    The caller is responsible for proving offline execution of that replay.
+    """
+    output = replay_output(result)
+    if reviewed_output_sha256 != freeze(output):
+        raise ValueError("Independent reviewer output digest does not match the replay result")
+    evaluation = evaluate(
+        assessments,
+        finding_ids=set(output["finding_ids"]),
+        evidence_ids=set(output["evidence_ids"]),
+        total_tokens=output["reported_total_tokens"],
+    )
+    return {
+        "starting_sha256": freeze(frozen),
+        "seed": seed,
+        "mode": "offline",
+        "controls": deepcopy(controls),
+        "variant_settings": deepcopy(variant_settings),
+        "output": output,
+        "reviewed_output_sha256": reviewed_output_sha256,
+        "evaluation": evaluation,
+    }
+
+
+def replay_output(result: dict[str, Any]) -> dict[str, Any]:
+    """Freeze saved findings/evidence and canonical usage, not caller-supplied scores."""
+    artifacts = result.get("artifacts")
+    steps = result.get("steps")
+    if not isinstance(artifacts, list) or not isinstance(steps, list):
+        raise ValueError("Replay requires saved artifact and attempt inventories")
+    findings: dict[str, Any] = {}
+    for item in artifacts:
+        identifier = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(identifier, str) or not identifier or identifier in findings:
+            raise ValueError("Replay findings require unique identities")
+        findings[identifier] = deepcopy(item)
+    evidence = dict(findings)
+    for item in steps:
+        identifier = item.get("id") if isinstance(item, dict) else None
+        if isinstance(identifier, str) and item.get("status") == "completed":
+            if identifier in evidence:
+                raise ValueError("Ambiguous replay evidence identity")
+            # Explicit accepted output, not transport credentials or headers.
+            evidence[identifier] = deepcopy(item.get("output"))
+    outcome = result.get("outcome")
+    metrics = outcome.get("metrics") if isinstance(outcome, dict) else None
+    economics = metrics.get("economics") if isinstance(metrics, dict) else None
+    session = economics.get("session") if isinstance(economics, dict) else None
+
+    def total(field: str) -> int | None:
+        value = session.get(field) if isinstance(session, dict) else None
+        count = value.get("total") if isinstance(value, dict) else None
+        return count if type(count) is int and count >= 0 else None
+
+    inp, out = total("input_tokens"), total("output_tokens")
+    return {
+        "finding_ids": sorted(findings),
+        "evidence_ids": sorted(evidence),
+        "finding_digests": {key: freeze(value) for key, value in sorted(findings.items())},
+        "evidence_digests": {
+            key: freeze({"value": value}) for key, value in sorted(evidence.items())
+        },
+        "reported_total_tokens": inp + out if inp is not None and out is not None else None,
+    }
+
+
+def encode_evaluation(evaluation: dict[str, Any]) -> bytes:
+    """Explicit offline export of reviewed evidence; not an automatic public upload."""
+    verified = validated_evaluation(evaluation)
+    if verified is None:
+        raise ValueError("Independent evaluation is inconsistent")
+    encoded = json.dumps(
+        verified, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    if len(encoded) > MAX_EVALUATION_BYTES:
+        raise ValueError("Independent evaluation exceeds the offline export limit")
+    return encoded
+
+
+def decode_evaluation(raw: bytes) -> dict[str, Any]:
+    """Bounded passive import; never hydrate an active research session."""
+    if len(raw) > MAX_EVALUATION_BYTES:
+        raise ValueError("Independent evaluation exceeds the offline export limit")
+    verified = validated_evaluation(json.loads(raw))
+    if verified is None or encode_evaluation(verified) != raw:
+        raise ValueError("Invalid or noncanonical independent evaluation")
+    return verified
+
+
 def compare(
     frozen: dict[str, Any], variant_a: list[dict[str, Any]], variant_b: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -242,6 +345,8 @@ def compare(
             ):
                 raise ValueError("Invalid, unpaired or non-offline benchmark observation")
             evaluation = row["evaluation"]
+            if row.get("reviewed_output_sha256") != freeze(row["output"]):
+                raise ValueError("Independent review output digest mismatch")
             for key in ("finding_ids", "evidence_ids"):
                 identifiers = evaluation.get(key)
                 if (
@@ -251,7 +356,13 @@ def compare(
                 ):
                     raise ValueError("Independent review is not bound to the saved output IDs")
             verified = validated_evaluation(evaluation)
-            if verified is None:
+            if (
+                verified is None
+                or (
+                    "reported_total_tokens" in row["output"]
+                    and verified["total_tokens"] != row["output"]["reported_total_tokens"]
+                )
+            ):
                 raise ValueError("Benchmark evaluation does not match independent evidence")
             result[seed] = {**row, "evaluation": verified}
         return result

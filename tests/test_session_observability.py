@@ -754,17 +754,19 @@ def _test_independent_rq() -> None:
     assert unordered["unique_reopened"] == 0
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
+        output = {
+            "findings": [variant],
+            "finding_ids": evaluation["finding_ids"],
+            "evidence_ids": evaluation["evidence_ids"],
+        }
         return {
             "seed": seed,
             "starting_sha256": digest,
             "mode": "offline",
             "controls": {"model": "fixture", "effort": "fixed"},
             "variant_settings": {"variant": variant},
-            "output": {
-                "findings": [variant],
-                "finding_ids": evaluation["finding_ids"],
-                "evidence_ids": evaluation["evidence_ids"],
-            },
+            "output": output,
+            "reviewed_output_sha256": rq.freeze(output),
             "evaluation": evaluation,
         }
 
@@ -774,12 +776,39 @@ def _test_independent_rq() -> None:
     assert matched["mean_rate_delta"] == 1
     assert matched["sample_rate_delta_stddev"] == 0
     assert state == original
+    assert rq.decode_evaluation(rq.encode_evaluation(meaningful)) == meaningful
+    fixture = {
+        "artifacts": [{"id": "a", "claim_or_question": "Synthetic result"}],
+        "steps": [{"id": "e", "status": "completed", "output": {"argument": "fixture"}}],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {"input_tokens": {"total": 70}, "output_tokens": {"total": 30}}
+                }
+            }
+        },
+    }
+    fixture_original = deepcopy(fixture)
+    observation_digest = rq.freeze(rq.replay_output(fixture))
+    replayed = rq.replay_observation(
+        state,
+        fixture,
+        [substantive],
+        seed=1,
+        controls={"model": "fixture"},
+        variant_settings={"variant": "a"},
+        reviewed_output_sha256=observation_digest,
+    )
+    assert replayed["evaluation"]["total_tokens"] == 100
+    assert replayed["evaluation"]["contributions_per_100k_tokens"] == 1000
+    assert fixture == fixture_original
     partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
     assert partial["rate_pairs_available"] == 1
     for invalid in (
         [observation(1, "b", forged), b[1]],
         [b[0], {**b[1], "variant_settings": {"variant": "a"}}],
         [b[0], {**b[1], "controls": {"model": "different"}}],
+        [b[0], {**b[1], "output": {**b[1]["output"], "findings": ["tampered"]}}],
     ):
         try:
             rq.compare(state, a, invalid)
