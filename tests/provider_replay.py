@@ -336,7 +336,12 @@ def network_guard_checks() -> None:
 @contextmanager
 def synthetic_transport(credential, config, handler):
     """Use the production HTTP client with an offline-only transport."""
-    from sigma import personal_inference, research_reference_content, research_sessions
+    from sigma import (
+        personal_inference,
+        research_reference_content,
+        research_sessions,
+        research_supplied_evidence,
+    )
 
     failures: list[str] = []
 
@@ -350,6 +355,7 @@ def synthetic_transport(credential, config, handler):
 
     with (
         deny_network() as verify_network,
+        research_supplied_evidence.optional_acquisition_offline(),
         patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
         patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
         patch.object(
@@ -549,6 +555,7 @@ async def production_replay(root: Path) -> None:
         assert len(result["artifacts"]) == 1
         assert [step["role"] for step in result["steps"]] == ["investigator", "skeptic"]
     assert_accepted_equivalence(original, repeated)
+    verify_output_bound_evaluation(before, original, repeated)
     original_state = current_understanding(str(recorded_path))
     repeated_state = current_understanding(str(replayed_path))
     assert original_state == repeated_state
@@ -627,6 +634,64 @@ async def production_replay(root: Path) -> None:
         for row in cumulative["continuity"]["foundational_versions"]
     )
     print("PASS new bounded session receives prior accepted research without duplicate acceptance")
+
+
+def verify_output_bound_evaluation(before: bytes, original: dict, repeated: dict) -> None:
+    """Mandatory combined-tree independent fixture review of actual saved output."""
+    from copy import deepcopy
+
+    from sigma import rq_benchmarks as rq
+
+    frozen = {"project_sha256": hashlib.sha256(before).hexdigest()}
+    first = rq.replay_output(original)
+    second = rq.replay_output(repeated)
+    assert first == second
+    assert first["finding_ids"] and first["evidence_ids"]
+    assert first["reported_total_tokens"] == 400
+    digest = rq.freeze(first)
+    assessments = [
+        {
+            "finding_id": identifier,
+            "reviewer_kind": "independent_evaluator",
+            "reviewer_id": "synthetic-fixture-reviewer",
+            "kind": "new",
+            "rigor": "conditional",
+            "importance": "local",
+            "alignment": "subproblem",
+            "rationale": "Fixture local consequence; no independent proof of the objective.",
+            "evidence_ids": [identifier],
+        }
+        for identifier in first["finding_ids"]
+    ]
+
+    def observe(result, reviews):
+        return rq.replay_observation(
+            frozen,
+            result,
+            reviews,
+            seed=1,
+            controls={"transport": "offline-strict"},
+            variant_settings={"policy": "unchanged"},
+            reviewed_output_sha256=digest,
+        )
+
+    left = observe(original, assessments)
+    right = observe(repeated, assessments)
+    assert left == right
+    assert left["evaluation"]["assessment_complete"]
+    assert left["evaluation"]["material_supported_objective_contributions"] == 0
+    unknown = observe(original, [])
+    assert not unknown["evaluation"]["assessment_complete"]
+    assert unknown["evaluation"]["contributions_per_100k_tokens"] is None
+    changed = deepcopy(original)
+    changed["artifacts"][0]["method"] += " altered after independent review"
+    try:
+        observe(changed, assessments)
+    except ValueError as exc:
+        assert "digest" in str(exc)
+    else:
+        raise AssertionError("Altered saved evidence reused an independent review digest")
+    print("PASS combined strict output-bound independent evaluation and tamper rejection")
 
 
 def verify_history_migration(root: Path, source: Path, result: dict) -> None:
@@ -944,9 +1009,153 @@ async def parallel_stream_replay(root: Path) -> None:
     print("PASS concurrent strategy lanes, streamed responses, recorded rejection/retry and drift")
 
 
+async def paired_peer_resume(root: Path) -> None:
+    """Real paired scheduler, peer request accepted before a persisted pause."""
+    from research_sessions import investigation, provider_response, setup, skeptic, wait_for
+
+    from sigma import research_sessions, research_supplied_evidence, session_log
+    from sigma.projects import create_strategy
+    from sigma.research_evidence_catalog import build_catalog
+
+    path = root / "paired-peer.sigma"
+    view, first, credential, config = await setup(path)
+    updated = create_strategy(path, "Independent peer", "Check another synthetic route.")
+    second = next(item for item in updated.project.strategies if item.id != first.id)
+    research_sessions.save_limits(
+        str(path),
+        {
+            **research_sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 2,
+            "model_calls": 8,
+        },
+    )
+    first_complete = asyncio.Event()
+    before_resume = asyncio.Event()
+    resumed = asyncio.Event()
+    target = ""
+    seen = []
+    final_context: dict = {}
+    real_call = research_sessions._portfolio_role_call
+    optional_url = "https://example.invalid/replay-fixture"
+
+    async def ordered_call(session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock):
+        if strategy_id == second.id and role == "investigator" and cycle == 1:
+            await asyncio.wait_for(first_complete.wait(), timeout=20)
+        if strategy_id == second.id and role == "investigator" and cycle == 2:
+            if not resumed.is_set():
+                before_resume.set()
+                await resumed.wait()
+        result = await real_call(
+            session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock
+        )
+        if strategy_id == first.id and role == "skeptic" and cycle == 2:
+            first_complete.set()
+        return result
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal target
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        assert context["evidence_catalog"] == build_catalog(context)
+        lane = context["strategy"]["id"]
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"]
+        seen.append((lane, cycle, role, request_digest(request)))
+        if role == "research_investigator":
+            output = investigation(cycle)
+            if lane == first.id:
+                output["method"] = "Synthetic complete original method. " + "m" * 1200
+            elif cycle == 2:
+                final_context.update(context)
+                source = context["evidence_catalog"]["peer"][target]
+                assert source["availability"] == "complete" and source["closure_argument"]
+                row = next(
+                    item for item in context["other_strategy_evidence"]
+                    if item["artifact_id"] == target
+                )
+                assert row["investigator_output"]["method"].endswith("m" * 1200)
+                assert "m" * 1200 in row["investigator_output"]["method"]
+                assert target not in context["context_artifact_ids"]
+                assert any(
+                    item.get("artifact_id") == target
+                    and item.get("status") == "selected_for_dispatch"
+                    for item in context["context_retrieval_results"]
+                )
+        else:
+            assert role == "research_skeptic"
+            output = skeptic(cycle)
+            if lane == second.id and cycle == 1:
+                peer = context["other_strategy_evidence"][0]
+                assert peer["strategy_id"] == first.id
+                target = peer["artifact_id"]
+                output["context_requests"] = [
+                    {"kind": "peer_artifact", "target": target},
+                    {"kind": "external_evidence", "target": optional_url},
+                ]
+        return httpx.Response(200, json=provider_response(output))
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(research_sessions, "_portfolio_role_call", side_effect=ordered_call),
+        patch.object(research_supplied_evidence, "acquire_external_evidence") as acquire,
+    ):
+        started = await research_sessions.start_session(
+            str(path),
+            first.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            strategy_ids=[first.id, second.id],
+            session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+        )
+        session_id = started["id"]
+        await asyncio.wait_for(before_resume.wait(), timeout=30)
+        saved = research_sessions._read(str(path), session_id)
+        assert saved["research_context_version"] == 3
+        assert len(saved["artifacts"]) == 3
+        accepted = {row["id"]: row for row in saved["artifacts"]}
+        assert target in accepted
+        assert len(seen) == 6
+        await research_sessions.control_session(str(path), session_id, "pause")
+        paused = await wait_for(path, session_id)
+        assert paused["status"] == "paused"
+        assert len(seen) == 6
+        policy = {
+            "project_id": saved["project_id"],
+            "project_path": saved["project_path"],
+            "session_id": session_id,
+            "approved_urls": [optional_url],
+            "attempt_limit": 1,
+            "allow_live": True,
+        }
+        resumed.set()
+        with patch.dict(
+            os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
+        ):
+            await research_sessions.control_session(str(path), session_id, "resume")
+            finished = await wait_for(path, session_id)
+        acquire.assert_not_called()
+        session_log.flush()
+    assert finished["status"] == "ended", finished["message"]
+    assert len(seen) == 8 and len(final_context) > 0
+    final = research_sessions._read(str(path), session_id)
+    assert len(final["artifacts"]) == 4
+    assert len({row["id"] for row in final["artifacts"]}) == 4
+    assert all(row == accepted[row["id"]] for row in final["artifacts"] if row["id"] in accepted)
+    assert len(final["optional_external_evidence_requests"]) == 1
+    assert final["optional_external_evidence_requests"][0]["status"] == "unavailable"
+    assert final["optional_external_evidence_requests"][0]["reason"] == "trusted_authority_unavailable"
+    assert [
+        step["provider_input_audit"]["request_body_sha256"] for step in final["steps"]
+    ] == [row[3] for row in seen]
+    print("PASS real v3 peer retrieval and persisted pause/resume with offline acquisition denial")
+
+
 async def run_integrations(root: Path) -> None:
     await production_replay(root)
     await parallel_stream_replay(root)
+    await paired_peer_resume(root)
 
 
 def main() -> None:
