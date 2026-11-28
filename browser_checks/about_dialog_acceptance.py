@@ -321,7 +321,7 @@ def main() -> None:
                 )
                 assert hover_style["background"] != "none", (width, hover_style)
                 assert (
-                    hover_style["title"] == "rgb(240, 201, 153)"
+                    hover_style["title"] == "rgb(224, 196, 160)"
                     and hover_style["subtitle"] == "rgb(185, 194, 204)"
                 ), (width, hover_style)
                 tip = dialog.get_by_role("tooltip")

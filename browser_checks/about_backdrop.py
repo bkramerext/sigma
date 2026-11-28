@@ -7,6 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5187").rstrip("/")
 SCREENSHOTS = os.environ.get("SIGMA_ABOUT_SCREENSHOT_DIR", "/tmp")
 
+
 def wait_for_saved_disclosure(page, section: str, opened: bool) -> None:
     # The native toggle event is asynchronous; wait before closing/unmounting.
     page.wait_for_function(
