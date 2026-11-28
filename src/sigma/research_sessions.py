@@ -3603,8 +3603,9 @@ SKEPTIC_GUIDANCE = (
     "mismatch explicitly and preserve uncertainty. If a supplied handoff is marked retracted, record "
     "the withdrawal in your comparison and do not use the withdrawn claim to support or contradict "
     "this branch. Request another cycle only for a genuinely "
-    "unresolved objective requirement or material objection. Choose stop only with an actual "
-    "decisive contradiction, a useful completed conclusion, or no concrete next step. A decisive "
+    "unresolved objective requirement or material objection, or to develop a promising independent "
+    "idea. A missing prerequisite may warrant advisory deferral, not a terminal verdict. Choose stop "
+    "only with an actual decisive contradiction or a useful completed conclusion. A decisive "
     "counterexample must be stated in objections and tied to supporting cycle numbers; if you "
     "retract or reject a purported counterexample, do not choose that stop reason. Explicitly "
     "assess objective status, exact claim, argument, assumptions, distinct proof obligations, "
@@ -4163,6 +4164,11 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + ethos
         + guidance
         + " "
+        + "Both participants may develop independent substantive ideas, challenge whether "
+        "the inquiry is worthwhile, or recommend redirection or deferral when evidence is "
+        "unavailable. These are recommendations, not commands to stop. Accept a satisfactory "
+        "result without manufacturing objections; preserve unresolved disagreement and revisit "
+        "earlier work when new evidence or reasoning warrants it. "
         + RESEARCH_DISCOVERY_GUIDANCE
         + RESEARCH_SHARED_VALIDATION_GUIDANCE
         + (
@@ -11494,6 +11500,9 @@ def _portfolio_context(
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
         context["supervisor_guidance"] = latest_review["assessment"]["guidance"][:700]
+        review_id = latest_review.get("id")
+        if isinstance(review_id, str):
+            context["supervisor_guidance_id"] = review_id
     if record.get("scheduler_version") == 2:
         research_round, paired_turn = _paired_round_position(record, cycle)
         context["research_round"] = research_round
@@ -15313,11 +15322,82 @@ async def _portfolio_run_selected(
     )
 
 
+def _supervisor_role_observation(step: dict[str, Any]) -> dict[str, Any]:
+    """Observe actual accepted request access, not reconstructed prompt defaults."""
+    from sigma import session_supervisor
+
+    step_id = step.get("id")
+    observation: dict[str, Any] = {
+        "step_id": step_id if isinstance(step_id, str) and len(step_id) <= 128 else None,
+        "access_status": "unknown",
+        "guidance_receipt": "unknown",
+    }
+    audit = step.get("provider_input_audit")
+    if not isinstance(audit, dict) or audit.get("kind") != "exact_provider_request_body":
+        return observation
+    decoded = dict(audit)
+    decoded.pop("request_body", None)
+    _expand_role_input_audit(decoded)
+    body = decoded.get("request_body")
+    if not isinstance(body, dict):
+        return observation
+    value = body.get("input")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0].get("content") if value[0].get("role") == "user" else None
+    if not isinstance(value, str):
+        return observation
+    try:
+        context = json.loads(value)
+    except ValueError:
+        return observation
+    if not isinstance(context, dict):
+        return observation
+    accepted = (
+        step.get("status") == "completed" and audit.get("status") == "provider_response_received"
+    )
+    observation["request_sha256"] = decoded.get("request_body_sha256")
+    observation["access_status"] = (
+        "accepted_response_to_saved_request" if accepted else "dispatch_or_acceptance_uncertain"
+    )
+    if accepted:
+        observation["access"] = session_supervisor.role_access_summary(context)
+    guidance = context.get("supervisor_guidance")
+    guidance_id = context.get("supervisor_guidance_id")
+    instructions = body.get("instructions")
+    if (
+        isinstance(guidance_id, str)
+        and len(guidance_id) <= 128
+        and isinstance(guidance, str)
+        and 0 < len(guidance) <= 700
+        and isinstance(instructions, str)
+        and " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
+        + guidance
+        + " This is only a request for clarity or reflection;"
+        in instructions
+    ):
+        observation["guidance_receipt"] = (
+            "accepted_response_not_acknowledgment" if accepted else "uncertain"
+        )
+        observation["guidance_id"] = guidance_id
+        observation["guidance_sha256"] = _digest(guidance)
+        if accepted:
+            observation["received_guidance_id"] = guidance_id
+    elif accepted and not guidance:
+        observation["guidance_receipt"] = "none_in_saved_request"
+    return observation
+
+
 def _supervisor_pair_input(
-    record: dict[str, Any], strategy_id: str, cycle: int
+    record: dict[str, Any],
+    strategy_id: str,
+    cycle: int,
+    *,
+    observation: dict[str, Any] | None = None,
 ) -> list[dict[str, str]] | None:
-    """Freeze only accepted research outputs for independent process review."""
-    pair = {}
+    """Freeze accepted outputs, with truthful input and excerpt limitations."""
+    from sigma import chat, session_supervisor
+
+    pair: dict[str, dict[str, Any]] = {}
     for step in record.get("steps", []):
         if (
             isinstance(step, dict)
@@ -15325,21 +15405,94 @@ def _supervisor_pair_input(
             and step.get("cycle") == cycle
             and step.get("role") in {"investigator", "skeptic"}
             and step.get("status") == "completed"
+            and isinstance(step.get("output"), dict)
         ):
-            pair[step["role"]] = step.get("output")
+            if step["role"] in pair:
+                # Conflicting accepted identities are not safe to attribute.
+                return None
+            pair[step["role"]] = step
     if len(pair) != 2:
         return None
-    from sigma import session_supervisor
 
-    return [
+    access = {role: _supervisor_role_observation(step) for role, step in pair.items()}
+    previous = next(
+        (
+            review
+            for review in record.get("supervisor_reviews", [])
+            if isinstance(review, dict)
+            and review.get("strategy_id") == strategy_id
+            and review.get("cycle") == cycle - 1
+            and review.get("status") == "completed"
+            and isinstance(review.get("assessment"), dict)
+            and review["assessment"].get("action") in {"nudge", "redirect"}
+            and isinstance(review.get("id"), str)
+        ),
+        None,
+    )
+    # Persist the prior intervention's attempt provenance without replaying it
+    # or treating an interrupted request as a received acknowledgment.
+    retry_observations: list[dict[str, Any]] = []
+    retry_count = 0
+    if previous is not None:
+        candidates = [
+            step
+            for step in record.get("steps", [])
+            if isinstance(step, dict)
+            and step.get("strategy_id") == strategy_id
+            and step.get("cycle") == cycle
+            and step.get("role") in {"investigator", "skeptic"}
+            and step.get("status") != "completed"
+        ]
+        retry_count = len(candidates)
+        for step in candidates[-4:]:
+            row = _supervisor_role_observation(step)
+            retry_observations.append(
+                {
+                    "role": step["role"],
+                    "step_id": row.get("step_id"),
+                    "guidance_id": row.get("guidance_id"),
+                    "guidance_receipt": row["guidance_receipt"],
+                }
+            )
+    texts = {
+        role: json.dumps(step["output"], ensure_ascii=False) for role, step in pair.items()
+    }
+    details: dict[str, Any] = {
+        "participant_access": access,
+        "current_output_chars": {
+            role: {"saved": len(text), "supplied": min(12000, len(text))}
+            for role, text in texts.items()
+        },
+        "history": "bounded_excerpts_with_omission_counts",
+        "researcher_access_blockers": session_supervisor.researcher_access_blockers(access),
+    }
+    messages = [
         {
             "speaker": "human",
-            "text": session_supervisor.context_message(record, strategy_id, cycle),
+            "text": session_supervisor.context_message(
+                record, strategy_id, cycle, observation=details
+            ),
         },
-        {"speaker": "ai_1", "text": json.dumps(pair["investigator"], ensure_ascii=False)[:12000]},
-        {"speaker": "ai_2", "text": json.dumps(pair["skeptic"], ensure_ascii=False)[:12000]},
+        {"speaker": "ai_1", "text": texts["investigator"][:12000]},
+        {"speaker": "ai_2", "text": texts["skeptic"][:12000]},
     ]
-
+    # Match the actual transport's transcript selection rather than assuming
+    # our own bounded messages were all delivered.
+    transcript = chat._transcript(messages, "supervisor")
+    details["transport_transcript_chars"] = len(transcript)
+    details["transport_omitted_messages"] = transcript.startswith(
+        "[Earlier conversation turns omitted"
+    )
+    if previous is not None:
+        details["prior_intervention_attempts"] = {
+            "review_id": previous["id"],
+            "other_attempt_count": retry_count,
+            "omitted_attempt_count": retry_count - len(retry_observations),
+            "recent_attempts": retry_observations,
+        }
+    if observation is not None:
+        observation.update(details)
+    return messages
 
 async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asyncio.Lock) -> None:
     """Drain saved, accepted pairs before the next research wave, including after Resume."""
@@ -15357,7 +15510,7 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
             for item in record.get("supervisor_reviews", [])
             if isinstance(item, dict)
         }
-        slots: set[tuple[str, int]] = set()
+        slots: dict[tuple[str, int], list[str]] = {}
         for step in record.get("steps", []):
             if not isinstance(step, dict):
                 continue
@@ -15365,19 +15518,26 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
             cycle = step.get("cycle")
             if (
                 step.get("status") == "completed"
-                and step.get("role") == "skeptic"
+                and step.get("role") in {"investigator", "skeptic"}
+                and isinstance(step.get("output"), dict)
                 and isinstance(strategy_id, str)
                 and isinstance(cycle, int)
                 and not isinstance(cycle, bool)
             ):
-                slots.add((strategy_id, cycle))
+                slots.setdefault((strategy_id, cycle), []).append(step["role"])
         pending = sorted(
             (strategy_id, cycle)
-            for strategy_id, cycle in slots
+            for (strategy_id, cycle), roles in slots.items()
             if f"{strategy_id}:{cycle}" not in reviews
-            and _supervisor_pair_input(record, strategy_id, cycle) is not None
+            and sorted(roles) == ["investigator", "skeptic"]
         )
+    # Keep chronological dependencies within a strategy while independent
+    # strategies share the existing global provider gate and budget lock.
+    lanes: dict[str, list[int]] = {}
     for strategy_id, cycle in pending:
+        lanes.setdefault(strategy_id, []).append(cycle)
+
+    async def review_pair(strategy_id: str, cycle: int) -> None:
         try:
             await _portfolio_supervisor_call(session_id, path, strategy_id, cycle, state_lock)
         except asyncio.CancelledError:
@@ -15403,6 +15563,7 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
                             "strategy_id": strategy_id,
                             "cycle": cycle,
                             "status": "failed_preflight",
+                            "reason": "Independent process review unavailable before dispatch.",
                             "at": _now(),
                         }
                     )
@@ -15411,10 +15572,25 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
                     matching["status"] = "interrupted"
                     matching["attempt_status"] = "unknown"
                     matching["finished_at"] = _now()
+                    matching["reason"] = "Independent review interrupted; usage is uncertain."
                     ledger = record.get("hard_budget_ledger")
                     if isinstance(ledger, dict):
                         mark_unknown(ledger, call_id=matching["id"])
+                _event(
+                    record,
+                    "supervisor.failed",
+                    "Independent process review unavailable; research is retained.",
+                    "supervisor",
+                )
                 _save(path, record)
+
+    async def review_lane(strategy_id: str, cycles: list[int]) -> None:
+        for cycle in cycles:
+            await review_pair(strategy_id, cycle)
+
+    async with asyncio.TaskGroup() as group:
+        for strategy_id, cycles in lanes.items():
+            group.create_task(review_lane(strategy_id, cycles))
 
 
 async def _portfolio_supervisor_call(
@@ -15448,7 +15624,10 @@ async def _portfolio_supervisor_call(
             reviews = record.setdefault("supervisor_reviews", [])
             if any(item.get("pair_key") == pair_key for item in reviews):
                 return
-            pair = _supervisor_pair_input(record, strategy_id, cycle)
+            input_observation: dict[str, Any] = {}
+            pair = _supervisor_pair_input(
+                record, strategy_id, cycle, observation=input_observation
+            )
             if pair is None:
                 return
             if credential["mode"] != record["mode"] or _digest(
@@ -15462,6 +15641,7 @@ async def _portfolio_supervisor_call(
                         "strategy_id": strategy_id,
                         "cycle": cycle,
                         "status": "skipped_connection",
+                        "reason": "The frozen provider connection is unavailable.",
                         "at": _now(),
                     }
                 )
@@ -15533,6 +15713,7 @@ async def _portfolio_supervisor_call(
                         "strategy_id": strategy_id,
                         "cycle": cycle,
                         "status": "skipped_budget",
+                        "reason": "The independent review could not be admitted within budget.",
                         "at": _now(),
                     }
                 )
@@ -15556,6 +15737,7 @@ async def _portfolio_supervisor_call(
                             "strategy_id": strategy_id,
                             "cycle": cycle,
                             "status": "skipped_budget",
+                            "reason": "The independent review could not be admitted within budget.",
                             "at": _now(),
                         }
                     )
@@ -15576,6 +15758,7 @@ async def _portfolio_supervisor_call(
                 "reasoning_effort": effort,
                 "backend_build_commit": build_commit(),
                 "execution_settings": session_observability.execution_settings(record),
+                "input_observation": input_observation,
                 "token_reservation": token_reserve,
                 "budget_reservation": reservation,
                 "cost_reserve": cost_reserve if cost_cap is not None else None,
@@ -15601,6 +15784,7 @@ async def _portfolio_supervisor_call(
                     if isinstance(hard_ledger, dict):
                         cancel_before_dispatch(hard_ledger, call_id=call_id)
                     review["status"] = "skipped_budget"
+                    review["reason"] = "The independent review could not reserve hosted usage."
                     review["attempt_status"] = "not_dispatched"
                     review["finished_at"] = _now()
                     record["calls_used"] = max(0, record["calls_used"] - 1)
@@ -15718,6 +15902,22 @@ async def _portfolio_supervisor_call(
                 review.update(cache_observation)
                 review["provider_response_observed"] = response_observed
                 if assessment is not None:
+                    previous = next(
+                        (
+                            item
+                            for item in record.get("supervisor_reviews", [])
+                            if item.get("strategy_id") == strategy_id
+                            and item.get("cycle") == cycle - 1
+                            and item.get("status") == "completed"
+                        ),
+                        None,
+                    )
+                    access = input_observation.get("participant_access", {})
+                    suppressed = session_supervisor.suppress_repeated_guidance(
+                        assessment, previous, access
+                    )
+                    if suppressed is not None:
+                        review["suppressed_intervention"] = suppressed
                     review["assessment"] = assessment
                 if failure_reason:
                     review["reason"] = failure_reason

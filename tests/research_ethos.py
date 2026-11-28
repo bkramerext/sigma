@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
 import json
 import os
 import stat
+import zlib
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +24,7 @@ from sigma import (
     research_ethos,
     research_sessions,
     session_supervisor,
+    supervisor_evaluation,
 )
 from sigma.api import app
 from sigma.projects import (
@@ -32,7 +37,403 @@ from sigma.projects import (
 )
 
 
+def test_supervisor_actual_access_and_intervention() -> None:
+    guidance = "Consider whether the approach is advancing."
+    review_id = "review-a-1"
+
+    def step(role: str, identifier: str, *, accepted: bool, catalog: dict) -> dict:
+        context = {
+            "evidence_catalog": catalog,
+            "context_manifest": {"selected_count": 2, "mandatory_source_omitted_count": 1},
+            "supervisor_guidance": guidance,
+            "supervisor_guidance_id": review_id,
+            "uploaded_project_evidence": [{"id": "source-a", "excerpt": ""}],
+        }
+        body = {
+            "input": json.dumps(context),
+            "instructions": research_sessions._role_instructions(role, context),
+        }
+        raw = research_sessions._serialized_role_request(body)
+        return {
+            "id": identifier,
+            "strategy_id": "a",
+            "cycle": 2,
+            "role": role,
+            "status": "completed" if accepted else "interrupted",
+            "output": {"response": "Independent contribution."},
+            "provider_input_audit": {
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received"
+                if accepted
+                else "call_interrupted_dispatch_unknown",
+                "request_body_bytes": len(raw),
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_compressed": base64.b64encode(zlib.compress(raw)).decode(),
+            },
+        }
+
+    investigator = step("investigator", "i2", accepted=True, catalog={"peer": {}})
+    skeptic_catalog = {
+        "peer": {"source-b": {"availability": "pointer_only"}},
+        "current_investigator": {"step_id": "i2", "availability": "extract"},
+    }
+    skeptic = step("skeptic", "s2", accepted=True, catalog=skeptic_catalog)
+    interrupted = step("skeptic", "s2-first", accepted=False, catalog=skeptic_catalog)
+    previous = {
+        "id": review_id,
+        "strategy_id": "a",
+        "cycle": 1,
+        "status": "completed",
+        "assessment": {"action": "nudge", "recipient": "both", "guidance": guidance},
+    }
+    record = {"steps": [investigator, interrupted, skeptic], "supervisor_reviews": [previous]}
+    observation: dict = {}
+    pair = research_sessions._supervisor_pair_input(record, "a", 2, observation=observation)
+    assert pair is not None
+    access = observation["participant_access"]
+    assert access["investigator"]["access"]["catalog_availability_counts"] == {"peer": {}}
+    assert access["skeptic"]["access"]["current_investigator"]["availability"] == "extract"
+    assert access["skeptic"]["access"]["catalog_availability_counts"]["peer"] == {
+        "pointer_only": 1
+    }
+    assert access["skeptic"]["received_guidance_id"] == review_id
+    assert access["skeptic"]["guidance_receipt"] == "accepted_response_not_acknowledgment"
+    assert observation["prior_intervention_attempts"]["recent_attempts"] == [
+        {
+            "role": "skeptic",
+            "step_id": "s2-first",
+            "guidance_id": review_id,
+            "guidance_receipt": "uncertain",
+        }
+    ]
+    assert {"role": "skeptic", "kind": "incomplete_peer_argument", "peer": "current_investigator"} in (
+        observation["researcher_access_blockers"]
+    )
+    assert observation["transport_omitted_messages"] is False
+    assert observation["current_output_chars"]["skeptic"]["saved"] == len(pair[2]["text"])
+    assert "pointer_only" in pair[0]["text"]
+
+    assessment = {"action": "nudge", "recipient": "both", "guidance": guidance}
+    assert session_supervisor.suppress_repeated_guidance(assessment, previous, access)
+    assert assessment == {"action": "continue", "recipient": None, "guidance": ""}
+    changed = {"action": "nudge", "recipient": "both", "guidance": "Different process question."}
+    assert session_supervisor.suppress_repeated_guidance(changed, previous, access) is None
+    uncertain = {"investigator": access["investigator"], "skeptic": {}}
+    assessment = {"action": "nudge", "recipient": "both", "guidance": guidance}
+    assert session_supervisor.suppress_repeated_guidance(assessment, previous, uncertain) is None
+    damaged = {**skeptic, "provider_input_audit": {**skeptic["provider_input_audit"]}}
+    damaged["provider_input_audit"]["request_body_sha256"] = "bad"
+    assert research_sessions._supervisor_role_observation(damaged)["access_status"] == "unknown"
+    legacy = {key: value for key, value in skeptic.items() if key != "provider_input_audit"}
+    assert research_sessions._supervisor_role_observation(legacy)["access_status"] == "unknown"
+
+    for role in ("investigator", "skeptic"):
+        prompt = research_sessions._role_instructions(role, {})
+        assert "independent substantive ideas" in prompt
+        assert "recommend redirection or deferral" in prompt
+        assert "without manufacturing objections" in prompt
+        assert "preserve unresolved disagreement" in prompt
+        assert "new evidence or reasoning warrants" in prompt
+    assert "not agent failure" in session_supervisor.INSTRUCTIONS
+    assert "local advancement" in session_supervisor.INSTRUCTIONS
+    print("PASS actual-wire Supervisor access, uncertain retries, advisory blockers and guidance")
+
+
+async def test_supervisor_parallel_lanes() -> None:
+    record: dict = {
+        "status": "running",
+        "session_settings": {"supervisor_mode": "light"},
+        "steps": [
+            {
+                "strategy_id": strategy_id,
+                "cycle": cycle,
+                "role": role,
+                "status": "completed",
+                "output": {"response": "saved research"},
+            }
+            for strategy_id, cycle in (("a", 1), ("a", 2), ("b", 1))
+            for role in ("investigator", "skeptic")
+        ],
+        "supervisor_reviews": [],
+    }
+    started: list[str] = []
+    finished: list[str] = []
+    sibling_started = asyncio.Event()
+
+    async def fake_call(_session, _path, strategy_id, cycle, _lock):
+        key = f"{strategy_id}:{cycle}"
+        started.append(key)
+        if key == "a:1":
+            await sibling_started.wait()
+        elif key == "b:1":
+            sibling_started.set()
+            raise ProjectError("provider-free preflight failure")
+        elif key == "a:2":
+            assert "a:1" in finished
+        record["supervisor_reviews"].append(
+            {"pair_key": key, "strategy_id": strategy_id, "cycle": cycle, "status": "completed"}
+        )
+        finished.append(key)
+
+    with (
+        patch.object(research_sessions, "_read", return_value=record),
+        patch.object(research_sessions, "_save"),
+        patch.object(research_sessions, "_portfolio_supervisor_call", side_effect=fake_call),
+    ):
+        await asyncio.wait_for(
+            research_sessions._supervise_completed_pairs("fixture", "fixture", asyncio.Lock()),
+            timeout=2,
+        )
+        assert set(started) == {"a:1", "a:2", "b:1"}
+        assert finished == ["a:1", "a:2"]
+        assert any(
+            row["pair_key"] == "b:1" and row["status"] == "failed_preflight"
+            for row in record["supervisor_reviews"]
+        )
+        await research_sessions._supervise_completed_pairs("fixture", "fixture", asyncio.Lock())
+        assert len(started) == 3
+    print("PASS independent Supervisor lanes, chronological pair ordering, no failed-review replay")
+
+
+async def test_supervisor_concurrent_attempts() -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from sigma import chat, cloud_research
+    from sigma.research_budget import new_ledger
+
+    @asynccontextmanager
+    async def gate(_session_id):
+        yield
+
+    credential = {"mode": "api_key", "identity": "fixture-supervision"}
+    record: dict = {
+        "status": "running",
+        "mode": credential["mode"],
+        "identity_hash": research_sessions._digest(credential["identity"]),
+        "model": "gpt-6.1-sol",
+        "reasoning_effort": "medium",
+        "session_settings": {"supervisor_mode": "light"},
+        "calls_used": 0,
+        "call_limit": 4,
+        "total_token_limit": 2_000_000,
+        "tokens_used": 0,
+        "tokens_reserved": 0,
+        "hard_budget_ledger": new_ledger(
+            call_limit=4,
+            input_token_limit=300_000,
+            output_tokens_per_call=100,
+            cost_limit_usd=100,
+            input_price_per_million=2,
+            output_price_per_million=8,
+        ),
+        "steps": [
+            {
+                "id": f"{strategy_id}-{role}",
+                "strategy_id": strategy_id,
+                "cycle": 1,
+                "role": role,
+                "status": "completed",
+                "output": {"response": f"accepted-{strategy_id}"},
+            }
+            for strategy_id in ("a", "b")
+            for role in ("investigator", "skeptic")
+        ],
+    }
+    a_started = asyncio.Event()
+    b_saved = asyncio.Event()
+    release_a = asyncio.Event()
+    cancel_started = asyncio.Event()
+    completed_assessment = {
+        "assessment": "Independent process observation, no intervention.",
+        "dimensions": {
+            "objective_alignment": 4.0,
+            "originality": 3.0,
+            "substantive_advancement": 2.0,
+            "evidence_validation": 3.0,
+            "research_health": 5.0,
+        },
+        "action": "continue",
+        "recipient": None,
+        "guidance": "",
+        "breakthrough_candidate": False,
+        "breakthrough_detail": "",
+    }
+
+    def save(_path, saved):
+        if any(
+            row.get("pair_key") == "b:1" and row.get("status") == "completed"
+            for row in saved.get("supervisor_reviews", [])
+        ):
+            b_saved.set()
+
+    async def respond(**kwargs):
+        assert kwargs["session_supervision"] is True
+        pair_text = kwargs["messages"][1]["text"]
+        if "accepted-a2" in pair_text:
+            cancel_started.set()
+            await asyncio.Event().wait()
+        elif "accepted-a" in pair_text:
+            a_started.set()
+            await release_a.wait()
+        else:
+            assert "accepted-b" in pair_text
+        return {"usage": {"input_tokens": 7, "output_tokens": 2}}
+
+    state_lock = asyncio.Lock()
+    with (
+        patch.object(research_sessions, "_portfolio_global_gate", side_effect=gate),
+        patch.object(research_sessions, "_read", return_value=record),
+        patch.object(research_sessions, "_save", side_effect=save),
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(cloud_research, "billing_enabled", return_value=False),
+        patch.object(chat, "respond", side_effect=respond) as provider,
+        patch.object(chat, "_response_text", return_value=json.dumps(completed_assessment)),
+    ):
+        task = asyncio.create_task(
+            research_sessions._supervise_completed_pairs("fixture", "fixture", state_lock)
+        )
+        try:
+            await asyncio.wait_for(a_started.wait(), timeout=2)
+            await asyncio.wait_for(b_saved.wait(), timeout=2)
+            by_pair = {row["pair_key"]: row for row in record["supervisor_reviews"]}
+            assert by_pair["a:1"]["status"] == "running"
+            assert by_pair["b:1"]["status"] == "completed"
+            assert by_pair["a:1"]["id"] != by_pair["b:1"]["id"]
+            release_a.set()
+            await asyncio.wait_for(task, timeout=2)
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        assert all(row["status"] == "completed" for row in record["supervisor_reviews"])
+        assert record["calls_used"] == 2 and record["tokens_reserved"] == 0
+        assert all(row["status"] == "settled" for row in record["hard_budget_ledger"]["calls"])
+
+        # Cancel after dispatch; the existing unknown-use liability is retained,
+        # accepted research and prior reviews remain, and resume cannot replay it.
+        record["steps"].extend(
+            {
+                "id": f"a2-{role}",
+                "strategy_id": "a",
+                "cycle": 2,
+                "role": role,
+                "status": "completed",
+                "output": {"response": "accepted-a2"},
+            }
+            for role in ("investigator", "skeptic")
+        )
+        task = asyncio.create_task(
+            research_sessions._supervise_completed_pairs("fixture", "fixture", state_lock)
+        )
+        try:
+            await asyncio.wait_for(cancel_started.wait(), timeout=2)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        by_pair = {row["pair_key"]: row for row in record["supervisor_reviews"]}
+        assert by_pair["a:2"]["attempt_status"] == "unknown"
+        assert by_pair["a:2"]["status"] == "failed"
+        assert by_pair["a:1"]["status"] == by_pair["b:1"]["status"] == "completed"
+        assert len(record["steps"]) == 6
+        await research_sessions._supervise_completed_pairs("fixture", "fixture", state_lock)
+        assert provider.call_count == 3
+    print("PASS concurrent production Supervisor calls, out-of-order settlement and cancellation")
+
+
+def test_independent_role_contributions() -> None:
+    from research_sessions_part1 import investigation, skeptic
+
+    first = investigation(1)
+    first["claim"] = "The original question may require unavailable observations."
+    first["method"] = "Defer that question; investigate an independent conditional consequence."
+    first["open_obligations"] = ["Missing observation is needed for the original conclusion."]
+    accepted = research_sessions.Investigator.model_validate(first)
+    assert "Defer" in accepted.method
+    second = skeptic(1, stop_reason="unresolved")
+    second["response"] = "The local result is satisfactory. Here is an independent alternative."
+    second["objections"] = []
+    second["remaining_obligations"] = ["Need an unavailable observation."]
+    second["next_question"] = "Defer the blocked question and develop the conditional result."
+    reviewed = research_sessions.Skeptic.model_validate(second)
+    assert reviewed.assessment == "continue" and not reviewed.objections
+    assert "independent alternative" in reviewed.response
+    second["objections"] = ["A competing explanation remains possible."]
+    second["unresolved_objections"] = second["objections"]
+    unresolved = research_sessions.Skeptic.model_validate(second)
+    assert unresolved.unresolved_objections == second["objections"]
+
+
+def test_offline_supervisor_comparisons() -> None:
+    frozen = {
+        "case_id": "synthetic-frozen-research-case",
+        "starting_state_sha256": "a" * 64,
+        "fixed_settings_sha256": "b" * 64,
+        "evaluation_protocol": "independent-rigor-and-relevance-v1",
+        "observation_kind": "synthetic",
+        "model": "recorded-model",
+        "reasoning_effort": "medium",
+        "steering": "light",
+        "quality_source": "independent",
+        "independent_assessment_id": "independent-arm-a",
+        "quality_dimensions": {"rigor": 3, "relevance": 2},
+        "reported_tokens": 1000,
+        "api_rate_equivalent_usd": 0.01,
+        "received_interventions": 1,
+        "process_safety_violations": 0,
+    }
+    heavy = {
+        **frozen,
+        "steering": "heavy",
+        "independent_assessment_id": "independent-arm-b",
+        "quality_dimensions": {"rigor": 2, "relevance": 2},
+        "reported_tokens": None,
+        "api_rate_equivalent_usd": None,
+        "received_interventions": 3,
+    }
+    result = supervisor_evaluation.compare_matched_arms(frozen, heavy, changed_setting="steering")
+    assert result["quality_dimensions"]["rigor"]["delta"] == -1
+    assert result["reported_tokens"]["delta"] is None
+    assert result["received_interventions"]["delta"] == 2
+    assert result["causal_effect_established"] is False
+    cheaper = {
+        **frozen,
+        "reasoning_effort": "low",
+        "independent_assessment_id": "independent-arm-c",
+        "api_rate_equivalent_usd": 0.005,
+        "quality_dimensions": {"rigor": 3, "relevance": 1},
+    }
+    result = supervisor_evaluation.compare_matched_arms(
+        frozen, cheaper, changed_setting="reasoning_effort"
+    )
+    assert result["api_rate_equivalent_usd"]["delta"] < 0
+    assert result["quality_dimensions"]["relevance"]["delta"] == -1
+    for invalid in (
+        {**heavy, "starting_state_sha256": "c" * 64},
+        {**heavy, "model": "different-model"},
+        {**heavy, "quality_source": "supervisor"},
+    ):
+        try:
+            supervisor_evaluation.compare_matched_arms(frozen, invalid, changed_setting="steering")
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Confounded or nonindependent comparison accepted")
+    print("PASS synthetic frozen-arm Supervisor comparisons; no empirical efficacy claim")
+
+
 def main() -> None:
+    test_independent_role_contributions()
+    test_offline_supervisor_comparisons()
+    test_supervisor_actual_access_and_intervention()
+    asyncio.run(test_supervisor_parallel_lanes())
+    asyncio.run(test_supervisor_concurrent_attempts())
     with TemporaryDirectory() as directory:
         root = Path(directory)
         alice = root / "alice"

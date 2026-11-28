@@ -52,6 +52,10 @@ question, examine their own assumptions, or independently explore possibilities
 of THEIR choosing. Do not prescribe the next research direction.
 
 Distinguish an interesting challenge from a genuine conversational dead end.
+Missing evidence or unavailable tools are limitations of the situation, not
+agent failures. Do not assume an agent received information absent from the
+visible conversation. Distinguish local insight from advancement toward the
+objective and allow independent disagreement without artificial consensus.
 Look for self-correction and let the participants work independently.
 Review every complete AI #1/AI #2 pair; generally choose CONTINUE and
 avoid directing them. You may make occasional, warm, very gentle, non-prescriptive
