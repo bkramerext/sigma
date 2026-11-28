@@ -558,13 +558,26 @@ def _saved_evidence(raw: bytes) -> dict[str, Any]:
     from sigma import research_metrics
     from sigma.research_sessions import _estimate_cost, _expand_role_input_audit
 
-    economics = _clean(
-        research_metrics.from_saved_record(
-            record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
-        )
+    # Bound diagnostic projection work before allocating or serializing a large result.
+    row_count = sum(
+        len(value)
+        for key in ("steps", "supervisor_reviews")
+        if isinstance(value := record.get(key), list)
     )
-    if len(_json(economics)) > research_metrics.MAX_EXPORT_BYTES:
+    compiler = record.get("reference_compilation")
+    compiler_rows = compiler.get("attempts") if isinstance(compiler, dict) else None
+    if isinstance(compiler_rows, list):
+        row_count += len(compiler_rows)
+    if row_count > 512:
         economics = {"version": 1, "status": "unavailable_size_limit"}
+    else:
+        economics = _clean(
+            research_metrics.from_saved_record(
+                record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
+            )
+        )
+        if len(_json(economics)) > research_metrics.MAX_EXPORT_BYTES:
+            economics = {"version": 1, "status": "unavailable_size_limit"}
     cost = record.get("cost_status")
     return {
         "economics": economics,

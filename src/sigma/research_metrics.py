@@ -257,6 +257,7 @@ def project(
     unrecorded_attempts: int,
     estimate_cost: Callable[[str, dict[str, int | None]], float | None],
     expansion_skips: int = 0,
+    continuity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Shared passive read model for session diagnostics and offline export."""
     simulated = record.get("simulated") is True or record.get("mode") == "mock"
@@ -379,6 +380,7 @@ def project(
         strategy_groups.setdefault(strategy, []).append(entry)
 
     complete = inventory_complete and not simulated and unrecorded_attempts == 0
+    changes = recorded_research_changes(continuity)
     return {
         "version": 1,
         "definitions": {
@@ -416,9 +418,12 @@ def project(
             kind: sum(entry["receipt"] == kind for entry in entries)
             for kind in ("confirmed", "uncertain", "simulated")
         },
+        "source_coverage": source_coverage(record),
+        "recorded_research_changes": changes,
         "advisory": {
             "state": "insufficient_independent_evidence",
             "provider_limit_categories": obs.limit_categories(rows),
+            "recorded_blockers": changes.get("blockers"),
             "automatic_stop": False,
         },
         "retry_origins": obs.retry_origins(
@@ -472,6 +477,8 @@ def from_saved_record(
     rows, gap = obs.attempts(
         {**record, "steps": diagnostic_steps} if isinstance(raw_steps, list) else record
     )
+    outcome = record.get("outcome")
+    continuity = outcome.get("continuity_synthesis") if isinstance(outcome, dict) else None
     return project(
         record,
         rows,
@@ -480,7 +487,95 @@ def from_saved_record(
         unrecorded_attempts=gap,
         estimate_cost=estimate_cost,
         expansion_skips=expansion_skips,
+        continuity=continuity if isinstance(continuity, dict) else None,
     )
+
+
+def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
+    """Use PURPLE's saved source-quality metadata; legacy extraction is unknown."""
+    compilation = record.get("supplied_evidence_compilation")
+    rows = compilation.get("sources") if isinstance(compilation, dict) else None
+    if not isinstance(rows, list):
+        return {"status": "unavailable", "independent_claim_verification": None}
+    versions: dict[tuple[str, str | None], set[str]] = {}
+    unidentified = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            unidentified += 1
+            continue
+        identifier = _safe_label(row.get("id"))
+        if identifier is None:
+            unidentified += 1
+            continue
+        digest = row.get("content_sha256") or row.get("sha256")
+        version = (
+            digest
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            else None
+        )
+        quality = row.get("extraction_quality")
+        state = quality.get("state") if isinstance(quality, dict) else None
+        if state not in ("adequate", "inadequate", "unavailable") or version is None:
+            state = "unknown"
+        versions.setdefault((identifier, version), set()).add(state)
+    counts = dict.fromkeys(("adequate", "inadequate", "unavailable", "unknown"), 0)
+    for values in versions.values():
+        state = next(iter(values)) if len(values) == 1 else "unknown"
+        counts[state] += 1
+    return {
+        "status": "partial" if unidentified or counts["unknown"] else "recorded",
+        "source_versions": len(versions),
+        "extraction_quality": counts,
+        "unidentified_rows": unidentified,
+        "inspected_claims": None,
+        "independent_claim_verification": None,
+        "qualification": "Extraction metadata is not claim inspection or scientific verification.",
+    }
+
+
+def recorded_research_changes(continuity: dict[str, Any] | None) -> dict[str, Any]:
+    """Consume GRAY's existing synthesis; do not infer independent novelty or rigor."""
+    if not isinstance(continuity, dict):
+        return {"status": "unavailable", "independent_advancement_rate": None}
+    raw_counts = continuity.get("change_counts")
+    counts = {}
+    if isinstance(raw_counts, dict):
+        for key in (
+            "correction_reported",
+            "retraction_reported",
+            "repetition",
+            "first_recorded",
+            "refinement_recorded",
+            "new_claim_recorded",
+            "changed_unclassified",
+        ):
+            count = raw_counts.get(key)
+            if type(count) is int and count >= 0:
+                counts[key] = count
+    blockers = []
+    raw_blockers = continuity.get("blockers")
+    if isinstance(raw_blockers, list):
+        for blocker in raw_blockers[:8]:
+            if isinstance(blocker, dict):
+                blockers.append(
+                    {
+                        "kind": _safe_label(blocker.get("kind")),
+                        "code": _safe_label(blocker.get("code")),
+                        "source_id": _safe_label(blocker.get("source_id")),
+                    }
+                )
+    return {
+        "status": "recorded" if isinstance(raw_counts, dict) else "unavailable",
+        "change_counts": counts,
+        "blockers": blockers if isinstance(raw_blockers, list) else None,
+        "additional_blockers": (
+            continuity.get("additional_blockers")
+            if type(continuity.get("additional_blockers")) is int
+            else None
+        ),
+        "independent_advancement_rate": None,
+        "qualification": "Recorded changes are not independently assessed research quality.",
+    }
 
 
 def obligation_rates(
@@ -551,7 +646,11 @@ def obligation_rates(
                 if start <= at < end:
                     if status == "addressed" and previous != "addressed":
                         resolved.add(identifier)
-                    if previous == "addressed" and status in ("unresolved", "actionable", "blocked"):
+                    if previous == "addressed" and status in (
+                        "unresolved",
+                        "actionable",
+                        "blocked",
+                    ):
                         reopened.add(identifier)
                 previous = status
     duration_hours = (end - start).total_seconds() / 3600

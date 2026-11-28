@@ -588,6 +588,35 @@ def _test_economics() -> None:
     assert len(expansions) == 1
     assert bounded["wire_attempts_skipped_at_size_limit"] == 1
     assert bounded["session"]["input_tokens"]["known_subtotal"] == 202
+    coverage = research_metrics.source_coverage(
+        {
+            "supplied_evidence_compilation": {
+                "sources": [
+                    {
+                        "id": "doc",
+                        "sha256": "a" * 64,
+                        "extraction_quality": {"state": "adequate"},
+                    },
+                    {
+                        "id": "doc",
+                        "sha256": "b" * 64,
+                        "extraction_quality": {"state": "inadequate"},
+                    },
+                    {"id": "legacy", "status": "retrieved"},
+                ]
+            }
+        }
+    )
+    assert coverage["source_versions"] == 3
+    assert coverage["extraction_quality"]["adequate"] == 1
+    assert coverage["extraction_quality"]["inadequate"] == 1
+    assert coverage["extraction_quality"]["unknown"] == 1
+    assert coverage["inspected_claims"] is None
+    changes = research_metrics.recorded_research_changes(
+        {"change_counts": {"repetition": 2, "refinement_recorded": 1}, "blockers": []}
+    )
+    assert changes["change_counts"] == {"repetition": 2, "refinement_recorded": 1}
+    assert changes["independent_advancement_rate"] is None
 
 
 def _test_independent_rq() -> None:

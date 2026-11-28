@@ -3075,6 +3075,7 @@ def _outcome_metrics(
             inventory_complete=inventory_complete,
             unrecorded_attempts=unrecorded_calls,
             estimate_cost=_estimate_cost,
+            continuity=outcome.get("continuity_synthesis"),
         ),
         "observability": {
             **accepted,

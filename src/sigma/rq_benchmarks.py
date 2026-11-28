@@ -208,7 +208,10 @@ def validated_evaluation(value: Any) -> dict[str, Any] | None:
         evidence_ids=set(evidence),
         total_tokens=value.get("total_tokens"),
     )
-    return expected if expected == value else None
+    try:
+        return expected if freeze(expected) == freeze(value) else None
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        return None
 
 
 def compare(
