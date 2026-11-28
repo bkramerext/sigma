@@ -18,6 +18,10 @@ Operator clarification: the Skeptic does not have to critique given material; it
 
 Estimated difficulty/benefit: protect current peer reasoning low/very high; context priority budgeting moderate/very high; obligation compaction moderate/high; selective evidence retrieval moderate–high/high; extraction validation moderate/high; transcript repair requires diagnosis/operational.
 
+## Binding original adversarial review and acceptance safeguards
+
+[Original adversarial review, sections 1–6](ONP_IMPROVEMENT_ADVERSARIAL_REVIEW.md) is a normative companion to this inventory. It preserves six invariants, the D/V per-ID risk/safeguard tables, the C/E/O/A/R/S/M family risk/safeguard tables, cross-ticket interactions, authoritative metric definitions, and all mandatory safeguards and risk-adjusted dispositions. Apply these to every wave, including the original T1–T5 engineering constraints. Every new ticket must specify the original ID and wording, concrete acceptance criteria, associated risks and safeguards, integration contracts, and explicit blockers (including any unapproved UI). No new UI without prior discussion and explicit approval. No additional live usage without authorization. Prefer removal/simplification over proliferation of mechanisms. **Comprehensive remedy does not have to mean comprehensive expansion.**
+
 ## Benefit scale
 
 These are engineering estimates, not measured improvements. No item is excluded because of lower estimated benefit.
