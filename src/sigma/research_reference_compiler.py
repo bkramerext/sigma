@@ -117,6 +117,9 @@ def compilation_eligible_sources(sources: list[dict[str, Any]]) -> list[dict[str
         retrieval = row.get("retrieval")
         if not isinstance(retrieval, Mapping) or retrieval.get("status") != "retrieved":
             continue
+        quality = retrieval.get("extraction_quality")
+        if isinstance(quality, Mapping) and quality.get("state") == "inadequate":
+            continue
         if retrieval.get("requested_url", row.get("url")) != row.get("url"):
             continue
         excerpt = retrieval.get("excerpt")
@@ -131,7 +134,15 @@ def compilation_eligible_sources(sources: list[dict[str, Any]]) -> list[dict[str
             and len(full_sha) == 64
             and all(character in "0123456789abcdef" for character in full_sha.lower())
         ):
-            eligible.append(dict(row))
+            # Selection diagnostics belong to the durable catalog, not every role input.
+            projected = dict(row)
+            projected.pop("method_candidate", None)
+            projected["retrieval"] = {
+                key: value
+                for key, value in retrieval.items()
+                if key not in {"extraction_quality", "retrieval_status"}
+            }
+            eligible.append(projected)
     return eligible
 
 

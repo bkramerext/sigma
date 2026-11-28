@@ -7697,7 +7697,9 @@ async def start_session(
                 for row in frozen_sources
                 if isinstance(row, dict)
             )
-            unavailable_source_count = source_count - verified_source_count - irrelevant_source_count
+            unavailable_source_count = (
+                source_count - verified_source_count - irrelevant_source_count
+            )
             # New session records always declare their compiler policy.
             # Frozen verified excerpts are mandatory; AI compilation of those
             # excerpts is optional and must never consume the first research wave.

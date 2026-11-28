@@ -137,8 +137,11 @@ def source_readiness(sources: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "sources": rows,
         "material_gaps": [row["id"] for row in rows if row["quality"] != "adequate"],
-        "status": "advisory_gaps" if any(row["quality"] != "adequate" for row in rows)
-        else "no_known_gaps" if rows else "no_external_prerequisite_declared",
+        "status": "advisory_gaps"
+        if any(row["quality"] != "adequate" for row in rows)
+        else "no_known_gaps"
+        if rows
+        else "no_external_prerequisite_declared",
         "advisory_only": True,
     }
 
@@ -277,9 +280,8 @@ def lookup_saved_passages(
     if not candidates:
         status = (
             "inaccessible"
-            if conflicts or any(
-                row.get("status") != "retrieved" or not row.get("excerpt") for row in rows
-            )
+            if conflicts
+            or any(row.get("status") != "retrieved" or not row.get("excerpt") for row in rows)
             else "missing"
         )
         return {"status": status, "passages": [], "omitted_count": 0}
@@ -308,8 +310,14 @@ def valid_passage(row: Any) -> bool:
     if not isinstance(row, Mapping):
         return False
     strings = (
-        "id", "source_id", "content_sha256", "extract_sha256",
-        "text", "passage_sha256", "context", "context_sha256",
+        "id",
+        "source_id",
+        "content_sha256",
+        "extract_sha256",
+        "text",
+        "passage_sha256",
+        "context",
+        "context_sha256",
     )
     if any(not isinstance(row.get(key), str) or not row[key] for key in strings):
         return False
@@ -328,10 +336,12 @@ def valid_passage(row: Any) -> bool:
     return bool(
         end - start == len(text) <= MAX_PASSAGE_CHARS
         and right - left == len(context) <= MAX_PASSAGE_CHARS + 600
-        and context[start - left:end - left] == text
+        and context[start - left : end - left] == text
         and _digest(text) == row["passage_sha256"]
         and _digest(context) == row["context_sha256"]
-        and row["id"] == "passage:" + _digest(
+        and row["id"]
+        == "passage:"
+        + _digest(
             f"{row['source_id']}:{row['content_sha256']}:{row['extract_sha256']}:{start}:{end}"
         )
     )
@@ -371,6 +381,8 @@ def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str
     if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context):
         raise ValueError("passage_citation_not_supplied")
     epistemic = step.get("epistemic_status")
+    if not isinstance(epistemic, str):
+        epistemic = ""
     classification = {
         "deduction": "deductive",
         "assumption": "assumption",
@@ -417,11 +429,12 @@ def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
         if isinstance(quality, Mapping) and quality.get("state") == "inadequate":
             row["method_candidate"] = "unavailable"
             continue
-        words = _terms(" ".join(
-            str(value or "") for value in (
-                row.get("title"), row.get("notes"), retrieval.get("excerpt")
-            )
-        )[:6000])
+        words = _terms(
+            " ".join(
+                str(value or "")
+                for value in (row.get("title"), row.get("notes"), retrieval.get("excerpt"))
+            )[:6000]
+        )
         overlap = len(terms & words)
         specific = row.get("tier") in {"discipline", "branch"}
         if overlap or specific:

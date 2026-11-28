@@ -377,8 +377,7 @@ def select_method_sources(
     # Keep every configured reference and frozen retrieval. For new snapshots
     # only, rank eligible methodological excerpts without changing old sessions.
     if fetch_content and any(
-        isinstance(row.get("retrieval"), dict)
-        and "extraction_quality" in row["retrieval"]
+        isinstance(row.get("retrieval"), dict) and "extraction_quality" in row["retrieval"]
         for row in sources
     ):
         from sigma.research_source_quality import rank_method_sources

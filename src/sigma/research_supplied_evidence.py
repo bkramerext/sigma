@@ -180,9 +180,7 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
             if len(text) > MAX_EXTRACT:
                 raise ValueError("document_exceeds_text_extraction_limit")
             truncated = False
-        quality = research_source_quality.assess_extraction(
-            text, incomplete=truncated, shape=shape
-        )
+        quality = research_source_quality.assess_extraction(text, incomplete=truncated, shape=shape)
         result["extraction_quality"] = quality
         if quality["state"] == "inadequate":
             raise ValueError(quality["reason"])
@@ -605,7 +603,8 @@ def acquire_external_evidence(
                         raise ValueError("optional_source_extract_integrity_failed")
                     return saved, saved_payload
                 if not retry_failed or saved.get("extraction_quality", {}).get("reason") in {
-                    "navigation_or_index_only", "headings_only"
+                    "navigation_or_index_only",
+                    "headings_only",
                 }:
                     return saved, saved_payload
             cap = min(ledger["attempt_limit"], attempt_limit)
@@ -636,7 +635,8 @@ def acquire_external_evidence(
             result = read_link(target, fetched)
         except (OSError, ValueError, http.client.HTTPException) as exc:
             result = {
-                "status": "unavailable", "url": target,
+                "status": "unavailable",
+                "url": target,
                 "retrieval_status": "unavailable",
                 "extraction_quality": research_source_quality.assess_extraction(None),
                 "reason": str(exc)[:160],
@@ -682,8 +682,8 @@ def acquire_external_evidence(
                 linked = {"status": "unavailable", "reason": str(exc)[:160]}
             results.append(linked)
     return {
-        "status": "available" if any(
-            row.get("status") == "retrieved" for row in results
-        ) else first["status"],
+        "status": "available"
+        if any(row.get("status") == "retrieved" for row in results)
+        else first["status"],
         "sources": results,
     }

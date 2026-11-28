@@ -412,7 +412,6 @@ def test_validated_link_import_survives_network_failure() -> None:
         assert compiled["requested_url"] == original
 
 
-
 def test_extraction_quality_and_passages() -> None:
     from sigma import research_source_quality
 
@@ -423,34 +422,35 @@ def test_extraction_quality_and_passages() -> None:
         ("<div id='app'></div><script>boot()</script>", "no_extractable_text"),
         ("<p>Access denied.</p>", "access_or_script_interstitial"),
     ]:
-        result = research_supplied_evidence.read_link(
-            url, (html.encode(), "text/html", url)
-        )
+        result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
         assert result["retrieval_status"] == "retrieved"
         assert result["status"] == "unavailable"
         assert result["extraction_quality"]["reason"] == reason
         assert result["content_sha256"] and result["retrieved_at"]
     for html in ["<p>命題成立。</p>", "<table><tr><td>x = 2</td></tr></table>"]:
-        result = research_supplied_evidence.read_link(
-            url, (html.encode(), "text/html", url)
-        )
+        result = research_supplied_evidence.read_link(url, (html.encode(), "text/html", url))
         assert result["extraction_quality"]["state"] == "adequate"
         assert result["status"] == "retrieved"
-    assert research_source_quality.assess_extraction("Claim A", incomplete=True)[
-        "state"
-    ] == "partial"
+    assert (
+        research_source_quality.assess_extraction("Claim A", incomplete=True)["state"] == "partial"
+    )
     source = research_supplied_evidence.read_link(
-        url, (("History. " * 500 + " Target qualification. " + "Context. " * 500).encode(),
-              "text/plain", url)
+        url,
+        (
+            ("History. " * 500 + " Target qualification. " + "Context. " * 500).encode(),
+            "text/plain",
+            url,
+        ),
     )
     source["id"] = "source-a"
     passages = research_source_quality.query_passages(source, "qualification")
     assert passages and len(passages) <= 4
     for passage in passages:
-        assert passage["text"] == source["excerpt"][passage["start"]:passage["end"]]
-        assert passage["context"] == source["excerpt"][
-            passage["context_start"]:passage["context_end"]
-        ]
+        assert passage["text"] == source["excerpt"][passage["start"] : passage["end"]]
+        assert (
+            passage["context"]
+            == source["excerpt"][passage["context_start"] : passage["context_end"]]
+        )
         assert passage["publication_date"] is None
     assert research_source_quality.query_passages(source, "qualification") == passages
     assert not research_source_quality.query_passages(
@@ -481,7 +481,6 @@ def test_relevant_link_policy() -> None:
     ]
 
 
-
 def test_bounded_optional_acquisition_and_lookup() -> None:
     from sigma import research_sessions, research_source_quality
 
@@ -504,8 +503,13 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
 
             def acquire(url: str):
                 return research_supplied_evidence.acquire_external_evidence(
-                    str(path), session_id, url, query="evidence", approved_urls=approved,
-                    attempt_limit=2, transport=fetch,
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=approved,
+                    attempt_limit=2,
+                    transport=fetch,
                 )
 
             assert acquire(denied)["status"] == "denied"
@@ -524,16 +528,21 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
             row = lookup["passages"][0]
             wire = {"retrieved_source_passages": [row]}
             assert research_source_quality.passage_permissions(wire) == {row["id"]}
-            assert research_source_quality.claim_basis(
-                {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]}, wire
-            )["epistemic_basis"] == "assumption"
+            assert (
+                research_source_quality.claim_basis(
+                    {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]}, wire
+                )["epistemic_basis"]
+                == "assumption"
+            )
             assert not research_source_quality.passage_permissions(
                 {"retrieved_source_passages": [row, {**row, "text": "fake"}]}
             )
-            assert research_source_quality.lookup_saved_passages(
-                record, query="evidence", byte_limit=1
-            )["status"] == "omitted"
-
+            assert (
+                research_source_quality.lookup_saved_passages(
+                    record, query="evidence", byte_limit=1
+                )["status"]
+                == "omitted"
+            )
 
 
 def test_method_reference_relevance() -> None:
