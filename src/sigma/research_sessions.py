@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sigma import (
     cloud_research,
     cloud_workspaces,
+    obligation_lifecycle,
     project_evidence,
     reference_efficiency,
     research_context_budget,
@@ -48,7 +49,10 @@ from sigma.build_info import build_commit, local_build_mismatch
 from sigma.computational_evidence import inspect_execution_artifacts
 from sigma.openai_connection import auth_context
 from sigma.plan_stream import ChatGPTProviderRejection, completed, failure
-from sigma.project_obligation_ids import assign_project_obligation_ids
+from sigma.project_obligation_ids import (
+    assign_project_obligation_groups,
+    read_project_obligation_groups,
+)
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
 from sigma.python_sandbox import execute_research_code, find_session_execution
@@ -308,10 +312,14 @@ class ObligationReview(BaseModel):
     # Opaque references: compact local IDs, saved SHA-256 IDs and UUIDs
     # share one namespace. Exact context membership is checked separately.
     obligation_id: str = Field(min_length=1, max_length=128)
-    status: str = Field(pattern="^(unresolved|addressed|superseded|retracted|unknown)$")
+    status: str = Field(
+        pattern="^(unresolved|actionable|blocked|addressed|superseded|retracted|unknown)$"
+    )
     basis_artifact_ids: list[str] = Field(max_length=8)
     basis_step_ids: list[str] = Field(max_length=4)
     rationale: str = Field(min_length=1, max_length=500)
+    depends_on: list[str] | None = Field(default=None, max_length=8)
+    dependency_rationale: str | None = Field(default=None, max_length=500)
 
 
 class ScientificObligationImpact(BaseModel):
@@ -3982,6 +3990,10 @@ def _supplied_peer_artifact_ids(context: dict[str, Any]) -> set[str]:
 
 def _validate_obligation_review_basis(context: dict[str, Any], review: dict[str, Any]) -> None:
     """Reject review of unsupplied obligations and unsupported evidence IDs."""
+    if review.get("status") in obligation_lifecycle.CLOSED_STATES and not str(
+        review.get("rationale") or ""
+    ).strip():
+        raise ProjectError("Resolved obligation review requires a supporting rationale")
     if context.get("scheduler_version") == 2:
         supplied_obligations = {
             item.get("obligation_id")
@@ -9346,6 +9358,9 @@ async def _call_provider(
                     and isinstance(item.get("artifact"), dict)
                 }
             )
+        obligation_lifecycle.validate_review_dependencies(
+            supplied_obligations, validated["obligation_reviews"]
+        )
         reviewed_obligations: set[str] = set()
         for review in validated["obligation_reviews"]:
             obligation_id = review["obligation_id"]
@@ -10289,15 +10304,9 @@ def _obligation_identity(
     strategy_id: Any,
     assumptions: list[str],
 ) -> str:
-    payload = {
-        "policy": "t37-obligation-v2",
-        "project_id": project_id if isinstance(project_id, str) else None,
-        "strategy_id": strategy_id if isinstance(strategy_id, str) else None,
-        "assumptions": sorted({_normalized_obligation_text(item) for item in assumptions}),
-        "text": _normalized_obligation_text(text),
-    }
-    serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    return obligation_lifecycle.legacy_digest(
+        text, project_id=project_id, strategy_id=strategy_id, assumptions=assumptions
+    )
 
 
 def _legacy_obligation_identity(text: str) -> str:
@@ -10318,11 +10327,17 @@ def _obligation_ledger(
     full_omission_ids: bool = False,
     audit_originals: list[dict[str, Any]] | None = None,
     identity_path: str | None = None,
+    lifecycle_history: bool = False,
+    read_only_identity: bool = False,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """Apply obligation events chronologically; missing later notes do not resolve."""
     entries: dict[str, dict[str, Any]] = {}
     legacy_ids: dict[str, set[str]] = {}
     assigned: dict[str, str] = {}
+    assigned_aliases: dict[str, list[str]] = {}
+    groups: dict[str, str] = {}
+    group_index: dict[tuple[Any, str], str] = {}
+    aliases: dict[str, set[str]] = {}
     known_source_refs: dict[str, dict[str, dict[str, Any]]] = {}
 
     def entry_for(
@@ -10334,7 +10349,17 @@ def _obligation_ledger(
             strategy_id=source_strategy_id,
             assumptions=assumptions,
         )
-        obligation_id = assigned[digest] if identity_path is not None else digest
+        group = obligation_lifecycle.group_digest(
+            text, strategy_id=source_strategy_id, assumptions=assumptions
+        )
+        scope = (source_project_id if isinstance(source_project_id, str) else None, group)
+        obligation_id = group_index.get(scope)
+        if obligation_id is None:
+            obligation_id = groups.get(group, digest)
+            if obligation_id in entries:
+                # Historical case-folded identities can collide.
+                obligation_id = group
+            group_index[scope] = obligation_id
         legacy_id = _legacy_obligation_identity(text)
         item = entries.setdefault(
             obligation_id,
@@ -10344,6 +10369,7 @@ def _obligation_ledger(
                 "text": _bounded_note(text.strip(), 700),
                 "text_complete": len(text.strip()) <= 700,
                 "scope_assumptions": assumptions,
+                "equivalence_key": group,
                 "status": "unknown",
                 "source_artifact_ids": [],
                 "source_refs": [],
@@ -10355,6 +10381,19 @@ def _obligation_ledger(
             },
         )
         legacy_ids.setdefault(legacy_id, set()).add(obligation_id)
+        historical_alias = assigned.get(digest)
+        for alias in (
+            digest,
+            historical_alias,
+            obligation_id,
+            *assigned_aliases.get(historical_alias or "", []),
+        ):
+            if isinstance(alias, str):
+                aliases.setdefault(alias, set()).add(obligation_id)
+                if alias != obligation_id:
+                    saved_aliases = item.setdefault("alias_ids", [])
+                    if alias not in saved_aliases:
+                        saved_aliases.append(alias)
         return item
 
     def add_source(item: dict[str, Any], artifact: dict[str, Any]) -> None:
@@ -10382,58 +10421,37 @@ def _obligation_ledger(
             ids[-1] = artifact_id
             refs[-1] = ref
 
-    def note_scope(
-        artifact: dict[str, Any], objective_review: dict[str, Any], skeptic: dict[str, Any]
-    ) -> tuple[Any, Any, list[str]]:
-        assumptions: list[str] = []
-        for collection in (
-            artifact.get("assumptions"),
-            objective_review.get("assumptions"),
-            skeptic.get("assumptions_reviewed"),
-        ):
-            if isinstance(collection, list):
-                assumptions.extend(
-                    item.strip() for item in collection if isinstance(item, str) and item.strip()
-                )
-        source_project_id = artifact.get("project_id", project_id)
-        source_strategy_id = artifact.get("strategy_id", strategy_id)
-        return source_project_id, source_strategy_id, list(dict.fromkeys(assumptions))
+    def register(
+        requested: dict[str, list[str]],
+        note: str,
+        source_project: Any,
+        source_strategy: Any,
+        assumptions: list[str],
+    ) -> None:
+        key = obligation_lifecycle.group_digest(
+            note, strategy_id=source_strategy, assumptions=assumptions
+        )
+        digest = _obligation_identity(
+            note,
+            project_id=source_project,
+            strategy_id=source_strategy,
+            assumptions=assumptions,
+        )
+        digests = requested.setdefault(key, [])
+        if digest not in digests:
+            digests.append(digest)
 
-    # Allocate all new obligation aliases in ONE project transaction. A
-    # project may contain hundreds of notes; allocating separately for each
-    # would repeatedly rewrite the project bundle during every agent turn.
+    # One atomic allocation for the complete observation batch.
     if identity_path is not None:
-        required: list[str] = []
+        required: dict[str, list[str]] = {}
         for artifact in artifacts:
             if not isinstance(artifact, dict):
                 continue
-            objective_review = artifact.get("objective_review")
-            objective_review = objective_review if isinstance(objective_review, dict) else {}
-            skeptic = artifact.get("skeptic_output")
-            skeptic = skeptic if isinstance(skeptic, dict) else {}
-            investigator = artifact.get("investigator_output")
-            investigator = investigator if isinstance(investigator, dict) else {}
-            source_project, source_strategy, assumptions = note_scope(
-                artifact, objective_review, skeptic
+            source_project, source_strategy, assumptions = obligation_lifecycle.note_scope(
+                artifact, project_id, strategy_id
             )
-            for notes in (
-                investigator.get("open_obligations"),
-                artifact.get("open_obligations"),
-                artifact.get("objections"),
-                objective_review.get("unresolved_objections"),
-                skeptic.get("unresolved_objections"),
-                skeptic.get("remaining_obligations"),
-            ):
-                for note in notes if isinstance(notes, list) else []:
-                    if isinstance(note, str) and note.strip():
-                        required.append(
-                            _obligation_identity(
-                                note,
-                                project_id=source_project,
-                                strategy_id=source_strategy,
-                                assumptions=assumptions,
-                            )
-                        )
+            for note in obligation_lifecycle.artifact_notes(artifact):
+                register(required, note, source_project, source_strategy, assumptions)
         if isinstance(pending_investigation, dict):
             assumptions = pending_investigation.get("assumptions", [])
             assumptions = (
@@ -10443,16 +10461,14 @@ def _obligation_ledger(
             )
             for note in pending_investigation.get("open_obligations", []):
                 if isinstance(note, str) and note.strip():
-                    required.append(
-                        _obligation_identity(
-                            note,
-                            project_id=project_id,
-                            strategy_id=strategy_id,
-                            assumptions=assumptions,
-                        )
-                    )
+                    register(required, note, project_id, strategy_id, assumptions)
         if required:
-            assigned.update(assign_project_obligation_ids(identity_path, required))
+            if read_only_identity:
+                groups, assigned = read_project_obligation_groups(identity_path, required)
+            else:
+                groups, assigned = assign_project_obligation_groups(identity_path, required)
+            for digest, identifier in assigned.items():
+                assigned_aliases.setdefault(identifier, []).append(digest)
 
     # Prior-session obligations are frozen at session creation and seed the
     # current ledger. A later current-session note can explicitly reopen one.
@@ -10469,6 +10485,27 @@ def _obligation_ledger(
         item.setdefault("basis_step_ids", [])
         item.setdefault("rationale", "")
         entries[item["obligation_id"]] = item
+        group = item.get("equivalence_key")
+        refs = item["source_refs"]
+        first_ref = refs[0] if refs and isinstance(refs[0], dict) else {}
+        source_project = first_ref.get("project_id", project_id)
+        source_strategy = first_ref.get("strategy_id", item.get("strategy_id", strategy_id))
+        if (
+            not isinstance(group, str)
+            and item.get("text_complete")
+            and isinstance(item.get("text"), str)
+        ):
+            group = obligation_lifecycle.group_digest(
+                item["text"],
+                strategy_id=source_strategy,
+                assumptions=item.get("scope_assumptions", []),
+            )
+        if isinstance(group, str):
+            scope = (source_project if isinstance(source_project, str) else None, group)
+            group_index.setdefault(scope, item["obligation_id"])
+        for alias in [item["obligation_id"], *item.get("alias_ids", [])]:
+            if isinstance(alias, str):
+                aliases.setdefault(alias, set()).add(item["obligation_id"])
         if audit_originals is not None:
             known_source_refs[item["obligation_id"]] = {
                 ref["artifact_id"]: ref
@@ -10480,63 +10517,37 @@ def _obligation_ledger(
             legacy_ids.setdefault(legacy_id, set()).add(item["obligation_id"])
 
     for artifact in artifacts:
-        objective_review = artifact.get("objective_review")
-        objective_review = objective_review if isinstance(objective_review, dict) else {}
+        if not isinstance(artifact, dict):
+            continue
         skeptic = artifact.get("skeptic_output")
         skeptic = skeptic if isinstance(skeptic, dict) else {}
-        investigator = artifact.get("investigator_output")
-        investigator = investigator if isinstance(investigator, dict) else {}
-        source_project_id, source_strategy_id, assumptions = note_scope(
-            artifact, objective_review, skeptic
+        source_project_id, source_strategy_id, assumptions = obligation_lifecycle.note_scope(
+            artifact, project_id, strategy_id
         )
-        # The coordinator copies older unresolved notes into each new artifact.
-        # Their origins are already recorded in previous artifacts; treating a
-        # copied note as new under later assumptions creates a growing set of
-        # false identities. Preserve actual model notes and legacy artifact-only
-        # obligations, while skipping only explicitly coordinator-added copies.
-        propagated = skeptic.get("coordinator_added_obligations")
-        propagated_texts: set[str] = set()
-        if isinstance(propagated, list):
-            propagated_texts = {
-                _normalized_obligation_text(note) for note in propagated if isinstance(note, str)
-            }
-        artifact_notes = artifact.get("open_obligations")
-        if isinstance(artifact_notes, list) and propagated_texts:
-            artifact_notes = [
-                note
-                for note in artifact_notes
-                if not isinstance(note, str)
-                or _normalized_obligation_text(note) not in propagated_texts
-            ]
-        model_remaining = skeptic.get("model_remaining_obligations")
-        remaining_notes = (
-            model_remaining
-            if isinstance(model_remaining, list)
-            else skeptic.get("remaining_obligations")
-        )
-        note_fields = (
-            investigator.get("open_obligations"),
-            artifact_notes,
-            artifact.get("objections"),
-            objective_review.get("unresolved_objections"),
-            skeptic.get("unresolved_objections"),
-            remaining_notes,
-        )
-        for notes in note_fields:
-            for note in notes if isinstance(notes, list) else []:
-                if not isinstance(note, str) or not note.strip():
-                    continue
-                item = entry_for(
-                    note,
-                    source_project_id=source_project_id,
-                    source_strategy_id=source_strategy_id,
-                    assumptions=assumptions,
-                )
-                add_source(item, artifact)
-                # This artifact explicitly restates the obligation, so reopen it
-                # before applying any disposition saved alongside this artifact.
+        for note in obligation_lifecycle.artifact_notes(artifact):
+            item = entry_for(
+                note,
+                source_project_id=source_project_id,
+                source_strategy_id=source_strategy_id,
+                assumptions=assumptions,
+            )
+            add_source(item, artifact)
+            previous_status = item.get("status")
+            if previous_status not in obligation_lifecycle.OPEN_STATES:
                 item["status"] = "unresolved"
-                item["epistemic_status"] = "not_reviewed_in_current_evidence"
+                if previous_status in obligation_lifecycle.CLOSED_STATES:
+                    item["justification_status"] = "reopened"
+            item["epistemic_status"] = "not_reviewed_in_current_evidence"
+            obligation_lifecycle.observe(item, note, artifact, history=lifecycle_history)
+            if lifecycle_history and previous_status in obligation_lifecycle.CLOSED_STATES:
+                item.setdefault("disposition_history", []).append(
+                    {
+                        "status": "unresolved",
+                        "artifact_id": artifact.get("id"),
+                        "observed_at": obligation_lifecycle.observation_time(artifact),
+                        "rationale": "Explicitly restated in a later observation.",
+                    }
+                )
 
         dispositions = artifact.get("obligation_dispositions", [])
         dispositions = list(dispositions) if isinstance(dispositions, list) else []
@@ -10560,45 +10571,43 @@ def _obligation_ledger(
             if not isinstance(disposition, dict):
                 continue
             state = disposition.get("status")
-            if state not in {"addressed", "superseded", "retracted", "unresolved", "unknown"}:
+            if not isinstance(state, str) or state not in obligation_lifecycle.STATES:
                 continue
             key = disposition.get("obligation_id")
             target_ids: set[str] = set()
-            if isinstance(key, str) and key in entries:
-                target_ids.add(key)
+            if isinstance(key, str):
+                target_ids.update(aliases.get(key, set()))
+                target_ids.update(legacy_ids.get(key, set()))
+                if key in entries:
+                    target_ids.add(key)
             elif isinstance(disposition.get("text"), str):
-                digest = _obligation_identity(
-                    disposition["text"],
-                    project_id=source_project_id,
-                    strategy_id=source_strategy_id,
-                    assumptions=assumptions,
+                group = obligation_lifecycle.group_digest(
+                    disposition["text"], strategy_id=source_strategy_id, assumptions=assumptions
                 )
-                target_ids.add(
-                    assigned.get(digest, digest) if identity_path is not None else digest
-                )
-            elif isinstance(key, str):
-                # Historical reviews cite 64-hex identities; newer ones cite
-                # compact oN aliases. Resolve old IDs without mutating the
-                # saved source artifact or falsely closing another obligation.
-                if identity_path is not None and key in assigned:
-                    target_ids.add(assigned[key])
-                else:
-                    target_ids.update(legacy_ids.get(key, set()))
-                if len(target_ids) != 1:
-                    for candidate_id in target_ids:
-                        entries[candidate_id].setdefault(
-                            "ambiguous_legacy_dispositions", []
-                        ).append(
-                            {
-                                "legacy_obligation_id": key,
-                                "status": state,
-                                "source_artifact_id": artifact.get("id"),
-                            }
-                        )
-                    continue
+                scope = (source_project_id if isinstance(source_project_id, str) else None, group)
+                if scope in group_index:
+                    target_ids.add(group_index[scope])
+            if len(target_ids) != 1:
+                for candidate_id in target_ids:
+                    entries[candidate_id].setdefault("ambiguous_legacy_dispositions", []).append(
+                        {
+                            "legacy_obligation_id": key,
+                            "status": state,
+                            "source_artifact_id": artifact.get("id"),
+                        }
+                    )
+                continue
             for obligation_id in target_ids:
                 item = entries.get(obligation_id)
                 if item is None:
+                    continue
+                if not obligation_lifecycle.disposition(
+                    item, disposition, artifact, entries, history=lifecycle_history
+                ):
+                    if lifecycle_history:
+                        item.setdefault("rejected_dispositions", []).append(
+                            {"artifact_id": artifact.get("id"), "status": state}
+                        )
                     continue
                 item["status"] = state
                 item["basis_artifact_ids"] = disposition.get("basis_artifact_ids", [])
@@ -10632,7 +10641,8 @@ def _obligation_ledger(
                 and investigator_step_id not in item["source_step_ids"]
             ):
                 item["source_step_ids"].append(investigator_step_id)
-            item["status"] = "unresolved"
+            if item.get("status") not in obligation_lifecycle.OPEN_STATES:
+                item["status"] = "unresolved"
             item["epistemic_status"] = "current_investigator_open_obligation"
 
     result = list(entries.values())
@@ -10668,7 +10678,8 @@ def _obligation_ledger(
     # more unresolved obligations than the dispatch bound. Send the newest ones
     # and report omitted older IDs/counts rather than terminating the session.
     # Omission never constitutes an addressed or superseded disposition.
-    priority = {"unresolved": 0, "addressed": 1, "superseded": 1, "retracted": 1, "unknown": 2}
+    priority = dict.fromkeys(obligation_lifecycle.OPEN_STATES, 0)
+    priority.update({"addressed": 1, "superseded": 1, "retracted": 1, "unknown": 2})
     source_order = {item.get("obligation_id"): index for index, item in enumerate(result)}
     ordered = sorted(
         result,
@@ -10690,6 +10701,36 @@ def _obligation_ledger(
     )
 
 
+def obligation_ledger_view(
+    artifacts: list[dict[str, Any]], *, identity_path: str | None = None
+) -> dict[str, Any]:
+    """Complete passive projection of saved records, with no allocation or live calls."""
+    ledger, _, _ = _obligation_ledger(
+        artifacts,
+        unbounded_for_admission=True,
+        lifecycle_history=True,
+        identity_path=identity_path,
+        read_only_identity=True,
+    )
+    return obligation_lifecycle.ledger_projection(ledger)
+
+
+def project_obligation_ledger(path: str) -> dict[str, Any]:
+    """Read saved artifacts across sessions without modifying their state."""
+    sessions, unavailable = read_session_snapshot(path)
+    artifacts: list[dict[str, Any]] = []
+    for session in sorted(sessions, key=lambda item: str(item.get("created_at", ""))):
+        for raw in session.get("artifacts", []):
+            if isinstance(raw, dict):
+                artifact = dict(raw)
+                artifact.setdefault("session_id", session.get("id"))
+                artifact.setdefault("project_id", session.get("project_id"))
+                artifacts.append(artifact)
+    result = obligation_ledger_view(artifacts, identity_path=path)
+    result["unavailable_session_count"] = unavailable
+    return result
+
+
 def _reconcile_artifact_open_obligations(record: dict[str, Any], artifact: dict[str, Any]) -> None:
     """Persist only unresolved obligations after applying this artifact's Skeptic review."""
     ledger, _, _ = _obligation_ledger(
@@ -10705,7 +10746,7 @@ def _reconcile_artifact_open_obligations(record: dict[str, Any], artifact: dict[
     strategy_id = artifact.get("strategy_id")
     unresolved = []
     for item in ledger:
-        if item.get("status") != "unresolved":
+        if item.get("status") not in obligation_lifecycle.OPEN_STATES:
             continue
         refs = item.get("source_refs", [])
         if strategy_id and not any(
@@ -10771,7 +10812,7 @@ def _reconcile_skeptic_obligations(
     unresolved_investigator_notes = [
         item["text"]
         for item in ledger
-        if item.get("status") == "unresolved"
+        if item.get("status") in obligation_lifecycle.OPEN_STATES
         and not any(
             closed.get("obligation_id") == item.get("obligation_id")
             for closed in closed_current_investigator_obligations
@@ -16399,7 +16440,9 @@ def _prior_session_obligations_index(
             unbounded_for_admission=True,
             identity_path=project_path,
         )
-        unresolved = [item for item in ledger if item.get("status") == "unresolved"]
+        unresolved = [
+            item for item in ledger if item.get("status") in obligation_lifecycle.OPEN_STATES
+        ]
         unresolved.sort(
             key=lambda item: (item.get("source_artifact_count", 0), item.get("obligation_id", "")),
             reverse=True,
@@ -16411,8 +16454,17 @@ def _prior_session_obligations_index(
                 "text": obligation.get("text", ""),
                 "text_complete": obligation.get("text_complete", False),
                 "scope_assumptions": obligation.get("scope_assumptions", []),
-                "status": "unresolved",
+                "status": obligation.get("status", "unresolved"),
                 "strategy_id": strategy_id,
+                "equivalence_key": obligation.get("equivalence_key"),
+                "alias_ids": obligation.get("alias_ids", []),
+                "first_observed_at": obligation.get("first_observed_at"),
+                "last_observed_at": obligation.get("last_observed_at"),
+                **{
+                    field: obligation[field]
+                    for field in ("kind", "kind_reason", "importance", "depends_on", "dependency_rationale")
+                    if field in obligation
+                },
                 "source_artifact_ids": obligation.get("source_artifact_ids", []),
                 "source_refs": obligation.get("source_refs", []),
                 "source_artifact_count": obligation.get("source_artifact_count", 0),

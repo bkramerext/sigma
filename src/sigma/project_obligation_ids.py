@@ -10,61 +10,124 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
+from typing import Any
 
-from sigma.project_bundle import transform_members
+from sigma.obligation_lifecycle import artifact_notes, group_digest, legacy_digest, note_scope
+from sigma.project_bundle import _decode, read_bundle, read_file, transform_members
 from sigma.projects import ProjectError, _stage, project_path, project_write_lock
 
 _MEMBER = "research-sessions/obligation-ids.json"
 
 
-def _update(raw: bytes | None, identities: list[str]) -> tuple[bytes, dict[str, str]]:
+def _state(raw: bytes | None) -> dict[str, Any]:
     try:
         state = json.loads(raw) if raw is not None else {"next": 1, "by_digest": {}}
         next_value = state["next"]
         mapping = state["by_digest"]
+        groups = state.get("groups", {})
+        aliases = state.get("digest_aliases", {})
         if (
             type(next_value) is not int
             or next_value < 1
-            or not isinstance(mapping, dict)
-            or any(
+            or not all(isinstance(value, dict) for value in (mapping, groups, aliases))
+        ):
+            raise ValueError("Invalid obligation alias map")
+        for values in (mapping, groups, aliases):
+            if any(
                 not isinstance(key, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", key)
                 or not isinstance(value, str)
                 or not re.fullmatch(r"o[1-9][0-9]*", value)
-                for key, value in mapping.items()
-            )
-            or len(set(mapping.values())) != len(mapping)
-            or any(int(value[1:]) >= next_value for value in mapping.values())
+                or int(value[1:]) >= next_value
+                for key, value in values.items()
+            ):
+                raise ValueError("Invalid obligation fingerprint or ID")
+        if (
+            len(set(mapping.values())) != len(mapping)
+            or len(set(groups.values())) != len(groups)
+            or any(key in mapping for key in aliases)
+            or not set(aliases.values()) <= set(mapping.values()) | set(groups.values())
         ):
-            raise ValueError("Invalid obligation alias map")
+            raise ValueError("Ambiguous obligation alias map")
+        return state
     except (ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
         raise ProjectError("Project obligation ID allocation state is invalid") from exc
+
+
+def _encode_state(state: dict[str, Any]) -> bytes:
+    return (json.dumps(state, sort_keys=True) + "\n").encode()
+
+
+def _allocate(state: dict[str, Any]) -> str:
+    identifier = f"o{state['next']}"
+    state["next"] += 1
+    return identifier
+
+
+def _fingerprint(value: str) -> None:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ProjectError("Invalid obligation identity fingerprint")
+
+
+def _update(raw: bytes | None, identities: list[str]) -> tuple[bytes, dict[str, str]]:
+    state = _state(raw)
+    mapping = state["by_digest"]
+    aliases = state.get("digest_aliases", {})
     for digest in dict.fromkeys(identities):
-        if not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise ProjectError("Invalid obligation identity fingerprint")
-        if digest not in mapping:
-            mapping[digest] = f"o{next_value}"
-            next_value += 1
+        _fingerprint(digest)
+        if digest not in mapping and digest not in aliases:
+            mapping[digest] = _allocate(state)
+    lookup = {**mapping, **aliases}
+    return _encode_state(state), {digest: lookup[digest] for digest in identities}
+
+
+def _group_update(
+    raw: bytes | None, requested: dict[str, list[str]]
+) -> tuple[bytes, dict[str, str], dict[str, str]]:
+    state = _state(raw)
+    mapping = state["by_digest"]
+    aliases = state.get("digest_aliases", {})
+    groups = state.setdefault("groups", {})
+    lookup = {**mapping, **aliases}
+    occupied = set(groups.values())
+    for key, digests in requested.items():
+        _fingerprint(key)
+        for digest in digests:
+            _fingerprint(digest)
+        if key in groups:
+            continue
+        # The earliest previously allocated exact ID is retained, unless
+        # it already identifies a different, case-sensitive proposition.
+        existing = sorted(
+            {lookup[digest] for digest in digests if digest in lookup} - occupied,
+            key=lambda value: int(value[1:]),
+        )
+        identifier = existing[0] if existing else _allocate(state)
+        groups[key] = identifier
+        occupied.add(identifier)
+        if not existing and digests and digests[0] not in lookup:
+            mapping[digests[0]] = identifier
+            lookup[digests[0]] = identifier
+    requested_ids = {
+        lookup[digest] for digests in requested.values() for digest in digests if digest in lookup
+    }
     return (
-        json.dumps({"next": next_value, "by_digest": mapping}, sort_keys=True) + "\n"
-    ).encode(), {digest: mapping[digest] for digest in identities}
+        _encode_state(state),
+        {key: groups[key] for key in requested},
+        {digest: identifier for digest, identifier in lookup.items() if identifier in requested_ids},
+    )
 
 
-def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, str]:
-    """Allocate atomically for one project; repeated/concurrent calls reuse IDs."""
-    if not digests:
-        return {}
+def _transaction(path: str, update: Callable[[bytes | None], bytes]) -> None:
     project = project_path(path)
     if project.suffix == ".json":
-        selected: dict[str, str] = {}
 
         def change(members: dict[str, bytes]) -> dict[str, bytes | None]:
-            updated, assigned = _update(members.get(_MEMBER), digests)
-            selected.update(assigned)
-            return {_MEMBER: updated}
+            return {_MEMBER: update(members.get(_MEMBER))}
 
         transform_members(project, change)
-        return selected
+        return
 
     # Use the same safe initialization as research-session storage; a fresh
     # project has no research-sessions directory until its first session starts.
@@ -79,7 +142,7 @@ def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, st
             raw = target.read_bytes() if target.exists() else None
         except OSError as exc:
             raise ProjectError("Cannot read obligation IDs") from exc
-        updated, selected = _update(raw, digests)
+        updated = update(raw)
         if raw != updated:
             staged = _stage(directory, updated)
             try:
@@ -87,4 +150,159 @@ def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, st
                 os.replace(staged, target)
             finally:
                 staged.unlink(missing_ok=True)
-        return selected
+
+
+def assign_project_obligation_ids(path: str, digests: list[str]) -> dict[str, str]:
+    """Allocate atomically for one project; repeated/concurrent calls reuse IDs."""
+    if not digests:
+        return {}
+    selected: dict[str, str] = {}
+
+    def update(raw: bytes | None) -> bytes:
+        encoded, assigned = _update(raw, digests)
+        selected.update(assigned)
+        return encoded
+
+    _transaction(path, update)
+    return selected
+
+
+def assign_project_obligation_groups(
+    path: str, requested: dict[str, list[str]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Allocate canonical groups and expose immutable prior compact aliases."""
+    if not requested:
+        return {}, {}
+    selected: dict[str, str] = {}
+    legacy: dict[str, str] = {}
+
+    def update(raw: bytes | None) -> bytes:
+        encoded, groups, aliases = _group_update(raw, requested)
+        selected.update(groups)
+        legacy.update(aliases)
+        return encoded
+
+    _transaction(path, update)
+    return selected, legacy
+
+
+def read_project_obligation_groups(
+    path: str, requested: dict[str, list[str]]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Passive lookup: never allocate IDs or create missing storage."""
+    project = project_path(path)
+    if project.suffix == ".json":
+        raw = _decode(read_bundle(project)).get(_MEMBER)
+    else:
+        target = project / _MEMBER
+        if target.is_symlink() or target.parent.is_symlink():
+            raise ProjectError("Obligation ID state must be a regular file")
+        raw = read_file(project, _MEMBER) if target.exists() else None
+    state = _state(raw)
+    groups = state.get("groups", {})
+    lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
+    occupied = set(groups.values())
+    found = {key: groups[key] for key in requested if key in groups}
+    for key, digests in requested.items():
+        if key in found:
+            continue
+        known = sorted(
+            {lookup[digest] for digest in digests if digest in lookup} - occupied,
+            key=lambda value: int(value[1:]),
+        )
+        if known:
+            found[key] = known[0]
+            occupied.add(known[0])
+    requested_ids = {
+        lookup[digest] for digests in requested.values() for digest in digests if digest in lookup
+    }
+    return found, {
+        digest: identifier for digest, identifier in lookup.items() if identifier in requested_ids
+    }
+
+
+def _record_fingerprints(record: dict[str, Any]) -> list[tuple[str, str]]:
+    """Include completed artifacts and saved pending work, in source order."""
+    result: list[tuple[str, str]] = []
+
+    def add(text: str, project: Any, strategy: Any, assumptions: list[str]) -> None:
+        result.append((
+            legacy_digest(text, project_id=project, strategy_id=strategy, assumptions=assumptions),
+            group_digest(text, strategy_id=strategy, assumptions=assumptions),
+        ))
+
+    for artifact in record.get("artifacts", []):
+        if isinstance(artifact, dict):
+            project, strategy, assumptions = note_scope(
+                artifact, record.get("project_id"), record.get("strategy_id")
+            )
+            for note in artifact_notes(artifact):
+                add(note, project, strategy, assumptions)
+    branches = record.get("strategy_runs")
+    branches = branches if isinstance(branches, list) else [record]
+    for branch in branches:
+        if not isinstance(branch, dict):
+            continue
+        pending = branch.get("pending_investigation")
+        if not isinstance(pending, dict):
+            continue
+        assumptions = pending.get("assumptions")
+        assumptions = (
+            [value for value in assumptions if isinstance(value, str)]
+            if isinstance(assumptions, list) else []
+        )
+        notes = pending.get("open_obligations")
+        for note in notes if isinstance(notes, list) else []:
+            if isinstance(note, str) and note.strip():
+                add(note, record.get("project_id"), branch.get("strategy_id"), assumptions)
+    return result
+
+
+def rebase_obligation_ids(
+    raw: bytes, pairs: list[tuple[dict[str, Any], dict[str, Any]]]
+) -> bytes:
+    """Preserve old IDs in an independent copied namespace, not shared state."""
+    state = _state(raw)
+    mapping = state["by_digest"]
+    aliases = state.setdefault("digest_aliases", {})
+    groups = state.get("groups", {})
+    lookup = {**mapping, **aliases}
+    rebased_groups: dict[str, str] = {}
+    rebased_keys: dict[str, str] = {}
+    migrated_keys: set[str] = set()
+    for original, copied in pairs:
+        old = _record_fingerprints(original)
+        new = _record_fingerprints(copied)
+        if len(old) != len(new):
+            raise ProjectError("Cannot safely rebase ambiguous obligation observations")
+        for (old_digest, old_group), (new_digest, new_group) in zip(old, new, strict=True):
+            if old_digest in lookup:
+                identifier = lookup[old_digest]
+                if new_digest in lookup and lookup[new_digest] != identifier:
+                    raise ProjectError("Copied obligation digest collision")
+                if new_digest not in lookup:
+                    aliases[new_digest] = identifier
+                    lookup[new_digest] = identifier
+            if old_group in groups:
+                identifier = groups[old_group]
+                if new_group in rebased_groups and rebased_groups[new_group] != identifier:
+                    raise ProjectError("Copied obligation equivalence collision")
+                if old_group in rebased_keys and rebased_keys[old_group] != new_group:
+                    raise ProjectError("Copied obligation group split")
+                rebased_keys[old_group] = new_group
+                rebased_groups[new_group] = identifier
+                migrated_keys.add(old_group)
+    for _, copied in pairs:
+        for item in copied.get("prior_session_obligations", []):
+            if isinstance(item, dict) and isinstance(item.get("equivalence_key"), str):
+                key = item["equivalence_key"]
+                if key in rebased_keys:
+                    item["equivalence_key"] = rebased_keys[key]
+    retained = {key: value for key, value in groups.items() if key not in migrated_keys}
+    if any(key in retained and retained[key] != value for key, value in rebased_groups.items()):
+        raise ProjectError("Copied obligation group collision")
+    if groups:
+        state["groups"] = {**retained, **rebased_groups}
+    encoded = _encode_state(state)
+    _state(encoded)
+    return encoded

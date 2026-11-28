@@ -265,6 +265,7 @@ def main(part: int = 1):
             root / "compact-obligation-ids.sigma"
         )
         test_t37_obligation_identity_lifecycle_and_history(root / "t37-obligation-review.sigma")
+        test_wave2_obligation_lifecycle(root / "wave2-obligation-lifecycle.sigma")
         asyncio.run(test_t37_mandatory_context_blocks_before_provider(root / "t37-blocked.sigma"))
         asyncio.run(test_pause_counts_interrupted_call(root / "pause.sigma"))
         test_protocol_completion_label_requires_every_configured_role_turn()
