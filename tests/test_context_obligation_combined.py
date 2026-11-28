@@ -33,9 +33,12 @@ def run() -> None:
     assert "continuation_reviews" not in modern_schema["properties"]
     assert "blocked" in obligation_lifecycle.OPEN_STATES
     assert sessions._role_request_payload(record, "skeptic", {}) == original
-    assert sessions._role_request_payload(
-        {**record, "obligation_lifecycle_version": 1}, "skeptic", deepcopy(context)
-    ) == modern
+    assert (
+        sessions._role_request_payload(
+            {**record, "obligation_lifecycle_version": 1}, "skeptic", deepcopy(context)
+        )
+        == modern
+    )
 
     # A blocked source must be material even when its text is not relevant.
     artifacts = [

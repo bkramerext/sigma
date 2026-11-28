@@ -4444,7 +4444,9 @@ def _role_request_payload(
                 "name": f"research_{role}",
                 "strict": True,
                 "schema": _role_wire_schema(
-                    role, context, legacy_obligations=record.get("obligation_lifecycle_version") != 1
+                    role,
+                    context,
+                    legacy_obligations=record.get("obligation_lifecycle_version") != 1,
                 ),
             }
         },
