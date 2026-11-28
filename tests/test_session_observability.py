@@ -1447,7 +1447,7 @@ def _run_production_measurement(*, passage: bool) -> None:
             },
         ):
             if passage:
-                _test_canonical_resolution_export(root / "projects" / "closure.sigma")
+                _test_canonical_resolution_export(root / "projects" / "closure.json")
             asyncio.run(
                 _production_measurement_fixture(
                     root / "projects" / "measure.sigma", passage=passage
