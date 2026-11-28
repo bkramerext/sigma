@@ -3790,7 +3790,7 @@ def _usage(raw: Any) -> dict[str, int | None] | None:
     if any(type(value) is not int or value < 0 for value in (input_tokens, output_tokens)):
         return None
     if cached is not None and (type(cached) is not int or cached < 0 or cached > input_tokens):
-        return None
+        cached = None
     result = {
         "input_tokens": cast(int, input_tokens),
         "cached_input_tokens": cast(int | None, cached),
@@ -9135,6 +9135,11 @@ async def _call_provider(
                 and content.get("type") == "output_text"
                 and isinstance(content.get("text"), str)
             ]
+            context["_provider_response_audit"] = {
+                "status": "provider_response_incomplete",
+                "usage": _usage(raw),
+                "observed_token_usage": session_observability.partial_provider_usage(raw),
+            }
             raise IncompleteResearchResponse(
                 "Provider clipped the response at the configured output-token limit.",
                 partial_text="\n".join(texts),
@@ -9147,10 +9152,12 @@ async def _call_provider(
     # the returned JSON or a local evidence rule is invalid. Audit and usage
     # must be recorded before parsing or validating any of that content.
     usage_for_log = _usage(raw)
+    partial_usage = session_observability.partial_provider_usage(raw)
     response_id = raw.get("id")
     context["_provider_response_audit"] = {
         "status": "provider_response_received",
         "usage": usage_for_log,
+        "observed_token_usage": partial_usage,
         "provider_response_id": response_id
         if isinstance(response_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
         else None,
@@ -13254,6 +13261,9 @@ async def _portfolio_role_call(
                 "provider_response_received"
             ):
                 response_received = True
+                partial = response_audit.get("observed_token_usage")
+                if isinstance(partial, dict) and response_usage is None:
+                    step["observed_token_usage"] = partial
                 if response_usage is None and isinstance(response_audit.get("usage"), dict):
                     response_usage = response_audit["usage"]
                 provider_response_id = response_audit.get("provider_response_id")
@@ -13700,6 +13710,11 @@ async def _portfolio_role_call(
                     estimated_cost_usd=estimate,
                 )
                 step["attempt_status"] = "usage_estimated" if estimate is not None else "unknown"
+            response_observation = context.get("_provider_response_audit")
+            if usage is None and isinstance(response_observation, dict):
+                partial = response_observation.get("observed_token_usage")
+                if isinstance(partial, dict):
+                    step["observed_token_usage"] = partial
             if usage is not None:
                 step["token_usage"] = usage
                 step["token_usage_status"] = (
@@ -17485,6 +17500,11 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             if provider_error_code is not None:
                 stage["provider_error_code"] = provider_error_code
             usage = _usage(raw) if isinstance(raw, dict) else None
+            partial = session_observability.partial_provider_usage(raw)
+            if usage is None and partial is not None:
+                stage["observed_token_usage"] = partial
+            else:
+                stage.pop("observed_token_usage", None)
             estimated = _estimate_cost(latest["model"], usage) if usage is not None else None
             if usage is not None:
                 stage["token_usage"] = usage
@@ -18484,6 +18504,11 @@ async def _worker(session_id: str, path: str) -> None:
                 "_provider_attempt_duration_seconds"
             )
             _save_transcript_acceptance(step, context)
+            response_observation = context.get("_provider_response_audit")
+            if usage is None and isinstance(response_observation, dict):
+                partial = response_observation.get("observed_token_usage")
+                if isinstance(partial, dict):
+                    step["observed_token_usage"] = partial
             if usage is not None:
                 step["token_usage"] = usage
                 step["token_usage_status"] = (
