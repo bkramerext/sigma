@@ -1,12 +1,12 @@
 SIGMA COMPREHENSIVE REMEDY — COORDINATOR MAILBOX
 Worker: BLUE
-Message: 013
-Status: COMBINED INTEGRATION — GRAY/GREEN/PURPLE
+Message: 014
+Status: FINAL RED INTEGRATION AND CI
 Ticket: #927 https://github.com/bkramerext/sigma/issues/927
 Scope: T1 — Transcript integrity and reconciliation
 Branch: blue/remedy-927
 
-Read the entire GitHub issue, including comments. Acknowledge message 013 in an issue comment (include your color). Begin the scoped work on your own branch from current main; one ticket, one PR targeting main, no self-merge. Do not modify other workers' files merely to coordinate. Before changing shared contracts, report proposed ownership/interfaces to Coordinator and obtain agreement; continue independent work meanwhile. Implement the ticket including its risk safeguards and acceptance criteria.
+Read the entire GitHub issue, including comments. Acknowledge message 014 in an issue comment (include your color). Begin the scoped work on your own branch from current main; one ticket, one PR targeting main, no self-merge. Do not modify other workers' files merely to coordinate. Before changing shared contracts, report proposed ownership/interfaces to Coordinator and obtain agreement; continue independent work meanwhile. Implement the ticket including its risk safeguards and acceptance criteria.
 
 Mandatory: no new UI without explicit operator approval (Yellow may revise existing About Box only); preserve research data, intellectual independence, bounded sessions and resumability; no live model calls for regression testing; do not publish private project/provider payloads or secrets; no unrelated refactors. Extend existing mechanisms. Check CI and resolve failures. Report any adverse consequence or incomplete criterion.
 
@@ -75,3 +75,6 @@ Your incoming reviewer is PURPLE for your own PR #935. Check direct PR reviews a
 
 MESSAGE 013 — COORDINATOR INTEGRATION DIRECTIVE
 Gray #932, Green #933 and Purple #936 have merged into main; Purple merge d94782bf. Your exact da03d8b2 standalone head has all seven required workflows passing and peer convergence with only explicit subprocess check=False since review. Integrate current main into your existing #935 branch, normal non-force history. Preserve merged changes in src/sigma/api.py, session_log.py, research_sessions.py, tests/research_sessions_driver.py and part4; check actual shared source and tests, including final-wire evidence catalog/attribution exclusion, accepted request identity, strict replay and passive diagnostic transfer. Resolve only scoped conflicts; escalate substantive shared contract disagreements to Coordinator. Do not weaken gates. Single consolidated push and fresh exact-head CI; exercise combined regressions with offline fixtures. Report actual evidence, limitations, and timed human wake-up request per new SOFTWARE_FACTORY section 5. Continue routine CI ownership without waiting for new directive. No paid calls, self-merge or deployment. ACK 013 and execute on poke.
+
+MESSAGE 014 — COORDINATOR FINAL INTEGRATION
+All seven workflows terminal PASS at 6dd2b9e36af8f398ded7167926c1cc7b8e7214a3. Red #937 merged at 4d527fc428c8090b8c758fea2be15c2e7fd522ec after your integration base; #935 now reports conflict. Integrate current main using normal non-force history, preserve both sides of shared research_sessions.py and tests, including Red's provider attempt clock, actual receipt/ledger invariants and Purple final-wire catalog, Blue attribution and Green export/Gray exact replay. Inspect full changed hunks, preserve test coverage and run combined deterministic/offline regression tests; escalate substantive contract conflicts. One consolidated push, fresh exact-head CI, report actual evidence and timed wake-up request until all green. No self-merge, gate weakening, paid calls or deployment. ACK 014 and execute immediately on poke.
