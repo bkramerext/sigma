@@ -429,17 +429,26 @@ def validated_observation(value: Any) -> dict[str, Any] | None:
     return deepcopy(value)
 
 
+def _private_export_bytes(value: dict[str, Any]) -> bytes:
+    """Reject rather than redact a bound review; changing it would break its attestation."""
+    from sigma.project_diagnostic_bundle import _clean
+
+    raw = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    if len(raw) > MAX_EVALUATION_BYTES:
+        raise ValueError("Independent observation exceeds the offline export limit")
+    if _clean(value) != value:
+        raise ValueError("Independent evaluation contains credential-like material")
+    return raw
+
+
 def encode_observation(observation: dict[str, Any]) -> bytes:
     """Private bounded bound-observation export, including controls and review."""
     verified = validated_observation(observation)
     if verified is None:
         raise ValueError("Invalid output-bound independent observation")
-    raw = json.dumps(
-        verified, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    if len(raw) > MAX_EVALUATION_BYTES:
-        raise ValueError("Independent observation exceeds export limit")
-    return raw
+    return _private_export_bytes(verified)
 
 
 def decode_observation(raw: bytes) -> dict[str, Any]:
@@ -456,12 +465,7 @@ def encode_evaluation(evaluation: dict[str, Any]) -> bytes:
     verified = validated_evaluation(evaluation)
     if verified is None:
         raise ValueError("Independent evaluation is inconsistent")
-    encoded = json.dumps(
-        verified, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    if len(encoded) > MAX_EVALUATION_BYTES:
-        raise ValueError("Independent evaluation exceeds the offline export limit")
-    return encoded
+    return _private_export_bytes(verified)
 
 
 def decode_evaluation(raw: bytes) -> dict[str, Any]:

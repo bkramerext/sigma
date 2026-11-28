@@ -139,3 +139,72 @@ resolution count is not current closure count. Unversioned/v1 projections cannot
 establish a supported resolution rate. Missing saved chronology prevents a rate.
 Frozen export passes the session-scoped saved Skeptic step inventory to the
 canonical v2 verifier, never derives evidence access or identities itself.
+
+
+## Acceptance completion proposal — existing Outcome Metrics disclosure
+
+Source audit: `frontend/src/main.tsx` defines ResearchOutcomeMetrics at line
+168 and renders the existing Other Outcome details > Metrics disclosure at
+1294–1298. It presently renders only operational/research_quality label-value
+groups; the existing session Status token row at 1302 is not a role-level
+statistics table. SessionLogPage.tsx:366–367 already displays individual
+Supervisor assessments in the transcript. No separate Statistics page or
+chart is present in this inspected source. Extend the existing Metrics
+disclosure, not the transcript, with one coherent read-only measurement
+presentation. **Proposed only; operator approval required.**
+
+**M2 — Usage and cost.** Read `session.outcome.metrics.economics` version 1.
+Show session totals first, then role and strategy group rows, then a
+strategy/cycle/role drill-down using `turns` and `attempts`. Every usage
+cell carries `total`, `known_subtotal`, `reported_attempts` and group
+`inventory_complete`; display null as “Unavailable”, and a known subtotal
+as “At least N recorded (K of L attempts)” rather than substituting zero.
+Show input and output with cached-input and reasoning as explicitly nested
+subsets, not additive columns. Cost uses `api_rate_equivalent_usd` with
+the read model's historical `definitions.price_basis`; separate actual
+reported usage from advisory `predispatch_estimates`. No subscription
+allowance, live price claim, or estimated provider bill. Include receipt
+status, failed/recovery attempts and unattributed scope, without counting
+a call as an accepted finding. A missing economics version is unavailable.
+
+**M8 — Five longitudinal dimensions.** Use `supervisor_timeline` with
+its recorded order, grouped by strategy ID and saved cycle; show five
+small multiples with fixed 0–10 scale, labelled objective alignment,
+originality, substantive advancement, evidence & validation, research
+health. Retain skipped/failed/interrupted slots as missing points with
+no interpolation or score of zero. Repeated attempts in a slot stay
+distinct; offer a textual row table with cycle, assessment status and
+five values for screen readers/keyboard and precise readings. Show a
+latch marker only when a persisted marker exists; null means “Not
+recorded”, even at 10. Never infer a latch, aggregate a composite score
+or promote a score to a research target. Separate process assessment
+from independent RQ; do not send display data back to the roles.
+
+**M12 — Human advisory.** Display `advisory.state`, recorded blockers,
+provider-limit categories and independent evidence state; distinguish
+insufficient evidence from possible diminishing returns, and access
+recovery from scientific closure. The explicit offline
+`attach_independent_advisory` adapter requires three consecutive,
+nonoverlapping saved windows with independently bound review evidence.
+Present qualified textual explanation and the observed window/evidence
+IDs if supplied, not a probability or a recommendation to terminate.
+Difficult worthwhile research may have long gaps; automatic_stop is
+always false. No automatic interventions, new provider calls, admission
+changes or paid assessment. A missing independent evaluation is not
+a stagnation signal.
+
+**Layout and verification:** retain existing disclosure/typography/copper
+palette. Session totals and advisory on top; compact tables with logical
+row/column headers, focusable disclosure per strategy; charts stack on
+narrow screens rather than shrink text. Use accessible names, keyboard
+navigation, textual missing-state markers, no color-only distinctions,
+no horizontal page overflow at 320/390px, no focus theft or scroll
+changes to the existing session/header/citation return behavior.
+After explicit approval, add real-Chromium tests at desktop/390/320px:
+mixed complete/partial/failed receipts and rollups (zero vs unknown),
+multiple strategies/cycles, five score series with a failed slot and
+unknown latch, independent advisory with missing/complete distinct
+windows, keyboard and readable table fallback, preserved Metrics
+collapse state and existing citation focus, no network/provider dispatch
+from rendering or importing. Run original browser suite unchanged.
+No implementation is authorized by this proposal.
