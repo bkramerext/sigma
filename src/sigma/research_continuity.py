@@ -335,6 +335,7 @@ def desired_outcome_coverage(
 ) -> list[dict[str, Any]]:
     """Record exact desired-outcome text and reported assessments, never a checklist."""
     versions: dict[str, dict[str, Any]] = {}
+
     def version_row(desired: str) -> dict[str, Any]:
         identifier = _digest(desired)
         return versions.setdefault(
