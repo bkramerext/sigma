@@ -534,9 +534,9 @@ def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "recorded" if errors else "insufficient_settled_pairs",
         "observed_pairs": len(errors),
-        "mean_absolute_input_error": sum(abs(error) for error in errors) / len(errors)
-        if errors
-        else None,
+        "mean_absolute_input_error": (
+            sum(abs(error) for error in errors) / len(errors) if errors else None
+        ),
         "entries": entries,
         "qualification": "Advisory uncalibrated estimates; hard bounds and actual usage prevail.",
     }
@@ -567,7 +567,7 @@ def source_coverage(record: dict[str, Any]) -> dict[str, Any]:
         if state not in ("adequate", "inadequate", "unavailable") or version is None:
             state = "unknown"
         versions.setdefault((identifier, version), set()).add(state)
-    counts = dict.fromkeys(("adequate", "inadequate", "unavailable", "unknown"), 0)
+    counts: dict[str, int] = dict.fromkeys(("adequate", "inadequate", "unavailable", "unknown"), 0)
     for values in versions.values():
         state = next(iter(values)) if len(values) == 1 else "unknown"
         counts[state] += 1
@@ -650,6 +650,8 @@ def obligation_rates(
         return {"status": "unavailable", "window_start": window_start, "window_end": window_end}
     created: set[str] = set()
     aliases: set[str] = set()
+    alias_events: set[tuple[str, str, str]] = set()
+    unknown_alias_events = 0
     resolved: set[str] = set()
     reopened: set[str] = set()
     seen: set[str] = set()
@@ -668,6 +670,21 @@ def obligation_rates(
         for alias in row.get("alias_ids", []) if isinstance(row.get("alias_ids"), list) else []:
             if isinstance(alias, str) and alias != identifier:
                 aliases.add(alias)
+        alias_history = row.get("alias_observations")
+        if isinstance(alias_history, list):
+            for observation in alias_history:
+                if not isinstance(observation, dict):
+                    unknown_alias_events += 1
+                    continue
+                # A canonical equivalent original observed is not a timed merge.
+                at = timestamp(observation.get("merge_at"))
+                alias = observation.get("alias_id")
+                if at is None or not isinstance(alias, str):
+                    unknown_alias_events += 1
+                elif start <= at < end:
+                    alias_events.add((identifier, alias, at.isoformat()))
+        elif row.get("alias_ids"):
+            unknown_alias_events += 1
         history = row.get("disposition_history")
         if not isinstance(history, list):
             missing += 1
@@ -703,7 +720,11 @@ def obligation_rates(
                         reopened.add(identifier)
                 previous = status
     duration_hours = (end - start).total_seconds() / 3600
-    complete = missing == 0 and ledger.get("unavailable_session_count") == 0
+    complete = (
+        missing == 0
+        and ledger.get("unavailable_session_count") == 0
+        and ledger.get("disposition_history_complete") is not False
+    )
     return {
         "status": "observed" if complete else "incomplete",
         "window_start": window_start,
@@ -712,7 +733,13 @@ def obligation_rates(
         "unique_addressed": len(resolved),
         "unique_reopened": len(reopened),
         "observed_aliases_all_time": len(aliases),
-        "deduplication_rate": None,  # Alias timestamps are not part of the canonical read model.
+        "observed_timed_alias_merges": len(alias_events),
+        "unknown_alias_timing_observations": unknown_alias_events,
+        "deduplication_rate": (
+            len(alias_events) / duration_hours
+            if complete and unknown_alias_events == 0 and ledger.get("alias_history_complete") is True
+            else None
+        ),
         "creation_per_hour": len(created) / duration_hours if complete else None,
         "resolution_per_hour": len(resolved) / duration_hours if complete else None,
         "unknown_observations": missing,

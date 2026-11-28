@@ -630,7 +630,7 @@ def _test_economics() -> None:
     raw = json.dumps({"input": "λ漢字"}, ensure_ascii=False).encode()
     reservation = research_budget.reserve_before_dispatch(ledger, call_id="call", request_body=raw)
     assert reservation["estimated_input_tokens"] == (len(raw) + 3) // 4
-    assert reservation["input_token_bound"] == len(raw) + 8192
+    assert reservation["input_token_bound"] == len(raw) + research_budget.INPUT_TOKEN_OVERHEAD_PER_CALL
     assert reservation["estimate_input_price_per_million"] == 2
     assert reservation["estimate_price_basis"] == "session_frozen_budget_rates_uncached"
     research_budget.settle_after_response(ledger, call_id="call", input_tokens=9, output_tokens=3)

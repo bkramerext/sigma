@@ -271,7 +271,9 @@ def replay_output(result: dict[str, Any]) -> dict[str, Any]:
             if identifier in evidence:
                 raise ValueError("Ambiguous replay evidence identity")
             # Explicit accepted output, not transport credentials or headers.
-            evidence[identifier] = deepcopy(item.get("output"))
+            output = item.get("output")
+            if output is not None:
+                evidence[identifier] = deepcopy(output)
     outcome = result.get("outcome")
     metrics = outcome.get("metrics") if isinstance(outcome, dict) else None
     economics = metrics.get("economics") if isinstance(metrics, dict) else None
