@@ -5,12 +5,13 @@ branches cannot both satisfy this contract until Coordinator combines them.
 """
 
 from copy import deepcopy
+from importlib import import_module
 
-from sigma import obligation_lifecycle
 from sigma import research_sessions as sessions
 
 
 def run() -> None:
+    obligation_lifecycle = import_module("sigma.obligation_lifecycle")
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     context = {
         "current_peer_access": {},
