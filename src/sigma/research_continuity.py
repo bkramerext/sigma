@@ -227,6 +227,19 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
                  "session_id": record.get("id"), "strategy_id": branch.get("strategy_id"),
                  "reason": _text(branch.get("reason") or branch.get("message"))[:500]}
             )
+    compilation = _object(record.get("supplied_evidence_compilation"))
+    for row in _rows(compilation.get("sources")):
+        status = row.get("status")
+        if status in ("failed", "unavailable", "denied") or row.get("incomplete_extract") is True:
+            result.append(
+                {
+                    "kind": "source_prerequisite_unavailable",
+                    "session_id": record.get("id"),
+                    "source_id": _text(row.get("id")),
+                    "code": "incomplete_extract" if row.get("incomplete_extract") is True else status,
+                    "qualification": "Recorded source acquisition gap; its importance to the objective is unassessed.",
+                }
+            )
     for _, artifact, source in entries:
         review = _object(artifact.get("objective_review"))
         codes = _texts(review.get("blocking_reasons"))
@@ -295,23 +308,44 @@ def desired_outcome_coverage(entries: Sequence[Entry], sessions: Sequence[Mappin
              "coverage": "unassessed", "reports": []},
         )
         row["session_ids"].append(session.get("id"))
+    available: dict[tuple[str, str], Mapping[str, Any]] = {}
     for session, artifact, source in entries:
+        session_id = _text(source.get("session_id"))
         desired = _text(session.get("desired_outcomes"))
         row = versions.get(_digest(desired))
         if row is None:
+            available[(session_id, _text(source.get("artifact_id")))] = source
             continue
         evidence = _object(_object(artifact.get("skeptic_output")).get("scientific_evidence_review"))
         requirements = _texts(evidence.get("objective_requirements"))
         matches = [item for item in requirements if item == desired or item in desired.splitlines()]
         if matches and _text(evidence.get("rationale")).strip():
+            basis_ids = _texts(evidence.get("basis_artifact_ids"))
+            step_numbers = evidence.get("basis_step_numbers")
+            reviewed_numbers = {
+                step.get("number")
+                for step in _argument(artifact)
+                if type(step.get("number")) is int
+                and _object(step.get("review")).get("disposition") == "accepted"
+            }
+            source_refs = [available.get((session_id, identifier)) for identifier in basis_ids]
+            has_basis = bool(basis_ids) and all(ref is not None for ref in source_refs)
+            has_step_basis = (
+                isinstance(step_numbers, list)
+                and bool(step_numbers)
+                and all(type(number) is int and number in reviewed_numbers for number in step_numbers)
+            )
             row["coverage"] = "assessment_reported"
             row["reports"].append(
                 {"source": dict(source), "matched_requirements": matches,
                  "sufficiency": _text(evidence.get("sufficiency")),
                  "rationale": _text(evidence.get("rationale"))[:500],
-                 "basis_artifact_ids": _texts(evidence.get("basis_artifact_ids")),
+                 "basis_artifact_ids": basis_ids,
+                 "basis_sources": [dict(ref) for ref in source_refs if ref is not None],
+                 "basis_state": "recorded_basis_available" if has_basis or has_step_basis else "basis_unverified_or_missing",
                  "qualification": "Exact recorded text match; actual coverage and evidence sufficiency unverified."}
             )
+        available[(session_id, _text(source.get("artifact_id")))] = source
     return list(versions.values())
 
 
