@@ -9823,7 +9823,7 @@ def _attach_requested_history(
     for result in results:
         earlier = previous.get(result["request_id"])
         if earlier and any(
-            earlier.get(key) is not None and earlier.get(key) != result.get(key)
+            earlier.get(key) and earlier.get(key) != result.get(key)
             for key in ("source_digest", "passage_ids")
         ):
             result["status"] = "source_changed_since_previous_attempt"

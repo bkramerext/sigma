@@ -1,6 +1,8 @@
 """Provider-free Wave 2 context allocation contracts."""
 
 from copy import deepcopy
+from importlib import import_module
+from importlib.util import find_spec
 from unittest.mock import patch
 
 from sigma import research_sessions as sessions
@@ -204,4 +206,60 @@ def run() -> None:
     assert skeptic_context["current_peer_access"]["status"] == "complete_saved_output_supplied"
     assert skeptic_context["current_peer_access"]["step_citable"] is True
     assert sessions._role_input_audit(live, "skeptic", skeptic_context, None)["request_body_bytes"]
+    # Actual wire pressure: optional history gives way to the entire peer,
+    # including Unicode/escaped material and exact request accounting.
+    pressure = deepcopy(live)
+    pressure["artifacts"][-1]["skeptic_output"]["response"] = 'λ"\\' * 2_500
+    pressure["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    baseline = sessions._agent_context(pressure, "investigator", 20)
+    baseline_audit = sessions._role_input_audit(pressure, "investigator", baseline, None)
+    bound = baseline_audit["request_body_bytes"] - 4_000
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", bound):
+        smaller = sessions._agent_context(pressure, "investigator", 20)
+        assert smaller["previous_skeptic_output"] == baseline["previous_skeptic_output"]
+        smaller_audit = sessions._role_input_audit(pressure, "investigator", smaller, None)
+        assert smaller_audit["request_body_bytes"] <= bound
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 1_000):
+        try:
+            sessions._agent_context(pressure, "investigator", 20)
+        except sessions.ResearchContextLimitError:
+            pass
+        else:
+            raise AssertionError("Unfit protected peer must fail before dispatch")
+
+    # This runs against PURPLE's actual service after integration, not a
+    # fabricated provider response or live acquisition.
+    if find_spec("sigma.research_source_quality") is not None:
+        from hashlib import sha256
+
+        quality = import_module("sigma.research_source_quality")
+        source_text = "The saved spectral boundary is a conditional mathematical claim."
+        frozen = deepcopy(live)
+        frozen["optional_external_evidence"] = [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source_text,
+                "excerpt_sha256": sha256(source_text.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+        frozen["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+            {"kind": "external_evidence", "target": "spectral boundary"}
+        ]
+        supplied = sessions._agent_context(frozen, "investigator", 20)
+        passage = supplied["retrieved_source_passages"][0]
+        assert supplied["context_retrieval_results"][0]["status"] == "available"
+        assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
+        assert not quality.passage_permissions(supplied)
+        assert quality.claim_basis(
+            {"basis_passage_ids": [passage["id"]]}, supplied, record=frozen
+        )["inspection_status"] == "unknown"
+        tampered = deepcopy(supplied)
+        tampered["retrieved_source_passages"][0]["text"] = "untrusted substitution"
+        reconcile_retrieval_results(tampered, record=frozen)
+        assert not tampered["retrieved_source_passages"]
+        assert tampered["context_retrieval_results"][0]["status"] == (
+            "omitted_or_invalid_passage"
+        )
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

@@ -312,18 +312,20 @@ def reconcile_retrieval_results(
     catalog = context.get("evidence_catalog")
     if not isinstance(catalog, dict):
         catalog = build_catalog(context)
+    permissions: set[str] = set()
+    if context.get("retrieved_source_passages"):
+        from importlib import import_module
+        from importlib.util import find_spec
+
+        if find_spec("sigma.research_source_quality") is not None:
+            permissions = import_module("sigma.research_source_quality").passage_permissions(
+                context, record=record
+            )
+        context["retrieved_source_passages"] = [
+            row for row in context["retrieved_source_passages"] if row.get("id") in permissions
+        ]
     for result in context.get("context_retrieval_results", []):
         if result.get("status") == "available" and result.get("passage_ids"):
-            from importlib import import_module
-            from importlib.util import find_spec
-
-            permissions = (
-                import_module("sigma.research_source_quality").passage_permissions(
-                    context, record=record
-                )
-                if find_spec("sigma.research_source_quality") is not None
-                else set()
-            )
             if not set(result["passage_ids"]) <= permissions:
                 result["status"] = "omitted_or_invalid_passage"
             continue
