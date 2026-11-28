@@ -747,6 +747,7 @@ def _optional_authority(
     raw = os.environ.get(_OPTIONAL_AUTHORITY_ENV, "")
     if not raw or len(raw) > 8192 or _OFFLINE_ACQUISITION.get():
         return None
+
     def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
