@@ -18,14 +18,16 @@ import re
 import socket
 import ssl
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 from uuid import UUID
 
 from sigma import project_evidence, research_reference_content, research_source_quality
-from sigma.projects import project_write_lock
+from sigma.projects import inspect_project, project_path, project_write_lock
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024
 MAX_LINK_SECONDS = 10
@@ -41,10 +43,13 @@ def _fetch_url_once(
     *,
     approved_urls: frozenset[str] | None = None,
     max_bytes: int = MAX_REMOTE_BYTES,
+    authority_check: Callable[[], bool] | None = None,
 ) -> tuple[bytes, str, str]:
     current = url
     deadline = time.monotonic() + MAX_LINK_SECONDS
     for redirect_count in range(3):
+        if authority_check is not None and not authority_check():
+            raise ValueError("external_authority_revoked")
         if approved_urls is not None and not _approved_external_url(current, approved_urls):
             raise ValueError("unapproved_external_destination")
         host, host_header, _, path, address_info = research_reference_content._public_endpoint(
@@ -57,6 +62,8 @@ def _fetch_url_once(
             "Accept-Encoding: identity\r\nUser-Agent: SIGMA-SuppliedEvidence/1.0\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
+        if authority_check is not None and not authority_check():
+            raise ValueError("external_authority_revoked")
         with socket.socket(family, socktype, proto) as raw:
             raw.settimeout(max(0.1, deadline - time.monotonic()))
             raw.connect(address)
@@ -516,6 +523,7 @@ def acquire_external_evidence(
     transport: Callable[[str], tuple[bytes, str, str]] | None = None,
     allow_live: bool = False,
     retry_failed: bool = False,
+    authority_check: Callable[[], bool] | None = None,
 ) -> dict:
     """Acquire optional evidence with explicit scope, durable bounded attempts.
 
@@ -526,8 +534,12 @@ def acquire_external_evidence(
     """
     if not _approved_external_url(url, approved_urls):
         return {"status": "denied", "reason": "unapproved_external_destination", "sources": []}
-    if transport is None and not allow_live:
+    if transport is None and (
+        not allow_live or authority_check is None or _OFFLINE_ACQUISITION.get()
+    ):
         return {"status": "denied", "reason": "live_acquisition_not_authorized", "sources": []}
+    if authority_check is not None and not authority_check():
+        return {"status": "denied", "reason": "external_authority_revoked", "sources": []}
     if type(attempt_limit) is not int or not 1 <= attempt_limit <= MAX_OPTIONAL_ATTEMPTS:
         return {"status": "denied", "reason": "invalid_acquisition_budget", "sources": []}
     try:
@@ -535,11 +547,14 @@ def acquire_external_evidence(
             raise ValueError("noncanonical_session_id")
     except (ValueError, TypeError):
         return {"status": "denied", "reason": "invalid_session_id", "sources": []}
-    project_evidence._require_source_editor()
-    # Validate real project/session membership before consulting or writing a ledger.
+    # Validate actual membership before consulting or writing a ledger.
     from sigma import research_sessions
 
-    research_sessions._read(path, session_id)
+    try:
+        project_evidence._require_source_editor()
+        research_sessions._read(path, session_id)
+    except project_evidence.ProjectError:
+        return {"status": "denied", "reason": "source_access_not_authorized", "sources": []}
     prefix = f"artifacts/source_material/snapshots/{session_id}/optional"
     ledger_path = prefix + "/acquisition.json"
 
@@ -570,6 +585,8 @@ def acquire_external_evidence(
         return json.dumps(ledger, ensure_ascii=False, sort_keys=True).encode("utf-8")
 
     def acquire(target: str, parent: str | None) -> tuple[dict, bytes | None]:
+        if authority_check is not None and not authority_check():
+            return {"status": "denied", "reason": "external_authority_revoked"}, None
         if not _approved_external_url(target, approved_urls):
             return {"status": "denied", "reason": "unapproved_external_destination"}, None
         with project_write_lock(path):
@@ -622,11 +639,16 @@ def acquire_external_evidence(
         try:
             if retry_delay:
                 time.sleep(retry_delay)
+            if authority_check is not None and not authority_check():
+                raise ValueError("external_authority_revoked")
             fetched = (
                 transport(target)
                 if transport is not None
                 else _fetch_url_once(
-                    target, approved_urls=approved_urls, max_bytes=MAX_OPTIONAL_BYTES
+                    target,
+                    approved_urls=approved_urls,
+                    max_bytes=MAX_OPTIONAL_BYTES,
+                    authority_check=authority_check,
                 )
             )
             data, media_type, resolved = fetched
@@ -700,9 +722,22 @@ def acquire_external_evidence(
 
 
 _OPTIONAL_AUTHORITY_ENV = "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY"
+_OFFLINE_ACQUISITION: ContextVar[bool] = ContextVar("offline_optional_acquisition", default=False)
 
 
-def _optional_authority(record: dict[str, Any]) -> tuple[frozenset[str], int] | None:
+@contextmanager
+def optional_acquisition_offline() -> Iterator[None]:
+    """Replay harnesses prohibit live acquisition even under a configured policy."""
+    token = _OFFLINE_ACQUISITION.set(True)
+    try:
+        yield
+    finally:
+        _OFFLINE_ACQUISITION.reset(token)
+
+
+def _optional_authority(
+    path: str, session_id: str, record: dict[str, Any]
+) -> tuple[frozenset[str], int] | None:
     """Server-operator scope only; never obtain permission from a saved project.
 
     A missing or malformed setting fails closed. Scope binds one exact project
@@ -710,26 +745,55 @@ def _optional_authority(record: dict[str, Any]) -> tuple[frozenset[str], int] | 
     No environment setting is written or enabled by this code.
     """
     raw = os.environ.get(_OPTIONAL_AUTHORITY_ENV, "")
-    if not raw or len(raw) > 8192:
+    if not raw or len(raw) > 8192 or _OFFLINE_ACQUISITION.get():
         return None
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate_authority_field")
+            result[key] = value
+        return result
+
     try:
-        policy = json.loads(raw)
+        policy = json.loads(raw, object_pairs_hook=unique_fields)
     except (ValueError, TypeError):
         return None
     if (
         not isinstance(policy, dict)
-        or set(policy) != {"project_id", "session_id", "approved_urls", "attempt_limit", "allow_live"}
+        or set(policy)
+        != {
+            "project_id",
+            "session_id",
+            "project_path",
+            "approved_urls",
+            "attempt_limit",
+            "allow_live",
+        }
         or policy.get("allow_live") is not True
         or not isinstance(record.get("project_id"), str)
         or not isinstance(record.get("id"), str)
         or policy["project_id"] != record["project_id"]
-        or policy["session_id"] != record["id"]
+        or policy["session_id"] != session_id
+        or record["id"] != session_id
+        or not isinstance(policy["project_path"], str)
         or type(policy["attempt_limit"]) is not int
         or not 1 <= policy["attempt_limit"] <= MAX_OPTIONAL_ATTEMPTS
         or not isinstance(policy["approved_urls"], list)
         or not 1 <= len(policy["approved_urls"]) <= 16
         or any(not isinstance(url, str) for url in policy["approved_urls"])
     ):
+        return None
+    try:
+        actual = inspect_project(path)
+        canonical = str(project_path(path))
+        if (
+            canonical != policy["project_path"]
+            or canonical != record.get("project_path")
+            or actual.project.id != policy["project_id"]
+        ):
+            return None
+    except (OSError, ValueError, project_evidence.ProjectError):
         return None
     approved = frozenset(policy["approved_urls"])
     if not all(_approved_external_url(url, approved) for url in approved):
@@ -758,11 +822,11 @@ async def service_optional_role_evidence(
 
     async with state_lock:
         record = research_sessions._read(path, session_id)
-        authority = _optional_authority(record)
-        if (
-            record.get("research_context_version") != 3
-            or record.get("status") not in {"queued", "running"}
-        ):
+        authority = _optional_authority(path, session_id, record)
+        if record.get("research_context_version") != 3 or record.get("status") not in {
+            "queued",
+            "running",
+        }:
             return
         branch = next(
             (
@@ -821,6 +885,8 @@ async def service_optional_role_evidence(
         if find_spec("sigma.research_context_access") is None:
             return
         request_resolver = import_module("sigma.research_context_access").role_retrieval_requests
+    if request_resolver is None:
+        return
     requests = request_resolver(branch_record, role, cycle)
     for request in requests[:4]:
         target = request.get("target")
@@ -838,7 +904,7 @@ async def service_optional_role_evidence(
             if (
                 current.get("project_id") != project_id
                 or current.get("status") not in {"queued", "running"}
-                or _optional_authority(current) != authority
+                or _optional_authority(path, session_id, current) != authority
             ):
                 return
         if authority is None:
@@ -849,6 +915,17 @@ async def service_optional_role_evidence(
             }
         else:
             approved, attempt_limit = authority
+
+            def still_authorized() -> bool:
+                try:
+                    latest = research_sessions._read(path, session_id)
+                    return (
+                        latest.get("status") in {"queued", "running"}
+                        and _optional_authority(path, session_id, latest) == authority
+                    )
+                except (OSError, ValueError, project_evidence.ProjectError):
+                    return False
+
             result = await asyncio.to_thread(
                 acquire_external_evidence,
                 path,
@@ -859,6 +936,7 @@ async def service_optional_role_evidence(
                 attempt_limit=attempt_limit,
                 transport=transport,
                 allow_live=transport is None,
+                authority_check=still_authorized,
             )
         async with state_lock:
             current = research_sessions._read(path, session_id)

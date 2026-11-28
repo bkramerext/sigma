@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -742,7 +743,11 @@ def test_optional_role_request_authority() -> None:
 
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "optional-role.sigma"
-        initialize_project(path, "Role evidence", "Investigate")
+        view = initialize_project(path, "Role evidence", "Investigate")
+        record["project_id"] = view.project.id
+        record["project_path"] = str(path.resolve())
+        policy["project_id"] = view.project.id
+        policy["project_path"] = str(path.resolve())
         with (
             patch.object(research_sessions, "_read", return_value=record),
             patch.object(research_sessions, "_save"),
@@ -773,13 +778,30 @@ def test_optional_role_request_authority() -> None:
                 )
             with patch.dict(
                 "os.environ",
-                {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps({**policy, "session_id": "other"})},
+                {
+                    "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(
+                        {**policy, "session_id": "other"}
+                    )
+                },
+            ):
+                service()
+                assert not calls
+            with patch.dict(
+                "os.environ",
+                {
+                    "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(
+                        {**policy, "project_path": str(path.with_name("copied.sigma"))}
+                    )
+                },
             ):
                 service()
                 assert not calls
             with patch.dict(
                 "os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
             ):
+                with research_supplied_evidence.optional_acquisition_offline():
+                    service()
+                    assert not calls
                 service()
                 service()
             assert calls == [url]
@@ -791,6 +813,38 @@ def test_optional_role_request_authority() -> None:
             lookup = research_source_quality.lookup_saved_passages(record, query=url)
             assert lookup["status"] == "available"
             assert lookup["passages"][0]["text"] == "The qualification is x > 0."
+
+
+def test_optional_authority_revocation_blocks_link_follow() -> None:
+    url = "https://example.org/index"
+    linked = "https://example.org/paper"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    calls = []
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "revoked.sigma"
+        initialize_project(path, "Revoked evidence", "Investigate")
+
+        def fetch(target: str):
+            calls.append(target)
+            os.environ["SIGMA_TEST_OPTIONAL_AUTHORITY"] = "revoked"
+            return b"<a href='/paper'>Evidence study</a>", "text/html", target
+
+        with (
+            patch.object(research_sessions, "_read", return_value={"id": session_id}),
+            patch.dict("os.environ", {"SIGMA_TEST_OPTIONAL_AUTHORITY": "approved"}),
+        ):
+            result = research_supplied_evidence.acquire_external_evidence(
+                str(path),
+                session_id,
+                url,
+                query="evidence",
+                approved_urls=frozenset({url, linked}),
+                attempt_limit=2,
+                transport=fetch,
+                authority_check=lambda: os.environ["SIGMA_TEST_OPTIONAL_AUTHORITY"] == "approved",
+            )
+            assert calls == [url]
+            assert result["sources"][1]["reason"] == "external_authority_revoked"
 
 
 def test_method_reference_relevance() -> None:
@@ -821,6 +875,7 @@ def test_method_reference_relevance() -> None:
 
 
 if __name__ == "__main__":
+    test_optional_authority_revocation_blocks_link_follow()
     test_optional_role_request_authority()
     test_optional_acquisition_pending_is_not_replayed()
     test_optional_failure_retry_and_interruption()

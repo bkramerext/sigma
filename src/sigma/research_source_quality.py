@@ -105,7 +105,9 @@ def assess_extraction(
     normalized = " ".join(text.split())
     if not normalized:
         reason = (
-            "navigation_or_index_only" if shape is not None and shape.links else "no_extractable_text"
+            "navigation_or_index_only"
+            if shape is not None and shape.links
+            else "no_extractable_text"
         )
         return {"state": "inadequate", "reason": reason}
     if _DENIAL.match(normalized) and len(normalized) <= 500:
