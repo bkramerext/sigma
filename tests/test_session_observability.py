@@ -571,6 +571,41 @@ def _test_economics() -> None:
     slots = research_metrics.supervisor_slots({"supervisor_reviews": [skipped]}, [])
     assert slots[0]["status"] == "skipped" and not slots[0]["committed"]
     assert all(value is None for value in slots[0]["scores"].values())
+    interleaved = research_metrics.supervisor_slots(
+        {"supervisor_reviews": [skipped]},
+        [
+            {"id": "r3", "role": "supervisor", "strategy_id": "one", "cycle": 3, "status": "failed"},
+            {"id": "r1", "role": "supervisor", "strategy_id": "one", "cycle": 1, "status": "completed"},
+        ],
+    )
+    assert [row["cycle"] for row in interleaved] == [1, 2, 3]
+    partial = deepcopy(first)
+    partial["id"] = "unattributed"
+    partial.pop("strategy_id")
+    partial["token_usage"] = {"input_tokens": 17, "cached_input_tokens": 19}
+    partial.pop("provider_input_audit")
+    partial["token_usage_status"] = "partial_reported"
+    unknown_scope = research_metrics.project(
+        {"strategy_runs": [{"strategy_id": "one"}, {"strategy_id": "two"}]},
+        [partial, first], [first], inventory_complete=True, unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: 0.1,
+    )
+    assert unknown_scope["session"]["input_tokens"]["total"] == 118
+    assert unknown_scope["session"]["output_tokens"]["total"] is None
+    assert unknown_scope["strategies"][1]["input_tokens"]["total"] is None
+    assert unknown_scope["unattributed_usage"]["strategy"]["input_tokens"]["known_subtotal"] == 17
+    assert "new" not in unknown_scope["attempts"][1]["context_reuse"]["byte_weights"]
+    assert unknown_scope["attempts"][0]["cached_input_tokens"] is None
+    raw_partial = {"usage": {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}}
+    assert obs.partial_provider_usage(raw_partial) == {
+        "input_tokens": 17, "output_tokens": None, "cached_input_tokens": None, "reasoning_tokens": None,
+    }
+    from sigma import research_sessions
+
+    assert research_sessions._usage(raw_partial) is None
+    assert research_sessions._usage({"usage": {**raw_partial["usage"], "output_tokens": 2}}) == {
+        "input_tokens": 17, "output_tokens": 2, "cached_input_tokens": None,
+    }
 
     # The export path must not expand every compressed request before applying its bound.
     saved = deepcopy(first)
@@ -614,6 +649,16 @@ def _test_economics() -> None:
     assert coverage["extraction_quality"]["inadequate"] == 1
     assert coverage["extraction_quality"]["unknown"] == 1
     assert coverage["inspected_claims"] is None
+    optional = research_metrics.source_coverage({
+        "supplied_evidence_compilation": {"sources": []},
+        "optional_external_evidence": [{
+            "id": "optional", "status": "retrieved", "content_sha256": "a" * 64,
+            "extraction_quality": {"state": "adequate"},
+        }],
+    })
+    assert optional["inventory_scope"]["optional_saved_inventory"] is True
+    assert optional["retrieval_status"]["retrieved"] == 1
+    assert optional["source_versions"] == 1
     _test_passage_development()
     changes = research_metrics.recorded_research_changes(
         {"change_counts": {"repetition": 2, "refinement_recorded": 1}, "blockers": []}
@@ -646,6 +691,13 @@ def _test_economics() -> None:
     assert estimates["entries"][0]["actual_minus_estimate"] == 9 - (len(raw) + 3) // 4
     assert estimates["entries"][1]["settled_input_tokens"] is None
     assert estimates["entries"][1]["actual_minus_estimate"] is None
+    assert estimates["entries"][0]["request_body_bytes"] == len(raw)
+    assert estimates["entries"][0]["estimate_input_price_per_million"] == 2
+    assert estimates["entries"][0]["estimate_output_price_per_million"] == 4
+    assert estimates["entries"][0]["output_token_reservation"] == 10
+    assert estimates["entries"][0]["estimated_cost_usd_uncached_output_reservation"] == (
+        reservation["estimated_cost_usd_uncached_output_reservation"]
+    )
 
 
 def _test_passage_development() -> None:
@@ -787,7 +839,7 @@ def _test_independent_rq() -> None:
     assert rq.advisory([forged] * 3, [])["state"] == "insufficient_independent_evidence"
     empty = rq.evaluate([], finding_ids=set(), evidence_ids=set(), total_tokens=100)
     assert empty["contributions_per_100k_tokens"] is None
-    assert rq.advisory([superficial] * 3, [])["state"] == "review_possible_diminishing_returns"
+    assert rq.advisory([superficial] * 3, [])["state"] == "insufficient_independent_evidence"
     assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
     assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
     assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
@@ -861,21 +913,23 @@ def _test_independent_rq() -> None:
     assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
-        output = {
-            "findings": [variant],
-            "finding_ids": evaluation["finding_ids"],
-            "evidence_ids": evaluation["evidence_ids"],
+        result = {
+            "artifacts": [
+                {"id": identifier, "claim": variant}
+                for identifier in evaluation["finding_ids"]
+            ],
+            "steps": [{"id": "e", "status": "completed", "output": {"argument": variant}}],
+            "outcome": {"metrics": {"economics": {"session": {
+                "input_tokens": {"total": evaluation["total_tokens"]},
+                "output_tokens": {"total": 0},
+            }}}},
         }
-        return {
-            "seed": seed,
-            "starting_sha256": digest,
-            "mode": "offline",
-            "controls": {"model": "fixture", "effort": "fixed"},
-            "variant_settings": {"variant": variant},
-            "output": output,
-            "reviewed_output_sha256": rq.freeze(output),
-            "evaluation": evaluation,
-        }
+        return rq.replay_observation(
+            state, result, evaluation["review_observations"], seed=seed,
+            controls={"model": "fixture", "effort": "fixed"},
+            variant_settings={"variant": variant},
+            reviewed_output_sha256=rq.freeze(rq.replay_output(result)),
+        )
 
     a = [observation(1, "a", superficial), observation(2, "a", superficial)]
     b = [observation(1, "b", meaningful), observation(2, "b", meaningful)]
@@ -884,6 +938,8 @@ def _test_independent_rq() -> None:
     assert matched["sample_rate_delta_stddev"] == 0
     assert state == original
     assert rq.decode_evaluation(rq.encode_evaluation(meaningful)) == meaningful
+    assert rq.decode_observation(rq.encode_observation(a[0])) == a[0]
+    assert rq.validated_observation(meaningful) is None
     fixture = {
         "artifacts": [{"id": "a", "claim_or_question": "Synthetic result"}],
         "steps": [{"id": "e", "status": "completed", "output": {"argument": "fixture"}}],
@@ -907,12 +963,51 @@ def _test_independent_rq() -> None:
         reviewed_output_sha256=observation_digest,
     )
     assert replayed["evaluation"]["total_tokens"] == 100
+    assert rq.validate_replay_output(replayed["output"])
+    assert rq.validated_observation(replayed) == replayed
+    for key in ("finding_digests", "evidence_digests", "reported_total_tokens"):
+        stripped = deepcopy(replayed)
+        stripped["output"].pop(key)
+        stripped["reviewed_output_sha256"] = rq.freeze(stripped["output"])
+        assert rq.validated_observation(stripped) is None
+    stale = deepcopy(replayed)
+    stale["output"]["finding_digests"]["a"] = "f" * 64
+    stale["reviewed_output_sha256"] = rq.freeze(stale["output"])
+    stale.pop("review_binding_sha256")
+    stale["review_binding_sha256"] = rq.freeze(stale)
+    assert rq.validated_observation(stale) is None
+    assert not rq.validate_replay_output({**replayed["output"], "evidence_digests": {}})
     assert replayed["evaluation"]["contributions_per_100k_tokens"] == 1000
     assert fixture == fixture_original
+    saved_records = []
+    windows = []
+    for number in (1, 2, 3):
+        saved = deepcopy(fixture)
+        saved.update(id=f"session-{number}", project_id="project", session_number=number, status="ended")
+        saved["artifacts"][0]["claim_or_question"] = f"Repetition {number}"
+        saved_records.append(saved)
+        assessment = {**substantive, "kind": "repetition", "importance": "minor"}
+        observed = rq.replay_observation(
+            state, saved, [assessment], seed=number, controls={}, variant_settings={},
+            reviewed_output_sha256=rq.freeze(rq.replay_output(saved)),
+        )
+        windows.append(rq.observed_window([saved], observed))
+    assert rq.advisory(windows, [], saved_records=saved_records)["state"] == (
+        "review_possible_diminishing_returns"
+    )
+    assert rq.advisory([windows[0]] * 3, [], saved_records=saved_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    assert rq.advisory(windows[::-1], [], saved_records=saved_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    assert research_metrics.attach_independent_advisory({}, windows, saved_records=saved_records)[
+        "advisory"
+    ]["state"] == "review_possible_diminishing_returns"
     partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
     assert partial["rate_pairs_available"] == 1
     for invalid in (
-        [observation(1, "b", forged), b[1]],
+        [{**b[0], "evaluation": forged}, b[1]],
         [b[0], {**b[1], "variant_settings": {"variant": "a"}}],
         [b[0], {**b[1], "controls": {"model": "different"}}],
         [b[0], {**b[1], "output": {**b[1]["output"], "findings": ["tampered"]}}],

@@ -102,3 +102,31 @@ inventories and unavailable endpoints are explicit unavailable states. No
 alias merge timestamp is fabricated. No change to obligation admission or closure.
 
 The combined tree must run `uv run --locked --no-sync python tests/test_session_observability.py --integrated` explicitly. Missing GREEN/PURPLE code fails this mode. It checks immutable canonical identity/window and real trusted-source citation verification; production accepted-output replay remains GRAY's combined check.
+
+## Reverse adversarial review corrections
+
+Bound observations require canonical finding/evidence digest inventories,
+explicit token and API-equivalent cost totals (null for unknown), and each
+independent review's attestation of the exact output digest. The private
+observation envelope includes starting digest, declared controls and arm,
+seed, individual reviews and a canonical integrity digest. Use
+`encode_observation` and `decode_observation` for comparison evidence;
+`encode_evaluation` exports an unbound rubric only. Integrity checks do not
+authenticate a reviewer or establish that a caller executed a real offline
+trial. Strict production replay remains separately required.
+
+Diminishing-return advice requires three distinct consecutive completed
+saved session windows from one project, each independently reviewed
+against its actual saved output. The explicitly invoked
+`attach_independent_advisory` read-model adapter revalidates the windows
+against supplied saved records; repeated, ambiguous, missing or reordered
+observations cannot establish the advisory. No automatic intervention.
+
+Known partial usage is observational only; settlement still requires
+complete input and output. Unattributed scope amounts are exposed separately
+and potentially affected group totals remain unknown; preceding ambiguous
+scope observations invalidate claims of novelty in plausible later scopes.
+Supervisor slots sort by strategy and cycle, retaining saved order within a
+slot. Frozen numeric cost estimates and rates remain separate from reported
+settlement. Mandatory and optional source inventories are separately marked
+known or unknown; neither retrieval nor extraction proves inspection.
