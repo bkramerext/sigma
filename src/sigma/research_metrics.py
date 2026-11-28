@@ -56,7 +56,12 @@ _CONTEXT_CATEGORIES = {
     "other_strategy_evidence": "peer_strategy_evidence",
     "peer_handoffs": "peer_strategy_evidence",
     "approved_continuation": "continuation",
+    "previous_skeptic_output": "current_peer",
+    "current_peer_access": "audit_metadata",
+    "context_retrieval_results": "audit_metadata",
+    "retrieved_source_passages": "source_material",
     "current_investigation": "current_peer",
+    "problem": "objective_and_strategy",
     "investigator_output": "current_peer",
     "skeptic_output": "current_peer",
     "execution_tools": "tool_metadata",
@@ -148,9 +153,7 @@ def _identifier(row: dict[str, Any]) -> str | None:
 
 def _safe_label(value: Any) -> str | None:
     return (
-        value
-        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
-        else None
+        value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) else None
     )
 
 
@@ -224,11 +227,25 @@ def supervisor_timeline(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "strategy_id": _safe_label(row.get("strategy_id")),
                 "cycle": row.get("cycle") if type(row.get("cycle")) is int else None,
                 "committed": committed,
+                "status": _safe_label(row.get("status")),
                 "scores": scores,
                 "latch": None,  # No durable latch marker in the historical review schema.
             }
         )
     return timeline
+
+
+def supervisor_slots(record: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Retain saved review slots that were never provider attempts."""
+    attempts = [row for row in rows if row.get("role") == "supervisor"]
+    known = {_identifier(row) for row in attempts if _identifier(row)}
+    raw = record.get("supervisor_reviews")
+    for row in obs.unique_rows(raw):
+        if _identifier(row) in known:
+            continue
+        if row.get("status") not in ("running", "completed", "failed", "interrupted"):
+            attempts.append({**row, "role": "supervisor"})
+    return supervisor_timeline(attempts)
 
 
 def project(
@@ -239,6 +256,7 @@ def project(
     inventory_complete: bool,
     unrecorded_attempts: int,
     estimate_cost: Callable[[str, dict[str, int | None]], float | None],
+    expansion_skips: int = 0,
 ) -> dict[str, Any]:
     """Shared passive read model for session diagnostics and offline export."""
     simulated = record.get("simulated") is True or record.get("mode") == "mock"
@@ -250,18 +268,16 @@ def project(
             identifier
             and isinstance(audit, dict)
             and isinstance(audit.get("request_body_sha256"), str)
+            and isinstance(audit.get("request_body"), dict)
+            and audit.get("status") != "audit_unavailable_or_corrupt"
         ):
-            if (
-                isinstance(audit.get("request_body"), dict)
-                and audit.get("status") != "audit_unavailable_or_corrupt"
-            ):
-                audits[identifier, audit["request_body_sha256"]] = audit
+            audits[identifier, audit["request_body_sha256"]] = audit
 
     history: dict[tuple[str, str | None], set[str]] = {}
     uncertain_history: set[tuple[str, str | None]] = set()
     fingerprints = 0
     analyzed_wire_bytes = 0
-    skipped_wire_attempts = 0
+    skipped_wire_attempts = expansion_skips
     entries: list[dict[str, Any]] = []
     groups: dict[tuple[str, str | None, int | None], list[dict[str, Any]]] = {}
     role_groups: dict[str, list[dict[str, Any]]] = {}
@@ -409,7 +425,7 @@ def project(
             [row for row in rows if row.get("attempt_status") != "not_dispatched"],
             record.get("strategy_id"),
         ),
-        "supervisor_timeline": supervisor_timeline(rows),
+        "supervisor_timeline": supervisor_slots(record, rows),
     }
 
 
@@ -422,6 +438,8 @@ def from_saved_record(
     """Recompute the same projection for an explicitly private diagnostic export."""
     diagnostic_steps = []
     expanded_steps = []
+    remaining = MAX_ANALYZED_WIRE_BYTES
+    expansion_skips = 0
     raw_steps = record.get("steps")
     for step in raw_steps if isinstance(raw_steps, list) else []:
         if not isinstance(step, dict):
@@ -430,13 +448,26 @@ def from_saved_record(
         copy["_observed_audit_integrity"] = None
         saved = step.get("provider_input_audit")
         if isinstance(saved, dict):
-            audit = dict(saved)
-            expand_audit(audit)
-            copy["_observed_audit_integrity"] = (
-                audit.get("status") != "audit_unavailable_or_corrupt"
-                and isinstance(audit.get("request_body"), dict)
-            )
-            expanded_steps.append({**copy, "provider_input_audit": audit})
+            # Legacy/malformed declarations can expand up to the per-body hard limit.
+            # Reserve that amount before any decompression; never trust a small
+            # unverified declaration to authorize another large expansion.
+            size = saved.get("request_body_bytes")
+            reservation = 1_000_000
+            if remaining < reservation:
+                expansion_skips += 1
+            else:
+                remaining -= reservation
+                audit = dict(saved)
+                audit.pop("request_body", None)
+                expand_audit(audit)
+                copy["_observed_audit_integrity"] = audit.get(
+                    "status"
+                ) != "audit_unavailable_or_corrupt" and isinstance(audit.get("request_body"), dict)
+                if copy["_observed_audit_integrity"]:
+                    actual = _wire_bytes(audit["request_body"])
+                    if type(size) is int and actual == size and actual <= reservation:
+                        remaining += reservation - actual
+                        expanded_steps.append({**copy, "provider_input_audit": audit})
         diagnostic_steps.append(copy)
     rows, gap = obs.attempts(
         {**record, "steps": diagnostic_steps} if isinstance(raw_steps, list) else record
@@ -448,6 +479,7 @@ def from_saved_record(
         inventory_complete=obs.inventory_complete(record, rows, gap),
         unrecorded_attempts=gap,
         estimate_cost=estimate_cost,
+        expansion_skips=expansion_skips,
     )
 
 
@@ -497,20 +529,31 @@ def obligation_rates(
             missing += 1
             continue
         previous = None
+        previous_at = None
+        transitions: list[tuple[datetime, str]] = []
         for event in history:
             if not isinstance(event, dict):
                 missing += 1
-                continue
+                break
             status = event.get("status")
-            at = timestamp(event.get("timestamp") or event.get("observed_at"))
-            if at is None:
+            at = timestamp(event.get("observed_at") or event.get("timestamp"))
+            if (
+                at is None
+                or not isinstance(status, str)
+                or (previous_at is not None and at < previous_at)
+            ):
                 missing += 1
-            elif start <= at < end:
-                if status == "addressed" and previous != "addressed":
-                    resolved.add(identifier)
-                if previous == "addressed" and status in ("unresolved", "actionable", "blocked"):
-                    reopened.add(identifier)
-            previous = status
+                break
+            transitions.append((at, status))
+            previous_at = at
+        else:
+            for at, status in transitions:
+                if start <= at < end:
+                    if status == "addressed" and previous != "addressed":
+                        resolved.add(identifier)
+                    if previous == "addressed" and status in ("unresolved", "actionable", "blocked"):
+                        reopened.add(identifier)
+                previous = status
     duration_hours = (end - start).total_seconds() / 3600
     complete = missing == 0 and ledger.get("unavailable_session_count") == 0
     return {

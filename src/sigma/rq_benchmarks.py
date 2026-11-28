@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from copy import deepcopy
 from statistics import mean, stdev
 from typing import Any
 
@@ -137,11 +138,14 @@ def evaluate(
     total_tokens: int | None,
 ) -> dict[str, Any]:
     """A multidimensional review. Conflicting or absent reviews remain unknown."""
+    accepted_reviews: list[dict[str, Any]] = []
     selected: dict[str, dict[str, Any]] = {}
     conflicted: set[str] = set()
     for row in assessments:
         if not _assessment(row, evidence_ids) or row["finding_id"] not in finding_ids:
             continue
+        row = deepcopy(row)
+        accepted_reviews.append(row)
         identifier = row["finding_id"]
         if identifier in selected and row != selected[identifier]:
             conflicted.add(identifier)
@@ -156,7 +160,7 @@ def evaluate(
         and row["importance"] == "material"
         and row["alignment"] == "objective"
     ]
-    complete = set(selected) == finding_ids
+    complete = bool(finding_ids) and set(selected) == finding_ids
     tokens_known = type(total_tokens) is int and total_tokens >= 0
     rate = (
         len(meaningful) * 100_000 / total_tokens
@@ -174,14 +178,37 @@ def evaluate(
             for field in ("kind", "rigor", "importance", "alignment")
         },
         "material_supported_objective_contributions": len(meaningful),
-        "material_supported_contribution_kinds": dict(
-            Counter(row["kind"] for row in meaningful)
-        ),
+        "material_supported_contribution_kinds": dict(Counter(row["kind"] for row in meaningful)),
         "contributions_per_100k_tokens": rate,
         "total_tokens": total_tokens if tokens_known else None,
         "evidence": list(selected.values()),
+        "review_observations": accepted_reviews,
+        "assessment_complete": complete,
         "limitations": "Independent qualitative judgments, not proof or a research objective.",
     }
+
+
+def validated_evaluation(value: Any) -> dict[str, Any] | None:
+    """Require every supplied summary to match recomputed independent observations."""
+    if not isinstance(value, dict) or value.get("rubric") != RUBRIC_VERSION:
+        return None
+    findings, evidence = value.get("finding_ids"), value.get("evidence_ids")
+    reviews = value.get("review_observations")
+    if (
+        not isinstance(findings, list)
+        or any(not isinstance(item, str) for item in findings)
+        or not isinstance(evidence, list)
+        or any(not isinstance(item, str) for item in evidence)
+        or not isinstance(reviews, list)
+    ):
+        return None
+    expected = evaluate(
+        reviews,
+        finding_ids=set(findings),
+        evidence_ids=set(evidence),
+        total_tokens=value.get("total_tokens"),
+    )
+    return expected if expected == value else None
 
 
 def compare(
@@ -220,27 +247,27 @@ def compare(
                     or identifiers != row["output"].get(key)
                 ):
                     raise ValueError("Independent review is not bound to the saved output IDs")
-            # Verify the summary rather than trusting a supplied numerical score.
-            # An incomplete/conflicting review remains incomplete on recomputation.
-            if evaluation.get("unassessed_or_conflicting") == 0 and evaluation != evaluate(
-                evaluation.get("evidence", []),
-                finding_ids=set(evaluation["finding_ids"]),
-                evidence_ids=set(evaluation["evidence_ids"]),
-                total_tokens=evaluation.get("total_tokens"),
-            ):
+            verified = validated_evaluation(evaluation)
+            if verified is None:
                 raise ValueError("Benchmark evaluation does not match independent evidence")
-            result[seed] = row
+            result[seed] = {**row, "evaluation": verified}
         return result
 
     a, b = collect(variant_a), collect(variant_b)
     if not a or set(a) != set(b):
         raise ValueError("Both variants require the same nonempty set of seeds")
+    first_seed = min(a)
+    controls = a[first_seed]["controls"]
+    a_settings = a[first_seed]["variant_settings"]
+    b_settings = b[first_seed]["variant_settings"]
     differences = []
     pairs = []
     for seed in sorted(a):
         left, right = a[seed], b[seed]
-        if left["controls"] != right["controls"]:
-            raise ValueError("Benchmark controls must be identical")
+        if left["controls"] != controls or right["controls"] != controls:
+            raise ValueError("Benchmark controls must be identical across all pairs")
+        if left["variant_settings"] != a_settings or right["variant_settings"] != b_settings:
+            raise ValueError("Benchmark arm settings must be identical across all seeds")
         if left["variant_settings"] == right["variant_settings"]:
             raise ValueError("Benchmark variants must identify their differing settings")
         x, y = left["evaluation"], right["evaluation"]
@@ -248,10 +275,16 @@ def compare(
         first = x.get("contributions_per_100k_tokens")
         second = y.get("contributions_per_100k_tokens")
         delta = None
-        if type(first) in (int, float) and type(second) in (int, float):
-            if first >= 0 and second >= 0 and first < float("inf") and second < float("inf"):
-                delta = second - first
-                differences.append(delta)
+        if (
+            x["assessment_complete"]
+            and y["assessment_complete"]
+            and type(first) in (int, float)
+            and type(second) in (int, float)
+            and 0 <= first < float("inf")
+            and 0 <= second < float("inf")
+        ):
+            delta = second - first
+            differences.append(delta)
         pairs.append(
             {
                 "seed": seed,
@@ -276,26 +309,21 @@ def compare(
     }
 
 
-def advisory(
-    windows: list[dict[str, Any]], blockers: list[dict[str, Any]]
-) -> dict[str, Any]:
+def advisory(windows: list[dict[str, Any]], blockers: list[dict[str, Any]]) -> dict[str, Any]:
     """Flag a review opportunity only; never recommend automatic termination."""
-    recent = windows[-3:]
-    evaluated = (
-        len(recent) == 3
-        and all(
-            item.get("rubric") == RUBRIC_VERSION
-            and item.get("unassessed_or_conflicting") == 0
-            and type(item.get("total_tokens")) is int
-            and item["total_tokens"] > 0
-            and type(item.get("material_supported_objective_contributions")) is int
-            for item in recent
-        )
+    recent = [validated_evaluation(item) for item in windows[-3:]]
+    evaluated = len(recent) == 3 and all(
+        item is not None
+        and item["assessment_complete"]
+        and type(item["total_tokens"]) is int
+        and item["total_tokens"] > 0
+        for item in recent
     )
     if blockers:
         state = "prerequisite_review"
     elif evaluated and all(
-        item["material_supported_objective_contributions"] == 0 for item in recent
+        item is not None and item["material_supported_objective_contributions"] == 0
+        for item in recent
     ):
         state = "review_possible_diminishing_returns"
     elif evaluated:

@@ -6,9 +6,10 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from typing import Any
+from unittest.mock import patch
 
-from sigma import session_observability as obs
 from sigma import research_metrics
+from sigma import session_observability as obs
 
 
 def _at(seconds: int) -> datetime:
@@ -564,6 +565,29 @@ def _test_economics() -> None:
     assert scores[0]["scores"]["objective_alignment"] == 10
     assert scores[0]["scores"]["originality"] is None
     assert all(value is None for value in scores[1]["scores"].values())
+    skipped = {"id": "skipped", "status": "skipped", "cycle": 2, "strategy_id": "one"}
+    slots = research_metrics.supervisor_slots({"supervisor_reviews": [skipped]}, [])
+    assert slots[0]["status"] == "skipped" and not slots[0]["committed"]
+    assert all(value is None for value in slots[0]["scores"].values())
+
+    # The export path must not expand every compressed request before applying its bound.
+    saved = deepcopy(first)
+    saved["provider_input_audit"].pop("request_body")
+    expansions = []
+
+    def expand(audit: dict[str, Any]) -> None:
+        expansions.append(True)
+        audit["request_body"] = first["provider_input_audit"]["request_body"]
+
+    with patch.object(research_metrics, "MAX_ANALYZED_WIRE_BYTES", 1_000_000):
+        bounded = research_metrics.from_saved_record(
+            {"steps": [saved, {**saved, "id": "second"}], "calls_used": 2},
+            expand_audit=expand,
+            estimate_cost=lambda model, usage: None,
+        )
+    assert len(expansions) == 1
+    assert bounded["wire_attempts_skipped_at_size_limit"] == 1
+    assert bounded["session"]["input_tokens"]["known_subtotal"] == 202
 
 
 def _test_independent_rq() -> None:
@@ -607,9 +631,7 @@ def _test_independent_rq() -> None:
     assert meaningful["material_supported_objective_contributions"] == 2
     assert meaningful["contributions_per_100k_tokens"] == 1
     assert meaningful["material_supported_contribution_kinds"]["correction"] == 1
-    superficial = rq.evaluate(
-        [repeated], finding_ids={"c"}, evidence_ids={"e"}, total_tokens=10
-    )
+    superficial = rq.evaluate([repeated], finding_ids={"c"}, evidence_ids={"e"}, total_tokens=10)
     assert superficial["contributions_per_100k_tokens"] == 0
     unknown = rq.evaluate(
         [{**substantive, "reviewer_kind": "supervisor"}],
@@ -625,6 +647,12 @@ def _test_independent_rq() -> None:
         total_tokens=100,
     )
     assert conflict["unassessed_or_conflicting"] == 1
+    assert rq.validated_evaluation(conflict) == conflict
+    forged = {**unknown, "contributions_per_100k_tokens": 100}
+    assert rq.validated_evaluation(forged) is None
+    assert rq.advisory([forged] * 3, [])["state"] == "insufficient_independent_evidence"
+    empty = rq.evaluate([], finding_ids=set(), evidence_ids=set(), total_tokens=100)
+    assert empty["contributions_per_100k_tokens"] is None
     assert rq.advisory([superficial] * 3, [])["state"] == "review_possible_diminishing_returns"
     assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
     assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
@@ -651,6 +679,26 @@ def _test_independent_rq() -> None:
     assert rates["observed_aliases_all_time"] == 1
     assert rates["deduplication_rate"] is None
     assert rates["creation_per_hour"] == 1
+    unordered = research_metrics.obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "observed_at": "2026-01-01T01:20:00+00:00"},
+                        {"status": "unresolved", "observed_at": "2026-01-01T01:10:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert unordered["status"] == "incomplete"
+    assert unordered["resolution_per_hour"] is None
+    assert unordered["unique_reopened"] == 0
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -673,6 +721,19 @@ def _test_independent_rq() -> None:
     assert matched["mean_rate_delta"] == 1
     assert matched["sample_rate_delta_stddev"] == 0
     assert state == original
+    partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
+    assert partial["rate_pairs_available"] == 1
+    for invalid in (
+        [observation(1, "b", forged), b[1]],
+        [b[0], {**b[1], "variant_settings": {"variant": "a"}}],
+        [b[0], {**b[1], "controls": {"model": "different"}}],
+    ):
+        try:
+            rq.compare(state, a, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Tampered or heterogeneous comparison accepted")
     try:
         rq.compare(state, a, [{**b[0], "starting_sha256": "bad"}, b[1]])
     except ValueError:

@@ -56,3 +56,11 @@ canonical obligation lifecycle adapter reports window-specific counts only
 where timestamps exist; a timed dedup rate requires timestamped alias evidence.
 Peer source/delta integration, explicit independent-assessment export and full
 production replay evidence remain additional acceptance obligations.
+
+Review corrections: independent evaluations retain valid conflicting review
+observations and every comparison/advisory summary is recomputed. No pooled
+effect across changing arm settings or controls. Empty assessment inventories
+have unknown advancement rates. Export reserves the per-request expansion
+ceiling before decompressing and reports skipped wire analyses. Skipped review
+slots are preserved independently of paid attempts; missing/out-of-order
+obligation transitions cannot establish rates.
