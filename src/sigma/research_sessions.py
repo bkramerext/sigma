@@ -9828,9 +9828,7 @@ def _attach_requested_history(
         ):
             result["status"] = "source_changed_since_previous_attempt"
     accepted_ids = {
-        item["artifact_id"]
-        for item in results
-        if item.get("status") == "selected_for_dispatch"
+        item["artifact_id"] for item in results if item.get("status") == "selected_for_dispatch"
     }
     for category, row in rows:
         if row["id"] not in accepted_ids:
@@ -9847,9 +9845,7 @@ def _attach_requested_history(
     }
     if "retrieved_source_passages" in context:
         context["retrieved_source_passages"] = [
-            row
-            for row in context["retrieved_source_passages"]
-            if row["id"] in accepted_passages
+            row for row in context["retrieved_source_passages"] if row["id"] in accepted_passages
         ]
     context["context_retrieval_results"] = results
 

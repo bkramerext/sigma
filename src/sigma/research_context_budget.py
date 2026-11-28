@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sigma.research_context_access import history_relevance, relevance_terms
 from sigma.research_evidence_catalog import (
     POINTER,
     Catalog,
@@ -363,8 +364,6 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     ranked: list[tuple[tuple[int, ...], str, str, int]] = []
     modern = "current_peer_access" in context
     if modern:
-        from sigma.research_context_access import history_relevance, relevance_terms
-
         terms = relevance_terms(
             str(context.get("question", "")) + " " + str(context.get("strategy", ""))
         )
@@ -380,10 +379,10 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
             material = field == "prior_artifacts" and row[id_field] in material_ids
             current_peer = row.get("current_peer_argument") is True
             requested = row.get("retrieval_requested") is True
-            critical = (
-                row.get("coordinator_decision") in {"stop_decisive_counterexample", "stop_retracted_claim"}
-                or bool(row.get("retracted_by_artifact_ids"))
-            )
+            critical = row.get("coordinator_decision") in {
+                "stop_decisive_counterexample",
+                "stop_retracted_claim",
+            } or bool(row.get("retracted_by_artifact_ids"))
             if modern:
                 # All history competes in one budget. Keep explicit requests
                 # and counterevidence/material before routine relevant history;

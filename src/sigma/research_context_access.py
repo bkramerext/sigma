@@ -147,9 +147,7 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
         context["context_manifest"]["exact_duplicate_history_notes_removed"] = removed
 
 
-def role_retrieval_requests(
-    record: dict[str, Any], role: str, cycle: int
-) -> list[dict[str, Any]]:
+def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
     """Resolve requests only for the immediate destination slot, including retries."""
     outputs: list[tuple[str, int, Any]] = []
     if role == "skeptic":
@@ -368,10 +366,10 @@ def finalize_access_manifest(context: dict[str, Any]) -> None:
             )
     else:
         source = catalog["own"].get(access.get("artifact_id"), {})
-        access["artifact_citable"] = (
-            source.get("availability") in {"complete", "extract"}
-            and not source.get("conflicted")
-        )
+        access["artifact_citable"] = source.get("availability") in {
+            "complete",
+            "extract",
+        } and not source.get("conflicted")
     manifest = context["context_manifest"]
     manifest["current_peer_access"] = dict(access)
     manifest["selection_diagnostics_scope"] = (
