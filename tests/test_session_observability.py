@@ -1206,6 +1206,126 @@ def run_integrated_measurement_checks() -> None:
     print("PASS integrated canonical obligation and trusted-source measurement")
 
 
+def _test_canonical_resolution_export(path: Any) -> None:
+    """Actual path-backed and immutable snapshot readers agree on accepted closure."""
+    from uuid import uuid4
+
+    from sigma import research_sessions
+    from sigma.project_bundle import read_file, write_file
+    from sigma.projects import initialize_project
+    from sigma.research_evidence_catalog import build_catalog
+
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    view = initialize_project(
+        path, "Canonical rate fixture", "Verify a scoped claim.", research_mode="mathematical"
+    )
+    project_id = view.project.id
+    strategy_id, sid = str(uuid4()), str(uuid4())
+    note = "Verify whether every X is finite."
+    group = lifecycle.group_digest(note, strategy_id=strategy_id, assumptions=[])
+    legacy = lifecycle.legacy_digest(
+        note, project_id=project_id, strategy_id=strategy_id, assumptions=[]
+    )
+    identity = json.dumps(
+        {"next": 2, "by_digest": {legacy: "o1"}, "groups": {group: "o1"}}
+    ).encode()
+    identity_path = "research-sessions/obligation-ids.json"
+    write_file(view.path, identity_path, identity)
+    scope = {
+        "session_id": sid,
+        "project_id": project_id,
+        "strategy_id": strategy_id,
+        "assumptions": [],
+    }
+    proof = {
+        **scope,
+        "id": "first",
+        "created_at": _at(100).isoformat(),
+        "open_obligations": [note],
+        "reasoning_steps": [{"argument": "An explicit complete supporting argument."}],
+    }
+    review = {
+        "obligation_id": "o1",
+        "status": "addressed",
+        "basis_artifact_ids": ["first"],
+        "basis_step_ids": [],
+        "rationale": "Explicitly supported scoped fixture disposition.",
+    }
+    output = {"obligation_reviews": [review]}
+    closed = {
+        **scope,
+        "id": "accepted-close",
+        "created_at": _at(200).isoformat(),
+        "strategy_cycle": 4,
+        "open_obligations": [],
+        "obligation_lifecycle_version": 1,
+        "skeptic_output": output,
+    }
+    wire_context = {
+        "strategy_id": strategy_id,
+        "scheduler_version": 2,
+        "prior_artifacts": [proof],
+        "obligation_ledger": [{"obligation_id": "o1", "status": "unresolved"}],
+        "context_manifest": {},
+    }
+    wire_context["evidence_catalog"] = build_catalog(wire_context)
+    research_sessions._refresh_context_manifest_bytes(wire_context)
+    audit = research_sessions._role_input_audit(
+        {
+            "model": "gpt-6-sol",
+            "reasoning_effort": "medium",
+            "mode": "chatgpt",
+            "obligation_lifecycle_version": 1,
+        },
+        "skeptic",
+        wire_context,
+        None,
+    )
+    audit["status"] = "provider_response_received"
+    step = {
+        "role": "skeptic",
+        "status": "completed",
+        "strategy_id": strategy_id,
+        "cycle": 4,
+        "output": output,
+        "provider_input_audit": audit,
+    }
+    record = {
+        "id": sid,
+        "project_id": project_id,
+        "project_path": view.path,
+        "strategy_id": strategy_id,
+        "status": "ended",
+        "created_at": _at(0).isoformat(),
+        "updated_at": _at(3600).isoformat(),
+        "artifacts": [proof, closed],
+        "steps": [step],
+    }
+    for corrupt in (False, True):
+        saved = deepcopy(record)
+        if corrupt:
+            saved["steps"][0]["provider_input_audit"]["request_body_sha256"] = "0" * 64
+        research_sessions._save(view.path, saved)
+        canonical = research_sessions.project_obligation_ledger(view.path)
+        assert canonical["version"] == 2
+        records, unavailable = research_sessions.read_session_snapshot(view.path)
+        frozen = deepcopy(records)
+        exported = research_metrics.frozen_obligation_rates(
+            records,
+            identity_state=read_file(view.path, identity_path),
+            unavailable=unavailable,
+        )
+        assert exported == research_metrics.project_obligation_rates(canonical)
+        assert records == frozen
+        assert read_file(view.path, identity_path) == identity
+        assert exported["unique_reported_addressed"] == 1
+        assert exported["unique_addressed"] == (0 if corrupt else 1)
+        assert exported["current_effective_addressed"] == (0 if corrupt else 1)
+        assert exported["current_reported_addressed"] == 1
+        assert exported["resolution_per_hour"] == (0 if corrupt else 1)
+    print("PASS canonical v2 path-backed/frozen resolution rates and corrupted wire exclusion")
+
+
 async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     """Production scheduler and durable records under the existing offline transport."""
     from uuid import uuid4
@@ -1325,6 +1445,8 @@ def _run_production_measurement(*, passage: bool) -> None:
                 "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             },
         ):
+            if passage:
+                _test_canonical_resolution_export(root / "projects" / "closure.sigma")
             asyncio.run(
                 _production_measurement_fixture(
                     root / "projects" / "measure.sigma", passage=passage

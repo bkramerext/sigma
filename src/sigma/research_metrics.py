@@ -1011,11 +1011,11 @@ def obligation_rates(
                             unsupported_resolved.add(identifier)
                         elif previous != "addressed":
                             resolved.add(identifier)
-                    if previous in ("addressed", "superseded", "retracted") and effective in (
-                        "unresolved",
-                        "actionable",
-                        "blocked",
-                    ) and status == effective:
+                    if (
+                        previous in ("addressed", "superseded", "retracted")
+                        and effective in ("unresolved", "actionable", "blocked")
+                        and status == effective
+                    ):
                         reopened.add(identifier)
                 previous = effective
     duration_hours = (end - start).total_seconds() / 3600
