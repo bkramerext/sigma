@@ -46,7 +46,13 @@ independent evaluator (including the shared Wave 2 RQ evaluator when available).
 Required matching keys: case_id, starting_state_sha256, fixed_settings_sha256,
 evaluation_protocol, observation_kind (synthetic/historical/controlled). Arms contain
 model, reasoning_effort, steering, quality_source="independent",
-independent_assessment_id and quality_dimensions. Optional numeric observations:
+independent_assessment_id (distinct per arm) and independent_output_sha256 (SHA-256
+of that arm's output). For historical or controlled observations, provide
+rq_observation with the frozen output (including finding_ids and evidence_ids)
+and the independent assessments. The comparator verifies the output digest
+and calls YELLOW's rq_benchmarks.evaluate; absent evaluator or mismatched
+protocol fails explicitly. Only synthetic contract fixtures may use manually
+specified quality_dimensions. Optional numeric observations:
 reported_tokens, api_rate_equivalent_usd, received_interventions,
 process_safety_violations. The result is a per-dimension/per-observation comparison
 with missing deltas left null, not a causal or quality verdict. It does not contact a
@@ -67,3 +73,10 @@ If the operator wants a direct researcher-facing display beyond existing diagnos
 exports, propose exposing the read-only access limitations next to the existing
 Supervisor observation (not in the participant instructions) and obtain approval
 before implementing. No new polling or model requests.
+
+The role-policy revision is frozen for newly created paired sessions; historical
+sessions retain their legacy instructions. Repeated process guidance is suppressed
+only when exact action, target and text match a durably received intervention,
+and the saved accepted pair output digests and observed access are unchanged,
+with no recorded access blocker. This is a conservative recurrence observation,
+not a claim of causal effectiveness; unknown or changed conditions do not qualify.

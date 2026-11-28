@@ -3603,9 +3603,8 @@ SKEPTIC_GUIDANCE = (
     "mismatch explicitly and preserve uncertainty. If a supplied handoff is marked retracted, record "
     "the withdrawal in your comparison and do not use the withdrawn claim to support or contradict "
     "this branch. Request another cycle only for a genuinely "
-    "unresolved objective requirement or material objection, or to develop a promising independent "
-    "idea. A missing prerequisite may warrant advisory deferral, not a terminal verdict. Choose stop "
-    "only with an actual decisive contradiction or a useful completed conclusion. A decisive "
+    "unresolved objective requirement or material objection. Choose stop only with an actual "
+    "decisive contradiction, a useful completed conclusion, or no concrete next step. A decisive "
     "counterexample must be stated in objections and tied to supporting cycle numbers; if you "
     "retract or reject a purported counterexample, do not choose that stop reason. Explicitly "
     "assess objective status, exact claim, argument, assumptions, distinct proof obligations, "
@@ -4122,6 +4121,15 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         if role == "investigator"
         else SKEPTIC_GUIDANCE + brainstorm_peer_guidance
     )
+    independent_policy = context.get("agent_role_policy_version") == 1
+    if independent_policy and role == "skeptic":
+        guidance = guidance.replace(
+            "unresolved objective requirement or material objection. Choose stop only with an actual "
+            "decisive contradiction, a useful completed conclusion, or no concrete next step.",
+            "unresolved objective requirement or material objection, or a promising independent idea. "
+            "Missing evidence can warrant advisory deferral, not a terminal verdict. Choose stop "
+            "only with a decisive contradiction or useful completed conclusion.",
+        )
     retry_guidance = (
         " A prior response for this role and round was clipped at its output-token "
         "limit. This is a fresh attempt, not a continuation of the partial JSON. "
@@ -4164,11 +4172,15 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + ethos
         + guidance
         + " "
-        + "Both participants may develop independent substantive ideas, challenge whether "
-        "the inquiry is worthwhile, or recommend redirection or deferral when evidence is "
-        "unavailable. These are recommendations, not commands to stop. Accept a satisfactory "
-        "result without manufacturing objections; preserve unresolved disagreement and revisit "
-        "earlier work when new evidence or reasoning warrants it. "
+        + (
+            "Both participants may develop independent substantive ideas, challenge whether "
+            "the inquiry is worthwhile, or recommend redirection or deferral when evidence is "
+            "unavailable. These are recommendations, not commands to stop. Accept a satisfactory "
+            "result without manufacturing objections; preserve unresolved disagreement and revisit "
+            "earlier work when new evidence or reasoning warrants it. "
+            if independent_policy
+            else ""
+        )
         + RESEARCH_DISCOVERY_GUIDANCE
         + RESEARCH_SHARED_VALIDATION_GUIDANCE
         + (
@@ -4252,6 +4264,8 @@ def _role_request_payload(
     context.pop("_session_log_attribution", None)
     context.pop("_provider_response_audit", None)
     instructions_context = dict(context)
+    if record.get("agent_role_policy_version") == 1:
+        instructions_context["agent_role_policy_version"] = 1
     if isinstance(record.get("research_ethos"), dict):
         instructions_context["research_ethos"] = record["research_ethos"]
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
@@ -7676,6 +7690,10 @@ async def start_session(
             # Freeze the instruction version once, before the first call.
             # Historical sessions without this field retain the v2 behavior.
             record["research_method_version"] = RESEARCH_METHOD_VERSION
+            # New paired sessions freeze the independent-role policy. Legacy
+            # request bodies retain their original instructions on Resume.
+            if paired_scheduler:
+                record["agent_role_policy_version"] = 1
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -11501,7 +11519,7 @@ def _portfolio_context(
     ):
         context["supervisor_guidance"] = latest_review["assessment"]["guidance"][:700]
         review_id = latest_review.get("id")
-        if isinstance(review_id, str):
+        if isinstance(review_id, str) and record.get("agent_role_policy_version") == 1:
             context["supervisor_guidance_id"] = review_id
     if record.get("scheduler_version") == 2:
         research_round, paired_turn = _paired_round_position(record, cycle)
@@ -15454,9 +15472,7 @@ def _supervisor_pair_input(
                     "guidance_receipt": row["guidance_receipt"],
                 }
             )
-    texts = {
-        role: json.dumps(step["output"], ensure_ascii=False) for role, step in pair.items()
-    }
+    texts = {role: json.dumps(step["output"], ensure_ascii=False) for role, step in pair.items()}
     details: dict[str, Any] = {
         "participant_access": access,
         "current_output_chars": {
@@ -15465,12 +15481,31 @@ def _supervisor_pair_input(
         },
         "history": "bounded_excerpts_with_omission_counts",
         "researcher_access_blockers": session_supervisor.researcher_access_blockers(access),
+        "pair_output_sha256": {
+            role: _digest(json.dumps(step["output"], ensure_ascii=False, sort_keys=True))
+            for role, step in pair.items()
+        },
+        "transport_omitted_messages": False,
+        "transport_omitted_speakers": [],
     }
+    if previous is not None:
+        details["prior_intervention_attempts"] = {
+            "review_id": previous["id"],
+            "other_attempt_count": retry_count,
+            "omitted_attempt_count": retry_count - len(retry_observations),
+            "recent_attempts": retry_observations,
+        }
     messages = [
         {
             "speaker": "human",
             "text": session_supervisor.context_message(
-                record, strategy_id, cycle, observation=details
+                record,
+                strategy_id,
+                cycle,
+                observation=details,
+                limit=chat.MAX_CONTEXT_CHARS
+                - sum(min(12000, len(text)) for text in texts.values())
+                - 100,
             ),
         },
         {"speaker": "ai_1", "text": texts["investigator"][:12000]},
@@ -15480,19 +15515,13 @@ def _supervisor_pair_input(
     # our own bounded messages were all delivered.
     transcript = chat._transcript(messages, "supervisor")
     details["transport_transcript_chars"] = len(transcript)
-    details["transport_omitted_messages"] = transcript.startswith(
-        "[Earlier conversation turns omitted"
-    )
-    if previous is not None:
-        details["prior_intervention_attempts"] = {
-            "review_id": previous["id"],
-            "other_attempt_count": retry_count,
-            "omitted_attempt_count": retry_count - len(retry_observations),
-            "recent_attempts": retry_observations,
-        }
+    if transcript.startswith("[Earlier conversation turns omitted"):
+        raise ProjectError("Supervisor observation cannot fit the actual transcript; review unavailable.")
+    details["transport_context_sha256"] = _digest(transcript)
     if observation is not None:
         observation.update(details)
     return messages
+
 
 async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asyncio.Lock) -> None:
     """Drain saved, accepted pairs before the next research wave, including after Resume."""
@@ -15625,9 +15654,7 @@ async def _portfolio_supervisor_call(
             if any(item.get("pair_key") == pair_key for item in reviews):
                 return
             input_observation: dict[str, Any] = {}
-            pair = _supervisor_pair_input(
-                record, strategy_id, cycle, observation=input_observation
-            )
+            pair = _supervisor_pair_input(record, strategy_id, cycle, observation=input_observation)
             if pair is None:
                 return
             if credential["mode"] != record["mode"] or _digest(
@@ -15914,7 +15941,7 @@ async def _portfolio_supervisor_call(
                     )
                     access = input_observation.get("participant_access", {})
                     suppressed = session_supervisor.suppress_repeated_guidance(
-                        assessment, previous, access
+                        assessment, previous, access, observation=input_observation
                     )
                     if suppressed is not None:
                         review["suppressed_intervention"] = suppressed

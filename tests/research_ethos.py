@@ -93,9 +93,7 @@ def test_supervisor_actual_access_and_intervention() -> None:
     access = observation["participant_access"]
     assert access["investigator"]["access"]["catalog_availability_counts"] == {"peer": {}}
     assert access["skeptic"]["access"]["current_investigator"]["availability"] == "extract"
-    assert access["skeptic"]["access"]["catalog_availability_counts"]["peer"] == {
-        "pointer_only": 1
-    }
+    assert access["skeptic"]["access"]["catalog_availability_counts"]["peer"] == {"pointer_only": 1}
     assert access["skeptic"]["received_guidance_id"] == review_id
     assert access["skeptic"]["guidance_receipt"] == "accepted_response_not_acknowledgment"
     assert observation["prior_intervention_attempts"]["recent_attempts"] == [
@@ -106,21 +104,91 @@ def test_supervisor_actual_access_and_intervention() -> None:
             "guidance_receipt": "uncertain",
         }
     ]
-    assert {"role": "skeptic", "kind": "incomplete_peer_argument", "peer": "current_investigator"} in (
-        observation["researcher_access_blockers"]
-    )
+    assert {
+        "role": "skeptic",
+        "kind": "incomplete_peer_argument",
+        "peer": "current_investigator",
+    } in (observation["researcher_access_blockers"])
     assert observation["transport_omitted_messages"] is False
     assert observation["current_output_chars"]["skeptic"]["saved"] == len(pair[2]["text"])
     assert "pointer_only" in pair[0]["text"]
 
     assessment = {"action": "nudge", "recipient": "both", "guidance": guidance}
-    assert session_supervisor.suppress_repeated_guidance(assessment, previous, access)
+    assert session_supervisor.suppress_repeated_guidance(assessment, previous, access) is None
+    # An infrastructure-limited pair must not be called an unchanged, healthy-access case.
+    previous["input_observation"] = observation
+    assert (
+        session_supervisor.suppress_repeated_guidance(
+            assessment, previous, access, observation=observation
+        )
+        is None
+    )
+    healthy = {
+        role: {**row, "access": {"catalog_availability_counts": {"own": {"complete": 1}}}}
+        for role, row in access.items()
+    }
+    repeated = {
+        **observation,
+        "participant_access": healthy,
+        "researcher_access_blockers": [],
+    }
+    previous["input_observation"] = repeated
+    assert session_supervisor.suppress_repeated_guidance(
+        assessment, previous, healthy, observation=repeated
+    )
     assert assessment == {"action": "continue", "recipient": None, "guidance": ""}
-    changed = {"action": "nudge", "recipient": "both", "guidance": "Different process question."}
-    assert session_supervisor.suppress_repeated_guidance(changed, previous, access) is None
-    uncertain = {"investigator": access["investigator"], "skeptic": {}}
-    assessment = {"action": "nudge", "recipient": "both", "guidance": guidance}
-    assert session_supervisor.suppress_repeated_guidance(assessment, previous, uncertain) is None
+    original = {"action": "nudge", "recipient": "both", "guidance": guidance}
+    for changed in (
+        {**original, "guidance": "Different process question."},
+        {**original, "recipient": "ai_1"},
+        {**original, "action": "redirect"},
+    ):
+        assert (
+            session_supervisor.suppress_repeated_guidance(
+                changed, previous, healthy, observation=repeated
+            )
+            is None
+        )
+    changed_work = {**repeated, "pair_output_sha256": {"investigator": "changed"}}
+    assert (
+        session_supervisor.suppress_repeated_guidance(
+            original, previous, healthy, observation=changed_work
+        )
+        is None
+    )
+    uncertain = {"investigator": healthy["investigator"], "skeptic": {}}
+    assert (
+        session_supervisor.suppress_repeated_guidance(
+            original, previous, uncertain, observation=repeated
+        )
+        is None
+    )
+    # Actual delivered metadata, not merely the saved projection.
+    assert '"prior_intervention_attempts"' in pair[0]["text"]
+    assert '"history_pairs"' in pair[0]["text"]
+    assert '"ethos_chars"' in pair[0]["text"]
+    from sigma import chat
+
+    oversized = {
+        **record,
+        "research_ethos": {"markdown": "e" * 25000},
+        "steps": [
+            {**investigator, "output": {"response": "i" * 30000}},
+            {**skeptic, "output": {"response": "s" * 30000}},
+        ],
+    }
+    clipping: dict = {}
+    large_pair = research_sessions._supervisor_pair_input(
+        oversized, "a", 2, observation=clipping
+    )
+    assert large_pair is not None
+    transcript = chat._transcript(large_pair, "supervisor")
+    assert len(transcript) <= chat.MAX_CONTEXT_CHARS
+    assert clipping["transport_omitted_speakers"] == []
+    assert clipping["ethos_chars"] == {"saved": 25000, "supplied": 16000}
+    assert clipping["current_output_chars"]["skeptic"]["supplied"] == 12000
+    assert clipping["transport_context_sha256"] == hashlib.sha256(transcript.encode()).hexdigest()
+    assert '"current_output_chars"' in transcript
     damaged = {**skeptic, "provider_input_audit": {**skeptic["provider_input_audit"]}}
     damaged["provider_input_audit"]["request_body_sha256"] = "bad"
     assert research_sessions._supervisor_role_observation(damaged)["access_status"] == "unknown"
@@ -128,7 +196,8 @@ def test_supervisor_actual_access_and_intervention() -> None:
     assert research_sessions._supervisor_role_observation(legacy)["access_status"] == "unknown"
 
     for role in ("investigator", "skeptic"):
-        prompt = research_sessions._role_instructions(role, {})
+        assert "independent substantive ideas" not in research_sessions._role_instructions(role, {})
+        prompt = research_sessions._role_instructions(role, {"agent_role_policy_version": 1})
         assert "independent substantive ideas" in prompt
         assert "recommend redirection or deferral" in prompt
         assert "without manufacturing objections" in prompt
@@ -370,6 +439,99 @@ def test_independent_role_contributions() -> None:
     assert unresolved.unresolved_objections == second["objections"]
 
 
+async def test_production_independent_continuation(path: Path) -> None:
+    import httpx
+    from research_sessions_part1 import (
+        REAL_CLIENT,
+        investigation,
+        provider_response,
+        setup,
+        skeptic,
+        wait_for,
+    )
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    view, strategy, credential, config = await setup(path)
+    limits = {
+        **research_sessions.NEW_DEFAULT_LIMITS,
+        "research_rounds": 2,
+        "turns_per_round": 1,
+        "model_calls": 4,
+    }
+    competing = "Competing explanation remains possible without the missing observation."
+    first = investigation(1)
+    first["claim"] = "A local conditional consequence is proposed."
+    first["open_obligations"] = [competing]
+    disagreement = skeptic(1)
+    disagreement["response"] = "An independent alternative explains the same local consequence."
+    disagreement["objections"] = [competing]
+    disagreement["remaining_obligations"] = [competing]
+    disagreement["unresolved_objections"] = [competing]
+    disagreement["next_question"] = "Revisit the earlier conditional claim with a different premise."
+    revisit = investigation(2)
+    revisit["method"] = "Revisit the earlier claim using a distinct premise; defer unavailable data."
+    revisit["open_obligations"] = [competing]
+    satisfactory = skeptic(2)
+    satisfactory["response"] = "The bounded local result is satisfactory; defer the unresolved issue."
+    satisfactory["objections"] = []
+    satisfactory["remaining_obligations"] = [competing]
+    satisfactory["unresolved_objections"] = [competing]
+    satisfactory["next_question"] = "Seek the missing observation in a later investigation."
+    outputs = [first, disagreement, revisit, satisfactory]
+    contexts: list[dict] = []
+    continuation_started = asyncio.Event()
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        assert "independent substantive ideas" in payload["instructions"]
+        assert "without manufacturing objections" in payload["instructions"]
+        context = json.loads(payload["input"])
+        contexts.append(context)
+        if context.get("prior_session_findings"):
+            continuation_started.set()
+            await asyncio.Event().wait()
+        return httpx.Response(200, json=provider_response(outputs.pop(0)))
+
+    with (
+        patch.object(research_sessions, "get_limits", return_value=limits),
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+        patch(
+            "sigma.research_sessions.httpx.AsyncClient",
+            side_effect=lambda **kwargs: REAL_CLIENT(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+        ),
+    ):
+        started = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        finished = await wait_for(path, started["id"])
+        assert finished["agent_role_policy_version"] == 1
+        assert finished["status"] == "ended"
+        assert len(finished["artifacts"]) == 2
+        assert finished["artifacts"][0]["skeptic_output"]["response"] == disagreement["response"]
+        assert competing in finished["artifacts"][0]["skeptic_output"]["unresolved_objections"]
+        assert finished["artifacts"][1]["skeptic_output"]["objections"] == []
+        assert competing in finished["artifacts"][1]["skeptic_output"]["remaining_obligations"]
+        assert not outputs
+        next_session = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        try:
+            await asyncio.wait_for(continuation_started.wait(), timeout=5)
+        finally:
+            await research_sessions.control_session(str(path), next_session["id"], "stop")
+    assert any(competing in str(row) for row in contexts[-1]["prior_session_findings"])
+    assert any(
+        row["text"] == competing and row["status"] == "unresolved"
+        for row in contexts[-1]["obligation_ledger"]
+    )
+    print("PASS independent alternatives, unresolved disagreement and deferral across sessions")
+
+
 def test_offline_supervisor_comparisons() -> None:
     frozen = {
         "case_id": "synthetic-frozen-research-case",
@@ -382,6 +544,7 @@ def test_offline_supervisor_comparisons() -> None:
         "steering": "light",
         "quality_source": "independent",
         "independent_assessment_id": "independent-arm-a",
+        "independent_output_sha256": "d" * 64,
         "quality_dimensions": {"rigor": 3, "relevance": 2},
         "reported_tokens": 1000,
         "api_rate_equivalent_usd": 0.01,
@@ -392,6 +555,7 @@ def test_offline_supervisor_comparisons() -> None:
         **frozen,
         "steering": "heavy",
         "independent_assessment_id": "independent-arm-b",
+        "independent_output_sha256": "e" * 64,
         "quality_dimensions": {"rigor": 2, "relevance": 2},
         "reported_tokens": None,
         "api_rate_equivalent_usd": None,
@@ -406,6 +570,7 @@ def test_offline_supervisor_comparisons() -> None:
         **frozen,
         "reasoning_effort": "low",
         "independent_assessment_id": "independent-arm-c",
+        "independent_output_sha256": "f" * 64,
         "api_rate_equivalent_usd": 0.005,
         "quality_dimensions": {"rigor": 3, "relevance": 1},
     }
@@ -418,6 +583,11 @@ def test_offline_supervisor_comparisons() -> None:
         {**heavy, "starting_state_sha256": "c" * 64},
         {**heavy, "model": "different-model"},
         {**heavy, "quality_source": "supervisor"},
+        {**heavy, "independent_assessment_id": frozen["independent_assessment_id"]},
+        {**heavy, "independent_output_sha256": "bad"},
+        {**heavy, "reported_tokens": -1},
+        {**heavy, "api_rate_equivalent_usd": -1},
+        {**heavy, "received_interventions": True},
     ):
         try:
             supervisor_evaluation.compare_matched_arms(frozen, invalid, changed_setting="steering")
@@ -434,6 +604,8 @@ def main() -> None:
     test_supervisor_actual_access_and_intervention()
     asyncio.run(test_supervisor_parallel_lanes())
     asyncio.run(test_supervisor_concurrent_attempts())
+    with TemporaryDirectory() as directory:
+        asyncio.run(test_production_independent_continuation(Path(directory) / "roles.sigma"))
     with TemporaryDirectory() as directory:
         root = Path(directory)
         alice = root / "alice"

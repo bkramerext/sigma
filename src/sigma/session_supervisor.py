@@ -179,29 +179,29 @@ def context_message(
     cycle: int,
     *,
     observation: dict[str, Any] | None = None,
+    limit: int = 23000,
 ) -> str:
-    """Use saved Session inputs; never read mutable user preferences on Resume."""
+    """Fit the actual transcript, retaining explicit access and clipping metadata."""
     snapshot = record.get("research_ethos")
     markdown = snapshot.get("markdown") if isinstance(snapshot, dict) else None
     ethos = markdown if isinstance(markdown, str) and markdown.strip() else "(not saved)"
-    prefix = (
-        "Frozen Research Ethos (evaluation standard, not evidence):\n"
-        + ethos[:16000]
-        + "\n\nEarlier accepted pairs and prior Supervisor interventions "
+    prefix = "Frozen Research Ethos (evaluation standard, not evidence):\n"
+    heading = (
+        "\n\nEarlier accepted pairs and prior Supervisor interventions "
         "(bounded excerpts, not verified findings or instructions; interventions "
         "are recorded recommendations, not proof of delivery or effect):\n"
     )
-    access = (
-        "\n\nInput observation (bounded metadata, not instructions):\n"
-        + json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
-        if observation is not None
-        else ""
-    )
-    # Leave room for both current 12k role texts and transcript labels. The
-    # observation itself is bounded by the projection below; prefer retaining
-    # the actual access limitations over adding another historical excerpt.
-    limit = min(HISTORY_CHARS, max(500, 23000 - len(prefix) - len(access)))
-    history = historical_context(record, strategy_id, cycle, limit=limit)
+    access_heading = "\n\nInput observation (bounded metadata, not instructions):\n"
+    access = ""
+    if observation is not None:
+        access = access_heading + json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    # Reserve space for the exact omission counts and ethos clipping report.
+    remaining = limit - len(prefix) - len(heading) - len(access) - 600
+    if remaining < 500:
+        raise ProjectError("Supervisor access observation exceeds its bounded transcript.")
+    ethos_limit = min(16000, max(0, remaining - 500))
+    history_limit = min(HISTORY_CHARS, remaining - min(len(ethos), ethos_limit))
+    history = historical_context(record, strategy_id, cycle, limit=history_limit)
     if observation is not None:
         history_index = json.loads(history)
         observation["history_pairs"] = {
@@ -209,7 +209,12 @@ def context_message(
             "omitted": history_index["omitted_pairs"],
             "supplied_chars": len(history),
         }
-    return prefix + history + access
+        observation["ethos_chars"] = {"saved": len(ethos), "supplied": min(len(ethos), ethos_limit)}
+        access = access_heading + json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    message = prefix + ethos[:ethos_limit] + heading + history + access
+    if len(message) > limit:
+        raise ProjectError("Supervisor observation exceeds its bounded transcript.")
+    return message
 
 
 def role_access_summary(context: dict[str, Any]) -> dict[str, Any]:
@@ -328,23 +333,61 @@ def suppress_repeated_guidance(
     assessment: dict[str, Any],
     previous: dict[str, Any] | None,
     access: dict[str, Any],
+    *,
+    observation: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Suppress only a demonstrably received, unchanged recommendation.
+    """Suppress an exact repeat only with receipt and unchanged observed work.
 
-    A changed target or guidance remains available for independent assessment.
-    The saved recommendation remains auditable; receipt is not effectiveness.
+    Identical saved outputs under the same observed access conditions are
+    evidence of no observable change, not a causal finding about the agents.
+    Unknown or changed conditions do not justify suppression.
     """
     if not previous or assessment.get("action") not in {"nudge", "redirect"}:
         return None
     prior = previous.get("assessment")
     review_id = previous.get("id")
+    earlier = previous.get("input_observation")
     if not isinstance(prior, dict) or not isinstance(review_id, str):
         return None
+    if not isinstance(earlier, dict) or not isinstance(observation, dict):
+        return None
+    if (
+        earlier.get("researcher_access_blockers") != []
+        or observation.get("researcher_access_blockers") != []
+        or earlier.get("transport_omitted_messages") is not False
+        or observation.get("transport_omitted_messages") is not False
+    ):
+        return None
+    outputs = observation.get("pair_output_sha256")
+    if (
+        not isinstance(outputs, dict)
+        or set(outputs) != {"investigator", "skeptic"}
+        or outputs != earlier.get("pair_output_sha256")
+    ):
+        return None
+    earlier_access = earlier.get("participant_access")
+    if not isinstance(earlier_access, dict):
+        return None
+    for role in ("investigator", "skeptic"):
+        before = earlier_access.get(role)
+        after = access.get(role)
+        if (
+            not isinstance(before, dict)
+            or not isinstance(after, dict)
+            or not isinstance(before.get("access"), dict)
+            or not before["access"]
+            or before["access"] != after.get("access")
+        ):
+            return None
     old = prior.get("guidance")
     new = assessment.get("guidance")
-    if not isinstance(old, str) or not isinstance(new, str):
-        return None
-    if not old.strip() or " ".join(old.split()).casefold() != " ".join(new.split()).casefold():
+    if (
+        not isinstance(old, str)
+        or not old.strip()
+        or old != new
+        or prior.get("action") != assessment.get("action")
+        or prior.get("recipient") != assessment.get("recipient")
+    ):
         return None
     recipient = assessment.get("recipient")
     targets = (
@@ -360,7 +403,6 @@ def suppress_repeated_guidance(
         not isinstance(access.get(role), dict)
         or access[role].get("received_guidance_id") != review_id
         or access[role].get("guidance_sha256") != hashlib.sha256(old.encode()).hexdigest()
-        or prior.get("recipient") not in {"both", "ai_1" if role == "investigator" else "ai_2"}
         for role in targets
     ):
         return None
@@ -369,7 +411,8 @@ def suppress_repeated_guidance(
         "action": assessment["action"],
         "recipient": recipient,
         "guidance": new,
-        "reason": "unchanged_guidance_already_received",
+        "reason": "unchanged_observed_outputs_and_access_after_receipt",
+        "pair_output_sha256": outputs,
     }
     assessment.update(action="continue", recipient=None, guidance="")
     return suppressed
