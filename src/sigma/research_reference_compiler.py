@@ -112,6 +112,8 @@ def compilation_eligible_sources(sources: list[dict[str, Any]]) -> list[dict[str
     for row in sources:
         if not isinstance(row, Mapping):
             continue
+        if row.get("method_candidate") in {"not_selected", "unavailable"}:
+            continue
         retrieval = row.get("retrieval")
         if not isinstance(retrieval, Mapping) or retrieval.get("status") != "retrieved":
             continue

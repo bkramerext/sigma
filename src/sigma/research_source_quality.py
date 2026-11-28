@@ -106,6 +106,7 @@ def assess_extraction(
             return {"state": "inadequate", "reason": "navigation_or_index_only"}
         if shape.heading_text:
             return {"state": "inadequate", "reason": "headings_only"}
+        return {"state": "inadequate", "reason": "non_content_html_shell"}
     if incomplete:
         return {"state": "partial", "reason": "known_incomplete_extract"}
     # A one-line lemma, non-Latin passage or structured table can be useful.
@@ -128,11 +129,16 @@ def source_readiness(sources: list[dict[str, Any]]) -> dict[str, Any]:
                 "incomplete_extract": source.get("incomplete_extract"),
                 "publication_date": source.get("publication_date"),
                 "retrieved_at": source.get("retrieved_at"),
+                "content_sha256": source.get("content_sha256") or source.get("sha256"),
+                "excerpt_sha256": source.get("excerpt_sha256"),
+                "inspected_passages": None,
             }
         )
     return {
         "sources": rows,
         "material_gaps": [row["id"] for row in rows if row["quality"] != "adequate"],
+        "status": "advisory_gaps" if any(row["quality"] != "adequate" for row in rows)
+        else "no_known_gaps" if rows else "no_external_prerequisite_declared",
         "advisory_only": True,
     }
 
@@ -198,6 +204,8 @@ def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]
         or not re.fullmatch(r"[0-9a-f]{64}", version)
         or not isinstance(source_id, str)
         or not source_id
+        or source.get("retracted")
+        or source.get("retracted_by_artifact_ids")
         or (isinstance(quality, Mapping) and quality.get("state") == "inadequate")
     ):
         return []
@@ -245,9 +253,7 @@ def lookup_saved_passages(
 ) -> dict[str, Any]:
     """Lookup only this record's frozen sources, never perform network I/O."""
     stage = record.get("supplied_evidence_compilation")
-    sources = (
-        stage.get("sources") if isinstance(stage, Mapping) else None
-    )
+    sources = stage.get("sources") if isinstance(stage, Mapping) else None
     if not isinstance(sources, list):
         sources = record.get("uploaded_project_evidence", [])
     optional = record.get("optional_external_evidence", [])
@@ -258,14 +264,24 @@ def lookup_saved_passages(
     rows = [row for row in [*sources, *optional] if isinstance(row, Mapping)]
     if not rows:
         return {"status": "missing", "passages": [], "omitted_count": 0}
-    candidates = {}
+    candidates: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
     for row in rows:
         for passage in query_passages(row, query):
-            candidates[passage["id"]] = passage
+            identifier = passage["id"]
+            if identifier in candidates and candidates[identifier] != passage:
+                conflicts.add(identifier)
+            candidates[identifier] = passage
+    for identifier in conflicts:
+        candidates.pop(identifier, None)
     if not candidates:
-        status = "inaccessible" if any(
-            row.get("status") != "retrieved" or not row.get("excerpt") for row in rows
-        ) else "missing"
+        status = (
+            "inaccessible"
+            if conflicts or any(
+                row.get("status") != "retrieved" or not row.get("excerpt") for row in rows
+            )
+            else "missing"
+        )
         return {"status": status, "passages": [], "omitted_count": 0}
     terms = _terms(query[:1000])
     ranked = sorted(
@@ -331,7 +347,7 @@ def passage_permissions(context: Mapping[str, Any]) -> set[str]:
     if not isinstance(rows, list):
         return set()
     accepted: dict[str, Any] = {}
-    denied = set()
+    denied: set[str] = set()
     for row in rows:
         if not isinstance(row, Mapping) or not isinstance(row.get("id"), str):
             continue
@@ -346,7 +362,11 @@ def passage_permissions(context: Mapping[str, Any]) -> set[str]:
 def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
     """Record inspected source basis separately from the step's epistemic status."""
     ids = step.get("basis_passage_ids", [])
-    if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
+    if (
+        not isinstance(ids, list)
+        or len(ids) > MAX_PASSAGES
+        or any(not isinstance(item, str) for item in ids)
+    ):
         raise ValueError("invalid_passage_citations")
     if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context):
         raise ValueError("passage_citation_not_supplied")
@@ -362,3 +382,50 @@ def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str
         "inspected_passage_ids": ids,
         "independently_verified": False,
     }
+
+
+def evidence_gap_advisory(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Advisory evidence readiness, separate from mandatory premise integrity."""
+    stage = record.get("supplied_evidence_compilation")
+    mandatory = stage.get("sources") if isinstance(stage, Mapping) else None
+    if not isinstance(mandatory, list):
+        mandatory = record.get("uploaded_project_evidence", [])
+    optional = record.get("optional_external_evidence", [])
+    mandatory = mandatory if isinstance(mandatory, list) else []
+    optional = optional if isinstance(optional, list) else []
+    return {
+        "mandatory": source_readiness([row for row in mandatory if isinstance(row, dict)]),
+        "optional": source_readiness([row for row in optional if isinstance(row, dict)]),
+        "advisory_only": True,
+        "note": (
+            "Extraction adequacy is not truth or completeness. Optional gaps do not "
+            "block exploratory or deductive research; mandatory premise checks remain separate."
+        ),
+    }
+
+
+def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
+    """Annotate new session copies; retain every original source and snapshot."""
+    terms = {word for word in _terms(query[:16000]) if len(word) > 3}
+    candidates = []
+    for index, row in enumerate(sources):
+        retrieval = row.get("retrieval")
+        if not isinstance(retrieval, Mapping) or retrieval.get("status") != "retrieved":
+            row["method_candidate"] = "unavailable"
+            continue
+        quality = retrieval.get("extraction_quality")
+        if isinstance(quality, Mapping) and quality.get("state") == "inadequate":
+            row["method_candidate"] = "unavailable"
+            continue
+        words = _terms(" ".join(
+            str(value or "") for value in (
+                row.get("title"), row.get("notes"), retrieval.get("excerpt")
+            )
+        )[:6000])
+        overlap = len(terms & words)
+        specific = row.get("tier") in {"discipline", "branch"}
+        if overlap or specific:
+            candidates.append((-overlap, not specific, index))
+        row["method_candidate"] = "not_selected"
+    for _, _, index in sorted(candidates)[:3]:
+        sources[index]["method_candidate"] = "selected"

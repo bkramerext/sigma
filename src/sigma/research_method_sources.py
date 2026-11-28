@@ -291,7 +291,7 @@ def select_method_sources(
     *not* guess a methodology branch. A changed project-type reference set is
     applied on the next session, never retroactively to saved sessions.
     """
-    _ = (title, problem, strategies)
+    relevance_text = " ".join([title, problem, *list(strategies)])[:16000]
     if not isinstance(mode, str):
         mode = "default"
     sources, branch = _effective_sources(mode)
@@ -374,6 +374,16 @@ def select_method_sources(
                 }
                 continue
             row["retrieval"] = freeze_reference_content(row["url"])
+    # Keep every configured reference and frozen retrieval. For new snapshots
+    # only, rank eligible methodological excerpts without changing old sessions.
+    if fetch_content and any(
+        isinstance(row.get("retrieval"), dict)
+        and "extraction_quality" in row["retrieval"]
+        for row in sources
+    ):
+        from sigma.research_source_quality import rank_method_sources
+
+        rank_method_sources(sources, relevance_text)
     advisory = (
         f"{len(sources)} research-method references are configured. Three or fewer "
         "is recommended for focus; all selected references will still be supplied."

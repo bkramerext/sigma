@@ -460,6 +460,9 @@ def test_extraction_quality_and_passages() -> None:
     assert legacy["material_gaps"] == ["legacy"]
     assert legacy["sources"][0]["quality"] == "unknown"
     assert legacy["advisory_only"]
+    advisory = research_source_quality.evidence_gap_advisory({})
+    assert advisory["optional"]["status"] == "no_external_prerequisite_declared"
+    assert advisory["optional"]["material_gaps"] == []
 
 
 def test_relevant_link_policy() -> None:
@@ -512,6 +515,7 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
             assert result["sources"][0]["retrieval_status"] == "retrieved"
             assert result["sources"][1]["acquisition_parent_url"] == base
             assert acquire(target)["status"] == "available"
+            assert acquire(base)["status"] == "available"
             assert acquire("https://example.org/third")["status"] == "exhausted"
             assert calls == [base, target]
             record = {"optional_external_evidence": result["sources"]}
@@ -531,7 +535,36 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
             )["status"] == "omitted"
 
 
+
+def test_method_reference_relevance() -> None:
+    from sigma import research_reference_compiler, research_source_quality
+
+    def row(identifier: str, title: str, tier: str = "general") -> dict:
+        excerpt = title + " guidance"
+        return {
+            "id": identifier,
+            "url": "https://example.org/" + identifier,
+            "title": title,
+            "tier": tier,
+            "retrieval": {
+                "status": "retrieved",
+                "excerpt": excerpt,
+                "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            },
+        }
+
+    rows = [row("relevant", "Statistical inference"), row("irrelevant", "Botanical taxonomy")]
+    research_source_quality.rank_method_sources(rows, "Statistical inference confidence")
+    assert [r["id"] for r in research_reference_compiler.compilation_eligible_sources(rows)] == [
+        "relevant"
+    ]
+    assert len(rows) == 2
+    assert rows[1]["method_candidate"] == "not_selected"
+
+
 if __name__ == "__main__":
+    test_method_reference_relevance()
     test_bounded_optional_acquisition_and_lookup()
     test_extraction_quality_and_passages()
     test_relevant_link_policy()

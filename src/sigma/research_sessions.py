@@ -7692,7 +7692,12 @@ async def start_session(
             verified_source_count = len(
                 research_reference_compiler.compilation_eligible_sources(frozen_sources)
             )
-            unavailable_source_count = source_count - verified_source_count
+            irrelevant_source_count = sum(
+                row.get("method_candidate") == "not_selected"
+                for row in frozen_sources
+                if isinstance(row, dict)
+            )
+            unavailable_source_count = source_count - verified_source_count - irrelevant_source_count
             # New session records always declare their compiler policy.
             # Frozen verified excerpts are mandatory; AI compilation of those
             # excerpts is optional and must never consume the first research wave.
@@ -7715,6 +7720,11 @@ async def start_session(
                 "source_count": source_count,
                 "verified_source_count": verified_source_count,
                 "unavailable_source_count": unavailable_source_count,
+                **(
+                    {"irrelevant_source_count": irrelevant_source_count}
+                    if irrelevant_source_count
+                    else {}
+                ),
                 "reason": (
                     "No verifiable methodology excerpts were retrieved; original URLs "
                     "remain recorded as uninspected pointers. Research uses default methods."
@@ -18009,6 +18019,9 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                 # Source Material to become authoritative research premises.
                 ordered = {item["id"]: item for item in saved}
                 assembled = [ordered[item["id"]] for item in inputs]
+                from sigma.research_source_quality import source_readiness
+
+                stage["source_readiness"] = source_readiness(assembled)
                 unavailable = [
                     item
                     for item in assembled

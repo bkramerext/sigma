@@ -35,7 +35,9 @@ _SUPPORTED_MEDIA_TYPES = {"application/pdf", "text/plain", "text/html"} | _BINAR
 
 
 def _fetch_url_once(
-    url: str, *, approved_urls: frozenset[str] | None = None,
+    url: str,
+    *,
+    approved_urls: frozenset[str] | None = None,
     max_bytes: int = MAX_REMOTE_BYTES,
 ) -> tuple[bytes, str, str]:
     current = url
@@ -191,7 +193,6 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
             excerpt=text,
             content_sha256=hashlib.sha256(payload).hexdigest(),
             excerpt_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            retrieved_at=datetime.now(UTC).isoformat(),
             incomplete_extract=truncated,
             reason=None,
         )
@@ -579,8 +580,34 @@ def acquire_external_evidence(
                 saved = previous.get("source")
                 if not isinstance(saved, dict):
                     raise ValueError("invalid_optional_source_checkpoint")
-                if saved.get("status") == "retrieved" or not retry_failed:
-                    return saved, None
+                saved_payload = None
+                member = saved.get("snapshot_path")
+                if member is not None:
+                    expected_member = f"{prefix}/{previous['number']}.bin"
+                    if member != expected_member:
+                        raise ValueError("invalid_optional_snapshot_path")
+                    saved_payload = project_evidence._read(path, expected_member)
+                    if (
+                        saved_payload is None
+                        or len(saved_payload) > MAX_OPTIONAL_BYTES
+                        or hashlib.sha256(saved_payload).hexdigest() != saved.get("content_sha256")
+                        or not _approved_external_url(saved.get("resolved_url", ""), approved_urls)
+                    ):
+                        raise ValueError("optional_source_snapshot_integrity_failed")
+                if saved.get("status") == "retrieved":
+                    excerpt = saved.get("excerpt")
+                    if (
+                        saved_payload is None
+                        or not isinstance(excerpt, str)
+                        or hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+                        != saved.get("excerpt_sha256")
+                    ):
+                        raise ValueError("optional_source_extract_integrity_failed")
+                    return saved, saved_payload
+                if not retry_failed or saved.get("extraction_quality", {}).get("reason") in {
+                    "navigation_or_index_only", "headings_only"
+                }:
+                    return saved, saved_payload
             cap = min(ledger["attempt_limit"], attempt_limit)
             if len(ledger["attempts"]) >= cap:
                 return {"status": "exhausted", "reason": "acquisition_budget_exhausted"}, None
@@ -615,6 +642,7 @@ def acquire_external_evidence(
                 "reason": str(exc)[:160],
             }
         result["id"] = "external:" + hashlib.sha256(target.encode("utf-8")).hexdigest()
+        result["acquisition_attempt_number"] = number
         result["acquisition_parent_url"] = parent
         result["publication_date"] = None
         result["provenance"] = "Optional external source; assertions are unverified evidence."
@@ -633,7 +661,10 @@ def acquire_external_evidence(
             project_evidence._write(path, updates)
         return result, payload
 
-    first, payload = acquire(url, None)
+    try:
+        first, payload = acquire(url, None)
+    except (OSError, ValueError, project_evidence.ProjectError) as exc:
+        return {"status": "unavailable", "reason": str(exc)[:160], "sources": []}
     results = [first]
     if (
         payload is not None
@@ -645,7 +676,10 @@ def acquire_external_evidence(
             payload.decode("utf-8"), first.get("resolved_url", url), query, approved_urls
         )
         if candidates:
-            linked, _ = acquire(candidates[0], url)
+            try:
+                linked, _ = acquire(candidates[0], url)
+            except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                linked = {"status": "unavailable", "reason": str(exc)[:160]}
             results.append(linked)
     return {
         "status": "available" if any(
