@@ -241,6 +241,80 @@ def prune_dispatch_note_pool(context: dict[str, Any]) -> None:
     context["context_manifest"]["exact_shared_note_texts"] = len(retained)
 
 
+def _source_excerpt_slots(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """Only non-passage excerpt representations; trusted passage rows stay exact."""
+    slots: list[dict[str, Any]] = []
+    for row in context.get("uploaded_project_evidence", []):
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            slots.append(row)
+    for row in context.get("methodology_source_material", []):
+        retrieval = row.get("retrieval") if isinstance(row, dict) else None
+        if isinstance(retrieval, dict) and retrieval.get("status") == "retrieved":
+            slots.append(retrieval)
+    return slots
+
+
+def pool_dispatch_source_excerpts(context: dict[str, Any]) -> None:
+    """Reuse byte-identical excerpts while retaining every row's attribution/version."""
+    if context.get("dispatch_source_text_pool"):
+        return
+    occurrences: dict[str, list[dict[str, Any]]] = {}
+    for slot in _source_excerpt_slots(context):
+        value = slot.get("excerpt")
+        if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
+            occurrences.setdefault(value, []).append(slot)
+    pool = {}
+    for value, slots in occurrences.items():
+        if len(slots) < 2:
+            continue
+        identifier = f"E{len(pool) + 1}"
+        reference = {"$sigma_source_text": identifier}
+        old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(slots)
+        new_bytes = len(json.dumps(reference).encode()) * len(slots) + len(
+            json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
+        )
+        if old_bytes <= new_bytes:
+            continue
+        pool[identifier] = value
+        for slot in slots:
+            slot["excerpt"] = dict(reference)
+    if pool:
+        context["dispatch_source_text_pool"] = pool
+        context["context_manifest"]["exact_shared_source_texts"] = len(pool)
+
+
+def resolve_dispatch_source_excerpt(context: dict[str, Any], value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"$sigma_source_text"}
+        or not isinstance(value["$sigma_source_text"], str)
+    ):
+        return None
+    pool = context.get("dispatch_source_text_pool")
+    text = pool.get(value["$sigma_source_text"]) if isinstance(pool, dict) else None
+    return text if isinstance(text, str) else None
+
+
+def prune_dispatch_source_pool(context: dict[str, Any]) -> None:
+    pool = context.get("dispatch_source_text_pool")
+    if not isinstance(pool, dict):
+        return
+    used = {
+        value["$sigma_source_text"]
+        for slot in _source_excerpt_slots(context)
+        for value in [slot.get("excerpt")]
+        if isinstance(value, dict) and isinstance(value.get("$sigma_source_text"), str)
+    }
+    retained = {key: value for key, value in pool.items() if key in used}
+    if retained:
+        context["dispatch_source_text_pool"] = retained
+    else:
+        context.pop("dispatch_source_text_pool", None)
+    context["context_manifest"]["exact_shared_source_texts"] = len(retained)
+
+
 # Out-of-band audit inventories contain identities and reasons only, never prose.
 _DISPATCH_SOURCE_FIELDS = {
     "prior_artifacts": "id",

@@ -14,6 +14,7 @@ from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
     reconcile_retrieval_results,
+    resolve_dispatch_source_excerpt,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -369,6 +370,27 @@ def run() -> None:
     pooled["artifacts"][0]["assumptions"] = [shared]
     pooled["artifacts"][-2]["assumptions"] = [shared, shared + " distinct"]
     pooled["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    from hashlib import sha256 as source_sha256
+
+    excerpt = "A separately attributed exact evidence excerpt. " * 12
+    pooled["uploaded_project_evidence"] = [
+        {"id": "source-a", "excerpt": excerpt, "sha256": "a" * 64},
+        {"id": "source-b", "excerpt": excerpt + "distinct", "sha256": "b" * 64},
+    ]
+    pooled["research_method_sources"] = {
+        "sources": [
+            {
+                "id": "method-a",
+                "url": "https://example.invalid/method",
+                "retrieval": {
+                    "status": "retrieved",
+                    "excerpt": excerpt,
+                    "excerpt_sha256": source_sha256(excerpt.encode()).hexdigest(),
+                    "content_sha256": "c" * 64,
+                },
+            }
+        ]
+    }
     with patch.object(sessions, "MAX_CONTEXT_ARTIFACTS", 30):
         packet = sessions._agent_context(pooled, "investigator", 20)
     assert shared in packet.get("dispatch_note_text_pool", {}).values()
@@ -376,6 +398,14 @@ def run() -> None:
     assert "history-1" in packet["context_artifact_ids"]
     assert "history-18" in packet["context_artifact_ids"]
     assert pooled["artifacts"][0]["assumptions"] == [shared]
+    upload = packet["uploaded_project_evidence"][0]
+    method = packet["methodology_source_material"][0]
+    assert upload["id"] == "source-a" and method["id"] == "method-a"
+    assert upload["excerpt"] == method["retrieval"]["excerpt"]
+    assert resolve_dispatch_source_excerpt(packet, upload["excerpt"]) == excerpt
+    assert packet["uploaded_project_evidence"][1]["excerpt"] == excerpt + "distinct"
+    assert pooled["uploaded_project_evidence"][0]["excerpt"] == excerpt
+    assert method["retrieval"]["content_sha256"] == "c" * 64
     pooled_audit = sessions._role_input_audit(pooled, "investigator", packet, None)
     assert pooled_audit["final_dispatch_inventory"]["prior_artifacts"]["entries"]["history-1"][
         "status"

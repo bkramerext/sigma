@@ -66,8 +66,11 @@ cannot authorize replacement. Retrieved passages compete with optional history
 at the outer wire guard. Exact derived note reuse retains row IDs and original
 saved text; complete peer arguments, requested originals and trusted source
 passages are not pooled. Frozen prior-session and optional peer relevance use
-lexical overlap behind materiality and retain legacy defaults. Cross-source
-trusted excerpt pooling remains unverified pending the permission contract.
+lexical overlap behind materiality and retain legacy defaults. Exact non-passage excerpts may share a dispatch-only source text pool across
+uploaded evidence and retrieved method notes; identity, version and extraction
+metadata remain on each source row. Trusted passage rows remain unchanged,
+so no text alias can grant passage permission. Broader trusted-passage pooling
+remains unverified pending a compatible permission contract.
 
 The private Personal worker RPC serializes the wrapper separately; its gateway
 posts the decoded payload through httpx `json=`. The pinned httpx 0.28.1

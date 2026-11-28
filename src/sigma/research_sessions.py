@@ -73,9 +73,11 @@ from sigma.research_context_access import (
     history_relevance,
     peer_retrieval_lineage,
     pool_dispatch_notes,
+    pool_dispatch_source_excerpts,
     reconcile_retrieval_results,
     relevance_terms,
     requested_peer_argument,
+    resolve_dispatch_source_excerpt,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -4385,6 +4387,14 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "reference through dispatch_note_text_pool. Attribution stays with its row. "
             "This is text reuse, not verification or a new citation permission."
             if context.get("dispatch_note_text_pool")
+            else ""
+        )
+        + (
+            " A source excerpt represented by {$sigma_source_text: En} resolves "
+            "through dispatch_source_text_pool. Its own row retains source identity, "
+            "version, extraction limits and provenance; exact text reuse is not "
+            "a claim that two sources are independent or verified."
+            if context.get("dispatch_source_text_pool")
             else ""
         )
         + retry_guidance
@@ -9210,8 +9220,21 @@ async def _call_provider(
                     if isinstance(item, dict)
                     and isinstance(item.get("retrieval"), dict)
                     and item["retrieval"].get("status") == "retrieved"
-                    and isinstance(item["retrieval"].get("excerpt"), str)
-                    and item["retrieval"]["excerpt"] in serialized_request
+                    and (
+                        (
+                            isinstance(
+                                excerpt := resolve_dispatch_source_excerpt(
+                                    context, item["retrieval"].get("excerpt")
+                                ),
+                                str,
+                            )
+                            and hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+                            == item["retrieval"].get("excerpt_sha256")
+                        )
+                        if "current_peer_access" in context
+                        else isinstance(item["retrieval"].get("excerpt"), str)
+                        and item["retrieval"]["excerpt"] in serialized_request
+                    )
                 ],
                 "peer_evidence_in_actual_request": sorted(_supplied_peer_artifact_ids(context)),
                 "peer_arguments_in_actual_request": [
@@ -10621,6 +10644,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     if "current_peer_access" in context:
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
+        pool_dispatch_source_excerpts(context)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)

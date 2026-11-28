@@ -13,6 +13,7 @@ from typing import Any
 from sigma.research_context_access import (
     history_relevance,
     prune_dispatch_note_pool,
+    prune_dispatch_source_pool,
     relevance_terms,
     remember_dispatch_sources,
 )
@@ -336,6 +337,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     # late-round Investigator/Skeptic turns.
     if _bytes(context) > limit and methods and not compiled_methods:
         selected = context.pop("methodology_source_material")
+        if "current_peer_access" in context:
+            prune_dispatch_source_pool(context)
         context["methodology_source_status"] = "omitted_due_to_context_limit"
         manifest["methodology_sources_not_supplied"] = {
             "count": len(selected) if isinstance(selected, list) else 0,
