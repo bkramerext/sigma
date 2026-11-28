@@ -277,6 +277,11 @@ def pool_dispatch_source_excerpts(
     """Reuse exact text, independently preserving every trusted passage permission."""
     # Finalization can occur more than once as the portfolio is assembled.
     # Expand our own prior representation before considering the final set.
+    for field in (
+        "uploaded_project_evidence", "methodology_source_material", "retrieved_source_passages"
+    ):
+        if isinstance(context.get(field), list):
+            context[field] = deepcopy(context[field])
     all_slots = _source_text_slots(context)
     for row, key in all_slots:
         value = row.get(key)
@@ -295,9 +300,9 @@ def pool_dispatch_source_excerpts(
         quality = import_module("sigma.research_source_quality")
         permitted = quality.passage_permissions(context, record=record)
 
-    def pool_texts(*, include_passages: bool) -> tuple[
-        dict[str, str], list[tuple[dict[str, Any], str, str]]
-    ]:
+    def pool_texts(
+        *, include_passages: bool
+    ) -> tuple[dict[str, str], list[tuple[dict[str, Any], str, str]]]:
         occurrences: dict[str, list[tuple[dict[str, Any], str]]] = {}
         for row, key in _source_text_slots(context, include_passages=include_passages):
             if key != "excerpt" and row.get("id") not in permitted:

@@ -1,9 +1,15 @@
 """Provider-free Wave 2 context allocation contracts."""
 
 import asyncio
+import hashlib
+import hmac
+import json
+import os
+import sys
 from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +19,7 @@ from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    pool_dispatch_notes,
     reconcile_retrieval_results,
     resolve_dispatch_source_excerpt,
     role_retrieval_requests,
@@ -424,6 +431,10 @@ def run() -> None:
         context_version=3,
     )
     _test_peer_restoration(live)
+    _test_final_note_pool()
+    if find_spec("sigma.research_source_quality") is not None:
+        _test_trusted_passage_pool(live)
+    asyncio.run(_test_personal_gateway_wire(live))
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
 
@@ -597,3 +608,218 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
             assert len(outcomes) == 1
             assert outcomes[0]["status"] == "unavailable"
             assert outcomes[0]["reason"] == "trusted_authority_unavailable"
+
+
+
+def _test_final_note_pool() -> None:
+    """New portfolio rows join the pool without rewriting any saved original."""
+    text = "Define a boundary with an explicit ordered domain and excluded endpoint. " * 3
+    original = {
+        "id": "old",
+        "claim_or_question": "First derivation",
+        "assumptions": [text],
+        "definitions": [text, text + " Distinct endpoint."],
+    }
+    context = {"context_manifest": {}, "prior_artifacts": [deepcopy(original)]}
+    pool_dispatch_notes(context)
+    context["other_strategy_evidence"] = [
+        {"artifact_id": "peer", "claim_or_question": "Second derivation", "definitions": [text]}
+    ]
+    pool_dispatch_notes(context)
+    assert list(context["dispatch_note_text_pool"].values()) == [text]
+    alias = context["prior_artifacts"][0]["assumptions"][0]
+    assert context["other_strategy_evidence"][0]["definitions"] == [alias]
+    assert context["prior_artifacts"][0]["definitions"] == [alias, text + " Distinct endpoint."]
+    assert original["assumptions"] == [text]
+
+
+def _test_trusted_passage_pool(live: dict[str, Any]) -> None:
+    """Actual trusted sources with equal bytes, distinct IDs and distinct source versions."""
+    quality = import_module("sigma.research_source_quality")
+    record = deepcopy(live)
+    text = "Define the spectral interval with an explicit endpoint and a fixed orientation. " * 4
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    record["optional_external_evidence"] = [
+        {
+            "id": identifier,
+            "status": "retrieved",
+            "excerpt": text,
+            "excerpt_sha256": digest,
+            "content_sha256": version,
+        }
+        for identifier, version in (("source-one", "a" * 64), ("source-two", "b" * 64))
+    ]
+    record["uploaded_project_evidence"] = [
+        {"id": "near", "excerpt": text + " Distinct orientation.", "sha256": "c" * 64}
+    ]
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+        {
+            "kind": "external_evidence",
+            "target": f"source-extract:{row['id']}:{row['content_sha256']}:{digest}:0",
+        }
+        for row in record["optional_external_evidence"]
+    ]
+    before = deepcopy(record)
+    context = sessions._agent_context(record, "investigator", 20)
+    passages = context["retrieved_source_passages"]
+    assert len(passages) == 2
+    assert {row["source_id"] for row in passages} == {"source-one", "source-two"}
+    assert {row["content_sha256"] for row in passages} == {"a" * 64, "b" * 64}
+    ids = {row["id"] for row in passages}
+    assert len(ids) == 2 and quality.passage_permissions(context, record=record) == ids
+    alias = passages[0]["text"]
+    assert isinstance(alias, dict) and set(alias) == {"$sigma_source_text"}
+    assert all(row["text"] == row["context"] == alias for row in passages)
+    assert resolve_dispatch_source_excerpt(context, alias) == text
+    assert context["uploaded_project_evidence"][0]["excerpt"] == text + " Distinct orientation."
+    assert context["previous_skeptic_output"] == before["artifacts"][-1]["skeptic_output"]
+    assert record == before
+    audit = sessions._role_input_audit(record, "investigator", context, None)
+    sessions._expand_role_input_audit(audit)
+    wire = json.loads(audit["request_body"]["input"])
+    assert quality.passage_permissions(wire, record=record) == ids
+    for identifier in ids:
+        basis = quality.claim_basis({"basis_passage_ids": [identifier]}, wire, record=record)
+        assert basis["cited_passage_ids"] == [identifier]
+        assert basis["independently_verified"] is False
+    tampered = deepcopy(wire)
+    tampered["dispatch_source_text_pool"][alias["$sigma_source_text"]] = text + " changed"
+    assert not quality.passage_permissions(tampered, record=record)
+    dangling = deepcopy(wire)
+    dangling.pop("dispatch_source_text_pool")
+    assert not quality.passage_permissions(dangling, record=record)
+    assert not quality.passage_permissions(wire)
+    print("PASS trusted final-wire passage aliases retain independent source/version permission")
+
+
+async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
+    """Actual backend RPC and worker HTTP endpoint with strictly fake upstream."""
+    from provider_replay import deny_network
+
+    from sigma import cloud_auth, personal_inference
+
+    record = deepcopy(live)
+    record["mode"] = "chatgpt"
+    record["problem"] = 'Distinguish λ, 漢字 and "quoted" \\ mathematical boundaries.'
+    record["artifacts"][-1]["skeptic_output"]["response"] = 'λ漢字"\\' * 2500
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    baseline = sessions._agent_context(record, "investigator", 20)
+    baseline_audit = sessions._role_input_audit(record, "investigator", baseline, None)
+    bound = baseline_audit["request_body_bytes"] - 2000
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", bound):
+        context = sessions._agent_context(record, "investigator", 20)
+        audit = sessions._role_input_audit(record, "investigator", context, None)
+        payload = sessions._role_request_payload(record, "investigator", context)
+    assert context["previous_skeptic_output"] == baseline["previous_skeptic_output"]
+    assert payload["text"]["format"]["strict"] is True
+    assert audit["request_body_bytes"] <= bound
+    assert audit["request_body_byte_limit"] == bound
+    assert httpx.__version__ == "0.28.1"
+    assert len(payload["text"]["format"]["schema"]["properties"]) > 5
+
+    root = Path(__file__).resolve().parents[1] / "auth-poc"
+    binding, workspace, seed = "a" * 64, "b" * 32, "c" * 64
+    principal = cloud_auth.Principal("synthetic-subject", "fixture@example.test", "member")
+    env = {
+        "SIGMA_AUTH_POC_LAB": "1",
+        "SIGMA_PERSONAL_SHARED_VAULT": "1",
+        "SIGMA_PERSONAL_SHARED_MODE": "1",
+        "SIGMA_AUTH_POC_RPC_SEED": seed,
+    }
+    with patch.dict(os.environ, env), patch.object(sys, "path", [str(root), *sys.path]):
+        gateway = import_module("model_gateway")
+    actual_bodies: list[bytes] = []
+    rpc_bodies: list[bytes] = []
+    real_client = httpx.AsyncClient
+
+    class RecordingRPC(httpx.ASGITransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/response":
+                rpc_bodies.append(await request.aread())
+            return await super().handle_async_request(request)
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["content-type"] == "application/json"
+        assert request.headers["authorization"] == "Bearer synthetic-private-token"
+        raw = await request.aread()
+        actual_bodies.append(raw)
+        assert len(raw) == audit["request_body_bytes"]
+        assert hashlib.sha256(raw).hexdigest() == audit["request_body_sha256"]
+        assert json.loads(raw) == payload
+        assert "漢字".encode() in raw
+        return httpx.Response(200, content=b"data: [DONE]\\n\\n")
+
+    def client_factory(**kwargs: Any) -> httpx.AsyncClient:
+        if "transport" not in kwargs:
+            kwargs["transport"] = httpx.MockTransport(upstream)
+        return real_client(**kwargs)
+
+    account = {
+        "status": "verified",
+        "binding": binding,
+        "models": [record["model"]],
+        "account_label": "Fixture account",
+    }
+    raw_response = {"status": "completed", "model": record["model"], "output": []}
+    with (
+        deny_network(),
+        patch.dict(os.environ, env),
+        patch.object(personal_inference, "_current_principal", return_value=principal),
+        patch.object(personal_inference, "_socket", new=AsyncMock(return_value="unused.sock")),
+        patch.object(personal_inference.personal_browser, "_principal", return_value=principal),
+        patch.object(
+            personal_inference.personal_browser, "sign_in_preview_enabled", return_value=True
+        ),
+        patch.object(
+            personal_inference.personal_browser, "_workspace_id",
+            new=AsyncMock(return_value=workspace),
+        ),
+        patch.object(gateway, "_verified_account", new=AsyncMock(
+            return_value=(account, "synthetic-private-token")
+        )),
+        patch.object(gateway.plan_stream, "completed", new=AsyncMock(return_value=raw_response)),
+        patch.object(httpx, "AsyncHTTPTransport", side_effect=lambda **_: RecordingRPC(
+            app=gateway.app
+        )),
+        patch.object(httpx, "AsyncClient", side_effect=client_factory),
+    ):
+        result = await personal_inference.respond(
+            payload, expected_binding=binding, request_id="d" * 32
+        )
+        assert result == raw_response
+        assert len(rpc_bodies) == len(actual_bodies) == 1
+        assert len(rpc_bodies[0]) > len(actual_bodies[0])
+        assert json.loads(rpc_bodies[0])["payload"] == payload
+        assert len(rpc_bodies[0]) <= gateway.MAX_RPC_BYTES
+        # The client rejects oversized RPC envelopes before posting them.
+        oversized = {**payload, "input": "x" * (gateway.MAX_RPC_BYTES + 1)}
+        try:
+            await personal_inference.respond(
+                oversized, expected_binding=binding, request_id="e" * 32
+            )
+        except personal_inference.PersonalInferenceUnavailable:
+            pass
+        else:
+            raise AssertionError("Oversized Personal RPC was sent")
+        assert len(rpc_bodies) == len(actual_bodies) == 1
+        # Independently verify the real worker's streaming request-size gate.
+        key = hmac.digest(bytes.fromhex(seed), workspace.encode(), "sha256").hex()
+        async with real_client(
+            transport=httpx.ASGITransport(app=gateway.app), base_url="http://private-worker"
+        ) as client:
+            rejected = await client.post(
+                "/v1/response",
+                content=b"x" * (gateway.MAX_RPC_BYTES + 1),
+                headers={"X-Sigma-Workspace": workspace, "X-Sigma-Worker-Key": key},
+            )
+        assert rejected.status_code == 413 and len(actual_bodies) == 1
+        with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 1000):
+            try:
+                sessions._role_request_payload(record, "investigator", context)
+            except sessions.ResearchContextLimitError:
+                pass
+            else:
+                raise AssertionError("Final provider wire guard was bypassed")
+        assert len(actual_bodies) == 1
+    print("PASS real Personal HTTP RPC and worker upstream exact UTF-8 audit/size gates")
