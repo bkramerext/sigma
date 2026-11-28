@@ -174,6 +174,73 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
         context["context_manifest"]["exact_duplicate_source_rows_removed"] = duplicate_rows
 
 
+def pool_dispatch_notes(context: dict[str, Any]) -> None:
+    """Pool repeated exact derived notes; never alter full arguments or source records."""
+    if context.get("dispatch_note_text_pool"):
+        return
+    occurrences: dict[str, list[tuple[list[Any], int]]] = {}
+    for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+        for row in context.get(field, []):
+            if (
+                not isinstance(row, dict)
+                or row.get("retrieval_requested")
+                or _partial(row)
+                or not any(
+                    isinstance(row.get(key), str) and row[key].strip()
+                    for key in ("claim_or_question", "method")
+                )
+            ):
+                continue
+            for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                values = row.get(key)
+                if isinstance(values, list):
+                    for index, value in enumerate(values):
+                        if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
+                            occurrences.setdefault(value, []).append((values, index))
+    pool = {}
+    for value, positions in occurrences.items():
+        if len(positions) < 2:
+            continue
+        identifier = f"N{len(pool) + 1}"
+        reference = {"$sigma_text": identifier}
+        old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(positions)
+        new_bytes = len(json.dumps(reference).encode()) * len(positions) + len(
+            json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
+        )
+        if old_bytes <= new_bytes:
+            continue
+        pool[identifier] = value
+        for values, index in positions:
+            values[index] = dict(reference)
+    if pool:
+        context["dispatch_note_text_pool"] = pool
+        context["context_manifest"]["exact_shared_note_texts"] = len(pool)
+
+
+def prune_dispatch_note_pool(context: dict[str, Any]) -> None:
+    """Remove text no longer referenced after budget compaction."""
+    pool = context.get("dispatch_note_text_pool")
+    if not isinstance(pool, dict):
+        return
+    used = {
+        value["$sigma_text"]
+        for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence")
+        for row in context.get(field, [])
+        if isinstance(row, dict)
+        for key in ("assumptions", "definitions", "objections", "open_obligations")
+        for values in [row.get(key)]
+        if isinstance(values, list)
+        for value in values
+        if isinstance(value, dict) and isinstance(value.get("$sigma_text"), str)
+    }
+    retained = {key: value for key, value in pool.items() if key in used}
+    if retained:
+        context["dispatch_note_text_pool"] = retained
+    else:
+        context.pop("dispatch_note_text_pool", None)
+    context["context_manifest"]["exact_shared_note_texts"] = len(retained)
+
+
 def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
     """Resolve requests only for the immediate destination slot, including retries."""
     outputs: list[tuple[str, int, Any]] = []

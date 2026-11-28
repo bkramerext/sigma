@@ -189,6 +189,18 @@ def run() -> None:
                 "provider_input_audit": audit,
             }
         ]
+        unavailable_audit = deepcopy(audit)
+        unavailable_result = unavailable_audit["context_retrieval_outcomes"][0]
+        unavailable_result.pop("source_digest")
+        unavailable_result["status"] = "history_unavailable"
+        changed["steps"].insert(
+            0, {**changed["steps"][0], "provider_input_audit": unavailable_audit}
+        )
+        first_available = deepcopy(live)
+        first_available["steps"] = changed["steps"][:1]
+        assert sessions._agent_context(first_available, "investigator", 20)[
+            "context_retrieval_results"
+        ][0]["status"] == "selected_for_dispatch"
         retry = sessions._agent_context(changed, "investigator", 20)
         assert retry["context_retrieval_results"][0]["status"] == (
             "source_changed_since_previous_attempt"
@@ -284,6 +296,18 @@ def run() -> None:
     deduplicate_dispatch_notes(notes)
     assert len(notes["uploaded_project_evidence"]) == 2
     assert notes["context_manifest"]["exact_duplicate_source_rows_removed"] == 1
+    shared = "An exact derived mathematical assumption, independently attributed. " * 4
+    pooled = deepcopy(live)
+    pooled["artifacts"][0]["assumptions"] = [shared]
+    pooled["artifacts"][-2]["assumptions"] = [shared, shared + " distinct"]
+    pooled["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    with patch.object(sessions, "MAX_CONTEXT_ARTIFACTS", 30):
+        packet = sessions._agent_context(pooled, "investigator", 20)
+    assert shared in packet.get("dispatch_note_text_pool", {}).values()
+    assert packet["previous_skeptic_output"] == pooled["artifacts"][-1]["skeptic_output"]
+    assert "history-1" in packet["context_artifact_ids"]
+    assert "history-18" in packet["context_artifact_ids"]
+    assert pooled["artifacts"][0]["assumptions"] == [shared]
     _test_peer_restoration(live)
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

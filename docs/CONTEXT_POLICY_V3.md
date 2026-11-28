@@ -57,3 +57,14 @@ No independently authorized live acquisition is implied. Cross-source text
 pooling and broader semantic deduplication are deliberately not enabled
 without exact provenance and behavioral evidence. Local checkout/formatter
 are unavailable in the worker executor; exact-head CI is required.
+
+## Reverse-review corrections
+
+Versioned retrieval outcomes bind the first known digest or passage IDs, even
+when an earlier outcome was unavailable. A later contradictory bound outcome
+cannot authorize replacement. Retrieved passages compete with optional history
+at the outer wire guard. Exact derived note reuse retains row IDs and original
+saved text; complete peer arguments, requested originals and trusted source
+passages are not pooled. Frozen prior-session and optional peer relevance use
+lexical overlap behind materiality and retain legacy defaults. Cross-source
+trusted excerpt pooling remains unverified pending the permission contract.

@@ -403,10 +403,21 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
                     index,
                 )
             ranked.append((priority, field, id_field, index))
+    if modern:
+        for index, row in enumerate(context.get("retrieved_source_passages", [])):
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                # Explicitly requested trusted passages compete with historical
+                # evidence rather than being discarded before routine history.
+                ranked.append(((1, 0, 0, index, 3), "retrieved_source_passages", "id", index))
     for _, field, id_field, index in sorted(ranked):
         if _bytes(context) <= limit:
             break
         entry = context[field][index]
+        if field == "retrieved_source_passages":
+            context[field][index] = None
+            compacted[field] = compacted.get(field, 0) + 1
+            pointers.setdefault(field, []).append(entry[id_field])
+            continue
         marker = {
             id_field: entry[id_field],
             "evidence_availability": "pointer_only_original_not_supplied",
@@ -422,6 +433,15 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
         context[field][index] = marker
         compacted[field] = compacted.get(field, 0) + 1
         pointers.setdefault(field, []).append(entry[id_field])
+
+    if modern and isinstance(context.get("retrieved_source_passages"), list):
+        context["retrieved_source_passages"] = [
+            row for row in context["retrieved_source_passages"] if row is not None
+        ]
+    if modern:
+        from sigma.research_context_access import prune_dispatch_note_pool
+
+        prune_dispatch_note_pool(context)
 
     # A pointer is discoverable history, not a supplied source suitable as
     # evidence for an argument, cross-strategy link or obligation closure.

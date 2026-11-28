@@ -71,6 +71,7 @@ from sigma.research_context_access import (
     finalize_access_manifest,
     history_relevance,
     peer_retrieval_lineage,
+    pool_dispatch_notes,
     reconcile_retrieval_results,
     relevance_terms,
     requested_peer_argument,
@@ -4370,6 +4371,13 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             if "current_peer_access" in context
             else ""
         )
+        + (
+            " Derived history notes may use {$sigma_text: Nn}; resolve each exact "
+            "reference through dispatch_note_text_pool. Attribution stays with its row. "
+            "This is text reuse, not verification or a new citation permission."
+            if context.get("dispatch_note_text_pool")
+            else ""
+        )
         + retry_guidance
         + protocol_recovery_guidance
         + " Return only the strict requested JSON. Use public concise research notes; never include hidden chain of thought. "
@@ -4597,7 +4605,7 @@ def _assert_saved_role_input_matches(
 def _potential_truncation_fields(
     role: str, output: dict[str, Any], *, context_version: Any = None
 ) -> list[str]:
-    """Flag structured strings that reached the actual versioned schema maxLength boundary."""
+    """Flag values reaching an actual versioned schema length or item boundary."""
     schema = _research_schema(
         _role_schema_model(role, {"current_peer_access": {}} if context_version == 3 else {})
     )
@@ -4617,6 +4625,9 @@ def _potential_truncation_fields(
                 if isinstance(child_shape, dict):
                     visit(child, child_shape, f"{path}.{key}" if path else key)
         elif isinstance(value, list) and isinstance(shape.get("items"), dict):
+            max_items = shape.get("maxItems")
+            if isinstance(max_items, int) and len(value) >= max_items:
+                flagged.append(path)
             for index, child in enumerate(value):
                 visit(child, shape["items"], f"{path}[{index}]")
 
@@ -7970,6 +7981,11 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
+                query=(
+                    str(record.get("problem", ""))
+                    if record.get("research_context_version") == 3
+                    else ""
+                ),
             )
             followups = _saved_followup_questions(
                 records, selected_ids, record["prior_session_findings"]
@@ -9829,6 +9845,12 @@ def _attach_requested_history(
                 found = lookup(record, query=result["target"], limit=2, byte_limit=8000)
                 result["status"] = found["status"]
                 result["passage_ids"] = [row["id"] for row in found["passages"]]
+                if found["passages"]:
+                    result["source_digest"] = hashlib.sha256(
+                        json.dumps(
+                            found["passages"], ensure_ascii=False, sort_keys=True
+                        ).encode("utf-8")
+                    ).hexdigest()
                 result["omitted_count"] = found["omitted_count"]
                 if not found["passages"]:
                     saved = next(
@@ -9850,7 +9872,7 @@ def _attach_requested_history(
             context["retrieved_source_passages"] = list(passages.values())
     # Exact pre-dispatch audits survive retries and restarts. Do not silently
     # substitute a different source/version for the same causal request.
-    previous = {}
+    previous: dict[str, list[dict[str, Any]]] = {}
     for step in record.get("steps", []):
         if (
             step.get("strategy_id") == strategy_id
@@ -9859,15 +9881,20 @@ def _attach_requested_history(
         ):
             audit = step.get("provider_input_audit") or {}
             for result in audit.get("context_retrieval_outcomes", []):
-                previous.setdefault(result["request_id"], result)
+                identifier = result.get("request_id")
+                if isinstance(identifier, str) and (
+                    result.get("source_digest") or result.get("passage_ids")
+                ):
+                    previous.setdefault(identifier, []).append(result)
     for result in results:
-        earlier = previous.get(result["request_id"])
+        earlier = previous.get(result["request_id"], [])
         if result.get("kind") == "peer_artifact":
             # Peer restoration validates its immutable origin-slot lineage after
             # the portfolio context is assembled, not against this local lookup.
             continue
-        if earlier and any(
-            earlier.get(key) and earlier.get(key) != result.get(key)
+        if any(
+            bound.get(key) and bound.get(key) != result.get(key)
+            for bound in earlier
             for key in ("source_digest", "passage_ids")
         ):
             result["status"] = "source_changed_since_previous_attempt"
@@ -10353,7 +10380,6 @@ def _agent_context(
             context["investigator_output"] = pending
     if record.get("research_context_version") == 3:
         attach_current_peer(context, record, role, cycle)
-        deduplicate_dispatch_notes(context)
         _attach_requested_history(record, context, role, cycle)
         from importlib import import_module
         from importlib.util import find_spec
@@ -10565,6 +10591,9 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     context.pop("_provider_response_audit", None)
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
+    if "current_peer_access" in context:
+        deduplicate_dispatch_notes(context)
+        pool_dispatch_notes(context)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
@@ -10583,11 +10612,6 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             excess = max(0, wire_size - limit, size - _agent_dispatch_guard_bytes(record))
             if not excess:
                 return
-            if context.get("retrieved_source_passages"):
-                context.pop("retrieved_source_passages")
-                for result in context.get("context_retrieval_results", []):
-                    if result.get("passage_ids"):
-                        result["status"] = "omitted_dispatch_budget"
             target = min(MAX_AGENT_CONTEXT_BYTES, max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
@@ -12034,7 +12058,14 @@ def _portfolio_context(
     peer_candidates = [
         artifact for artifact in record["artifacts"] if artifact.get("strategy_id") != strategy_id
     ]
-    peer_artifacts, omitted_peer_ids = _select_peer_artifacts(peer_candidates)
+    peer_artifacts, omitted_peer_ids = _select_peer_artifacts(
+        peer_candidates,
+        query=(
+            branch["current_question"] + " " + branch["strategy_text"]
+            if record.get("research_context_version") == 3
+            else ""
+        ),
+    )
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
     }
@@ -12160,7 +12191,7 @@ def _portfolio_context(
 
 
 def _select_peer_artifacts(
-    artifacts: list[dict[str, Any]],
+    artifacts: list[dict[str, Any]], *, query: str = ""
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Select peer evidence by materiality and per-strategy recency, with omissions recorded."""
     latest_by_strategy: dict[str, dict[str, Any]] = {}
@@ -12191,7 +12222,11 @@ def _select_peer_artifacts(
         ]
         mandatory_ids = set(recent_material[:MAX_PEER_CONTEXT_ARTIFACTS])
     selected_ids = set(mandatory_ids)
-    for artifact in reversed(artifacts):
+    terms = relevance_terms(query)
+    optional = list(reversed(artifacts))
+    if terms:
+        optional.sort(key=lambda row: -history_relevance(terms, row))
+    for artifact in optional:
         if len(selected_ids) >= MAX_PEER_CONTEXT_ARTIFACTS:
             break
         if isinstance(artifact.get("id"), str):
@@ -16727,6 +16762,7 @@ def _prior_session_findings_index(
     *,
     strategy_ids: list[str] | None = None,
     obligation_source_ids: set[str] | None = None,
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -16879,7 +16915,8 @@ def _prior_session_findings_index(
                 else 2
             )
             candidates.append((priority, finding))
-    candidates.sort(key=lambda item: item[0])
+    terms = relevance_terms(query)
+    candidates.sort(key=lambda item: (item[0], -history_relevance(terms, item[1])))
     findings: list[dict[str, Any]] = []
     omitted_ids: list[str] = []
     for _, finding in candidates:
