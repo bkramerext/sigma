@@ -1712,6 +1712,21 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
                 for note in issue["notes"][:2]:
                     lines.append(f"- Open, artifact {source['artifact_sequence']}: {note[:200]}")
             lines.append("Unlisted historical issues are not presumed resolved.")
+        historical = continuity.get("historical_open_issues", [])
+        if historical:
+            count = len(historical) + continuity.get("additional_historical_open_issues", 0)
+            lines.append(
+                f"- {count} historical artifact(s) report open issues; current disposition unassessed."
+            )
+            for issue in historical[-2:]:
+                source = issue["source"]
+                for note in issue["notes"][:1]:
+                    lines.append(f"- Historical, artifact {source['artifact_sequence']}: {note[:200]}")
+        omitted_history = continuity.get("comparison_history_omitted", 0)
+        if omitted_history:
+            lines.append(
+                f"- {omitted_history} older artifacts remain outside this bounded comparison; originals preserved."
+            )
         if continuity.get("blockers"):
             for blocker in continuity["blockers"][-2:]:
                 kind = blocker["kind"].replace("_", " ")
@@ -11573,6 +11588,9 @@ def _portfolio_context(
             else ""
         ),
         receiving_strategy_id=strategy_id if record.get("scheduler_version") == 2 else "",
+        receiving_artifacts=[
+            artifact for artifact in record["artifacts"] if artifact.get("strategy_id") == strategy_id
+        ],
     )
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
@@ -11701,6 +11719,7 @@ def _select_peer_artifacts(
     *,
     query: str = "",
     receiving_strategy_id: str = "",
+    receiving_artifacts: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Retain critical and latest independent peers; share older relevant findings selectively."""
     query_terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold())) - {
@@ -11715,6 +11734,56 @@ def _select_peer_artifacts(
         "what",
     }
 
+    own = receiving_artifacts or []
+    identity_counts: dict[str, int] = {}
+    targets: dict[str, dict[str, Any]] = {}
+    for candidate in [*artifacts, *own]:
+        identifier = candidate.get("id")
+        if isinstance(identifier, str):
+            identity_counts[identifier] = identity_counts.get(identifier, 0) + 1
+            if candidate.get("strategy_id") == receiving_strategy_id:
+                targets[identifier] = candidate
+    withdrawn_relations: dict[tuple[str, str], int] = {}
+    for candidate in artifacts:
+        output = candidate.get("skeptic_output")
+        sequence = candidate.get("sequence")
+        if not isinstance(output, dict) or type(sequence) is not int:
+            continue
+        identifiers = output.get("retracted_cross_strategy_source_artifact_ids")
+        if isinstance(identifiers, list):
+            for identifier in identifiers:
+                if isinstance(identifier, str):
+                    key = (str(candidate.get("strategy_id")), identifier)
+                    withdrawn_relations[key] = max(withdrawn_relations.get(key, -1), sequence)
+
+    def valid_relation(artifact: dict[str, Any], row: dict[str, Any]) -> bool:
+        identifier = row.get("artifact_id")
+        if not isinstance(identifier, str) or identity_counts.get(identifier) != 1:
+            return False
+        target = targets.get(identifier)
+        if (
+            target is None
+            or target.get("retracted_by_artifact_ids")
+            or target.get("coordinator_decision") == "stop_retracted_claim"
+            or target.get("session_id") != artifact.get("session_id")
+        ):
+            return False
+        output = target.get("skeptic_output")
+        if isinstance(output, dict) and output.get("objective_retracted") is True:
+            return False
+        left, right = target.get("sequence"), artifact.get("sequence")
+        withdrawal = withdrawn_relations.get(
+            (str(artifact.get("strategy_id")), str(artifact.get("id"))), -1
+        )
+        return (
+            type(left) is int
+            and type(right) is int
+            and left < right
+            and withdrawal <= right
+            and isinstance(row.get("rationale"), str)
+            and bool(row["rationale"].strip())
+        )
+
     def relevance(artifact: dict[str, Any]) -> int:
         skeptic = artifact.get("skeptic_output")
         relations = skeptic.get("cross_strategy_relations", []) if isinstance(skeptic, dict) else []
@@ -11725,6 +11794,7 @@ def _select_peer_artifacts(
                 isinstance(row, dict)
                 and row.get("strategy_id") == receiving_strategy_id
                 and row.get("relation") in {"supports", "contradicts", "complements", "overlaps"}
+                and valid_relation(artifact, row)
                 for row in relations
             )
         ):
