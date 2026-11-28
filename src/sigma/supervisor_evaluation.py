@@ -42,10 +42,7 @@ def _independent_dimensions(arm: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(output, dict) or not isinstance(assessments, list):
         raise ProjectError("Independent RQ observation is incomplete")
     digest = evaluator.freeze(output)
-    if (
-        digest != arm["independent_output_sha256"]
-        or rq.get("reviewed_output_sha256") != digest
-    ):
+    if digest != arm["independent_output_sha256"] or rq.get("reviewed_output_sha256") != digest:
         raise ProjectError("Independent assessment is not bound to the frozen arm output")
     if "reported_total_tokens" in output and (
         output["reported_total_tokens"] != arm.get("reported_tokens")

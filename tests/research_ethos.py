@@ -141,6 +141,7 @@ def test_supervisor_actual_access_and_intervention() -> None:
         )
         is None
     )
+
     def complete_catalog(identifier: str) -> dict:
         return {
             "version": 1,
