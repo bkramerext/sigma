@@ -398,12 +398,18 @@ def run() -> dict[str, Any]:
     assert obs.resume_sequence({"events": history[:4] + history[5:]}) is None
     assert obs.resume_sequence({"events": history[:2]}) is None
     assert obs.resume_sequence({"events": [{"sequence": 1, "kind": "resumed"}]}) is None
-    assert obs.resume_sequence(
-        {"events": [{"sequence": 1, "kind": "call.started"}, {"sequence": 2, "kind": "queued"}]}
-    ) is None
-    assert obs.resume_sequence(
-        {"events": [{"sequence": 1, "kind": "queued"}, {"sequence": 2, "kind": "queued"}]}
-    ) is None
+    assert (
+        obs.resume_sequence(
+            {"events": [{"sequence": 1, "kind": "call.started"}, {"sequence": 2, "kind": "queued"}]}
+        )
+        is None
+    )
+    assert (
+        obs.resume_sequence(
+            {"events": [{"sequence": 1, "kind": "queued"}, {"sequence": 2, "kind": "queued"}]}
+        )
+        is None
+    )
     assert obs.retry_origins(
         [
             {"id": "a", "cycle": 1, "role": "investigator", "resume_sequence": 0},
