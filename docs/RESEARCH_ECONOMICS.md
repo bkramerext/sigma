@@ -1,0 +1,54 @@
+# Research economics and independent RQ evaluation (Wave 2)
+
+This is a passive diagnostic read model, not a new research engine, provider
+call, or agent objective. Use saved attempts and accepted results as separate
+concepts. The existing reported totals are authoritative.
+
+- **Input attribution:** category estimates divide measured input totals using
+  disjoint serialized wire-byte weights. The residual includes request framing,
+  unknown fields and provider tokenization uncertainty. An absent or corrupt
+  audited body is unavailable rather than reconstructed from a different prompt.
+- **Context reuse:** exact content versions within a role and strategy, in
+  saved attempt order. Repeated content is not a cache hit or a semantic
+  equivalence claim. Incomplete prior observations make unseen versions
+  uncertain. Within-request duplicate bytes are separately reported.
+- **Token subsets:** cached input is included in input; reasoning is included in
+  output. Never add those subsets a second time. Incomplete reporting remains
+  unknown; retain observed subtotals without presenting them as complete totals.
+- **Price basis:** existing historical API-rate equivalent table, checked
+  2026-10-23, not subscription consumption or actual billed usage. Missing cache
+  metadata is conservatively priced at the uncached rate by the existing cost
+  estimator. Reservation estimates are advisory; hard bounds remain unchanged.
+- **Independent RQ:** the offline rubric records contribution type, rigor,
+  importance, objective alignment and evidence-linked rationale independently
+  of Supervisor scores. Material supported objective contributions per 100,000
+  reported tokens are one descriptive statistic, never a research target.
+  Missing assessment or usage makes the rate unknown.
+- **Benchmarks:** synthetic development and held-out deductive, empirical and
+  computational projects have canonical starting digests. Compare explicitly
+  supplied offline observations with matched seeds and controls, independent
+  outputs and declared variant settings; report paired variation and missing
+  evidence. No live fallback, no claimed ONP or live RQ gains. Full production
+  replay integration and empirical validation remain separate obligations.
+- **Advisory blockers:** only human-facing review suggestions, never stopping
+  logic. Three fully assessed windows without material objective advancement
+  flag possible diminishing returns, not a verdict; a difficult worthwhile
+  question can take much longer. Missing evidence is not zero advancement.
+
+## Proposed existing-surface changes (not implemented; operator approval needed)
+
+M2: within existing session Statistics, provide role and strategy grouping with
+turn/attempt drill-down and known subtotals distinguished from unknown totals.
+M8: within the existing session Statistics view, display five independent
+Supervisor time series, visible gaps for unavailable assessments, and latch
+markers only where observed. Label them advisory process observations.
+M12: within existing Statistics, show advisory blockers and possible
+diminishing-return evidence with uncertainty and no automatic stop control.
+Reuse existing SIGMA copper styling and interaction conventions; no new UI
+without review and explicit approval.
+
+The existing session API exposes the new economics read model under
+`outcome.metrics.economics`. No new UI is implemented. Existing project
+exports preserve raw inputs to recompute this projection; explicit bounded
+diagnostic metric export and peer lifecycle/source/delta integration are
+additional acceptance obligations, not implied by the initial implementation.

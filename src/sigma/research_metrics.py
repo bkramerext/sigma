@@ -46,6 +46,10 @@ _CONTEXT_CATEGORIES = {
     "prior_session_artifact_ids": "audit_metadata",
     "prior_artifacts": "historical_findings",
     "prior_session_artifacts": "historical_findings",
+    "prior_session_findings": "historical_findings",
+    "current_investigator": "current_peer",
+    "current_investigator_output": "current_peer",
+    "question": "objective_and_strategy",
     "other_strategy_evidence": "peer_strategy_evidence",
     "peer_handoffs": "peer_strategy_evidence",
     "approved_continuation": "continuation",
@@ -150,12 +154,18 @@ def _strategy(row: dict[str, Any], record: dict[str, Any]) -> str | None:
 
 def _role(row: dict[str, Any]) -> str:
     role = row.get("role")
-    return role if role in ("investigator", "skeptic", "supervisor", "reference_compiler") else "unknown"
+    return (
+        role
+        if role in ("investigator", "skeptic", "supervisor", "reference_compiler")
+        else "unknown"
+    )
 
 
 def _reasoning(row: dict[str, Any], usage: dict[str, int | None]) -> int | None:
     raw = row.get("token_usage")
     value = raw.get("reasoning_tokens") if isinstance(raw, dict) else None
+    if value is None and row.get("role") == "supervisor":
+        value = row.get("observed_reasoning_tokens")
     output = usage.get("output_tokens")
     return value if type(value) is int and type(output) is int and 0 <= value <= output else None
 
@@ -166,7 +176,7 @@ def _summary(
     result: dict[str, Any] = {"attempts": len(entries), "inventory_complete": complete}
     for field in (*TOKEN_FIELDS, "api_rate_equivalent_usd"):
         values = [entry[field] for entry in entries if entry.get(field) is not None]
-        subtotal = sum(values) if values else None
+        subtotal = sum(values) if values else 0 if complete and not entries else None
         result[field] = {
             "reported_attempts": len(values),
             "known_subtotal": subtotal,
@@ -178,7 +188,7 @@ def _summary(
 def _dimension(value: Any) -> float | None:
     if type(value) not in (int, float):
         return None
-    if not math.isfinite(value) or not 0 <= value <= 10:
+    if not 0 <= value <= 10 or not math.isfinite(value):
         return None
     return float(value)
 
@@ -196,7 +206,9 @@ def supervisor_timeline(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and not row.get("observability_conflict")
             and row.get("attempt_status") not in ("not_dispatched", "preparing", "reserved")
         )
-        dimensions = assessment.get("dimensions") if committed and isinstance(assessment, dict) else None
+        dimensions = (
+            assessment.get("dimensions") if committed and isinstance(assessment, dict) else None
+        )
         scores = {
             key: _dimension(dimensions.get(key)) if isinstance(dimensions, dict) else None
             for key in DIMENSIONS
@@ -228,8 +240,15 @@ def project(
     for step in expanded_steps:
         identifier = _identifier(step)
         audit = step.get("provider_input_audit")
-        if identifier and isinstance(audit, dict) and isinstance(audit.get("request_body_sha256"), str):
-            if isinstance(audit.get("request_body"), dict) and audit.get("status") != "audit_unavailable_or_corrupt":
+        if (
+            identifier
+            and isinstance(audit, dict)
+            and isinstance(audit.get("request_body_sha256"), str)
+        ):
+            if (
+                isinstance(audit.get("request_body"), dict)
+                and audit.get("status") != "audit_unavailable_or_corrupt"
+            ):
                 audits[identifier, audit["request_body_sha256"]] = audit
 
     history: dict[tuple[str, str | None], set[str]] = {}

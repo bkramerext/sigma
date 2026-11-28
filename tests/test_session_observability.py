@@ -1,12 +1,14 @@
 """Provider-free tests of canonical session observability."""
 
+import hashlib
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from typing import Any
 
 from sigma import session_observability as obs
-from tests import test_research_metrics
+from sigma import research_metrics
 
 
 def _at(seconds: int) -> datetime:
@@ -18,7 +20,10 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 
 
 def run() -> dict[str, Any]:
-    test_research_metrics.run()
+    _test_economics()
+    _test_independent_rq()
+    assert obs.observed_reasoning({"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}) == 8
+    assert obs.observed_reasoning({"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 13}}}) is None
     record: dict[str, Any] = {
         "status": "queued",
         "created_at": _at(0).isoformat(),
@@ -443,6 +448,205 @@ def run() -> dict[str, Any]:
         "rejected": 0.0,
     }
     return record
+
+
+def _test_economics() -> None:
+    def step(identifier: str, role: str, strategy: str, items: list[str]) -> dict[str, Any]:
+        body = {
+            "model": "fixture",
+            "instructions": "Investigate",
+            "input": json.dumps({"prior_artifacts": items, "objective": "α"}, ensure_ascii=False),
+            "text": {"format": {"schema": {"type": "object"}}},
+        }
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        return {
+            "id": identifier,
+            "role": role,
+            "strategy_id": strategy,
+            "cycle": 1,
+            "status": "completed",
+            "token_usage_status": "reported",
+            "token_usage": {
+                "input_tokens": 101,
+                "output_tokens": 50,
+                "cached_input_tokens": 20,
+                "reasoning_tokens": 10,
+            },
+            "_observed_audit_integrity": True,
+            "provider_input_audit": {
+                "version": 1,
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "encoding": "zlib+base64-json",
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_bytes": len(raw),
+                "request_body": body,
+            },
+            "model": "fixture",
+        }
+
+    first = step("a", "investigator", "one", ["old", "old"])
+    later = step("b", "investigator", "one", ["old", "changed"])
+    peer = step("c", "skeptic", "one", ["old"])
+    other = step("d", "investigator", "two", ["old"])
+    failed = {
+        "id": "e",
+        "role": "investigator",
+        "strategy_id": "one",
+        "cycle": 1,
+        "status": "interrupted",
+        "resume_sequence": 2,
+    }
+    rows = [first, later, peer, other, failed]
+    projected = research_metrics.project(
+        {},
+        rows,
+        rows,
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: 0.1,
+    )
+    assert projected["session"]["input_tokens"] == {
+        "reported_attempts": 4,
+        "known_subtotal": 404,
+        "total": None,
+    }
+    assert projected["session"]["reasoning_tokens"]["known_subtotal"] == 40
+    assert projected["session"]["api_rate_equivalent_usd"]["total"] is None
+    assert projected["strategies"][1]["input_tokens"]["total"] == 101
+    a, b, c, d, e = projected["attempts"]
+    assert a["context_reuse"]["byte_weights"]["duplicate_within_request"] > 0
+    assert b["context_reuse"]["byte_weights"]["repeated"] > 0
+    assert b["context_reuse"]["byte_weights"]["new"] > 0
+    assert "repeated" not in c["context_reuse"]["byte_weights"]
+    assert "repeated" not in d["context_reuse"]["byte_weights"]
+    for item in (a, b, c, d):
+        assert sum(item["context_allocation"]["estimated_input_tokens"].values()) == 101
+        assert sum(item["context_reuse"]["estimated_input_tokens"].values()) == 101
+    assert e["context_allocation"] is None
+    assert e["input_tokens"] is None
+    assert "changed" not in json.dumps(projected)
+    assert "Investigate" not in json.dumps(projected)
+    malformed = step("f", "investigator", "one", ["new"])
+    malformed["token_usage"]["reasoning_tokens"] = 51
+    malformed["provider_input_audit"]["request_body_bytes"] += 1
+    observed = research_metrics.project(
+        {},
+        [failed, malformed, later],
+        [malformed, later],
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: None,
+    )
+    assert observed["attempts"][1]["reasoning_tokens"] is None
+    assert observed["attempts"][1]["context_allocation"] is None
+    assert "new" not in observed["attempts"][2]["context_reuse"]["byte_weights"]
+    scores = research_metrics.supervisor_timeline(
+        [
+            {
+                "role": "supervisor",
+                "status": "completed",
+                "assessment": {"dimensions": {"objective_alignment": 10, "originality": True}},
+            },
+            {"role": "supervisor", "status": "failed"},
+        ]
+    )
+    assert scores[0]["scores"]["objective_alignment"] == 10
+    assert scores[0]["scores"]["originality"] is None
+    assert all(value is None for value in scores[1]["scores"].values())
+
+
+def _test_independent_rq() -> None:
+    from sigma import rq_benchmarks as rq
+
+    projects = rq.benchmark_projects()
+    assert len(projects) == 6
+    assert {item["state"]["domain"] for item in projects} == {
+        "deductive", "empirical", "computational"
+    }
+    assert sum(item["state"]["partition"] == "held_out" for item in projects) == 3
+    assert projects == rq.benchmark_projects()
+    state = projects[0]["state"]
+    original = deepcopy(state)
+    digest = rq.freeze(state)
+
+    def review(identifier: str, kind: str, importance: str) -> dict[str, Any]:
+        return {
+            "finding_id": identifier,
+            "reviewer_kind": "human",
+            "reviewer_id": "fixture-independent",
+            "kind": kind,
+            "rigor": "supported",
+            "importance": importance,
+            "alignment": "objective",
+            "evidence_ids": ["e"],
+            "rationale": "Synthetic independent evidence judgment.",
+        }
+
+    substantive = review("a", "new", "material")
+    correction = review("b", "correction", "material")
+    repeated = review("c", "repetition", "minor")
+    meaningful = rq.evaluate(
+        [substantive, correction, repeated],
+        finding_ids={"a", "b", "c"},
+        evidence_ids={"e"},
+        total_tokens=200_000,
+    )
+    assert meaningful["material_supported_objective_contributions"] == 2
+    assert meaningful["contributions_per_100k_tokens"] == 1
+    assert meaningful["material_supported_contribution_kinds"]["correction"] == 1
+    superficial = rq.evaluate(
+        [repeated], finding_ids={"c"}, evidence_ids={"e"}, total_tokens=10
+    )
+    assert superficial["contributions_per_100k_tokens"] == 0
+    unknown = rq.evaluate(
+        [{**substantive, "reviewer_kind": "supervisor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert unknown["contributions_per_100k_tokens"] is None
+    conflict = rq.evaluate(
+        [substantive, {**substantive, "importance": "minor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert conflict["unassessed_or_conflicting"] == 1
+    assert rq.advisory([superficial] * 3, [])["state"] == "review_possible_diminishing_returns"
+    assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
+    assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
+    assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
+
+    def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "seed": seed,
+            "starting_sha256": digest,
+            "mode": "offline",
+            "controls": {"model": "fixture", "effort": "fixed"},
+            "variant_settings": {"variant": variant},
+            "output": {"findings": [variant]},
+            "evaluation": evaluation,
+        }
+
+    a = [observation(1, "a", superficial), observation(2, "a", superficial)]
+    b = [observation(1, "b", meaningful), observation(2, "b", meaningful)]
+    matched = rq.compare(state, a, b)
+    assert matched["mean_rate_delta"] == 1
+    assert matched["sample_rate_delta_stddev"] == 0
+    assert state == original
+    try:
+        rq.compare(state, a, [{**b[0], "starting_sha256": "bad"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Different starting states accepted")
+    try:
+        rq.compare(state, a, [{**b[0], "mode": "live"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Live benchmark observation accepted")
 
 
 if __name__ == "__main__":

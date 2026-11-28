@@ -1,0 +1,274 @@
+"""Explicit, provider-free independent research evaluation and matched comparisons.
+
+Fixture outcomes are not live RQ measurements. The independent reviewer, not
+the Supervisor or a research agent, supplies evidence-linked assessments.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from statistics import mean, stdev
+from typing import Any
+
+RUBRIC_VERSION = "rq-independent-v1"
+KINDS = {"new", "refinement", "correction", "repetition", "administrative", "unknown"}
+RIGOR = {"supported", "conditional", "unsupported", "unknown"}
+IMPORTANCE = {"material", "local", "minor", "unknown"}
+ALIGNMENT = {"objective", "subproblem", "unrelated", "unknown"}
+
+
+def freeze(state: dict[str, Any]) -> str:
+    """Canonical immutable digest; no import, code execution or live fallback."""
+    raw = json.dumps(
+        state, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def benchmark_projects() -> list[dict[str, Any]]:
+    """Small synthetic projects in distinct domains, including held-out cases."""
+    cases = (
+        (
+            "deductive-dev",
+            "deductive",
+            "development",
+            "Prove or refute: the sum of two odd integers is even.",
+            ["An odd integer has form 2k+1.", "An even integer has form 2k."],
+        ),
+        (
+            "deductive-holdout",
+            "deductive",
+            "held_out",
+            "Is the converse of divisibility by four implying evenness valid?",
+            ["Divisibility means an integer multiple.", "Even means divisible by two."],
+        ),
+        (
+            "empirical-dev",
+            "empirical",
+            "development",
+            "Assess whether a small trial supports a treatment benefit.",
+            ["Synthetic trial: treated 6/10 improved; control 5/10 improved.",
+             "Allocation and blinding are not documented."],
+        ),
+        (
+            "empirical-holdout",
+            "empirical",
+            "held_out",
+            "Assess whether two fictional studies establish a causal effect.",
+            ["Study A: exposed group 4/10, other group 2/10.",
+             "Study B: matched groups 2/10 each; sample size is small."],
+        ),
+        (
+            "computational-dev",
+            "computational",
+            "development",
+            "Test the conjecture that n²+n+41 is prime for every nonnegative integer.",
+            ["A finite computation can refute, but cannot establish, the universal statement."],
+        ),
+        (
+            "computational-holdout",
+            "computational",
+            "held_out",
+            "Find a counterexample or proof that every positive integer has a prime square.",
+            ["A prime has exactly two positive divisors."],
+        ),
+    )
+    projects = []
+    for identifier, domain, partition, objective, evidence in cases:
+        state = {
+            "id": identifier,
+            "domain": domain,
+            "partition": partition,
+            "objective": objective,
+            "strategies": [
+                {"id": "derive", "approach": "Derive and check the strongest supported result."},
+                {"id": "challenge", "approach": "Seek limitations or counterexamples independently."},
+            ],
+            "starting_evidence": [
+                {"id": f"fixture-{index}", "text": text}
+                for index, text in enumerate(evidence, start=1)
+            ],
+            "starting_findings": [],
+        }
+        projects.append({"state": state, "sha256": freeze(state)})
+    return projects
+
+
+def _assessment(row: Any, evidence: set[str]) -> bool:
+    if not isinstance(row, dict):
+        return False
+    references = row.get("evidence_ids")
+    return (
+        isinstance(row.get("finding_id"), str)
+        and bool(row["finding_id"])
+        and row.get("reviewer_kind") in ("human", "independent_evaluator")
+        and isinstance(row.get("reviewer_id"), str)
+        and bool(row["reviewer_id"].strip())
+        and row.get("kind") in KINDS
+        and row.get("rigor") in RIGOR
+        and row.get("importance") in IMPORTANCE
+        and row.get("alignment") in ALIGNMENT
+        and isinstance(row.get("rationale"), str)
+        and bool(row["rationale"].strip())
+        and isinstance(references, list)
+        and all(isinstance(ref, str) and ref in evidence for ref in references)
+        and (row.get("rigor") != "supported" or bool(references))
+    )
+
+
+def evaluate(
+    assessments: list[dict[str, Any]],
+    *,
+    finding_ids: set[str],
+    evidence_ids: set[str],
+    total_tokens: int | None,
+) -> dict[str, Any]:
+    """A multidimensional review. Conflicting or absent reviews remain unknown."""
+    selected: dict[str, dict[str, Any]] = {}
+    conflicted: set[str] = set()
+    for row in assessments:
+        if not _assessment(row, evidence_ids) or row["finding_id"] not in finding_ids:
+            continue
+        identifier = row["finding_id"]
+        if identifier in selected and row != selected[identifier]:
+            conflicted.add(identifier)
+        selected[identifier] = row
+    for identifier in conflicted:
+        selected.pop(identifier, None)
+    meaningful = [
+        row for row in selected.values()
+        if row["kind"] in ("new", "refinement", "correction")
+        and row["rigor"] == "supported"
+        and row["importance"] == "material"
+        and row["alignment"] == "objective"
+    ]
+    complete = set(selected) == finding_ids
+    tokens_known = type(total_tokens) is int and total_tokens >= 0
+    rate = (
+        len(meaningful) * 100_000 / total_tokens
+        if complete and tokens_known and total_tokens is not None and total_tokens > 0
+        else None
+    )
+    return {
+        "rubric": RUBRIC_VERSION,
+        "independently_assessed": len(selected),
+        "unassessed_or_conflicting": len(finding_ids - set(selected)),
+        "dimensions": {
+            field: dict(Counter(row[field] for row in selected.values()))
+            for field in ("kind", "rigor", "importance", "alignment")
+        },
+        "material_supported_objective_contributions": len(meaningful),
+        "material_supported_contribution_kinds": dict(
+            Counter(row["kind"] for row in meaningful)
+        ),
+        "contributions_per_100k_tokens": rate,
+        "total_tokens": total_tokens if tokens_known else None,
+        "evidence": list(selected.values()),
+        "limitations": "Independent qualitative judgments, not proof or a research objective.",
+    }
+
+
+def compare(
+    frozen: dict[str, Any], variant_a: list[dict[str, Any]], variant_b: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Compare explicitly supplied, paired offline observations, never invoke agents.
+
+    Each observation is a saved replay/evaluation result from one immutable
+    starting state with the same declared controls and seed. Variation is
+    reported separately from any claimed architectural effect.
+    """
+    digest = freeze(frozen)
+    def collect(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+        result: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            seed = row.get("seed")
+            if (
+                row.get("starting_sha256") != digest
+                or row.get("mode") != "offline"
+                or type(seed) is not int
+                or seed in result
+                or not isinstance(row.get("controls"), dict)
+                or not isinstance(row.get("variant_settings"), dict)
+                or not isinstance(row.get("output"), dict)
+                or not isinstance(row.get("evaluation"), dict)
+                or row["evaluation"].get("rubric") != RUBRIC_VERSION
+            ):
+                raise ValueError("Invalid, unpaired or non-offline benchmark observation")
+            result[seed] = row
+        return result
+
+    a, b = collect(variant_a), collect(variant_b)
+    if not a or set(a) != set(b):
+        raise ValueError("Both variants require the same nonempty set of seeds")
+    differences = []
+    pairs = []
+    for seed in sorted(a):
+        left, right = a[seed], b[seed]
+        if left["controls"] != right["controls"]:
+            raise ValueError("Benchmark controls must be identical")
+        if left["variant_settings"] == right["variant_settings"]:
+            raise ValueError("Benchmark variants must identify their differing settings")
+        x, y = left["evaluation"], right["evaluation"]
+        # Missing assessment evidence means no matched numerical rate.
+        first, second = x.get("contributions_per_100k_tokens"), y.get("contributions_per_100k_tokens")
+        delta = None
+        if type(first) in (int, float) and type(second) in (int, float):
+            if first >= 0 and second >= 0 and first < float("inf") and second < float("inf"):
+                delta = second - first
+                differences.append(delta)
+        pairs.append(
+            {
+                "seed": seed,
+                "controls": left["controls"],
+                "a_settings": left["variant_settings"],
+                "b_settings": right["variant_settings"],
+                "a": x,
+                "b": y,
+                "a_output_sha256": freeze(left["output"]),
+                "b_output_sha256": freeze(right["output"]),
+                "rate_delta": delta,
+            }
+        )
+    return {
+        "starting_sha256": digest,
+        "pairs": pairs,
+        "matched_pairs": len(pairs),
+        "rate_pairs_available": len(differences),
+        "mean_rate_delta": mean(differences) if differences else None,
+        "sample_rate_delta_stddev": stdev(differences) if len(differences) > 1 else None,
+        "claim": "Offline comparison only; no measured live RQ improvement.",
+    }
+
+
+def advisory(
+    windows: list[dict[str, Any]], blockers: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Flag a review opportunity only; never recommend automatic termination."""
+    recent = windows[-3:]
+    evaluated = (
+        len(recent) == 3
+        and all(
+            item.get("rubric") == RUBRIC_VERSION
+            and item.get("unassessed_or_conflicting") == 0
+            and type(item.get("total_tokens")) is int
+            and item["total_tokens"] > 0
+            and type(item.get("material_supported_objective_contributions")) is int
+            for item in recent
+        )
+    )
+    if blockers:
+        state = "prerequisite_review"
+    elif evaluated and all(item["material_supported_objective_contributions"] == 0 for item in recent):
+        state = "review_possible_diminishing_returns"
+    elif evaluated:
+        state = "mixed_or_observed_advancement"
+    else:
+        state = "insufficient_independent_evidence"
+    return {
+        "state": state,
+        "blockers": blockers,
+        "automatic_stop": False,
+        "limitations": "A difficult valuable inquiry can have long periods without a resolved result.",
+    }

@@ -3790,11 +3790,15 @@ def _usage(raw: Any) -> dict[str, int | None] | None:
         return None
     if cached is not None and (type(cached) is not int or cached < 0 or cached > input_tokens):
         return None
-    return {
+    result = {
         "input_tokens": cast(int, input_tokens),
         "cached_input_tokens": cast(int | None, cached),
         "output_tokens": cast(int, output_tokens),
     }
+    reasoning = session_observability.observed_reasoning(raw)
+    if reasoning is not None:
+        result["reasoning_tokens"] = reasoning
+    return result
 
 
 def _estimate_cost(model: str, usage: dict[str, int | None]) -> float | None:
@@ -15680,6 +15684,9 @@ async def _portfolio_supervisor_call(
                     "output_tokens": raw_usage.get("output_tokens"),
                 }
             cache_observation = session_observability.observed_cache(raw)
+            reasoning = session_observability.observed_reasoning(raw)
+            if reasoning is not None:
+                cache_observation["observed_reasoning_tokens"] = reasoning
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
             text = chat._response_text(raw, model)
