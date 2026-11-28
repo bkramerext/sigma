@@ -614,7 +614,7 @@ def test_wave2_review_adversaries():
     review["basis_step_numbers"] = [999]
     assert basis_state() == "basis_invalid_or_withdrawn"
     review["basis_step_numbers"] = []
-    context = {"prior_artifacts": [first]}
+    context: dict = {"prior_artifacts": [first]}
     context["evidence_catalog"] = build_catalog(context)
     body = {"input": json.dumps(context)}
     raw = _serialized_role_request(body)
@@ -681,10 +681,7 @@ def test_wave2_review_adversaries():
     assert len(view["findings"]) == len(records)
     assert continuity["omitted_counts"]["changes"] > 0
     assert continuity["omitted_counts"]["foundational_versions"] > 0
-    assert (
-        len(json.dumps(continuity, ensure_ascii=False).encode("utf-8"))
-        <= MAX_PROJECTION_BYTES
-    )
+    assert len(json.dumps(continuity, ensure_ascii=False).encode("utf-8")) <= MAX_PROJECTION_BYTES
 
 
 def main():

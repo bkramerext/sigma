@@ -1722,9 +1722,7 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
                     if blocker.get("recency") == "historical_report_current_status_unassessed"
                     else "Reported"
                 )
-                lines.append(
-                    f"- {recency} {kind}: {code}." + (f" {reason}" if reason else "")
-                )
+                lines.append(f"- {recency} {kind}: {code}." + (f" {reason}" if reason else ""))
             lines.append("Recorded blockers are advisory, not automatic stopping instructions.")
 
     caveat_values = outcome.get("caveats", [])

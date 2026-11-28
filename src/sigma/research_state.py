@@ -625,8 +625,7 @@ def build_current_understanding(
             for key, rows in groups.items()
         },
         "unresolved_questions": [
-            {**question, "question": question["question"][:400]}
-            for question in next_questions[:8]
+            {**question, "question": question["question"][:400]} for question in next_questions[:8]
         ],
         "additional_unresolved_count": max(0, len(next_questions) - 8),
         "historical_unreconciled_count": sum(

@@ -555,9 +555,10 @@ def desired_outcome_coverage(
             withdrawn_by_session[_text(earlier.get("session_id"))].add(
                 _text(earlier.get("artifact_id"))
             )
-        if artifact.get("retracted_by_artifact_ids") or _object(
-            artifact.get("skeptic_output")
-        ).get("objective_retracted") is True:
+        if (
+            artifact.get("retracted_by_artifact_ids")
+            or _object(artifact.get("skeptic_output")).get("objective_retracted") is True
+        ):
             withdrawn.add(_text(source.get("artifact_id")))
         if row is None:
             available[(session_id, _text(source.get("artifact_id")))] = source
