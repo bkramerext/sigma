@@ -1677,7 +1677,7 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
             )
 
     continuity = outcome.get("continuity_synthesis")
-    if isinstance(continuity, dict) and continuity.get("latest_changes"):
+    if isinstance(continuity, dict) and (continuity.get("latest_changes") or continuity.get("blockers")):
         labels = {
             "first_recorded": "first saved finding",
             "new_claim_recorded": "different recorded claim",
@@ -1701,15 +1701,20 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
             4, len(continuity["latest_changes"])
         )
         if additional:
-            lines.append(f"- {additional} additional saved change record(s) in the detailed Outcome.")
+            lines.append(f"- {additional} additional saved change record(s) remain in the saved evidence.")
         if continuity.get("unresolved"):
-            lines.append(
-                "Latest strategy-specific open issues and their source pointers are retained in the detailed Outcome; unlisted historical issues are not presumed resolved."
-            )
+            for issue in continuity["unresolved"][-2:]:
+                source = issue["source"]
+                for note in issue["notes"][:2]:
+                    lines.append(f"- Open, artifact {source['artifact_sequence']}: {note[:200]}")
+            lines.append("Unlisted historical issues are not presumed resolved.")
         if continuity.get("blockers"):
-            lines.append(
-                "Recorded execution prerequisites and intellectual gaps are distinguished in the detailed Outcome; neither is an automatic stopping instruction."
-            )
+            for blocker in continuity["blockers"][-2:]:
+                kind = blocker["kind"].replace("_", " ")
+                code = blocker["code"].replace("_", " ")
+                reason = blocker.get("reason", "")[:150]
+                lines.append(f"- Reported {kind}: {code}." + (f" {reason}" if reason else ""))
+            lines.append("Recorded blockers are advisory, not automatic stopping instructions.")
 
     caveat_values = outcome.get("caveats", [])
     caveats = [
@@ -11696,7 +11701,15 @@ def _select_peer_artifacts(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Retain critical and latest independent peers; share older relevant findings selectively."""
     query_terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold())) - {
-        "the", "and", "for", "with", "that", "this", "from", "how", "what",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "how",
+        "what",
     }
 
     def relevance(artifact: dict[str, Any]) -> int:
@@ -11775,7 +11788,10 @@ def _peer_handoff_question(handoffs: list[dict[str, Any]]) -> str:
         "approach. Treat the peer finding as unverified."
         for item in handoffs
     ]
-    return " Consider these evidence-linked peer handoffs without abandoning independent inquiry: " + " ".join(prompts)
+    return (
+        " Consider these evidence-linked peer handoffs without abandoning independent inquiry: "
+        + " ".join(prompts)
+    )
 
 
 def _queue_peer_handoffs(
