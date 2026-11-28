@@ -78,3 +78,9 @@ call or permission change is involved. Durable pre-compaction and final
 source inventories store bounded identifiers/reasons, not retrieval targets;
 unidentified and over-limit entries are explicitly counted. The provider's
 manifest remains bounded.
+
+PURPLE's exact-version source-extract request and explicit reported-inspection
+subset are now available through the v3 role schema and caller. These fields
+are absent from old schemas and inactive passage procedures. Supplied source
+versions remain authoritative; self-reported inspection is not independent
+verification. Combined real-service and scheduler tests remain required.

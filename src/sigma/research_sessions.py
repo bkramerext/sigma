@@ -408,10 +408,12 @@ class Skeptic(BaseModel):
 
 class ContextReasoningStep(ResearchReasoningStep):
     basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+    claimed_inspected_passage_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 class ContextReasoningAssessment(ReasoningAssessment):
     basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
+    claimed_inspected_passage_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 ContextInvestigator = create_model(
@@ -4179,7 +4181,7 @@ def _role_wire_schema(
     if not context.get("retrieved_source_passages"):
         for definition in schema.get("$defs", {}).values():
             if "basis_passage_ids" in definition.get("properties", {}):
-                drop_fields(definition, {"basis_passage_ids"})
+                drop_fields(definition, {"basis_passage_ids", "claimed_inspected_passage_ids"})
     # Retain only reachable definitions; strict provider schemas remain
     # closed and fully required for every field actually offered.
     definitions = schema.get("$defs", {})
@@ -4362,12 +4364,18 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "information from substantive disagreement. Optional context_requests "
             "may ask for a historical_artifact by exact ID, a historical_query, "
             "external_evidence, or peer_artifact by exact previously supplied peer ID. "
+            "For another saved source extract chunk, external_evidence may name "
+            "source-extract:<source_id>:<content_sha256>:<extract_sha256>:<offset> "
+            "using the exact supplied identity and a 1600-character aligned offset. "
+            "Only the saved extract is available; this cannot fetch an unavailable remainder. "
             "Results arrive on a subsequent ordinary role turn; "
             "no additional model call is implied. Use [] when unnecessary. "
             "A result pointer or unavailable status is not evidence; rely only on "
             "actual supplied content and the final evidence permissions. "
             "For basis_passage_ids use only exact supplied retrieved_source_passages IDs; "
-            "when that field is offered. Passage access does not independently verify a claim. "
+            "when that field is offered. claimed_inspected_passage_ids, if offered, "
+            "is only the subset of your cited IDs you actually report inspecting. "
+            "Neither a citation nor reported inspection independently verifies a claim. "
             "The strict schema omits procedures with no authorized input; do not add them."
             if "current_peer_access" in context
             else ""
@@ -9108,6 +9116,25 @@ def _catalog_addressed_basis(
     return False
 
 
+def _validate_role_passage_basis(
+    item: dict[str, Any], context: dict[str, Any], record: dict[str, Any]
+) -> None:
+    if not (item.get("basis_passage_ids") or item.get("claimed_inspected_passage_ids")):
+        return
+    from importlib import import_module
+    from importlib.util import find_spec
+
+    if find_spec("sigma.research_source_quality") is None:
+        raise ProjectError("Passage citation service is unavailable")
+    try:
+        basis = import_module("sigma.research_source_quality").claim_basis(
+            item, context, record=record
+        )
+    except ValueError as exc:
+        raise ProjectError("Research reasoning cited or claimed inspection of an unsupplied passage") from exc
+    item["passage_basis"] = basis
+
+
 async def _call_provider(
     record: dict[str, Any],
     role: str,
@@ -9475,19 +9502,7 @@ async def _call_provider(
     )
     if "current_peer_access" in context:
         for item in reasoning_items:
-            if item.get("basis_passage_ids"):
-                from importlib import import_module
-                from importlib.util import find_spec
-
-                if find_spec("sigma.research_source_quality") is None:
-                    raise ProjectError("Passage citation service is unavailable")
-                try:
-                    basis = import_module("sigma.research_source_quality").claim_basis(
-                        item, context, record=record
-                    )
-                except ValueError as exc:
-                    raise ProjectError("Research reasoning cited a passage not supplied") from exc
-                item["passage_basis"] = basis
+            _validate_role_passage_basis(item, context, record)
     if any(
         not set(item.get("basis_artifact_ids", [])) <= supplied_reasoning_sources
         for item in reasoning_items
@@ -9854,6 +9869,8 @@ def _attach_requested_history(
                         ).encode("utf-8")
                     ).hexdigest()
                 result["omitted_count"] = found["omitted_count"]
+                if isinstance(found.get("source_access"), dict):
+                    result["source_access"] = found["source_access"]
                 if not found["passages"]:
                     saved = next(
                         (

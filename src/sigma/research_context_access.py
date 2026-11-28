@@ -269,9 +269,12 @@ def remember_dispatch_sources(context: dict[str, Any]) -> None:
         rows = context.get(field)
         if not isinstance(rows, list):
             continue
-        old = inventory.setdefault(field, {"ids": [], "unidentified_or_over_limit": 0})
+        old = inventory.setdefault(
+            field, {"ids": [], "initial_pointer_ids": [], "unidentified_or_over_limit": 0}
+        )
         identifiers = list(old["ids"])
         seen = set(identifiers)
+        initial_pointers = list(old["initial_pointer_ids"])
         unavailable = 0
         for row in rows:
             identifier = row.get(key) if isinstance(row, dict) else None
@@ -283,7 +286,10 @@ def remember_dispatch_sources(context: dict[str, Any]) -> None:
                 else:
                     identifiers.append(identifier)
                     seen.add(identifier)
+                    if row.get("evidence_availability") == "pointer_only_original_not_supplied":
+                        initial_pointers.append(identifier)
         old["ids"] = identifiers
+        old["initial_pointer_ids"] = initial_pointers
         old["unidentified_or_over_limit"] = max(old["unidentified_or_over_limit"], unavailable)
 
 
@@ -305,6 +311,8 @@ def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
             for row in context.get(field, [])
             if isinstance(row, dict) and _audit_id(row.get(key))
         }
+        before_ids = set(before.get("ids", []))
+        initial_pointers = set(before.get("initial_pointer_ids", []))
         identifiers = list(dict.fromkeys([*before.get("ids", []), *rows]))
         category = categories.get(field)
         initial = getattr(context, "candidates", {}).get(category, []) if category else []
@@ -317,7 +325,9 @@ def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
                 status = "conflicted" if source.get("conflicted") else source["availability"]
                 reason = (
                     "dispatch_budget_pointer"
-                    if status == "pointer_only" and identifier in before.get("ids", [])
+                    if status == "pointer_only"
+                    and identifier in before_ids
+                    and identifier not in initial_pointers
                     else "actual_catalog_representation"
                 )
             elif row is not None:
@@ -327,7 +337,7 @@ def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
                 status = "omitted"
                 reason = (
                     "not_selected_by_bounded_policy"
-                    if identifier not in before.get("ids", [])
+                    if identifier not in before_ids
                     else "removed_during_dispatch_finalization"
                 )
                 if field == "retrieved_source_passages":

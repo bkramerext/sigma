@@ -282,6 +282,33 @@ def run() -> None:
             compacted = sessions._agent_context(frozen, "investigator", 20)
         assert quality.passage_permissions(compacted, record=frozen) == {passage["id"]}
         assert not quality.passage_permissions(supplied)
+        request_target = (
+            f"source-extract:{passage['source_id']}:{passage['content_sha256']}:"
+            f"{passage['extract_sha256']}:0"
+        )
+        extract = deepcopy(frozen)
+        extract["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+            {"kind": "external_evidence", "target": request_target}
+        ]
+        extract_context = sessions._agent_context(extract, "investigator", 20)
+        extract_result = extract_context["context_retrieval_results"][0]
+        assert extract_result["status"] == "available"
+        assert extract_result["source_access"]["extract_sha256"] == passage["extract_sha256"]
+        cited = {
+            "basis_passage_ids": [passage["id"]],
+            "claimed_inspected_passage_ids": [passage["id"]],
+        }
+        sessions._validate_role_passage_basis(cited, supplied, frozen)
+        assert cited["passage_basis"]["inspection_status"] == "model_reported"
+        assert cited["passage_basis"]["independently_verified"] is False
+        try:
+            sessions._validate_role_passage_basis(
+                {"claimed_inspected_passage_ids": [passage["id"]]}, supplied, frozen
+            )
+        except sessions.ProjectError:
+            pass
+        else:
+            raise AssertionError("Inspection without a cited and supplied passage was accepted")
         assert (
             quality.claim_basis({"basis_passage_ids": [passage["id"]]}, supplied, record=frozen)[
                 "inspection_status"
@@ -293,6 +320,31 @@ def run() -> None:
         reconcile_retrieval_results(tampered, record=frozen)
         assert not tampered["retrieved_source_passages"]
         assert tampered["context_retrieval_results"][0]["status"] == ("omitted_or_invalid_passage")
+        changed_source = deepcopy(frozen)
+        changed_text = source_text + " A new version."
+        changed_source["optional_external_evidence"][0].update(
+            excerpt=changed_text,
+            excerpt_sha256=sha256(changed_text.encode()).hexdigest(),
+            content_sha256="b" * 64,
+        )
+        first_missing = deepcopy(supplied_audit)
+        first_missing_result = first_missing["context_retrieval_outcomes"][0]
+        first_missing_result.pop("source_digest")
+        first_missing_result.update(status="missing", passage_ids=[])
+        changed_source["steps"] = [
+            {
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "provider_input_audit": observed_audit,
+            }
+            for observed_audit in (first_missing, supplied_audit)
+        ]
+        rejected = sessions._agent_context(changed_source, "investigator", 20)
+        assert rejected["context_retrieval_results"][0]["status"] == (
+            "source_changed_since_previous_attempt"
+        )
+        assert not rejected.get("retrieved_source_passages")
     # Stable components are comparable offline; this does not assert a cache hit.
     stable_context = {"problem": "one", "current_peer_access": {}}
     first_audit = sessions._role_input_audit(record, "investigator", stable_context, None)
