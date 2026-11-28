@@ -90,3 +90,13 @@ actual inspection, independent verification or scientific truth is inferred.
 Missing module, missing final wire, unresolved IDs or absent claim evidence
 remain unknown. Full integration acceptance requires the combined BLUE and
 PURPLE provider-free path.
+
+The project obligation rate projection consumes GREEN's canonical passive ledger
+and saved checkpoint observation envelope. Unlike a user-specified half-open
+window, the recorded envelope includes its last checkpoint. It is wall time,
+not active research time. The explicit project diagnostic export reads that
+canonical project view; private bundle capture recomputes from the already
+captured session and identity bytes, once, without filesystem reopening or
+session polling. Missing identity history, absent integration, oversized
+inventories and unavailable endpoints are explicit unavailable states. No
+alias merge timestamp is fabricated. No change to obligation admission or closure.

@@ -541,7 +541,9 @@ def read_passive(
     return passive
 
 
-def _saved_evidence(raw: bytes) -> dict[str, Any]:
+def _saved_evidence(
+    raw: bytes, *, project_rates: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Index existing durable fields without copying or manufacturing provider history."""
     record = json.loads(raw)
     steps = record.get("steps")
@@ -576,6 +578,8 @@ def _saved_evidence(raw: bytes) -> dict[str, Any]:
                 record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
             )
         )
+        if project_rates is not None:
+            economics["project_obligation_rates"] = _clean(project_rates)
         if len(_json(economics)) > research_metrics.MAX_EXPORT_BYTES:
             economics = {"version": 1, "status": "unavailable_size_limit"}
     cost = record.get("cost_status")
@@ -647,6 +651,16 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
 
     project_id, session_ids = _session_ids(members)
     passive = read_passive(source, members, budget=budget)
+    from sigma import research_metrics
+
+    records = [members[f"research-sessions/{session_id}.json"] for session_id in sorted(session_ids)]
+    if len(records) > 512 or sum(map(len, records)) > 16_000_000:
+        project_rates = {"status": "unavailable", "reason": "session_inventory_size_limit"}
+    else:
+        project_rates = research_metrics.frozen_obligation_rates(
+            [json.loads(raw) for raw in records],
+            identity_state=members.get("research-sessions/obligation-ids.json"),
+        )
     for session_id in sorted(session_ids):
         target = session_log.log_path(str(source), project_id, session_id)
         events: list[dict[str, Any]] = []
@@ -691,7 +705,9 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
                 "source_session_id": session_id,
                 "availability": availability,
                 "coverage": "best_effort_not_complete",
-                "saved_evidence": _saved_evidence(members[f"research-sessions/{session_id}.json"]),
+                "saved_evidence": _saved_evidence(
+                    members[f"research-sessions/{session_id}.json"], project_rates=project_rates
+                ),
                 "events": events,
             }
         )

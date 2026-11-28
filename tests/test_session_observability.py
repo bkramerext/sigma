@@ -831,6 +831,32 @@ def _test_independent_rq() -> None:
     assert unordered["status"] == "incomplete"
     assert unordered["resolution_per_hour"] is None
     assert unordered["unique_reopened"] == 0
+    observed = research_metrics.project_obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "disposition_history_complete": True,
+            "observed_window": {
+                "status": "available",
+                "window_start": "2026-01-01T01:00:00+00:00",
+                "window_end": "2026-01-01T02:00:00+00:00",
+                "incomplete_session_count": 0,
+            },
+            "obligations": [
+                {
+                    "obligation_id": "canonical",
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "observed_at": "2026-01-01T02:00:00+00:00"},
+                    ],
+                }
+            ],
+        }
+    )
+    assert observed["unique_created"] == 1
+    assert observed["unique_addressed"] == 1
+    assert observed["resolution_per_hour"] == 1
+    assert observed["deduplication_rate"] is None
+    assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
         output = {

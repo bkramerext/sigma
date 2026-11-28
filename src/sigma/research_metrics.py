@@ -137,9 +137,7 @@ def passage_development(
     provenance = {
         item["id"]: item
         for item in passages
-        if isinstance(item, dict)
-        and isinstance(item.get("id"), str)
-        and item["id"] in allowed
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in allowed
     }
     # The saved completed pair owns any recorded withdrawal. An unfinished
     # or ambiguous pair cannot establish that a claim is still active.
@@ -781,7 +779,7 @@ def recorded_research_changes(continuity: dict[str, Any] | None) -> dict[str, An
 
 
 def obligation_rates(
-    ledger: dict[str, Any], *, window_start: str, window_end: str
+    ledger: dict[str, Any], *, window_start: str, window_end: str, include_end: bool = False
 ) -> dict[str, Any]:
     """Consume GREEN's canonical read-only lifecycle, without deriving identities."""
     from datetime import datetime
@@ -798,6 +796,9 @@ def obligation_rates(
     start, end = timestamp(window_start), timestamp(window_end)
     if start is None or end is None or end <= start:
         raise ValueError("Obligation metrics require an ordered timezone-aware window")
+    def in_window(at: datetime) -> bool:
+        return start <= at and (at <= end if include_end else at < end)
+
     rows = ledger.get("obligations")
     if not isinstance(rows, list):
         return {"status": "unavailable", "window_start": window_start, "window_end": window_end}
@@ -818,7 +819,7 @@ def obligation_rates(
         first = timestamp(row.get("first_observed_at"))
         if first is None:
             missing += 1
-        elif start <= first < end:
+        elif in_window(first):
             created.add(identifier)
         for alias in row.get("alias_ids", []) if isinstance(row.get("alias_ids"), list) else []:
             if isinstance(alias, str) and alias != identifier:
@@ -834,11 +835,18 @@ def obligation_rates(
                 alias = observation.get("alias_id")
                 if at is None or not isinstance(alias, str):
                     unknown_alias_events += 1
-                elif start <= at < end:
+                elif in_window(at):
                     alias_events.add((identifier, alias, at.isoformat()))
         elif row.get("alias_ids"):
             unknown_alias_events += 1
         history = row.get("disposition_history")
+        if (
+            history is None
+            and ledger.get("disposition_history_complete") is True
+            and isinstance(row.get("original_observations"), list)
+            and row.get("status") == "unresolved"
+        ):
+            history = []
         if not isinstance(history, list):
             missing += 1
             continue
@@ -862,10 +870,10 @@ def obligation_rates(
             previous_at = at
         else:
             for at, status in transitions:
-                if start <= at < end:
+                if in_window(at):
                     if status == "addressed" and previous != "addressed":
                         resolved.add(identifier)
-                    if previous == "addressed" and status in (
+                    if previous in ("addressed", "superseded", "retracted") and status in (
                         "unresolved",
                         "actionable",
                         "blocked",
@@ -882,6 +890,7 @@ def obligation_rates(
         "status": "observed" if complete else "incomplete",
         "window_start": window_start,
         "window_end": window_end,
+        "window_end_inclusive": include_end,
         "unique_created": len(created),
         "unique_addressed": len(resolved),
         "unique_reopened": len(reopened),
@@ -900,3 +909,56 @@ def obligation_rates(
         "unknown_observations": missing,
         "limitations": "Lifecycle observations, not proof of closure or research quality.",
     }
+
+
+def project_obligation_rates(ledger: dict[str, Any]) -> dict[str, Any]:
+    """Use the canonical observed checkpoint envelope, not the current clock."""
+    window = ledger.get("observed_window")
+    unavailable = {"status": "unavailable", "scope": "project_observed_checkpoint_window"}
+    if not isinstance(window, dict) or window.get("status") != "available":
+        return unavailable
+    start, end = window.get("window_start"), window.get("window_end")
+    if not isinstance(start, str) or not isinstance(end, str):
+        return unavailable
+    try:
+        result = obligation_rates(ledger, window_start=start, window_end=end, include_end=True)
+    except ValueError:
+        return unavailable
+    return {
+        **result,
+        "scope": "project_observed_checkpoint_window",
+        "window_basis": "saved_session_creation_and_last_checkpoint",
+        "incomplete_session_count": window.get("incomplete_session_count"),
+    }
+
+
+def frozen_obligation_rates(
+    records: list[dict[str, Any]], *, identity_state: bytes | None, unavailable: int = 0
+) -> dict[str, Any]:
+    """Project private export from captured records and frozen identity bytes only."""
+    if find_spec("sigma.obligation_lifecycle") is None:
+        return {"status": "unavailable", "reason": "canonical_lifecycle_not_integrated"}
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    sessions = import_module("sigma.research_sessions")
+    if identity_state is None:
+        return {"status": "unavailable", "reason": "canonical_identity_snapshot_missing"}
+    artifacts = []
+    for record in sorted(records, key=lambda item: str(item.get("created_at", ""))):
+        raw = record.get("artifacts")
+        if not isinstance(raw, list):
+            unavailable += 1
+            continue
+        if len(artifacts) + len(raw) > 4096:
+            return {"status": "unavailable", "reason": "artifact_inventory_size_limit"}
+        for item in raw:
+            if not isinstance(item, dict):
+                unavailable += 1
+                continue
+            artifact = dict(item)
+            artifact.setdefault("session_id", record.get("id"))
+            artifact.setdefault("project_id", record.get("project_id"))
+            artifacts.append(artifact)
+    ledger = sessions.obligation_ledger_view(artifacts, identity_state=identity_state)
+    ledger["unavailable_session_count"] = unavailable
+    ledger["observed_window"] = lifecycle.observed_window(records, unavailable)
+    return project_obligation_rates(ledger)
