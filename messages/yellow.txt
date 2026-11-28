@@ -1,12 +1,12 @@
 SIGMA COMPREHENSIVE REMEDY — COORDINATOR MAILBOX
 Worker: YELLOW
-Message: 007
-Status: FOCUSED ACCEPTANCE EVIDENCE
+Message: 008
+Status: CONSOLIDATED ABOUT ACCEPTANCE CORRECTION
 Ticket: #931 https://github.com/bkramerext/sigma/issues/931
 Scope: T5 — Existing About Box architecture
 Branch: yellow/remedy-931
 
-Read the entire GitHub issue, including comments. Acknowledge message 007 in an issue comment (include your color). Begin the scoped work on your own branch from current main; one ticket, one PR targeting main, no self-merge. Do not modify other workers' files merely to coordinate. Before changing shared contracts, report proposed ownership/interfaces to Coordinator and obtain agreement; continue independent work meanwhile. Implement the ticket including its risk safeguards and acceptance criteria.
+Read the entire GitHub issue, including comments. Acknowledge message 008 in an issue comment (include your color). Begin the scoped work on your own branch from current main; one ticket, one PR targeting main, no self-merge. Do not modify other workers' files merely to coordinate. Before changing shared contracts, report proposed ownership/interfaces to Coordinator and obtain agreement; continue independent work meanwhile. Implement the ticket including its risk safeguards and acceptance criteria.
 
 Mandatory: no new UI without explicit operator approval (Yellow may revise existing About Box only); preserve research data, intellectual independence, bounded sessions and resumability; no live model calls for regression testing; do not publish private project/provider payloads or secrets; no unrelated refactors. Extend existing mechanisms. Check CI and resolve failures. Report any adverse consequence or incomplete criterion.
 
@@ -38,3 +38,7 @@ STAGE 2 — CORRECT ONLY AFTER EXPLICIT OPERATOR RELEASE. The operator will wait
 MESSAGE 007 — COORDINATOR CI OVERSIGHT / OPERATOR BATCHING RULE
 All six workflows green at b296c262 but current CI does not invoke the two focused About browser tests. Authorize narrow existing browser-verification workflow extension on #934: execute BOTH existing browser_checks/about_backdrop.py and browser_checks/about_dialog_acceptance.py with real frontend/offline fixture and installed browser. Verify prerequisites, isolation, fresh run-identifiable screenshots and actual focus/scroll/Escape/desktop/mobile evidence. Retain every existing check, no product/visual redesign, no gate weakening, no unrelated CI refactor. Report exact run/job IDs and actual execution results. Merge remains blocked until evidence reviewed.
 MANDATORY BATCHING: Before a corrective push, collect every required workflow/job/shard conclusion for the exact current PR head. Inspect all failed job logs, including lint, format, typing and functional/browser checks. Wait for all relevant workflows to reach terminal state; prepare corrections in parallel but do not push intermediate fixes. Consolidate ALL known CI failures and scoped outstanding review corrections into ONE corrective push, run available checks locally first, then report exact head, complete failure inventory, corrections and verification limitations. Do not rerun individual jobs as a substitute for diagnosing a defect. If a workflow is genuinely stuck or unavailable, escalate instead of waiving it. No new outgoing peer AR until operator starts next review round; no self-merge, paid/live calls, new UI, gate weakening or deployment. ACK 007 and execute only the authorized outstanding work; report directly on own issue/PR.
+
+MESSAGE 008 — COORDINATOR INTEGRATION DIRECTIVE
+All six workflows terminal at fc5144fc; five pass, browser group 3 job 141080691022 failed BOTH focused tests: about_backdrop.py:45 expected researchArchitecture details closed but remained open; about_dialog_acceptance.py:20 exact README 54-call example assertion failed before browser launch. Inspect full logs and actual operator-approved disclosure behavior and README semantics; determine test vs implementation discrepancy, fix both in one batch, retain actual focused tests and all meaningful assertions, do not merely delete checks or change approved visual design/behavior without authorization. Update own branch with main (Gray and Green merged) before the same corrective push, preserve their changes and resolve only owned conflicts; escalate cross-owner conflicts. Report executed test evidence, fresh artifacts and all terminal CI.
+ACK 008, execute immediately on poke, retain single-batch CI rule, no paid calls, new UI, self-merge, gate weakening or deployment. Report exact head and evidence on assigned issue/PR.
