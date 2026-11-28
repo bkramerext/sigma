@@ -290,6 +290,11 @@ def rebase_copy(
         # References to separately archived snapshots and their digest fields
         # must agree with the rebased immutable bytes. Q/A historical digests
         # without an archived source remain unchanged, as provenance.
+        obligation_member = "research-sessions/obligation-ids.json"
+        if obligation_member in members:
+            staged[obligation_member] = rebase_obligation_ids(
+                members[obligation_member], obligation_pairs
+            )
         for name, record in list(staged.items()):
             if isinstance(record, (dict, list)):
                 record = _rewrite(record, digest_map)
@@ -300,11 +305,6 @@ def rebase_copy(
                                 f"Copied paper references unavailable frozen evidence: {name}."
                             )
                 staged[name] = _encode(record)
-        obligation_member = "research-sessions/obligation-ids.json"
-        if obligation_member in members:
-            staged[obligation_member] = rebase_obligation_ids(
-                members[obligation_member], obligation_pairs
-            )
         if session_ids_out is not None:
             session_ids_out.update(session_ids)
         if session_numbers_out is not None:

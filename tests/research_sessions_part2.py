@@ -3725,7 +3725,11 @@ async def test_duplicate_strategy_dispatch_is_fenced_during_provider_call(path: 
 
 def test_wave2_obligation_lifecycle(path: Path):
     """O1–O11: conservative groups, aliases, graph, provenance and passive view."""
-    from sigma.obligation_lifecycle import group_digest
+    from sigma.obligation_lifecycle import (
+        acquisition_blockers,
+        group_digest,
+        validate_review_dependencies,
+    )
     from sigma.project_obligation_ids import (
         _group_update,
         _state,
@@ -3759,11 +3763,13 @@ def test_wave2_obligation_lifecycle(path: Path):
         [paraphrase, blocker],
         "2026-01-02T00:00:00Z",
         objective_review={
-            "obligation_impacts": [{
-                "text": paraphrase,
-                "impact": "nonblocking_followup",
-                "rationale": "Advisory judgment; this discovery remains available.",
-            }]
+            "obligation_impacts": [
+                {
+                    "text": paraphrase,
+                    "impact": "nonblocking_followup",
+                    "rationale": "Advisory judgment; this discovery remains available.",
+                }
+            ]
         },
     )
     saved = deepcopy([first, second])
@@ -3808,7 +3814,9 @@ def test_wave2_obligation_lifecycle(path: Path):
     dependent = identifier
     blocked_id = by_text[blocker]["obligation_id"]
     reviews = [
-        review(dependent, "blocked", depends_on=[prerequisite], dependency_rationale="Needs bound."),
+        review(
+            dependent, "blocked", depends_on=[prerequisite], dependency_rationale="Needs bound."
+        ),
         review(blocked_id, "blocked"),
         review(dependent, "addressed"),  # prerequisite not resolved; must reject
         review(prerequisite, "addressed"),
@@ -3839,7 +3847,7 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert key1 != key2
     legacy = json.dumps({"next": 2, "by_digest": {raw: "o1"}}).encode()
     encoded, groups, _ = _group_update(legacy, {key1: [raw], key2: [raw]})
-    assert groups[key1] == "o1" and groups[key2] != "o1"
+    assert groups[key1] != groups[key2] and "o1" not in groups.values()
     assert _state(encoded)["by_digest"] == {raw: "o1"}
 
     # Copy migration preserves the source's historic compact IDs without
@@ -3849,17 +3857,78 @@ def test_wave2_obligation_lifecycle(path: Path):
     copied["project_id"] = copied_id
     migrated = rebase_obligation_ids(
         encoded,
-        [({"project_id": project_id, "artifacts": [first]},
-          {"project_id": copied_id, "artifacts": [copied]})],
+        [
+            (
+                {"project_id": project_id, "artifacts": [first]},
+                {"project_id": copied_id, "artifacts": [copied]},
+            )
+        ],
     )
     new_digest = research_sessions._obligation_identity(
         question, project_id=copied_id, strategy_id=strategy_id, assumptions=["X > 0"]
     )
     assert _state(migrated)["digest_aliases"][new_digest] == "o1"
-    assert "digest_aliases" not in _state(encoded)
+    assert not _state(encoded).get("digest_aliases")
     _, reused, _ = _group_update(migrated, {key1: [new_digest]})
-    assert reused[key1] == "o1"
+    assert reused[key1] == groups[key1]
 
+    # Three equivalent observations retain reversible aliases even with a subset.
+    paraphrase3 = "Verify whether every X is finite."
+    digests = [
+        research_sessions._obligation_identity(
+            wording, project_id=project_id, strategy_id=strategy_id, assumptions=["X > 0"]
+        )
+        for wording in (question, paraphrase, paraphrase3)
+    ]
+    grouped, selected, aliases = _group_update(None, {key1: digests})
+    assert all(aliases[digest] == selected[key1] for digest in digests)
+    _, subset, aliases = _group_update(grouped, {key1: digests[1:]})
+    assert subset == selected and set(digests) <= aliases.keys()
+
+    supplied = {
+        dependent: {"status": "blocked", "depends_on": [prerequisite]},
+        prerequisite: {"status": "unresolved"},
+    }
+    for ordered in (
+        [review(prerequisite, "addressed"), review(dependent, "addressed")],
+        [review(dependent, "addressed"), review(prerequisite, "addressed")],
+    ):
+        try:
+            validate_review_dependencies(supplied, ordered)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError(
+                "A simultaneous unverified prerequisite must not close a dependent"
+            )
+    supplied[prerequisite]["status"] = "addressed"
+    validate_review_dependencies(supplied, [review(dependent, "addressed")])
+
+    source = {
+        "id": "external:fixture",
+        "status": "unavailable",
+        "reason": "timeout",
+        "content_sha256": "a" * 64,
+    }
+    attempts = [
+        {"session_id": "first", "number": 1, "status": "finished", "source": source},
+        {"session_id": "first", "number": 2, "status": "finished", "source": source},
+        {
+            "session_id": "second",
+            "number": 1,
+            "status": "finished",
+            "source": {**source, "content_sha256": "b" * 64},
+        },
+        {
+            "session_id": "second",
+            "number": 2,
+            "status": "finished",
+            "source": {**source, "reason": "denied"},
+        },
+    ]
+    blockers = acquisition_blockers(attempts)
+    assert len(blockers) == 3 and len(blockers[0]["attempts"]) == 2
+    assert all(row["status"] == "blocked" for row in blockers)
 
 
 if __name__ == "__main__":

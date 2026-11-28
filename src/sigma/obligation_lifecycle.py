@@ -38,9 +38,7 @@ def proposition(text: str) -> tuple[str, str]:
     return "literal", value
 
 
-def group_digest(
-    text: str, *, strategy_id: Any, assumptions: list[str]
-) -> str:
+def group_digest(text: str, *, strategy_id: Any, assumptions: list[str]) -> str:
     """Project-local key; exact strategy and case-sensitive assumptions matter."""
     payload = {
         "policy": "obligation-equivalence-v1",
@@ -52,9 +50,7 @@ def group_digest(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def legacy_digest(
-    text: str, *, project_id: Any, strategy_id: Any, assumptions: list[str]
-) -> str:
+def legacy_digest(text: str, *, project_id: Any, strategy_id: Any, assumptions: list[str]) -> str:
     """Exact historical v2 fingerprint, for alias migration only."""
     payload = {
         "policy": "t37-obligation-v2",
@@ -100,43 +96,61 @@ def artifact_notes(artifact: dict[str, Any]) -> list[str]:
     investigator = artifact.get("investigator_output")
     investigator = investigator if isinstance(investigator, dict) else {}
     propagated = skeptic.get("coordinator_added_obligations")
-    propagated_keys = {
-        note.strip()
-        for note in propagated
-        if isinstance(note, str)
-    } if isinstance(propagated, list) else set()
+    propagated_keys = (
+        {note.strip() for note in propagated if isinstance(note, str)}
+        if isinstance(propagated, list)
+        else set()
+    )
     artifact_values = artifact.get("open_obligations")
     if isinstance(artifact_values, list):
         artifact_values = [
-            note for note in artifact_values
+            note
+            for note in artifact_values
             if not isinstance(note, str) or note.strip() not in propagated_keys
         ]
     model_remaining = skeptic.get("model_remaining_obligations")
     remaining = (
-        model_remaining if isinstance(model_remaining, list) else skeptic.get("remaining_obligations")
+        model_remaining
+        if isinstance(model_remaining, list)
+        else skeptic.get("remaining_obligations")
     )
-    return list(dict.fromkeys(
-        note for notes in (
-            investigator.get("open_obligations"),
-            artifact_values,
-            artifact.get("objections"),
-            objective.get("unresolved_objections"),
-            skeptic.get("unresolved_objections"),
-            remaining,
+    return list(
+        dict.fromkeys(
+            note
+            for notes in (
+                investigator.get("open_obligations"),
+                artifact_values,
+                artifact.get("objections"),
+                objective.get("unresolved_objections"),
+                skeptic.get("unresolved_objections"),
+                remaining,
+            )
+            for note in (notes if isinstance(notes, list) else [])
+            if isinstance(note, str) and note.strip()
         )
-        for note in (notes if isinstance(notes, list) else [])
-        if isinstance(note, str) and note.strip()
-    ))
+    )
 
 
 def classify(text: str) -> tuple[str, str]:
     """Conservative advisory type; mixed/ambiguous statements are not science facts."""
     value = text.strip()
     patterns = (
-        ("substantive", r"^(?:prove|show|demonstrate|derive|disprove|construct|compute|test|establish)\b"),
-        ("context_access", r"^(?:retrieve|obtain|request|supply|provide|recover)\s+(?:the\s+)?(?:missing |omitted |unavailable |complete |original |full )?(?:context|source|document|artifact|argument|passage|transcript|evidence)\b"),
-        ("inspection", r"^(?:inspect|read|review|examine)\s+(?:the\s+)?(?:original |full |saved |peer |source )?(?:source|document|artifact|argument|passage|evidence|output|record)\b"),
-        ("administrative", r"^(?:format|rename|record|update|document|organize|label)\s+(?:the\s+)?(?:metadata|bibliography|citation list|filename|report|ledger|transcript)\b"),
+        (
+            "substantive",
+            r"^(?:prove|show|demonstrate|derive|disprove|construct|compute|test|establish)\b",
+        ),
+        (
+            "context_access",
+            r"^(?:retrieve|obtain|request|supply|provide|recover)\s+(?:the\s+)?(?:missing |omitted |unavailable |complete |original |full )?(?:context|source|document|artifact|argument|passage|transcript|evidence)\b",
+        ),
+        (
+            "inspection",
+            r"^(?:inspect|read|review|examine)\s+(?:the\s+)?(?:original |full |saved |peer |source )?(?:source|document|artifact|argument|passage|evidence|output|record)\b",
+        ),
+        (
+            "administrative",
+            r"^(?:format|rename|record|update|document|organize|label)\s+(?:the\s+)?(?:metadata|bibliography|citation list|filename|report|ledger|transcript)\b",
+        ),
     )
     for kind, pattern in patterns:
         if re.search(pattern, value, re.IGNORECASE):
@@ -161,9 +175,7 @@ def observation_time(artifact: dict[str, Any]) -> str | None:
     return None
 
 
-def observe(
-    item: dict[str, Any], text: str, artifact: dict[str, Any], *, history: bool
-) -> None:
+def observe(item: dict[str, Any], text: str, artifact: dict[str, Any], *, history: bool) -> None:
     kind, reason = classify(text)
     if kind != "unknown":
         previous = item.get("kind", kind)
@@ -184,7 +196,8 @@ def observe(
                     isinstance(impact, dict)
                     and isinstance(impact.get("text"), str)
                     and proposition(impact["text"]) == proposition(text)
-                    and impact.get("impact") in {"objective_blocking", "nonblocking_followup", "undetermined"}
+                    and impact.get("impact")
+                    in {"objective_blocking", "nonblocking_followup", "undetermined"}
                     and isinstance(impact.get("rationale"), str)
                 ):
                     item["importance"] = {
@@ -223,7 +236,8 @@ def disposition(
     basis_artifacts = review.get("basis_artifact_ids", [])
     basis_steps = review.get("basis_step_ids", [])
     if any(
-        not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values)
+        not isinstance(values, list)
+        or any(not isinstance(value, str) or not value for value in values)
         for values in (basis_artifacts, basis_steps)
     ):
         return False
@@ -260,18 +274,21 @@ def disposition(
         item["dependency_rationale"] = review["dependency_rationale"][:500]
     if state == "addressed":
         item["justification_status"] = (
-            "recorded_unverified" if isinstance(rationale, str) and rationale.strip()
+            "recorded_unverified"
+            if isinstance(rationale, str) and rationale.strip()
             else "legacy_justification_unavailable"
         )
     if history:
-        item.setdefault("disposition_history", []).append({
-            "status": state,
-            "artifact_id": artifact.get("id"),
-            "observed_at": observation_time(artifact),
-            "basis_artifact_ids": review.get("basis_artifact_ids", []),
-            "basis_step_ids": review.get("basis_step_ids", []),
-            "rationale": rationale,
-        })
+        item.setdefault("disposition_history", []).append(
+            {
+                "status": state,
+                "artifact_id": artifact.get("id"),
+                "observed_at": observation_time(artifact),
+                "basis_artifact_ids": review.get("basis_artifact_ids", []),
+                "basis_step_ids": review.get("basis_step_ids", []),
+                "rationale": rationale,
+            }
+        )
     return True
 
 
@@ -283,15 +300,16 @@ def validate_review_dependencies(
     Never grant access to new evidence and never close a dependent just
     because its prerequisite has been resolved.
     """
-    graph = {
-        identifier: list(item.get("depends_on", []))
-        for identifier, item in supplied.items()
-    }
+    graph = {identifier: list(item.get("depends_on", [])) for identifier, item in supplied.items()}
     states = {identifier: item.get("status") for identifier, item in supplied.items()}
+    reviewed: set[str] = set()
     for review in reviews:
         identifier = review["obligation_id"]
         if identifier not in supplied:
             continue  # Existing exact membership validation will reject it.
+        if identifier in reviewed:
+            raise ProjectError("Duplicate obligation review")
+        reviewed.add(identifier)
         dependencies = review.get("depends_on")
         if dependencies is not None:
             rationale = review.get("dependency_rationale")
@@ -303,7 +321,12 @@ def validate_review_dependencies(
             ):
                 raise ProjectError("Obligation dependency requires supplied IDs and justification")
             graph[identifier] = dependencies
-        # Reject newly declared cycles, including edges from this response.
+    # Validate the complete graph against the pre-response status snapshot.
+    # A prerequisite must have been addressed before this dispatch.
+    for review in reviews:
+        identifier = review["obligation_id"]
+        if identifier not in supplied:
+            continue
         pending = list(graph[identifier])
         seen: set[str] = set()
         while pending:
@@ -317,7 +340,6 @@ def validate_review_dependencies(
             states.get(dependency) != "addressed" for dependency in graph[identifier]
         ):
             raise ProjectError("Addressed obligation has an unresolved prerequisite")
-        states[identifier] = review["status"]
 
 
 def ledger_projection(items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -338,7 +360,9 @@ def ledger_projection(items: list[dict[str, Any]]) -> dict[str, Any]:
         row["observed_age_seconds"] = None
         if isinstance(first, str) and isinstance(last, str):
             try:
-                elapsed = (datetime.fromisoformat(last) - datetime.fromisoformat(first)).total_seconds()
+                elapsed = (
+                    datetime.fromisoformat(last) - datetime.fromisoformat(first)
+                ).total_seconds()
                 if elapsed >= 0:
                     row["observed_age_seconds"] = elapsed
             except (ValueError, TypeError):
@@ -347,3 +371,61 @@ def ledger_projection(items: list[dict[str, Any]]) -> dict[str, Any]:
         row["kind_reason"] = row.get("kind_reason", "No unambiguous typed action.")
         rows.append(row)
     return {"version": 1, "counts": counts, "obligations": rows}
+
+
+def acquisition_blockers(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group explicitly recorded operational failures, never scientific conclusions.
+
+    Unknown versions remain explicitly unknown. A changed version, extraction
+    digest, or failure cause is a distinct blocker; a repeated attempt is not.
+    """
+    groups: dict[tuple[str, str | None, str | None, str], dict[str, Any]] = {}
+    for attempt in attempts:
+        source = attempt.get("source")
+        if not isinstance(source, dict):
+            continue
+        identifier = source.get("id")
+        if not isinstance(identifier, str) or not identifier:
+            continue
+        quality = source.get("extraction_quality")
+        quality = quality if isinstance(quality, dict) else {}
+        if (
+            source.get("status") == "retrieved"
+            and not source.get("incomplete_extract")
+            and quality.get("state") not in {"inadequate", "partial"}
+        ):
+            continue
+        version = source.get("content_sha256") or source.get("sha256")
+        extract = source.get("excerpt_sha256")
+        version = version if isinstance(version, str) else None
+        extract = extract if isinstance(extract, str) else None
+        reason = source.get("reason") or quality.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = "incomplete_extract" if source.get("incomplete_extract") else "unknown"
+        # Never send raw error messages, URLs, or credentials to a provider
+        # through this projection.
+        cause = hashlib.sha256(reason.encode("utf-8")).hexdigest()
+        key = (identifier, version, extract, cause)
+        row = groups.setdefault(
+            key,
+            {
+                "source_id": identifier,
+                "content_sha256": version,
+                "excerpt_sha256": extract,
+                "cause_sha256": cause,
+                "retrieval_status": source.get("retrieval_status", "unknown"),
+                "quality": quality.get("state", "unknown"),
+                "status": "blocked",
+                "kind": "context_access",
+                "attempts": [],
+            },
+        )
+        pointer = {
+            "session_id": attempt.get("session_id"),
+            "number": attempt.get("number"),
+            "observed_at": attempt.get("observed_at"),
+            "attempt_status": attempt.get("status"),
+        }
+        if pointer not in row["attempts"]:
+            row["attempts"].append(pointer)
+    return list(groups.values())

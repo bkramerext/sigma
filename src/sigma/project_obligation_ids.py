@@ -87,35 +87,46 @@ def _group_update(
 ) -> tuple[bytes, dict[str, str], dict[str, str]]:
     state = _state(raw)
     mapping = state["by_digest"]
-    aliases = state.get("digest_aliases", {})
+    aliases = state.setdefault("digest_aliases", {})
     groups = state.setdefault("groups", {})
     lookup = {**mapping, **aliases}
     occupied = set(groups.values())
+    claims: dict[str, set[str]] = {}
+    for key, digests in requested.items():
+        for digest in digests:
+            claims.setdefault(digest, set()).add(key)
     for key, digests in requested.items():
         _fingerprint(key)
         for digest in digests:
             _fingerprint(digest)
-        if key in groups:
-            continue
-        # The earliest previously allocated exact ID is retained, unless
-        # it already identifies a different, case-sensitive proposition.
-        existing = sorted(
-            {lookup[digest] for digest in digests if digest in lookup} - occupied,
-            key=lambda value: int(value[1:]),
-        )
-        identifier = existing[0] if existing else _allocate(state)
-        groups[key] = identifier
-        occupied.add(identifier)
-        if not existing and digests and digests[0] not in lookup:
-            mapping[digests[0]] = identifier
-            lookup[digests[0]] = identifier
+        if key not in groups:
+            existing = sorted(
+                {
+                    lookup[digest]
+                    for digest in digests
+                    if digest in lookup and len(claims[digest]) == 1
+                }
+                - occupied,
+                key=lambda value: int(value[1:]),
+            )
+            groups[key] = existing[0] if existing else _allocate(state)
+            occupied.add(groups[key])
+        identifier = groups[key]
+        for digest in digests:
+            if digest not in lookup and len(claims[digest]) == 1:
+                aliases[digest] = identifier
+                lookup[digest] = identifier
     requested_ids = {
         lookup[digest] for digests in requested.values() for digest in digests if digest in lookup
     }
     return (
         _encode_state(state),
         {key: groups[key] for key in requested},
-        {digest: identifier for digest, identifier in lookup.items() if identifier in requested_ids},
+        {
+            digest: identifier
+            for digest, identifier in lookup.items()
+            if identifier in requested_ids
+        },
     )
 
 
@@ -202,12 +213,22 @@ def read_project_obligation_groups(
     groups = state.get("groups", {})
     lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
     occupied = set(groups.values())
+    claims: dict[str, set[str]] = {}
+    for key, digests in requested.items():
+        for digest in digests:
+            if digest in lookup:
+                claims.setdefault(lookup[digest], set()).add(key)
     found = {key: groups[key] for key in requested if key in groups}
     for key, digests in requested.items():
         if key in found:
             continue
         known = sorted(
-            {lookup[digest] for digest in digests if digest in lookup} - occupied,
+            {
+                lookup[digest]
+                for digest in digests
+                if digest in lookup and len(claims[lookup[digest]]) == 1
+            }
+            - occupied,
             key=lambda value: int(value[1:]),
         )
         if known:
@@ -226,10 +247,14 @@ def _record_fingerprints(record: dict[str, Any]) -> list[tuple[str, str]]:
     result: list[tuple[str, str]] = []
 
     def add(text: str, project: Any, strategy: Any, assumptions: list[str]) -> None:
-        result.append((
-            legacy_digest(text, project_id=project, strategy_id=strategy, assumptions=assumptions),
-            group_digest(text, strategy_id=strategy, assumptions=assumptions),
-        ))
+        result.append(
+            (
+                legacy_digest(
+                    text, project_id=project, strategy_id=strategy, assumptions=assumptions
+                ),
+                group_digest(text, strategy_id=strategy, assumptions=assumptions),
+            )
+        )
 
     for artifact in record.get("artifacts", []):
         if isinstance(artifact, dict):
@@ -249,7 +274,8 @@ def _record_fingerprints(record: dict[str, Any]) -> list[tuple[str, str]]:
         assumptions = pending.get("assumptions")
         assumptions = (
             [value for value in assumptions if isinstance(value, str)]
-            if isinstance(assumptions, list) else []
+            if isinstance(assumptions, list)
+            else []
         )
         notes = pending.get("open_obligations")
         for note in notes if isinstance(notes, list) else []:
@@ -258,9 +284,7 @@ def _record_fingerprints(record: dict[str, Any]) -> list[tuple[str, str]]:
     return result
 
 
-def rebase_obligation_ids(
-    raw: bytes, pairs: list[tuple[dict[str, Any], dict[str, Any]]]
-) -> bytes:
+def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> bytes:
     """Preserve old IDs in an independent copied namespace, not shared state."""
     state = _state(raw)
     mapping = state["by_digest"]
