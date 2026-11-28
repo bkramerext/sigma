@@ -541,9 +541,7 @@ def read_passive(
     return passive
 
 
-def _saved_evidence(
-    raw: bytes, *, project_rates: dict[str, Any] | None = None
-) -> dict[str, Any]:
+def _saved_evidence(raw: bytes, *, project_rates: dict[str, Any] | None = None) -> dict[str, Any]:
     """Index existing durable fields without copying or manufacturing provider history."""
     record = json.loads(raw)
     steps = record.get("steps")
@@ -653,7 +651,9 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
     passive = read_passive(source, members, budget=budget)
     from sigma import research_metrics
 
-    records = [members[f"research-sessions/{session_id}.json"] for session_id in sorted(session_ids)]
+    records = [
+        members[f"research-sessions/{session_id}.json"] for session_id in sorted(session_ids)
+    ]
     if len(records) > 512 or sum(map(len, records)) > 16_000_000:
         project_rates = {"status": "unavailable", "reason": "session_inventory_size_limit"}
     else:
