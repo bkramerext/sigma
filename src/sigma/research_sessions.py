@@ -1721,7 +1721,9 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
             for issue in historical[-2:]:
                 source = issue["source"]
                 for note in issue["notes"][:1]:
-                    lines.append(f"- Historical, artifact {source['artifact_sequence']}: {note[:200]}")
+                    lines.append(
+                        f"- Historical, artifact {source['artifact_sequence']}: {note[:200]}"
+                    )
         omitted_history = continuity.get("comparison_history_omitted", 0)
         if omitted_history:
             lines.append(
@@ -11589,7 +11591,9 @@ def _portfolio_context(
         ),
         receiving_strategy_id=strategy_id if record.get("scheduler_version") == 2 else "",
         receiving_artifacts=[
-            artifact for artifact in record["artifacts"] if artifact.get("strategy_id") == strategy_id
+            artifact
+            for artifact in record["artifacts"]
+            if artifact.get("strategy_id") == strategy_id
         ],
     )
     latest_peer_by_strategy = {

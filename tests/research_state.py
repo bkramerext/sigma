@@ -807,7 +807,9 @@ def test_wave2_cross_session_coverage_and_historical_issues():
     first["retracted_by_artifact_ids"] = ["correction"]
     after = report([old, new, later])
     assert after["basis_state"] == "basis_supplied_not_independently_inspected"
-    assert after["basis_current_applicability"] == "withdrawal_reported_current_applicability_unknown"
+    assert (
+        after["basis_current_applicability"] == "withdrawal_reported_current_applicability_unknown"
+    )
     # Newest local review may be satisfactory without resolving older objections.
     followup = synthetic_artifact("followup", 2)
     old["artifacts"].append(followup)

@@ -686,9 +686,7 @@ def desired_outcome_coverage(
             basis_ids = _texts(evidence.get("basis_artifact_ids"))
             source_refs = [available.get(identifier) for identifier in basis_ids]
             basis_state = (
-                _desired_basis_state(
-                    session, artifact, evidence, basis_ids, source_refs, withdrawn
-                )
+                _desired_basis_state(session, artifact, evidence, basis_ids, source_refs, withdrawn)
                 if key in retained
                 else "basis_access_unassessed_projection_budget"
             )
