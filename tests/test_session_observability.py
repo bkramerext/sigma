@@ -1335,6 +1335,7 @@ def _assert_partial_measurement(
     measured = economics["attempts"]
     summary = economics["session"]
     ledger = saved["hard_budget_ledger"]
+    assert isinstance(ledger, dict), "Configured hard budget was not persisted"
     # Only bounded structural metadata: no raw requests, outputs or provider secrets.
     diagnostic = {
         "transport": [(cycle, role, digest[:12]) for cycle, role, digest in receipts[:4]],
@@ -1367,10 +1368,9 @@ def _assert_partial_measurement(
         "output_summary": summary["output_tokens"],
         "ledger": [(row.get("call_id"), row.get("status")) for row in ledger["calls"][:4]],
     }
-    # The bounded one-pair fixture may terminate after AI #1 or record both
-    # roles. Neither path permits another cycle, a retry or duplicate dispatch.
+    # An unknown hard-budget receipt blocks subsequent provider dispatch.
     slots = [(cycle, role) for cycle, role, _ in receipts]
-    assert slots in ([(1, "investigator")], [(1, "investigator"), (1, "skeptic")]), diagnostic
+    assert slots == [(1, "investigator")], diagnostic
     assert len({digest for _, _, digest in receipts}) == len(receipts), diagnostic
     accepted_ids: set[str] = set()
     for cycle, role, digest in receipts:
@@ -1442,6 +1442,12 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         "turns_per_round": 1,
         "model_calls": 4 if passage else 2,
     }
+    if not passage:
+        # Unknown-liability assertions require a real configured hard budget.
+        limits.update(
+            maximum_input_tokens_per_session=200_000,
+            maximum_estimated_cost_usd=10.0,
+        )
     calls: list[tuple[int, str]] = []
     partial_receipts: list[tuple[int, str, str]] = []
     source = "A saved spectral boundary is a conditional mathematical claim."
@@ -1483,8 +1489,10 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         started = await research_sessions.start_session(
             str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
         )
+    record = research_sessions._read(str(path), started["id"])
+    if not passage:
+        assert isinstance(record["hard_budget_ledger"], dict), "Hard budget was not initialized"
     if passage:
-        record = research_sessions._read(str(path), started["id"])
         assert record["research_context_version"] == 3
         record["optional_external_evidence"] = [
             {
