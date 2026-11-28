@@ -20,14 +20,6 @@ MAX_SOURCE_CHARS = 512_000
 MAX_LINKS = 64
 _SKIP = {"script", "style", "noscript", "svg", "nav", "header", "footer", "form", "title"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-_DENIAL = re.compile(
-    r"^(?:access denied|forbidden|403 forbidden|401 unauthorized|"
-    r"please enable javascript|enable javascript to continue|"
-    r"checking your browser|just a moment)[.!]?(?:\s|$)",
-    re.IGNORECASE,
-)
-
-
 _DENIAL_LABEL = re.compile(
     r"^(?:access denied|forbidden|403(?: forbidden)?|401(?: unauthorized)?|"
     r"please enable javascript|enable javascript to continue|checking your browser|"
@@ -35,12 +27,66 @@ _DENIAL_LABEL = re.compile(
     re.IGNORECASE,
 )
 _COMMON_TERMS = frozenset(
-    "about after also among analysis approach based before being between could "
-    "document evidence first found from general guidance have here into more "
-    "method methods methodology other paper problem project reference research "
-    "results should source study than that their them then there these they "
-    "this those through under using very what when where which while will with "
-    "would your".split()
+    {
+        "about",
+        "after",
+        "also",
+        "among",
+        "analysis",
+        "approach",
+        "based",
+        "before",
+        "being",
+        "between",
+        "could",
+        "document",
+        "evidence",
+        "first",
+        "found",
+        "from",
+        "general",
+        "guidance",
+        "have",
+        "here",
+        "into",
+        "more",
+        "method",
+        "methods",
+        "methodology",
+        "other",
+        "paper",
+        "problem",
+        "project",
+        "reference",
+        "research",
+        "results",
+        "should",
+        "source",
+        "study",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "using",
+        "very",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "your",
+    }
 )
 
 
@@ -142,7 +188,7 @@ def assess_extraction(
             else "no_extractable_text"
         )
         return {"state": "inadequate", "reason": reason}
-    if _DENIAL.match(normalized) and len(normalized) <= 500:
+    if _DENIAL_LABEL.fullmatch(normalized):
         return {"state": "inadequate", "reason": "access_or_script_interstitial"}
     if shape is not None and not shape.prose:
         if shape.link_text:
@@ -322,7 +368,9 @@ def query_passages(
             candidates.append((-score, start, stop))
     if not candidates and fallback_first:
         candidates.append((0, 0, min(len(text), MAX_PASSAGE_CHARS)))
-    return [_saved_span(source, start, stop) for _, start, stop in sorted(candidates)[:MAX_PASSAGES]]
+    return [
+        _saved_span(source, start, stop) for _, start, stop in sorted(candidates)[:MAX_PASSAGES]
+    ]
 
 
 def _saved_span(source: Mapping[str, Any], start: int, stop: int) -> dict[str, Any]:

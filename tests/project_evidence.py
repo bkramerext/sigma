@@ -485,9 +485,10 @@ def test_extraction_quality_and_passages() -> None:
     assert found["passages"][0]["start"] == 1600
     assert found["source_access"]["document_remainder_status"] == "unavailable_in_saved_extract"
     assert found["source_access"]["next_extract_offset"] == 3200
-    assert research_source_quality.lookup_saved_passages(record, query=target, byte_limit=1)[
-        "status"
-    ] == "omitted"
+    assert (
+        research_source_quality.lookup_saved_passages(record, query=target, byte_limit=1)["status"]
+        == "omitted"
+    )
     assert not research_source_quality.query_passages(
         {**source, "excerpt": "tampered"}, "qualification"
     )
