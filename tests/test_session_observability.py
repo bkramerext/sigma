@@ -1467,7 +1467,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         raw = provider_response(output)
         if not passage:
             assert role in ("research_investigator", "research_skeptic")
-            digest = hashlib.sha256(research_sessions._serialized_role_request(payload)).hexdigest()
+            digest = hashlib.sha256(request.content).hexdigest()
             partial_receipts.append((cycle, role.removeprefix("research_"), digest))
             raw["usage"] = {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}
         return httpx.Response(200, json=raw)
