@@ -6230,6 +6230,7 @@ function AboutArchitecture() {
     return <button
       type="button"
       className="about-diagram-help"
+      data-tooltip-disabled
       aria-label={"Explain " + label}
       aria-describedby={active ? tooltipId(key) : undefined}
       onPointerDown={event => { pointerType.current = event.pointerType; }}

@@ -353,7 +353,13 @@ def main() -> None:
                 architecture.locator("summary").focus()
                 help_button = dialog.get_by_role("button", name="Explain Research Question")
                 help_button.focus()
+                expect(help_button).to_be_focused()
+                expect(dialog.get_by_role("tooltip")).to_have_count(1)
                 expect(dialog.get_by_role("tooltip")).to_contain_text("central research question")
+                expect(help_button).to_have_attribute(
+                    "aria-describedby", "about-diagram-tooltip-project"
+                )
+                expect(dialog.locator("#sigma-ui-tooltip")).to_have_count(0)
                 page.keyboard.press("Escape")
                 expect(dialog).to_be_visible()
                 page.screenshot(
