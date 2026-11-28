@@ -69,6 +69,7 @@ from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
     finalize_access_manifest,
+    final_dispatch_inventory,
     history_relevance,
     peer_retrieval_lineage,
     pool_dispatch_notes,
@@ -4522,6 +4523,7 @@ def _role_input_audit(
                     context.get("context_manifest", {}).get("final_evidence_selection", {})
                 ),
                 "wire_guard_enforced": True,
+                "final_dispatch_inventory": final_dispatch_inventory(context),
                 "stable_instruction_schema_sha256": hashlib.sha256(
                     _serialized_role_request(
                         {
@@ -4626,7 +4628,7 @@ def _potential_truncation_fields(
                     visit(child, child_shape, f"{path}.{key}" if path else key)
         elif isinstance(value, list) and isinstance(shape.get("items"), dict):
             max_items = shape.get("maxItems")
-            if isinstance(max_items, int) and len(value) >= max_items:
+            if context_version == 3 and isinstance(max_items, int) and len(value) >= max_items:
                 flagged.append(path)
             for index, child in enumerate(value):
                 visit(child, shape["items"], f"{path}[{index}]")
@@ -9882,8 +9884,16 @@ def _attach_requested_history(
             audit = step.get("provider_input_audit") or {}
             for result in audit.get("context_retrieval_outcomes", []):
                 identifier = result.get("request_id")
-                if isinstance(identifier, str) and (
-                    result.get("source_digest") or result.get("passage_ids")
+                if (
+                    isinstance(identifier, str)
+                    and result.get("status")
+                    in {
+                        "selected_for_dispatch",
+                        "available",
+                        "omitted_dispatch_budget",
+                        "omitted_result_budget",
+                    }
+                    and (result.get("source_digest") or result.get("passage_ids"))
                 ):
                     previous.setdefault(identifier, []).append(result)
     for result in results:

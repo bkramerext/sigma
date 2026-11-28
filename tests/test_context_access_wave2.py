@@ -7,6 +7,8 @@ from importlib.util import find_spec
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
@@ -113,6 +115,14 @@ def run() -> None:
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})
     encoded = sessions._serialized_role_request(payload)
+    # The private gateway forwards its decoded payload using httpx json=.
+    # Compare the actual encoder, without making a network request.
+    worker_payload = sessions._role_request_payload(
+        {**record, "mode": "chatgpt"}, "investigator", {"problem": 'λ漢字"\\'}
+    )
+    assert httpx.Request(
+        "POST", "https://example.invalid", json=worker_payload
+    ).content == sessions._serialized_role_request(worker_payload)
     audit = sessions._role_input_audit(record, "investigator", {"problem": 'λ"\\'}, None)
     assert audit["request_body_bytes"] == len(encoded)
     assert audit["request_body_byte_limit"] >= len(encoded)
@@ -265,6 +275,12 @@ def run() -> None:
         passage = supplied["retrieved_source_passages"][0]
         assert supplied["context_retrieval_results"][0]["status"] == "available"
         assert quality.passage_permissions(supplied, record=frozen) == {passage["id"]}
+        supplied_audit = sessions._role_input_audit(frozen, "investigator", supplied, None)
+        with patch.object(
+            sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", supplied_audit["request_body_bytes"] - 2000
+        ):
+            compacted = sessions._agent_context(frozen, "investigator", 20)
+        assert quality.passage_permissions(compacted, record=frozen) == {passage["id"]}
         assert not quality.passage_permissions(supplied)
         assert (
             quality.claim_basis({"basis_passage_ids": [passage["id"]]}, supplied, record=frozen)[
@@ -296,7 +312,7 @@ def run() -> None:
     deduplicate_dispatch_notes(notes)
     assert len(notes["uploaded_project_evidence"]) == 2
     assert notes["context_manifest"]["exact_duplicate_source_rows_removed"] == 1
-    shared = "An exact derived mathematical assumption, independently attributed. " * 4
+    shared = ("An exact derived mathematical assumption, independently attributed. " * 3).strip()
     pooled = deepcopy(live)
     pooled["artifacts"][0]["assumptions"] = [shared]
     pooled["artifacts"][-2]["assumptions"] = [shared, shared + " distinct"]
@@ -308,6 +324,15 @@ def run() -> None:
     assert "history-1" in packet["context_artifact_ids"]
     assert "history-18" in packet["context_artifact_ids"]
     assert pooled["artifacts"][0]["assumptions"] == [shared]
+    pooled_audit = sessions._role_input_audit(pooled, "investigator", packet, None)
+    assert pooled_audit["final_dispatch_inventory"]["prior_artifacts"]["entries"]["history-1"][
+        "status"
+    ] == "extract"
+    assert "context_requests" in sessions._potential_truncation_fields(
+        "investigator",
+        {"context_requests": [{"kind": "historical_query", "target": "one"}] * 2},
+        context_version=3,
+    )
     _test_peer_restoration(live)
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

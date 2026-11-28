@@ -184,7 +184,7 @@ def pool_dispatch_notes(context: dict[str, Any]) -> None:
             if (
                 not isinstance(row, dict)
                 or row.get("retrieval_requested")
-                or _partial(row)
+                or row.get("evidence_availability") == "pointer_only_original_not_supplied"
                 or not any(
                     isinstance(row.get(key), str) and row[key].strip()
                     for key in ("claim_or_question", "method")
@@ -193,7 +193,7 @@ def pool_dispatch_notes(context: dict[str, Any]) -> None:
                 continue
             for key in ("assumptions", "definitions", "objections", "open_obligations"):
                 values = row.get(key)
-                if isinstance(values, list):
+                if isinstance(values, list) and key not in row.get("extract_truncated_fields", []):
                     for index, value in enumerate(values):
                         if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
                             occurrences.setdefault(value, []).append((values, index))
@@ -239,6 +239,117 @@ def prune_dispatch_note_pool(context: dict[str, Any]) -> None:
     else:
         context.pop("dispatch_note_text_pool", None)
     context["context_manifest"]["exact_shared_note_texts"] = len(retained)
+
+
+# Out-of-band audit inventories contain identities and reasons only, never prose.
+_DISPATCH_SOURCE_FIELDS = {
+    "prior_artifacts": "id",
+    "prior_session_findings": "id",
+    "other_strategy_evidence": "artifact_id",
+    "methodology_source_material": "id",
+    "uploaded_project_evidence": "id",
+    "retrieved_source_passages": "id",
+    "prior_session_failures": "attempt_id",
+    "project_strategy_snapshot": "id",
+}
+_MAX_AUDIT_SOURCE_IDS = 4096
+
+
+def _audit_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) is not None
+
+
+def remember_dispatch_sources(context: dict[str, Any]) -> None:
+    """Retain pre-compaction identities outside the provider-facing dictionary."""
+    metadata = getattr(context, "omission_metadata", None)
+    if not isinstance(metadata, dict):
+        return
+    inventory = metadata.setdefault("dispatch_source_candidates", {})
+    for field, key in _DISPATCH_SOURCE_FIELDS.items():
+        rows = context.get(field)
+        if not isinstance(rows, list):
+            continue
+        old = inventory.setdefault(field, {"ids": [], "unidentified_or_over_limit": 0})
+        identifiers = list(old["ids"])
+        seen = set(identifiers)
+        unavailable = 0
+        for row in rows:
+            identifier = row.get(key) if isinstance(row, dict) else None
+            if not _audit_id(identifier):
+                unavailable += 1
+            elif identifier not in seen:
+                if len(identifiers) >= _MAX_AUDIT_SOURCE_IDS:
+                    unavailable += 1
+                else:
+                    identifiers.append(identifier)
+                    seen.add(identifier)
+        old["ids"] = identifiers
+        old["unidentified_or_over_limit"] = max(old["unidentified_or_over_limit"], unavailable)
+
+
+def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
+    """Report actual final representation and the reasons established by the allocator."""
+    metadata = getattr(context, "omission_metadata", {})
+    candidates = metadata.get("dispatch_source_candidates", {})
+    catalog = context.get("evidence_catalog", {})
+    categories = {
+        "prior_artifacts": "own",
+        "prior_session_findings": "prior",
+        "other_strategy_evidence": "peer",
+    }
+    complete: dict[str, Any] = {}
+    for field, key in _DISPATCH_SOURCE_FIELDS.items():
+        before = candidates.get(field, {})
+        rows = {
+            row[key]: row
+            for row in context.get(field, [])
+            if isinstance(row, dict) and _audit_id(row.get(key))
+        }
+        identifiers = list(dict.fromkeys([*before.get("ids", []), *rows]))
+        category = categories.get(field)
+        initial = getattr(context, "candidates", {}).get(category, []) if category else []
+        identifiers = list(dict.fromkeys([*identifiers, *(i for i in initial if _audit_id(i))]))
+        entries = {}
+        for identifier in identifiers[:_MAX_AUDIT_SOURCE_IDS]:
+            row = rows.get(identifier)
+            source = catalog.get(category, {}).get(identifier) if category else None
+            if isinstance(source, dict):
+                status = "conflicted" if source.get("conflicted") else source["availability"]
+                reason = (
+                    "dispatch_budget_pointer"
+                    if status == "pointer_only" and identifier in before.get("ids", [])
+                    else "actual_catalog_representation"
+                )
+            elif row is not None:
+                status = "supplied"
+                reason = "actual_final_wire_row"
+            else:
+                status = "omitted"
+                reason = (
+                    "not_selected_by_bounded_policy"
+                    if identifier not in before.get("ids", [])
+                    else "removed_during_dispatch_finalization"
+                )
+                if field == "retrieved_source_passages":
+                    outcomes = [
+                        result.get("status")
+                        for result in context.get("context_retrieval_results", [])
+                        if identifier in result.get("passage_ids", [])
+                    ]
+                    if len(set(outcomes)) == 1 and outcomes[0] in {
+                        "omitted_dispatch_budget",
+                        "omitted_or_invalid_passage",
+                        "source_changed_since_previous_attempt",
+                    }:
+                        reason = outcomes[0]
+            entries[identifier] = {"status": status, "reason": reason}
+        if entries or before:
+            complete[field] = {
+                "entries": entries,
+                "unidentified_or_over_limit": before.get("unidentified_or_over_limit", 0)
+                + max(0, len(identifiers) - _MAX_AUDIT_SOURCE_IDS),
+            }
+    return complete
 
 
 def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:

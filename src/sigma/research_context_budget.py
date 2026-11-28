@@ -10,7 +10,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sigma.research_context_access import history_relevance, relevance_terms
+from sigma.research_context_access import (
+    history_relevance,
+    prune_dispatch_note_pool,
+    relevance_terms,
+    remember_dispatch_sources,
+)
 from sigma.research_evidence_catalog import (
     POINTER,
     Catalog,
@@ -306,6 +311,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     """
     # v2 ledgers grow across rounds even when the total packet initially fits.
     # Bound them proactively rather than waiting for the 256 KB failure edge.
+    if "current_peer_access" in context:
+        remember_dispatch_sources(context)
     _bound_v2_obligation_ledger(context, limit=limit)
     if _bytes(context) <= limit:
         return True
@@ -415,6 +422,11 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
         entry = context[field][index]
         if field == "retrieved_source_passages":
             context[field][index] = None
+            for result in context.get("context_retrieval_results", []):
+                if result.get("status") == "available" and entry[id_field] in result.get(
+                    "passage_ids", []
+                ):
+                    result["status"] = "omitted_dispatch_budget"
             compacted[field] = compacted.get(field, 0) + 1
             pointers.setdefault(field, []).append(entry[id_field])
             continue
@@ -439,8 +451,6 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
             row for row in context["retrieved_source_passages"] if row is not None
         ]
     if modern:
-        from sigma.research_context_access import prune_dispatch_note_pool
-
         prune_dispatch_note_pool(context)
 
     # A pointer is discoverable history, not a supplied source suitable as

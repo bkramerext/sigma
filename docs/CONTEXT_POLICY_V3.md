@@ -68,3 +68,13 @@ saved text; complete peer arguments, requested originals and trusted source
 passages are not pooled. Frozen prior-session and optional peer relevance use
 lexical overlap behind materiality and retain legacy defaults. Cross-source
 trusted excerpt pooling remains unverified pending the permission contract.
+
+The private Personal worker RPC serializes the wrapper separately; its gateway
+posts the decoded payload through httpx `json=`. The pinned httpx 0.28.1
+encoder uses compact non-ASCII UTF-8; the provider-free test compares its
+actual encoded request bytes with SIGMA's audited bytes. The gateway's
+ASCII-escaped 1 MB validation bound is separate and conservative; no provider
+call or permission change is involved. Durable pre-compaction and final
+source inventories store bounded identifiers/reasons, not retrieval targets;
+unidentified and over-limit entries are explicitly counted. The provider's
+manifest remains bounded.
