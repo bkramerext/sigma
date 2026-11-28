@@ -879,20 +879,30 @@ def tool_observations(steps: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 def resume_sequence(record: dict[str, Any]) -> int | None:
     """Identify an actual saved resume event; missing history is unknown."""
     events = record.get("events")
-    if not isinstance(events, list) or not events or not isinstance(events[0], dict):
+    if not isinstance(events, list) or not events:
         return None
-    if events[0].get("kind") not in ("queued", "simulation.queued"):
-        return None
+    queued = False
     latest = 0
-    for event in events:
-        if not isinstance(event, dict):
+    for sequence, event in enumerate(events, start=1):
+        if (
+            not isinstance(event, dict)
+            or type(event.get("sequence")) is not int
+            or event["sequence"] != sequence
+        ):
             return None
-        if event.get("kind") == "resumed":
-            sequence = event.get("sequence")
-            if type(sequence) is not int or sequence <= latest:
+        kind = event.get("kind")
+        if kind in ("queued", "simulation.queued"):
+            if queued:
                 return None
+            queued = True
+        elif not queued:
+            # start_session records reference diagnostics before its initial
+            # queued event. Other pre-queue history is not established.
+            if kind not in ("references.retrieval.limited", "references.compilation.queued"):
+                return None
+        elif kind == "resumed":
             latest = sequence
-    return latest
+    return latest if queued else None
 
 
 def retry_origins(rows: list[dict[str, Any]], legacy_strategy: Any) -> dict[str, int]:

@@ -372,6 +372,44 @@ def run() -> dict[str, Any]:
         )
         == "confirmed"
     )
+    # Real start_session can emit reference diagnostics before queued.
+    # Require complete, ordered history and retain explicit resume causality.
+    history = [
+        {"sequence": 1, "kind": "references.retrieval.limited"},
+        {"sequence": 2, "kind": "references.compilation.queued"},
+        {"sequence": 3, "kind": "queued"},
+        {"sequence": 4, "kind": "call.started"},
+        {"sequence": 5, "kind": "paused"},
+        {"sequence": 6, "kind": "resumed"},
+        {"sequence": 7, "kind": "call.started"},
+    ]
+    before = obs.resume_sequence({"events": history[:5]})
+    after = obs.resume_sequence({"events": history})
+    assert before == 0 and after == 6
+    assert obs.retry_origins(
+        [
+            {"id": "first", "cycle": 1, "role": "investigator", "resume_sequence": before},
+            {"id": "second", "cycle": 1, "role": "investigator", "resume_sequence": after},
+        ],
+        "s",
+    ) == {"automatic": 0, "operator": 1, "unknown": 0}
+    assert obs.resume_sequence({"events": [{"sequence": 1, "kind": "queued"}]}) == 0
+    assert obs.resume_sequence({"events": history[1:]}) is None
+    assert obs.resume_sequence({"events": history[:4] + history[5:]}) is None
+    assert obs.resume_sequence({"events": history[:2]}) is None
+    assert obs.resume_sequence({"events": [{"sequence": 1, "kind": "resumed"}]}) is None
+    assert (
+        obs.resume_sequence(
+            {"events": [{"sequence": 1, "kind": "call.started"}, {"sequence": 2, "kind": "queued"}]}
+        )
+        is None
+    )
+    assert (
+        obs.resume_sequence(
+            {"events": [{"sequence": 1, "kind": "queued"}, {"sequence": 2, "kind": "queued"}]}
+        )
+        is None
+    )
     assert obs.retry_origins(
         [
             {"id": "a", "cycle": 1, "role": "investigator", "resume_sequence": 0},
