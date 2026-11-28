@@ -305,7 +305,9 @@ def select_requested_history(
     return list(selected.values()), results
 
 
-def reconcile_retrieval_results(context: dict[str, Any]) -> None:
+def reconcile_retrieval_results(
+    context: dict[str, Any], *, record: dict[str, Any] | None = None
+) -> None:
     """A retrieval never expands permissions or promotes a partial original."""
     from sigma.research_evidence_catalog import build_catalog
 
@@ -318,7 +320,9 @@ def reconcile_retrieval_results(context: dict[str, Any]) -> None:
             from importlib.util import find_spec
 
             permissions = (
-                import_module("sigma.research_source_quality").passage_permissions(context)
+                import_module("sigma.research_source_quality").passage_permissions(
+                    context, record=record
+                )
                 if find_spec("sigma.research_source_quality") is not None
                 else set()
             )

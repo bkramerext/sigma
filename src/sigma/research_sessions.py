@@ -9442,7 +9442,9 @@ async def _call_provider(
                 if find_spec("sigma.research_source_quality") is None:
                     raise ProjectError("Passage citation service is unavailable")
                 try:
-                    basis = import_module("sigma.research_source_quality").claim_basis(item, context)
+                    basis = import_module("sigma.research_source_quality").claim_basis(
+                        item, context, record=record
+                    )
                 except ValueError as exc:
                     raise ProjectError("Research reasoning cited a passage not supplied") from exc
                 item["passage_basis"] = basis
@@ -10507,7 +10509,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
-    reconcile_retrieval_results(context)
+    reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
@@ -10531,7 +10533,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
                         result["status"] = "omitted_dispatch_budget"
             target = min(MAX_AGENT_CONTEXT_BYTES, max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
-            reconcile_retrieval_results(context)
+            reconcile_retrieval_results(context, record=record)
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.

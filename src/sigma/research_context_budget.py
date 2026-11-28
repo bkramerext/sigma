@@ -208,7 +208,7 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
         status = item.get("status") if isinstance(item, dict) else None
         # Keep material retractions alongside unresolved obligations; an
         # old unresolved note must not displace a newer negative finding.
-        tier = 0 if status in {"unresolved", "retracted"} else 1
+        tier = 0 if _active_obligation_status(status) or status == "retracted" else 1
         return tier, -index
 
     priority = sorted(range(len(ledger)), key=priority_for)
@@ -280,6 +280,19 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
             "original evidence and provenance remain saved."
         ),
     }
+
+
+def _active_obligation_status(status: Any) -> bool:
+    # GREEN owns lifecycle semantics. The older standalone branch has only
+    # unresolved; new states become active when its additive module is present.
+    if status == "unresolved":
+        return True
+    from importlib import import_module
+    from importlib.util import find_spec
+
+    if find_spec("sigma.obligation_lifecycle") is None:
+        return False
+    return status in import_module("sigma.obligation_lifecycle").OPEN_STATES
 
 
 def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
@@ -696,7 +709,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         if isinstance(refs, list):
             obligation["source_refs"] = visible_refs(refs)
         obligation.pop("evidence_review_status", None)
-        if obligation.get("status") == "unresolved" and not (
+        if _active_obligation_status(obligation.get("status")) and not (
             obligation.get("supplied_source_artifact_ids")
             or obligation.get("source_step_ids")
             or obligation.get("basis_artifact_ids")
@@ -704,7 +717,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         ):
             obligation["source_artifact_availability"] = POINTER
             obligation["evidence_review_status"] = "no_supplied_basis; investigate or defer"
-        elif obligation.get("status") == "unresolved" and not (
+        elif _active_obligation_status(obligation.get("status")) and not (
             adequate_arguments.intersection(obligation.get("supplied_source_artifact_ids", []))
             or adequate_arguments.intersection(obligation.get("basis_artifact_ids", []))
             or catalog["current_investigator"]["closure_argument"]
