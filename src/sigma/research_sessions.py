@@ -4243,6 +4243,7 @@ def _role_request_payload(
     context.pop("research_ethos", None)
     # Per-attempt operational metadata is never part of the role input.
     context.pop("_session_log_request_id", None)
+    context.pop("_session_log_attribution", None)
     context.pop("_provider_response_audit", None)
     instructions_context = dict(context)
     if isinstance(record.get("research_ethos"), dict):
@@ -8907,6 +8908,7 @@ async def _call_provider(
     schema_model = Investigator if role == "investigator" else Skeptic
     context.pop("_provider_response_audit", None)
     context.pop("_session_log_request_id", None)
+    context.pop("_session_log_attribution", None)
     payload = _role_request_payload(record, role, context)
     context["_session_log_request_id"] = request_id
     _assert_safe_role_request(payload, credential.get("token"))
@@ -8922,6 +8924,16 @@ async def _call_provider(
         ),
         {},
     )
+    log_attribution = {
+        "step_id": step_id,
+        "strategy_id": strategy_id,
+        "round": context.get("cycle", branch.get("cycle", record.get("cycle"))),
+        "brainstorm_mode": (
+            isinstance(record.get("session_settings"), dict)
+            and record["session_settings"].get("brainstorm_mode") is True
+        ),
+    }
+    context["_session_log_attribution"] = log_attribution
     if log_context:
         peer_handoffs = context.get("peer_handoffs", [])
         peer_catalog = context.get("evidence_catalog", {}).get("peer", {})
@@ -8931,16 +8943,10 @@ async def _call_provider(
             log_context,
             {
                 "type": "provider_request",
-                "brainstorm_mode": (
-                    isinstance(record.get("session_settings"), dict)
-                    and record["session_settings"].get("brainstorm_mode") is True
-                ),
+                **log_attribution,
                 "request_id": request_id,
                 "role": role,
-                "round": context.get("cycle", branch.get("cycle", record.get("cycle"))),
-                "strategy_id": strategy_id,
                 "turn": step.get("sequence", record.get("calls_used")),
-                "step_id": step_id,
                 "peer_handoffs_available": [
                     item.get("handoff_id")
                     for item in peer_handoffs
@@ -9052,6 +9058,7 @@ async def _call_provider(
                         log_context,
                         {
                             "type": "provider_failure",
+                            **log_attribution,
                             "request_id": request_id,
                             "role": role,
                             "status": "provider_rejected",
@@ -9167,6 +9174,7 @@ async def _call_provider(
             log_context,
             {
                 "type": "provider_response",
+                **log_attribution,
                 "request_id": request_id,
                 "role": role,
                 "status": "completed",
@@ -9423,6 +9431,16 @@ def _session_log_context(record: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _save_transcript_acceptance(step: dict[str, Any], context: dict[str, Any]) -> None:
+    """Bind a saved accepted result to the request that actually produced it."""
+    request_id = context.get("_session_log_request_id")
+    if isinstance(request_id, str) and request_id:
+        step["request_id"] = request_id
+    attribution = context.get("_session_log_attribution")
+    if isinstance(attribution, dict) and type(attribution.get("brainstorm_mode")) is bool:
+        step["brainstorm_mode"] = attribution["brainstorm_mode"]
+
+
 async def _call(
     record: dict[str, Any],
     role: str,
@@ -9430,6 +9448,9 @@ async def _call(
     timeout_seconds: float | None = None,
     step_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, int | None] | None]:
+    context.pop("_session_log_request_id", None)
+    context.pop("_session_log_attribution", None)
+    context.pop("_provider_response_audit", None)
     _sponsor_inference_diagnostic(record, "call_started")
     context.pop("_provider_attempt_duration_seconds", None)
     context.pop("_provider_attempt_started_monotonic", None)
@@ -9444,6 +9465,10 @@ async def _call(
                 log_context,
                 {
                     "type": "provider_failure",
+                    "step_id": step_id,
+                    "strategy_id": context.get("strategy_id"),
+                    "round": context.get("cycle"),
+                    **context.get("_session_log_attribution", {}),
                     "request_id": context.get("_session_log_request_id"),
                     "role": role,
                     "status": "timeout",
@@ -9459,6 +9484,10 @@ async def _call(
                 log_context,
                 {
                     "type": "provider_failure",
+                    "step_id": step_id,
+                    "strategy_id": context.get("strategy_id"),
+                    "round": context.get("cycle"),
+                    **context.get("_session_log_attribution", {}),
                     "request_id": context.get("_session_log_request_id"),
                     "role": role,
                     "status": "failed",
@@ -10136,6 +10165,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     """One dispatch boundary for evidence selection and exact wire accounting."""
     context.pop("research_ethos", None)
     context.pop("_session_log_request_id", None)
+    context.pop("_session_log_attribution", None)
     context.pop("_provider_response_audit", None)
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
@@ -13629,6 +13659,7 @@ async def _portfolio_role_call(
             step["provider_attempt_duration_seconds"] = context.get(
                 "_provider_attempt_duration_seconds"
             )
+            _save_transcript_acceptance(step, context)
             branch.pop("termination_reason_code", None)
             if cloud_research.billing_enabled():
                 estimate = (
@@ -15795,6 +15826,7 @@ async def _portfolio_supervisor_call(
                                 "role": "supervisor",
                                 "round": cycle,
                                 "strategy_id": strategy_id,
+                                "step_id": call_id,
                                 "message": observation + candidate,
                             },
                         )
@@ -18429,6 +18461,7 @@ async def _worker(session_id: str, path: str) -> None:
             step["provider_attempt_duration_seconds"] = context.get(
                 "_provider_attempt_duration_seconds"
             )
+            _save_transcript_acceptance(step, context)
             if usage is not None:
                 step["token_usage"] = usage
                 step["token_usage_status"] = (
