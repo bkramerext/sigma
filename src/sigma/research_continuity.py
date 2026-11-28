@@ -24,7 +24,11 @@ def _rows(value: Any) -> list[dict[str, Any]]:
 
 
 def _texts(value: Any) -> list[str]:
-    return [row for row in value if isinstance(row, str) and row.strip()] if isinstance(value, list) else []
+    return (
+        [row for row in value if isinstance(row, str) and row.strip()]
+        if isinstance(value, list)
+        else []
+    )
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -89,7 +93,10 @@ def recorded_changes(
     previous: dict[str, tuple[dict[str, Any], Mapping[str, Any]]] = {}
     seen: dict[tuple[str, str], Mapping[str, Any]] = {}
     explicit = {
-        (_object(row.get("source")).get("session_id"), _object(row.get("source")).get("artifact_id")): row
+        (
+            _object(row.get("source")).get("session_id"),
+            _object(row.get("source")).get("artifact_id"),
+        ): row
         for row in explicit_changes
         if row.get("kind") in {"supersedes", "refutes"}
     }
@@ -119,7 +126,10 @@ def recorded_changes(
             prior[0]["argument"]
             and len(signature["argument"]) > len(prior[0]["argument"])
             and signature["argument"][: len(prior[0]["argument"])] == prior[0]["argument"]
-            and all(signature[key] == prior[0][key] for key in ("claim", "method", "assumptions", "scope"))
+            and all(
+                signature[key] == prior[0][key]
+                for key in ("claim", "method", "assumptions", "scope")
+            )
         ):
             kind = "refinement_recorded"
             reason = "Saved argument extends an exact earlier prefix; validity and substantive improvement are unassessed."
@@ -130,8 +140,13 @@ def recorded_changes(
             kind = "changed_unclassified"
             reason = "Recorded content changed; no reliable novelty, refinement or correction relation established."
         result.append(
-            {"kind": kind, "source": dict(source), "earlier": dict(earlier) if earlier else None,
-             "reason": reason, "content_sha256": digest}
+            {
+                "kind": kind,
+                "source": dict(source),
+                "earlier": dict(earlier) if earlier else None,
+                "reason": reason,
+                "content_sha256": digest,
+            }
         )
         if strategy:
             previous[strategy] = (signature, source)
@@ -169,7 +184,9 @@ def foundational_versions(entries: Sequence[Entry]) -> list[dict[str, Any]]:
                 argument = _text(step.get("argument"))
                 title = _text(step.get("title"))
                 if argument.strip():
-                    originals.append(("argument_step", title, argument, f"reasoning_steps/{index}/argument"))
+                    originals.append(
+                        ("argument_step", title, argument, f"reasoning_steps/{index}/argument")
+                    )
         for kind, label, text, path in originals:
             identifier = _digest([kind, label, text])
             key = (strategy, kind, identifier)
@@ -199,7 +216,7 @@ def foundational_versions(entries: Sequence[Entry]) -> list[dict[str, Any]]:
 def objective_progress(artifact: Mapping[str, Any]) -> dict[str, str]:
     review = _object(artifact.get("objective_review"))
     strategy = _object(artifact.get("strategy_review"))
-    assessment = strategy.get("assessment")
+    assessment = _text(strategy.get("assessment"))
     if assessment == "solution" and review.get("status") == "achieved":
         state = "objective_candidate_reported"
     elif assessment in {"productive", "solution"}:
@@ -215,17 +232,25 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
     """Use typed execution states and recorded scientific gaps, not prose guesses."""
     result: list[dict[str, Any]] = []
     infrastructure = {
-        "context_limit", "context_failure", "provider_usage_limit_recovery_available",
-        "provider_response_incomplete", "backend_memory_pressure", "provider_failure",
+        "context_limit",
+        "context_failure",
+        "provider_usage_limit_recovery_available",
+        "provider_response_incomplete",
+        "backend_memory_pressure",
+        "provider_failure",
         "budget_limit_reached",
     }
     for branch in [record, *_rows(record.get("strategy_runs"))]:
         code = _text(branch.get("termination_reason_code"))
-        if code in infrastructure and branch.get("status") in {"paused", "failed", "stopped"}:
+        if code in infrastructure and _text(branch.get("status")) in {"paused", "failed", "stopped"}:
             result.append(
-                {"kind": "execution_prerequisite_unavailable", "code": code,
-                 "session_id": record.get("id"), "strategy_id": branch.get("strategy_id"),
-                 "reason": _text(branch.get("reason") or branch.get("message"))[:500]}
+                {
+                    "kind": "execution_prerequisite_unavailable",
+                    "code": code,
+                    "session_id": record.get("id"),
+                    "strategy_id": branch.get("strategy_id"),
+                    "reason": _text(branch.get("reason") or branch.get("message"))[:500],
+                }
             )
     compilation = _object(record.get("supplied_evidence_compilation"))
     for row in _rows(compilation.get("sources")):
@@ -236,7 +261,9 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
                     "kind": "source_prerequisite_unavailable",
                     "session_id": record.get("id"),
                     "source_id": _text(row.get("id")),
-                    "code": "incomplete_extract" if row.get("incomplete_extract") is True else status,
+                    "code": (
+                        "incomplete_extract" if row.get("incomplete_extract") is True else status
+                    ),
                     "qualification": "Recorded source acquisition gap; its importance to the objective is unassessed.",
                 }
             )
@@ -246,7 +273,11 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
         for code in codes:
             if code in {"historical_obligation_context_omitted", "peer_followup_reference_invalid"}:
                 kind = "information_access_gap"
-            elif code in {"critical_reasoning_incomplete", "objective_dependency_open", "claim_scope_disputed"}:
+            elif code in {
+                "critical_reasoning_incomplete",
+                "objective_dependency_open",
+                "claim_scope_disputed",
+            }:
                 kind = "intellectual_gap_reported"
             else:
                 kind = "unclassified_gap"
@@ -256,7 +287,9 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
 
 def peer_relationships(entries: Sequence[Entry]) -> list[dict[str, Any]]:
     """Expose reported relationships only when the source/target lineage is unambiguous."""
-    counts = Counter((source.get("session_id"), source.get("artifact_id")) for _, _, source in entries)
+    counts = Counter(
+        (source.get("session_id"), source.get("artifact_id")) for _, _, source in entries
+    )
     prior: dict[tuple[Any, Any], Mapping[str, Any]] = {}
     relations: list[dict[str, Any]] = []
     by_source: dict[tuple[Any, Any, str], list[dict[str, Any]]] = defaultdict(list)
@@ -294,20 +327,34 @@ def peer_relationships(entries: Sequence[Entry]) -> list[dict[str, Any]]:
     return relations
 
 
-def desired_outcome_coverage(entries: Sequence[Entry], sessions: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def desired_outcome_coverage(
+    entries: Sequence[Entry],
+    sessions: Sequence[Mapping[str, Any]],
+    *,
+    current_desired_outcomes: str = "",
+) -> list[dict[str, Any]]:
     """Record exact desired-outcome text and reported assessments, never a checklist."""
     versions: dict[str, dict[str, Any]] = {}
+    def version_row(desired: str) -> dict[str, Any]:
+        identifier = _digest(desired)
+        return versions.setdefault(
+            identifier,
+            {
+                "version_id": identifier,
+                "text": desired,
+                "session_ids": [],
+                "current": False,
+                "coverage": "unassessed",
+                "reports": [],
+            },
+        )
+
     for session in sessions:
         desired = _text(session.get("desired_outcomes"))
-        if not desired.strip():
-            continue
-        identifier = _digest(desired)
-        row = versions.setdefault(
-            identifier,
-            {"version_id": identifier, "text": desired, "session_ids": [],
-             "coverage": "unassessed", "reports": []},
-        )
-        row["session_ids"].append(session.get("id"))
+        if desired.strip():
+            version_row(desired)["session_ids"].append(session.get("id"))
+    if current_desired_outcomes.strip():
+        version_row(current_desired_outcomes)["current"] = True
     available: dict[tuple[str, str], Mapping[str, Any]] = {}
     for session, artifact, source in entries:
         session_id = _text(source.get("session_id"))
@@ -316,7 +363,9 @@ def desired_outcome_coverage(entries: Sequence[Entry], sessions: Sequence[Mappin
         if row is None:
             available[(session_id, _text(source.get("artifact_id")))] = source
             continue
-        evidence = _object(_object(artifact.get("skeptic_output")).get("scientific_evidence_review"))
+        evidence = _object(
+            _object(artifact.get("skeptic_output")).get("scientific_evidence_review")
+        )
         requirements = _texts(evidence.get("objective_requirements"))
         matches = [item for item in requirements if item == desired or item in desired.splitlines()]
         if matches and _text(evidence.get("rationale")).strip():
@@ -333,19 +382,44 @@ def desired_outcome_coverage(entries: Sequence[Entry], sessions: Sequence[Mappin
             has_step_basis = (
                 isinstance(step_numbers, list)
                 and bool(step_numbers)
-                and all(type(number) is int and number in reviewed_numbers for number in step_numbers)
+                and all(
+                    type(number) is int and number in reviewed_numbers for number in step_numbers
+                )
             )
             row["coverage"] = "assessment_reported"
             row["reports"].append(
-                {"source": dict(source), "matched_requirements": matches,
-                 "sufficiency": _text(evidence.get("sufficiency")),
-                 "rationale": _text(evidence.get("rationale"))[:500],
-                 "basis_artifact_ids": basis_ids,
-                 "basis_sources": [dict(ref) for ref in source_refs if ref is not None],
-                 "basis_state": "recorded_basis_available" if has_basis or has_step_basis else "basis_unverified_or_missing",
-                 "qualification": "Exact recorded text match; actual coverage and evidence sufficiency unverified."}
+                {
+                    "source": dict(source),
+                    "matched_requirements": matches,
+                    "sufficiency": _text(evidence.get("sufficiency")),
+                    "rationale": _text(evidence.get("rationale"))[:500],
+                    "basis_artifact_ids": basis_ids,
+                    "basis_sources": [dict(ref) for ref in source_refs if ref is not None],
+                    "basis_state": (
+                        "recorded_basis_available"
+                        if has_basis or has_step_basis
+                        else "basis_unverified_or_missing"
+                    ),
+                    "qualification": "Exact recorded text match; actual coverage and evidence sufficiency unverified.",
+                }
             )
         available[(session_id, _text(source.get("artifact_id")))] = source
+    for row in versions.values():
+        assessed = {
+            item
+            for report in row["reports"]
+            for item in report["matched_requirements"]
+        }
+        row["unassessed_text_lines"] = (
+            []
+            if row["text"] in assessed
+            else [
+                line for line in row["text"].splitlines() if line.strip() and line not in assessed
+            ]
+        )
+        # Literal lines are display aids, not obligations or a required workflow.
+        if row["reports"] and row["unassessed_text_lines"]:
+            row["coverage"] = "partial_assessment_reported"
     return list(versions.values())
 
 
@@ -354,6 +428,7 @@ def build_continuity(
     sessions: Sequence[Mapping[str, Any]],
     *,
     explicit_changes: Sequence[Mapping[str, Any]] = (),
+    current_desired_outcomes: str = "",
 ) -> dict[str, Any]:
     by_session: dict[str, list[Entry]] = defaultdict(list)
     for entry in entries:
@@ -367,13 +442,13 @@ def build_continuity(
             for _, artifact, source in entries
         ],
         "peer_relationships": peer_relationships(entries),
-        "desired_outcomes": desired_outcome_coverage(entries, sessions),
+        "desired_outcomes": desired_outcome_coverage(
+            entries, sessions, current_desired_outcomes=current_desired_outcomes
+        ),
         "blockers": [
             blocker
             for session in sessions
-            for blocker in recorded_blockers(
-                session, by_session[_text(session.get("id"))]
-            )
+            for blocker in recorded_blockers(session, by_session[_text(session.get("id"))])
         ],
     }
 
@@ -435,7 +510,7 @@ def session_synthesis(
     return {
         "session_id": session_id,
         "status": _text(record.get("status")) or "unknown",
-        "partial": record.get("status") in {"queued", "running", "paused", "stopped", "failed"},
+        "partial": _text(record.get("status")) in {"queued", "running", "paused", "stopped", "failed"},
         "change_counts": dict(Counter(row["kind"] for row in changes)),
         "latest_changes": changes[-8:],
         "additional_changes": max(0, len(changes) - 8),
