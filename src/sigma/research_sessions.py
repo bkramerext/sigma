@@ -4121,7 +4121,12 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         if role == "investigator"
         else SKEPTIC_GUIDANCE + brainstorm_peer_guidance
     )
-    independent_policy = context.get("agent_role_policy_version") == 1
+    independent_policy = context.get("agent_role_policy_version") in (1, 2)
+    supervisor_guidance = context.get("supervisor_guidance")
+    if context.get("agent_role_policy_version") == 2:
+        from sigma.session_supervisor import safe_guidance_text
+
+        supervisor_guidance = safe_guidance_text(supervisor_guidance)
     if independent_policy and role == "skeptic":
         guidance = guidance.replace(
             "unresolved objective requirement or material objection. Choose stop only with an actual "
@@ -4163,10 +4168,10 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + process_guidance
         + (
             " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
-            + str(context["supervisor_guidance"])
+            + str(supervisor_guidance)
             + " This is only a request for clarity or reflection; do not treat "
             "it as a research direction, a verified finding, or a stop command. "
-            if context.get("supervisor_guidance")
+            if supervisor_guidance
             else ""
         )
         + ethos
@@ -4264,8 +4269,14 @@ def _role_request_payload(
     context.pop("_session_log_attribution", None)
     context.pop("_provider_response_audit", None)
     instructions_context = dict(context)
-    if record.get("agent_role_policy_version") == 1:
-        instructions_context["agent_role_policy_version"] = 1
+    policy_version = record.get("agent_role_policy_version")
+    if policy_version in (1, 2):
+        instructions_context["agent_role_policy_version"] = policy_version
+    if policy_version == 2 and context.get("supervisor_guidance"):
+        from sigma.session_supervisor import safe_guidance_text
+
+        if not safe_guidance_text(context["supervisor_guidance"]):
+            raise ProjectError("Unrecognized Supervisor guidance at the final dispatch boundary.")
     if isinstance(record.get("research_ethos"), dict):
         instructions_context["research_ethos"] = record["research_ethos"]
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
@@ -7693,7 +7704,7 @@ async def start_session(
             # New paired sessions freeze the independent-role policy. Legacy
             # request bodies retain their original instructions on Resume.
             if paired_scheduler:
-                record["agent_role_policy_version"] = 1
+                record["agent_role_policy_version"] = 2
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -11517,10 +11528,16 @@ def _portfolio_context(
     if latest_review and not (
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
-        context["supervisor_guidance"] = latest_review["assessment"]["guidance"][:700]
-        review_id = latest_review.get("id")
-        if isinstance(review_id, str) and record.get("agent_role_policy_version") == 1:
-            context["supervisor_guidance_id"] = review_id
+        guidance_text = latest_review["assessment"]["guidance"][:700]
+        if record.get("agent_role_policy_version") == 2:
+            from sigma.session_supervisor import safe_guidance_text
+
+            guidance_text = safe_guidance_text(guidance_text)
+        if guidance_text:
+            context["supervisor_guidance"] = guidance_text
+            review_id = latest_review.get("id")
+            if isinstance(review_id, str) and record.get("agent_role_policy_version") in (1, 2):
+                context["supervisor_guidance_id"] = review_id
     if record.get("scheduler_version") == 2:
         research_round, paired_turn = _paired_round_position(record, cycle)
         context["research_round"] = research_round
@@ -15680,9 +15697,11 @@ async def _portfolio_supervisor_call(
             model = record["model"]
             effort = record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
+            safe_process_policy = record.get("agent_role_policy_version") == 2
             request_body = json.dumps(
                 {
-                    "instructions": session_supervisor.INSTRUCTIONS,
+                    "instructions": session_supervisor.INSTRUCTIONS
+                    + (session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if safe_process_policy else ""),
                     "objective": objective,
                     "mode": mode,
                     "messages": pair,
@@ -15834,6 +15853,7 @@ async def _portfolio_supervisor_call(
 
         raw: dict[str, Any] | None = None
         assessment: dict[str, Any] | None = None
+        original_proposal: dict[str, Any] | None = None
         usage: dict[str, int | None] | None = None
         failure_reason = ""
         failure_fields: dict[str, Any] = {}
@@ -15866,6 +15886,7 @@ async def _portfolio_supervisor_call(
                     else "Observation only; never inject nudges, redirects or guidance."
                 ),
                 session_supervision=True,
+                process_guidance_codes=safe_process_policy,
                 external_session_billing=True,
                 expected_mode=expected_mode,
                 expected_identity_hash=expected_identity,
@@ -15883,6 +15904,8 @@ async def _portfolio_supervisor_call(
             # assessment does not make a completed, metered response uncertain.
             text = chat._response_text(raw, model)
             assessment = session_supervisor.parse_assessment(text)
+            if safe_process_policy:
+                original_proposal = session_supervisor.constrain_guidance(assessment)
             # Observation-only steering never delivers model-suggested guidance.
             if mode == "none":
                 assessment["action"] = "continue"
@@ -15942,12 +15965,31 @@ async def _portfolio_supervisor_call(
                         None,
                     )
                     access = input_observation.get("participant_access", {})
-                    suppressed = session_supervisor.suppress_repeated_guidance(
-                        assessment, previous, access, observation=input_observation
-                    )
+                    if safe_process_policy:
+                        suppressed = session_supervisor.suppress_recent_recurrence(
+                            assessment,
+                            record["supervisor_reviews"],
+                            strategy_id,
+                            cycle,
+                            input_observation,
+                        )
+                    else:
+                        suppressed = session_supervisor.suppress_repeated_guidance(
+                            assessment, previous, access, observation=input_observation
+                        )
                     if suppressed is not None:
                         review["suppressed_intervention"] = suppressed
                     review["assessment"] = assessment
+                    if original_proposal is not None:
+                        review["original_process_proposal"] = original_proposal
+                    if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
+                        review["recurrence_status"] = (
+                            "comparison_unavailable_or_changed"
+                            if previous is not None
+                            else "no_adjacent_completed_review"
+                        )
+                    elif suppressed is not None:
+                        review["recurrence_status"] = "exact_observed_recurrence_suppressed"
                 if failure_reason:
                     review["reason"] = failure_reason
                 if valid_usage and usage is not None:
