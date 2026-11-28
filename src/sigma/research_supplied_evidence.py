@@ -174,6 +174,7 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
             retrieved_at=datetime.now(UTC).isoformat(),
         )
         shape = None
+        decoded = ""
         if content_type == "application/pdf":
             if not payload.startswith(b"%PDF-"):
                 raise ValueError("invalid_pdf")
@@ -192,8 +193,27 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
                 raise ValueError("document_exceeds_text_extraction_limit")
             truncated = False
         quality = research_source_quality.assess_extraction(text, incomplete=truncated, shape=shape)
+        if (
+            content_type == "text/html"
+            and quality["reason"] in {"no_extractable_text", "non_content_html_shell"}
+            and re.search(r"<noscript\b", decoded, re.IGNORECASE)
+        ):
+            # Exactly one local extraction fallback from the same saved bytes.
+            fallback = research_reference_content._ReadableHTML(include_noscript=True)
+            fallback.feed(decoded)
+            alternate = fallback.text()
+            alternate_quality = research_source_quality.assess_extraction(
+                alternate,
+                shape=research_source_quality.html_shape(decoded, include_noscript=True),
+            )
+            if alternate_quality["state"] == "adequate" and len(alternate) <= MAX_EXTRACT:
+                text, quality = alternate, alternate_quality
+                result["extraction_method"] = "noscript_static_fallback"
+            else:
+                result["alternative_extraction_status"] = "inadequate_or_over_limit"
         result["extraction_quality"] = quality
         if quality["state"] == "inadequate":
+            result.setdefault("alternative_extraction_status", "no_supported_alternative")
             raise ValueError(quality["reason"])
         result.update(
             status="retrieved",
@@ -222,6 +242,7 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
                 "state": "inadequate",
                 "reason": "extraction_failed",
             }
+            result["alternative_extraction_status"] = "no_supported_alternative"
     return result
 
 
@@ -351,7 +372,13 @@ def discover_alternatives(path: str, url: str) -> dict:
     return {"status": "candidates" if candidates else "no_candidates", "candidates": candidates}
 
 
-def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict:
+def compile_entry(
+    path: str,
+    entry: dict,
+    session_id: str | None = None,
+    *,
+    alternative_transport: Callable[[str], tuple[bytes, str, str]] | None = None,
+) -> dict:
     """Convert a frozen source entry into a content-bearing evidence record."""
     if entry["id"].startswith("uploaded-pdf:"):
         try:
@@ -448,6 +475,19 @@ def compile_entry(path: str, entry: dict, session_id: str | None = None) -> dict
             except (ValueError, OSError) as exc:
                 return {**entry, "status": "unavailable", "reason": str(exc)[:160]}
         result = read_link(entry["url"], fetched)
+        if (
+            session_id is not None
+            and fetched is not None
+            and result.get("extraction_quality", {}).get("reason")
+            in {"navigation_or_index_only", "headings_only"}
+        ):
+            # Explicit server authority permits discovery, not a replacement of
+            # the user-supplied mandatory premise or a silent completeness claim.
+            alternatives = _discover_supplied_alternatives(
+                path, session_id, entry, fetched, alternative_transport
+            )
+            if alternatives is not None:
+                result["approved_alternative_discovery"] = alternatives
         if result["status"] == "retrieved" and import_metadata:
             result.update(import_metadata)
         if new_fetch and result["status"] == "retrieved" and snapshot is not None:
@@ -524,13 +564,14 @@ def acquire_external_evidence(
     allow_live: bool = False,
     retry_failed: bool = False,
     authority_check: Callable[[], bool] | None = None,
+    initial_fetched: tuple[bytes, str, str] | None = None,
 ) -> dict:
     """Acquire optional evidence with explicit scope, durable bounded attempts.
 
     Trusted application code supplies approved_urls, the cap and live authority;
     neither a model nor an imported session can grant them. The injected
     transport is for offline tests. Pending reservations never auto-replay.
-    At most one relevant approved link is followed from an inadequate index.
+    Only one hop from an inadequate index; alternate eligible links use the\n    same durable attempt cap. A supplied seed is the original fetched bytes.
     """
     if not _approved_external_url(url, approved_urls):
         return {"status": "denied", "reason": "unapproved_external_destination", "sources": []}
@@ -642,7 +683,9 @@ def acquire_external_evidence(
             if authority_check is not None and not authority_check():
                 raise ValueError("external_authority_revoked")
             fetched = (
-                transport(target)
+                initial_fetched
+                if parent is None and target == url and initial_fetched is not None
+                else transport(target)
                 if transport is not None
                 else _fetch_url_once(
                     target,
@@ -707,12 +750,18 @@ def acquire_external_evidence(
             )
         except (UnicodeError, ValueError):
             candidates = []
-        if candidates:
+        for candidate in candidates:
+            if candidate == url:
+                continue
             try:
-                linked, _ = acquire(candidates[0], url)
+                linked, _ = acquire(candidate, url)
             except (OSError, ValueError, project_evidence.ProjectError) as exc:
                 linked = {"status": "unavailable", "reason": str(exc)[:160]}
             results.append(linked)
+            if linked.get("status") in {"retrieved", "exhausted", "pending"}:
+                break
+            if linked.get("reason") == "external_authority_revoked":
+                break
     return {
         "status": "available"
         if any(row.get("status") == "retrieved" for row in results)
@@ -864,6 +913,64 @@ def _optional_role_slot(
         ],
         "pending_investigation": branch.get("pending_investigation"),
         "current_question": branch.get("current_question"),
+    }
+
+
+def _discover_supplied_alternatives(
+    path: str,
+    session_id: str,
+    entry: dict,
+    fetched: tuple[bytes, str, str],
+    transport: Callable[[str], tuple[bytes, str, str]] | None,
+) -> dict | None:
+    from sigma import research_sessions
+
+    def current_authority() -> tuple[frozenset[str], int] | None:
+        try:
+            record = research_sessions._read(path, session_id)
+            stage = record.get("supplied_evidence_compilation")
+            if (
+                record.get("status") not in {"queued", "running"}
+                or not isinstance(stage, dict)
+                or stage.get("status") != "running"
+                or entry not in record.get("uploaded_project_evidence", [])
+                or any(row.get("id") == entry["id"] for row in stage.get("sources", []))
+            ):
+                return None
+            return _optional_authority(path, session_id, record)
+        except (OSError, ValueError, project_evidence.ProjectError):
+            return None
+
+    authority = current_authority()
+    if authority is None or entry["url"] not in authority[0]:
+        return None
+    approved, cap = authority
+    record = research_sessions._read(path, session_id)
+    discovered = acquire_external_evidence(
+        path,
+        session_id,
+        entry["url"],
+        query=str(record.get("problem") or "")[:1000],
+        approved_urls=approved,
+        attempt_limit=cap,
+        transport=transport,
+        allow_live=transport is None,
+        authority_check=lambda: current_authority() == authority,
+        initial_fetched=fetched,
+    )
+    return {
+        "status": discovered["status"],
+        "premise_replacement": False,
+        "sources": [
+            {
+                "id": row.get("id"),
+                "url": row.get("url"),
+                "status": row.get("status"),
+                "content_sha256": row.get("content_sha256"),
+                "snapshot_path": row.get("snapshot_path"),
+            }
+            for row in discovered["sources"]
+        ],
     }
 
 
