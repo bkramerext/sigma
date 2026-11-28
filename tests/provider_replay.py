@@ -601,7 +601,9 @@ async def production_replay(root: Path) -> None:
 
     def continuation(request: httpx.Request) -> httpx.Response:
         continuation_requests.append(request_digest(request))
-        assert prior_id.encode("ascii") in request.content, "Prior accepted finding absent from continuation"
+        assert prior_id.encode("ascii") in request.content, (
+            "Prior accepted finding absent from continuation"
+        )
         return httpx.Response(200, json=provider_response(next(continuation_outputs)))
 
     with synthetic_transport(credential, config, continuation):
@@ -614,7 +616,10 @@ async def production_replay(root: Path) -> None:
     assert continued["status"] == "ended" and continued["calls_used"] == 2
     assert continued["id"] != repeated["id"]
     assert len(continued["artifacts"]) == 1 and continued["artifacts"][0]["id"] != prior_id
-    assert research_sessions.get_session(str(replayed_path), repeated["id"])["artifacts"] == repeated["artifacts"]
+    assert (
+        research_sessions.get_session(str(replayed_path), repeated["id"])["artifacts"]
+        == repeated["artifacts"]
+    )
     cumulative = current_understanding(str(replayed_path))
     assert cumulative["session_count"] == 2 and len(cumulative["findings"]) == 2
     assert any(
