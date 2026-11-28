@@ -80,3 +80,13 @@ canonical JSON evaluation export/import retains reviewer rationale and evidence
 IDs; keep private evaluations private. This adapter alone does not establish
 that the caller ran production replay offline; GRAY's exact request-matched
 integration test provides that evidence.
+
+Passage development uses the accepted role output's server-derived
+`passage_basis` and the verified exact request audit. It calls PURPLE's
+passive trusted frozen-record passage permission and claim-basis verifier
+when the integrated module is present. Counts are recorded citation
+relations, with source/extract versions and recorded pair withdrawal; no
+actual inspection, independent verification or scientific truth is inferred.
+Missing module, missing final wire, unresolved IDs or absent claim evidence
+remain unknown. Full integration acceptance requires the combined BLUE and
+PURPLE provider-free path.

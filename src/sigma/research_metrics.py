@@ -12,6 +12,8 @@ import json
 import math
 import re
 from collections.abc import Callable
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 from sigma import session_observability as obs
@@ -79,6 +81,140 @@ def _wire_bytes(value: Any) -> int:
 def _escaped_bytes(value: Any) -> int:
     # JSON context is itself a string in the request; count its escaping.
     return _wire_bytes(json.dumps(value, ensure_ascii=False)) - 2
+
+
+def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
+    """Read the exact supported JSON user context, never reconstruct a prompt."""
+    value = body.get("input")
+    if isinstance(value, list):
+        if len(value) != 1 or not isinstance(value[0], dict):
+            return None
+        if value[0].get("role") != "user":
+            return None
+        value = value[0].get("content")
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def passage_development(
+    record: dict[str, Any],
+    row: dict[str, Any],
+    body: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Count recorded validated citation relations, not actual reading or truth.
+
+    PURPLE's trusted frozen source verifier is the authority. A local helper
+    cannot grant its own citation permission, including for imported history.
+    """
+    if (
+        row.get("role") not in ("investigator", "skeptic")
+        or row.get("status") != "completed"
+        or row.get("observability_conflict")
+        or row.get("attempt_status") in ("not_dispatched", "preparing", "reserved")
+        or row.get("simulated") is True
+        or record.get("mode") == "mock"
+    ):
+        return None
+    context = _context_from_body(body)
+    output = row.get("output")
+    if context is None or not isinstance(output, dict):
+        return None
+    field = "reasoning_steps" if row["role"] == "investigator" else "reasoning_assessments"
+    claims = output.get(field)
+    passages = context.get("retrieved_source_passages")
+    if not isinstance(claims, list) or not isinstance(passages, list):
+        return None
+    if find_spec("sigma.research_source_quality") is None:
+        return None
+    source_quality = import_module("sigma.research_source_quality")
+    allowed = source_quality.passage_permissions(context, record=record)
+    provenance = {
+        item["id"]: item
+        for item in passages
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item["id"] in allowed
+    }
+    # The saved completed pair owns any recorded withdrawal. An unfinished
+    # or ambiguous pair cannot establish that a claim is still active.
+    artifacts = record.get("artifacts")
+    pair = (
+        [
+        item
+        for item in artifacts
+        if isinstance(item, dict)
+        and item.get("strategy_id", record.get("strategy_id")) == _strategy(row, record)
+        and item.get("strategy_cycle", item.get("sequence")) == row.get("cycle")
+        ]
+        if isinstance(artifacts, list)
+        else []
+    )
+    withdrawn = None
+    artifact_id = None
+    if len(pair) == 1:
+        artifact_id = _safe_label(pair[0].get("id"))
+        withdrawn = bool(pair[0].get("retracted_by_artifact_ids"))
+    links = []
+    unknown = 0
+    for index, item in enumerate(claims):
+        basis = item.get("passage_basis") if isinstance(item, dict) else None
+        if not isinstance(basis, dict):
+            unknown += 1
+            continue
+        ids = basis.get("cited_passage_ids")
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or any(not isinstance(value, str) for value in ids)
+            or len(ids) != len(set(ids))
+            or ids != item.get("basis_passage_ids")
+            or not set(ids) <= set(provenance)
+        ):
+            unknown += 1
+            continue
+        try:
+            expected = source_quality.claim_basis(item, context, record=record)
+        except ValueError:
+            unknown += 1
+            continue
+        if expected != basis:
+            unknown += 1
+            continue
+        links.append(
+            {
+                "claim_index": index,
+                "artifact_id": artifact_id,
+                "withdrawn": withdrawn,
+                "epistemic_basis": _safe_label(basis.get("epistemic_basis")),
+                "passages": [
+                    {
+                        "passage_id": _safe_label(identifier),
+                        "source_id": _safe_label(provenance[identifier].get("source_id")),
+                        "content_sha256": _safe_label(
+                            provenance[identifier].get("content_sha256")
+                        ),
+                        "extract_sha256": _safe_label(
+                            provenance[identifier].get("extract_sha256")
+                        ),
+                    }
+                    for identifier in ids
+                ],
+                "inspection_status": "unknown",
+                "independent_verification": None,
+            }
+        )
+    return {
+        "recorded_claim_rows": len(claims),
+        "validated_citation_relations": links,
+        "unknown_claim_rows": unknown,
+        "delivered_passages_with_verified_source": len(provenance),
+        "qualification": "A validated citation is not actual inspection or claim verification.",
+    }
 
 
 def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, int]] | None:
@@ -314,6 +450,7 @@ def project(
             "api_rate_equivalent_usd": None,
             "context_allocation": None,
             "context_reuse": None,
+            "passage_development": None,
         }
         if usage is not None:
             entry["reasoning_tokens"] = _reasoning(row, usage)
@@ -336,6 +473,10 @@ def project(
             if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
                 analyzed_wire_bytes += size
                 units = _units(expanded["request_body"], size)
+                if units is not None and not simulated:
+                    entry["passage_development"] = passage_development(
+                        record, row, expanded["request_body"]
+                    )
             else:
                 skipped_wire_attempts += 1
         if units is None:
@@ -384,6 +525,16 @@ def project(
 
     complete = inventory_complete and not simulated and unrecorded_attempts == 0
     changes = recorded_research_changes(continuity)
+    source_metrics = source_coverage(record)
+    passage_observations = [
+        entry["passage_development"] for entry in entries
+        if entry["passage_development"] is not None
+    ]
+    source_metrics["attempts_with_validated_passage_inventory"] = len(passage_observations)
+    source_metrics["recorded_cited_claim_rows_known_subtotal"] = (
+        sum(len(item["validated_citation_relations"]) for item in passage_observations)
+        if passage_observations else None
+    )
     return {
         "version": 1,
         "definitions": {
@@ -428,7 +579,7 @@ def project(
             kind: sum(entry["receipt"] == kind for entry in entries)
             for kind in ("confirmed", "uncertain", "simulated")
         },
-        "source_coverage": source_coverage(record),
+        "source_coverage": source_metrics,
         "recorded_research_changes": changes,
         "advisory": {
             "state": "insufficient_independent_evidence",
