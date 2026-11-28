@@ -133,6 +133,9 @@ def build_current_understanding(
         s for s in sessions if s.get("project_id") == project_id and isinstance(s.get("id"), str)
     ]
     skipped = unavailable_records + len(sessions) - len(valid)
+    session_counts = Counter(item["id"] for item in valid)
+    skipped += sum(count for count in session_counts.values() if count > 1)
+    valid = [item for item in valid if session_counts[item["id"]] == 1]
     ordered = sorted(
         valid, key=lambda s: (_number(s.get("session_number")), _text(s.get("created_at")), s["id"])
     )
@@ -247,6 +250,8 @@ def build_current_understanding(
             "review_status": status,
             "status": "local_refutation_reported"
             if local_refutation
+            else "objective_retraction_reported"
+            if skeptic.get("objective_retracted") is True
             else "candidate_reported"
             if status == "achieved"
             else "partial_reported"
@@ -525,7 +530,9 @@ def build_current_understanding(
     current = [
         row["id"]
         for row in latest_by_strategy.values()
-        if row["status"] not in {"superseded_reported", "refuted_reported"}
+        if row["status"] not in {
+            "superseded_reported", "refuted_reported", "objective_retraction_reported"
+        }
     ]
     next_questions = [
         {
@@ -563,14 +570,23 @@ def build_current_understanding(
         "partial_or_unassessed": [],
         "disputed_or_retracted": [],
     }
+    latest_unassessed = {
+        finding["source"]["strategy_id"]: finding["id"]
+        for finding in findings
+        if finding["source"]["strategy_id"] not in latest_by_strategy
+    }
     for finding in findings:
         if finding["status"] in {
             "local_refutation_reported",
             "refuted_reported",
             "superseded_reported",
+            "objective_retraction_reported",
         } or finding["related_by"]:
             groups["disputed_or_retracted"].append(finding)
-        elif finding["id"] in current_ids:
+        elif (
+            finding["id"] in current_ids
+            or latest_unassessed.get(finding["source"]["strategy_id"]) == finding["id"]
+        ):
             key = (
                 "reported_candidates"
                 if finding["status"] == "candidate_reported"
