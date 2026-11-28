@@ -1561,6 +1561,54 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         pass
     else:
         raise AssertionError("Oversized private diagnostic import accepted")
+    # Numeric category labels must survive, but never arbitrary metadata.
+    numeric = {
+        "attempts": [
+            {"context_allocation": {"byte_weights": {"audit_metadata": 4, "tool_metadata": 5}}}
+        ]
+    }
+    assert project_diagnostic_bundle._clean_economics(numeric) == numeric
+    bad_category = deepcopy(numeric)
+    bad_category["attempts"][0]["context_allocation"]["byte_weights"]["audit_metadata"] = (
+        "fixture-secret"
+    )
+    assert project_diagnostic_bundle._clean_economics(bad_category) != bad_category
+    # Round-trip an explicit independent assessment bound to this saved result.
+    # Fixture-only human judgments are supplied offline; no evaluator is called.
+    from sigma import rq_benchmarks as rq
+
+    result = {**saved, "outcome": {"metrics": {"economics": projected}}}
+    output = rq.replay_output(result)
+    assessments = [
+        {
+            "finding_id": identifier,
+            "reviewer_kind": "human",
+            "reviewer_id": "fixture-independent",
+            "kind": "refinement",
+            "rigor": "conditional",
+            "importance": "local",
+            "alignment": "objective",
+            "evidence_ids": [identifier],
+            "rationale": "Synthetic private export round-trip judgment.",
+        }
+        for identifier in output["finding_ids"]
+    ]
+    observation = rq.replay_observation(
+        {"project_id": saved["project_id"], "session_id": saved["id"]},
+        result,
+        assessments,
+        seed=1,
+        controls={"model": saved["model"], "reasoning_effort": saved["reasoning_effort"]},
+        variant_settings={"fixture": "private_archive"},
+        reviewed_output_sha256=rq.freeze(output),
+    )
+    assert rq.decode_observation(rq.encode_observation(observation)) == observation
+    evaluation = observation["evaluation"]
+    assert rq.decode_evaluation(rq.encode_evaluation(evaluation)) == evaluation
+    assert observation["output"]["reported_total_tokens"] == output["reported_total_tokens"]
+    if projected["session"]["output_tokens"]["total"] is None:
+        assert evaluation["total_tokens"] is None
+        assert evaluation["contributions_per_100k_tokens"] is None
     # A valid digest and compression cannot authorize credential-bearing data.
     unsafe = deepcopy(snapshot)
     unsafe["saved_evidence"]["economics"]["authorization"] = "fixture-secret"
