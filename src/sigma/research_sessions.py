@@ -9845,6 +9845,10 @@ def _attach_requested_history(
                 previous.setdefault(result["request_id"], result)
     for result in results:
         earlier = previous.get(result["request_id"])
+        if result.get("kind") == "peer_artifact":
+            # Peer restoration validates its immutable origin-slot lineage after
+            # the portfolio context is assembled, not against this local lookup.
+            continue
         if earlier and any(
             earlier.get(key) and earlier.get(key) != result.get(key)
             for key in ("source_digest", "passage_ids")
@@ -11875,6 +11879,7 @@ def _restore_requested_peers(
 ) -> None:
     """Require exact persisted origin-slot lineage and a matching current original."""
     lineage = peer_retrieval_lineage(record, strategy_id, peer_candidates)
+    remaining = 96_000
     for result in context.get("context_retrieval_results", []):
         if result.get("status") != "peer_lineage_not_checked":
             continue
@@ -11899,7 +11904,11 @@ def _restore_requested_peers(
             if isinstance(payload, dict):
                 input_value = payload.get("input")
                 if isinstance(input_value, list) and len(input_value) == 1:
-                    input_value = input_value[0].get("content")
+                    input_value = (
+                        input_value[0].get("content")
+                        if isinstance(input_value[0], dict)
+                        else None
+                    )
                 try:
                     supplied = json.loads(input_value) if isinstance(input_value, str) else {}
                 except ValueError:
@@ -11922,6 +11931,11 @@ def _restore_requested_peers(
                     }
         restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
         if restored is not None:
+            size = _json_bytes(restored)
+            if size > remaining:
+                result["status"] = "omitted_result_budget"
+                continue
+            remaining -= size
             context["other_strategy_evidence"] = [
                 row
                 for row in context["other_strategy_evidence"]

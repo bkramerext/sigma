@@ -146,6 +146,33 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
     if removed:
         context["context_manifest"]["exact_duplicate_history_notes_removed"] = removed
 
+    # Drop only byte-identical duplicate rows, never two IDs or two versions
+    # with identical-looking text. The frozen originals and attribution remain.
+    duplicate_rows = 0
+    for field in (
+        "uploaded_project_evidence",
+        "methodology_source_material",
+        "retrieved_source_passages",
+    ):
+        rows = context.get(field)
+        if not isinstance(rows, list):
+            continue
+        seen: set[str] = set()
+        kept = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                kept.append(row)
+                continue
+            exact = json.dumps(row, ensure_ascii=False, sort_keys=True)
+            if exact in seen:
+                duplicate_rows += 1
+            else:
+                seen.add(exact)
+                kept.append(row)
+        context[field] = kept
+    if duplicate_rows:
+        context["context_manifest"]["exact_duplicate_source_rows_removed"] = duplicate_rows
+
 
 def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
     """Resolve requests only for the immediate destination slot, including retries."""
