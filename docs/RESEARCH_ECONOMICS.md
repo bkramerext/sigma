@@ -208,3 +208,33 @@ windows, keyboard and readable table fallback, preserved Metrics
 collapse state and existing citation focus, no network/provider dispatch
 from rendering or importing. Run original browser suite unchanged.
 No implementation is authorized by this proposal.
+
+
+## M6/M15 acceptance-completion contracts
+
+Canonical timed dedup uses GREEN's durable `canonical_alias_recorded`
+event: event_id, canonical_id, alias_id (legacy digest), equivalence_key,
+merge_at and observed_at. Count unique stable event IDs and unique
+canonical/alias pairs; conflicting identities do not contribute and
+prevent a complete rate. Equivalent wording observations are separate
+and are not allocator events. An incomplete/legacy alias history gives
+an unknown rate even if a known timed-event subtotal is nonzero.
+Half-open explicit windows avoid double counting boundary events; the
+saved project checkpoint envelope includes its final timestamp.
+The mandatory combined fixture exercises real allocator registration,
+retry, actual observed UTC timestamp and path-backed/frozen equality.
+
+M15 uses the existing explicit private diagnostic capture/encode/decode
+path, not a new public export or a second metrics engine. The production
+fixture compares every canonical metric family before/after the
+compressed passive archive import, including definitions, per-attempt
+model and effort, unknown values and private project rates. The fixed
+numeric audit_metadata and tool_metadata allocation labels are preserved
+only at the known accounting paths, not as arbitrary metadata payloads.
+A credential-bearing diagnostic payload is rejected, even with a valid
+digest; bound independent evaluations refuse credential-like material
+rather than redact the attested review. The explicit independent
+evaluation/observation round trips retain controls, seed, output digest,
+rationale, evidence IDs, and unavailable token/advancement rates.
+Imports do not mutate saved records or dispatch work. These are
+provider-free engineering fixtures, not empirical RQ evidence.

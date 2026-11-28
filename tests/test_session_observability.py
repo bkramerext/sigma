@@ -998,21 +998,27 @@ def _test_independent_rq() -> None:
     assert dedup["observed_timed_alias_merges"] == 1
     assert dedup["equivalent_original_observations"] == 1
     assert dedup["deduplication_rate"] == 1
-    assert research_metrics.obligation_rates(
-        timed, window_start="2026-01-01T01:00:00+00:00",
-        window_end="2026-01-01T01:30:00+00:00",
-    )["observed_timed_alias_merges"] == 0
-    assert research_metrics.obligation_rates(
-        timed, window_start="2026-01-01T01:30:00+00:00",
-        window_end="2026-01-01T02:00:00+00:00",
-    )["observed_timed_alias_merges"] == 1
+    assert (
+        research_metrics.obligation_rates(
+            timed,
+            window_start="2026-01-01T01:00:00+00:00",
+            window_end="2026-01-01T01:30:00+00:00",
+        )["observed_timed_alias_merges"]
+        == 0
+    )
+    assert (
+        research_metrics.obligation_rates(
+            timed,
+            window_start="2026-01-01T01:30:00+00:00",
+            window_end="2026-01-01T02:00:00+00:00",
+        )["observed_timed_alias_merges"]
+        == 1
+    )
     legacy = {**timed, "alias_history_complete": False}
     assert research_metrics.project_obligation_rates(legacy)["deduplication_rate"] is None
     assert research_metrics.project_obligation_rates(legacy)["observed_timed_alias_merges"] == 1
     conflicting = deepcopy(timed)
-    conflicting["obligations"][0]["alias_observations"].append(
-        {**event, "event_id": "d" * 64}
-    )
+    conflicting["obligations"][0]["alias_observations"].append({**event, "event_id": "d" * 64})
     rejected = research_metrics.project_obligation_rates(conflicting)
     assert rejected["observed_timed_alias_merges"] == 0
     assert rejected["conflicting_alias_event_count"] == 2
@@ -1404,6 +1410,93 @@ def _test_canonical_resolution_export(path: Any) -> None:
     print("PASS canonical v2 path-backed/frozen resolution rates and corrupted wire exclusion")
 
 
+def _test_actual_canonical_alias_events(path: Any) -> None:
+    """Exercise GREEN's actual durable allocator, retry and frozen consumer."""
+    from uuid import uuid4
+
+    from sigma.project_bundle import read_file
+    from sigma.projects import initialize_project
+
+    sessions = import_module("sigma.research_sessions")
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    allocator = import_module("sigma.project_obligation_ids")
+    view = initialize_project(path, "Alias event fixture", "Check a scoped claim.")
+    project_id = view.project.id
+    strategy_id, sid = str(uuid4()), str(uuid4())
+    notes = ["Check whether every X is finite.", "Determine whether every X is finite."]
+    groups = [
+        lifecycle.group_digest(note, strategy_id=strategy_id, assumptions=[]) for note in notes
+    ]
+    assert groups[0] == groups[1]
+    digests = [
+        lifecycle.legacy_digest(
+            note, project_id=project_id, strategy_id=strategy_id, assumptions=[]
+        )
+        for note in notes
+    ]
+    assert digests[0] != digests[1]
+    group = groups[0]
+    start = datetime.now(UTC)
+    first, _ = allocator.assign_project_obligation_groups(view.path, {group: [digests[0]]})
+    second, _ = allocator.assign_project_obligation_groups(view.path, {group: digests})
+    assert first == second
+    end = datetime.now(UTC)
+    identity_member = "research-sessions/obligation-ids.json"
+    frozen_identity = read_file(view.path, identity_member)
+    again, _ = allocator.assign_project_obligation_groups(view.path, {group: digests})
+    assert again == first
+    assert read_file(view.path, identity_member) == frozen_identity
+    record = {
+        "id": sid,
+        "session_number": 1,
+        "project_id": project_id,
+        "project_path": view.path,
+        "strategy_id": strategy_id,
+        "status": "ended",
+        "created_at": start.isoformat(),
+        "updated_at": end.isoformat(),
+        "steps": [],
+        "artifacts": [
+            {
+                "id": f"alias-{index}",
+                "session_id": sid,
+                "project_id": project_id,
+                "strategy_id": strategy_id,
+                "created_at": at.isoformat(),
+                "open_obligations": [note],
+            }
+            for index, (note, at) in enumerate(zip(notes, (start, end), strict=True))
+        ],
+    }
+    sessions._save(view.path, record)
+    ledger = sessions.project_obligation_ledger(view.path)
+    assert ledger["alias_history_complete"] is True, ledger
+    assert len(ledger["obligations"]) == 1
+    events = [
+        event
+        for event in ledger["obligations"][0]["alias_observations"]
+        if event.get("kind") == "canonical_alias_recorded"
+    ]
+    assert len(events) == 1, events
+    event = events[0]
+    assert event["canonical_id"] == first[group]
+    assert event["alias_id"] == digests[1]
+    stamp = datetime.fromisoformat(event["merge_at"])
+    assert start <= stamp <= end
+    rates = research_metrics.project_obligation_rates(ledger)
+    assert rates["observed_timed_alias_merges"] == 1
+    assert rates["deduplication_rate"] == 3600 / (end - start).total_seconds()
+    records, unavailable = sessions.read_session_snapshot(view.path)
+    assert (
+        research_metrics.frozen_obligation_rates(
+            records, identity_state=frozen_identity, unavailable=unavailable
+        )
+        == rates
+    )
+    assert read_file(view.path, identity_member) == frozen_identity
+    print("PASS actual canonical alias event, retry idempotence and frozen window rate")
+
+
 def _assert_partial_measurement(
     receipts: list[tuple[int, str, str]], saved: dict[str, Any], economics: dict[str, Any]
 ) -> None:
@@ -1760,6 +1853,7 @@ def _run_production_measurement(*, passage: bool) -> None:
         ):
             if passage:
                 _test_canonical_resolution_export(root / "projects" / "closure.json")
+                _test_actual_canonical_alias_events(root / "projects" / "aliases.json")
             asyncio.run(
                 _production_measurement_fixture(
                     root / "projects" / "measure.sigma", passage=passage
