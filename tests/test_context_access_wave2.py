@@ -265,6 +265,25 @@ def run() -> None:
         reconcile_retrieval_results(tampered, record=frozen)
         assert not tampered["retrieved_source_passages"]
         assert tampered["context_retrieval_results"][0]["status"] == ("omitted_or_invalid_passage")
+    # Stable components are comparable offline; this does not assert a cache hit.
+    stable_context = {"problem": "one", "current_peer_access": {}}
+    first_audit = sessions._role_input_audit(record, "investigator", stable_context, None)
+    second_audit = sessions._role_input_audit(
+        record, "investigator", {**stable_context, "problem": "two"}, None
+    )
+    assert first_audit["request_body_sha256"] != second_audit["request_body_sha256"]
+    assert (
+        first_audit["stable_instruction_schema_sha256"]
+        == second_audit["stable_instruction_schema_sha256"]
+    )
+    duplicate = {"id": "source", "excerpt": "A definition."}
+    notes = {
+        "context_manifest": {},
+        "uploaded_project_evidence": [duplicate, deepcopy(duplicate), {**duplicate, "id": "other"}],
+    }
+    deduplicate_dispatch_notes(notes)
+    assert len(notes["uploaded_project_evidence"]) == 2
+    assert notes["context_manifest"]["exact_duplicate_source_rows_removed"] == 1
     _test_peer_restoration(live)
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
@@ -392,8 +411,10 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
         patch.object(sessions, "_same_session_project", return_value=True),
         patch.object(sessions, "auth_context", new=AsyncMock(side_effect=auth)),
         patch.object(
-            research_supplied_evidence, "service_optional_role_evidence",
-            new=AsyncMock(side_effect=service), create=True
+            research_supplied_evidence,
+            "service_optional_role_evidence",
+            new=AsyncMock(side_effect=service),
+            create=True,
         ) as adapter,
     ):
         try:
@@ -419,12 +440,8 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
             patch.object(sessions, "_portfolio_context", return_value={}),
             patch.object(sessions, "_snapshot", return_value=(object(), None)),
             patch.object(sessions, "_same_session_project", return_value=True),
-            patch.object(
-                research_supplied_evidence, "_optional_authority", return_value=None
-            ),
-            patch.object(
-                research_supplied_evidence, "acquire_external_evidence"
-            ) as acquisition,
+            patch.object(research_supplied_evidence, "_optional_authority", return_value=None),
+            patch.object(research_supplied_evidence, "acquire_external_evidence") as acquisition,
             patch.object(
                 sessions, "auth_context", new=AsyncMock(side_effect=RuntimeError("offline stop"))
             ),

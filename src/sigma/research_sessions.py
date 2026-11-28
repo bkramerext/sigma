@@ -9763,7 +9763,9 @@ def _attach_requested_history(
     ]
     unavailable = False
     path = record.get("project_path")
-    if isinstance(path, str) and any(row["kind"] != "external_evidence" for row in requests):
+    if isinstance(path, str) and any(
+        row["kind"] in {"historical_artifact", "historical_query"} for row in requests
+    ):
         try:
             sessions, unavailable_count = read_session_snapshot(path)
             unavailable = unavailable_count > 0
@@ -10344,15 +10346,17 @@ def _agent_context(
         if find_spec("sigma.research_source_quality") is not None:
             advisory = import_module("sigma.research_source_quality").evidence_gap_advisory(record)
             context["evidence_gap_advisory"] = {
-                group: {
-                    "source_count": len(advisory[group]["sources"]),
-                    "material_gap_count": len(advisory[group]["material_gaps"]),
-                    "sources": advisory[group]["sources"][:8],
-                    "omitted_source_count": max(0, len(advisory[group]["sources"]) - 8),
-                }
-                for group in ("mandatory", "optional")
+                "advisory_only": True,
+                **{
+                    group: {
+                        "source_count": len(advisory[group]["sources"]),
+                        "material_gap_count": len(advisory[group]["material_gaps"]),
+                        "sources": advisory[group]["sources"][:8],
+                        "omitted_source_count": max(0, len(advisory[group]["sources"]) - 8),
+                    }
+                    for group in ("mandatory", "optional")
+                },
             }
-            context["evidence_gap_advisory"]["advisory_only"] = True
     if packet:
         from sigma.continuations import compact_dispatch_packet
 
@@ -11905,9 +11909,7 @@ def _restore_requested_peers(
                 input_value = payload.get("input")
                 if isinstance(input_value, list) and len(input_value) == 1:
                     input_value = (
-                        input_value[0].get("content")
-                        if isinstance(input_value[0], dict)
-                        else None
+                        input_value[0].get("content") if isinstance(input_value[0], dict) else None
                     )
                 try:
                     supplied = json.loads(input_value) if isinstance(input_value, str) else {}
@@ -11921,11 +11923,9 @@ def _restore_requested_peers(
                     }
                     omitted = supplied.get("context_manifest", {}).get("omitted_peer_evidence", {})
                     visible.update(omitted.get("artifact_ids", []))
-                    stored = (
-                        audit.get("evidence_provenance", {})
-                        .get("historical_omission_metadata", {})
-                        .get("peer_retrieval_lineage", {})
-                    )
+                    provenance = audit.get("evidence_provenance", {})
+                    metadata = provenance.get("historical_omission_metadata", {})
+                    stored = metadata.get("peer_retrieval_lineage", {})
                     previous_lineage = {
                         key: value for key, value in stored.items() if key in visible
                     }
