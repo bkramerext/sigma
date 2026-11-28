@@ -767,11 +767,19 @@ def acquire_external_evidence(
         if any(row.get("status") == "retrieved" for row in results)
         else first["status"],
         "sources": results,
+        "reason": (
+            first.get("reason")
+            if not any(row.get("status") == "retrieved" for row in results)
+            else None
+        ),
     }
 
 
 _OPTIONAL_AUTHORITY_ENV = "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY"
 _OFFLINE_ACQUISITION: ContextVar[bool] = ContextVar("offline_optional_acquisition", default=False)
+_TEST_TRANSPORT: ContextVar[Callable[[str], tuple[bytes, str, str]] | None] = ContextVar(
+    "offline_optional_test_transport", default=None
+)
 
 
 @contextmanager
@@ -784,6 +792,24 @@ def optional_acquisition_offline() -> Iterator[None]:
         _OFFLINE_ACQUISITION.reset(token)
 
 
+@contextmanager
+def optional_acquisition_test_transport(
+    transport: Callable[[str], tuple[bytes, str, str]],
+) -> Iterator[None]:
+    """Inject deterministic bytes for an explicitly offline scheduler test only.
+
+    A saved request or environment setting cannot install this callable. It
+    never enables the live transport and does not bypass authority or budgets.
+    """
+    if not _OFFLINE_ACQUISITION.get() or not callable(transport):
+        raise ValueError("offline_test_transport_requires_offline_scope")
+    token = _TEST_TRANSPORT.set(transport)
+    try:
+        yield
+    finally:
+        _TEST_TRANSPORT.reset(token)
+
+
 def _optional_authority(
     path: str, session_id: str, record: dict[str, Any]
 ) -> tuple[frozenset[str], int] | None:
@@ -794,7 +820,9 @@ def _optional_authority(
     No environment setting is written or enabled by this code.
     """
     raw = os.environ.get(_OPTIONAL_AUTHORITY_ENV, "")
-    if not raw or len(raw) > 8192 or _OFFLINE_ACQUISITION.get():
+    if not raw or len(raw) > 8192:
+        return None
+    if _OFFLINE_ACQUISITION.get() and _TEST_TRANSPORT.get() is None:
         return None
 
     def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -993,6 +1021,8 @@ async def service_optional_role_evidence(
     """
     from sigma import research_sessions
 
+    if transport is None and _OFFLINE_ACQUISITION.get():
+        transport = _TEST_TRANSPORT.get()
     async with state_lock:
         record = research_sessions._read(path, session_id)
         authority = _optional_authority(path, session_id, record)
@@ -1102,7 +1132,7 @@ async def service_optional_role_evidence(
                 "destination_role": role,
                 "destination_cycle": cycle,
                 "status": result.get("status", "unavailable"),
-                "reason": result.get("reason") if authority is None else None,
+                "reason": result.get("reason"),
                 "source_ids": [
                     source["id"]
                     for source in result.get("sources", [])

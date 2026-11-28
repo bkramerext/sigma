@@ -581,6 +581,21 @@ def passage_permissions(
         if not isinstance(row, Mapping) or not isinstance(row.get("id"), str):
             continue
         identifier = row["id"]
+        if not isinstance(row.get("text"), str) or not isinstance(row.get("context"), str):
+            # Exact wire aliases are representation only; expand on a copy,
+            # then independently validate hashes, coordinates and saved source.
+            from importlib import import_module
+            from importlib.util import find_spec
+
+            if find_spec("sigma.research_context_access") is None:
+                denied.add(identifier)
+                continue
+            resolve = import_module("sigma.research_context_access").resolve_dispatch_source_excerpt
+            row = {
+                **row,
+                "text": resolve(dict(context), row.get("text")),
+                "context": resolve(dict(context), row.get("context")),
+            }
         if not valid_passage(row) or (identifier in accepted and accepted[identifier] != row):
             denied.add(identifier)
             continue

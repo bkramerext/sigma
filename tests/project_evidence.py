@@ -1090,7 +1090,255 @@ def test_method_reference_relevance() -> None:
     assert not research_reference_compiler.compilation_eligible_sources(rows)
 
 
+async def _production_authorized_acquisition(path: Path) -> None:
+    """Actual v3 dispatch, accepted requests and durable external evidence, offline."""
+    from importlib import import_module
+    from uuid import uuid4
+
+    import httpx
+    from provider_replay import synthetic_transport
+    from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+    from sigma import research_source_quality, session_log
+
+    resolve_dispatch_source_excerpt = import_module(
+        "sigma.research_context_access"
+    ).resolve_dispatch_source_excerpt
+
+    view, strategy, credential, config = await setup(path)
+    research_sessions.save_limits(
+        str(path),
+        {
+            **research_sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 3,
+            "model_calls": 6,
+        },
+    )
+    first = "https://example.invalid/first"
+    second = "https://example.invalid/second"
+    exhausted = "https://example.invalid/exhausted"
+    denied = "https://example.invalid/denied"
+    payloads = {
+        first: b"First exact source: a conditional mathematical boundary.",
+        second: b"Second exact source: a distinct conditional mathematical boundary.",
+    }
+    transport_calls: list[str] = []
+    receipts: list[tuple[int, str, str]] = []
+    passage_ids: dict[str, str] = {}
+    before_resume = asyncio.Event()
+    resumed = asyncio.Event()
+    real_call = research_sessions._portfolio_role_call
+
+    def fake_external(url: str) -> tuple[bytes, str, str]:
+        transport_calls.append(url)
+        assert url in payloads, url
+        return payloads[url], "text/plain", url
+
+    async def ordered_call(session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock):
+        if role == "investigator" and cycle == 2 and not resumed.is_set():
+            before_resume.set()
+            await resumed.wait()
+        return await real_call(
+            session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock
+        )
+
+    def request(target: str) -> dict[str, str]:
+        return {"kind": "external_evidence", "target": target}
+
+    def supplied(context: dict, target: str) -> str:
+        identifier = "external:" + hashlib.sha256(target.encode()).hexdigest()
+        matches = [
+            row
+            for row in context["retrieved_source_passages"]
+            if row["source_id"] == identifier
+        ]
+        assert len(matches) == 1, matches
+        row = dict(matches[0])
+        for key in ("text", "context"):
+            row[key] = resolve_dispatch_source_excerpt(context, row[key])
+        assert isinstance(row["text"], str) and row["text"].encode() == payloads[target]
+        assert row["content_sha256"] == hashlib.sha256(payloads[target]).hexdigest()
+        assert research_source_quality.valid_passage(row)
+        assert any(
+            result["target"] == target
+            and result["status"] == "selected_for_dispatch"
+            and row["id"] in result["passage_ids"]
+            for result in context["context_retrieval_results"]
+        )
+        passage_ids[target] = row["id"]
+        return row["id"]
+
+    async def handler(http_request: httpx.Request) -> httpx.Response:
+        payload = json.loads(http_request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        receipts.append((cycle, role, hashlib.sha256(http_request.content).hexdigest()))
+        if role == "investigator":
+            output = investigation(cycle)
+            if cycle == 1:
+                output["context_requests"] = [request(first)]
+            elif cycle == 2:
+                identifier = supplied(context, second)
+                output["reasoning_steps"][0]["basis_passage_ids"] = [identifier]
+                output["reasoning_steps"][0]["claimed_inspected_passage_ids"] = [identifier]
+                output["context_requests"] = [request(first)]
+            else:
+                outcomes = {row["target"]: row for row in context["context_retrieval_results"]}
+                assert outcomes[denied]["acquisition_status"] == "denied", outcomes
+                assert outcomes[exhausted]["acquisition_status"] == "exhausted", outcomes
+                assert not outcomes[denied].get("passage_ids")
+                assert not outcomes[exhausted].get("passage_ids")
+        else:
+            assert role == "skeptic"
+            output = skeptic(cycle)
+            if cycle == 1:
+                identifier = supplied(context, first)
+                output["reasoning_assessments"][0]["basis_passage_ids"] = [identifier]
+                output["reasoning_assessments"][0]["claimed_inspected_passage_ids"] = [identifier]
+                output["context_requests"] = [request(second)]
+            elif cycle == 2:
+                assert supplied(context, first) == passage_ids[first]
+                output["context_requests"] = [request(denied), request(exhausted)]
+        return httpx.Response(200, json=provider_response(output))
+
+    async def defer_worker(*_args) -> None:
+        return None
+
+    # The saved ID is required before installing the synthetic authority.
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(research_sessions, "_worker", new=defer_worker),
+    ):
+        started = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+    session_id = started["id"]
+    initial = research_sessions._read(str(path), session_id)
+    assert initial["research_context_version"] == 3
+    policy = {
+        "project_id": initial["project_id"],
+        "project_path": initial["project_path"],
+        "session_id": session_id,
+        "approved_urls": [first, second, exhausted],
+        "attempt_limit": 2,
+        "allow_live": True,
+    }
+    with (
+        synthetic_transport(credential, config, handler),
+        research_supplied_evidence.optional_acquisition_test_transport(fake_external),
+        patch.dict(os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}),
+        patch.object(research_sessions, "_portfolio_role_call", side_effect=ordered_call),
+        patch.object(
+            research_supplied_evidence,
+            "_fetch_url_once",
+            side_effect=AssertionError("Live external transport must never run"),
+        ) as live,
+    ):
+        # Start the actual worker from durable initial state, as after restart.
+        worker = asyncio.create_task(research_sessions._worker(session_id, str(path)))
+        research_sessions._tasks[session_id] = worker
+        await asyncio.wait_for(before_resume.wait(), timeout=30)
+        saved = research_sessions._read(str(path), session_id)
+        assert len(saved["artifacts"]) == 1 and len(receipts) == 2
+        assert transport_calls == [first]
+        await research_sessions.control_session(str(path), session_id, "pause")
+        paused = await wait_for(path, session_id)
+        assert paused["status"] == "paused"
+        assert transport_calls == [first]
+        resumed.set()
+        await research_sessions.control_session(str(path), session_id, "resume")
+        finished = await wait_for(path, session_id)
+        live.assert_not_called()
+        session_log.flush()
+    assert finished["status"] == "ended", finished["message"]
+    assert transport_calls == [first, second], transport_calls
+    assert [(cycle, role) for cycle, role, _ in receipts] == [
+        (cycle, role)
+        for cycle in range(1, 4)
+        for role in ("investigator", "skeptic")
+    ]
+    final = research_sessions._read(str(path), session_id)
+    assert final["artifacts"][0] == saved["artifacts"][0]
+    assert len(final["optional_external_evidence"]) == 2
+    raw_ledger = project_evidence._read(
+        str(path), f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
+    )
+    assert raw_ledger is not None
+    ledger = json.loads(raw_ledger)
+    assert ledger["attempt_limit"] == 2
+    assert [row["url"] for row in ledger["attempts"]] == transport_calls
+    assert all(row["status"] == "finished" for row in ledger["attempts"])
+    for row in ledger["attempts"]:
+        source = row["source"]
+        binary = project_evidence._read(str(path), source["snapshot_path"])
+        assert binary == payloads[row["url"]]
+        assert source in final["optional_external_evidence"]
+    outcomes = final["optional_external_evidence_requests"]
+    assert {row["status"] for row in outcomes} == {"available", "denied", "exhausted"}
+    assert len({row["request_id"] for row in outcomes}) == len(outcomes)
+    for cycle, role, digest in receipts:
+        step = next(
+            row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role
+        )
+        assert step["provider_input_audit"]["request_body_sha256"] == digest
+        if (cycle, role) in {(1, "skeptic"), (2, "investigator")}:
+            key = "reasoning_steps" if role == "investigator" else "reasoning_assessments"
+            basis = step["output"][key][0]["passage_basis"]
+            assert basis["inspection_status"] == "model_reported"
+            assert not basis["independently_verified"]
+            assert basis["cited_passage_ids"] == basis["claimed_inspected_passage_ids"]
+    # Verify aliases using independent saved source rows, including corruption
+    # and dangling references, never authorizing a row from the wire itself.
+    lookup = research_source_quality.lookup_saved_passages(final, query=first)
+    assert lookup["passages"]
+    original = lookup["passages"][0]
+    aliases = {
+        **original,
+        "text": {"$sigma_source_text": "E1"},
+        "context": {"$sigma_source_text": "E2"},
+    }
+    pooled = {
+        "retrieved_source_passages": [aliases],
+        "dispatch_source_text_pool": {"E1": original["text"], "E2": original["context"]},
+    }
+    assert research_source_quality.passage_permissions(pooled, record=final) == {original["id"]}
+    for bad in ("tampered", {"$sigma_source_text": "E2"}, None):
+        corrupted = {**pooled, "dispatch_source_text_pool": {"E1": bad, "E2": original["context"]}}
+        assert not research_source_quality.passage_permissions(corrupted, record=final)
+    dangling = {**pooled, "dispatch_source_text_pool": {"E2": original["context"]}}
+    assert not research_source_quality.passage_permissions(dangling, record=final)
+    assert not research_source_quality.passage_permissions(
+        {**pooled, "retrieved_source_passages": [aliases, {**aliases, "text": "tampered"}]},
+        record=final,
+    )
+    print("PASS authorized external evidence through real paired scheduler and persisted resume")
+
+
+def run_integrated_acquisition() -> None:
+    with TemporaryDirectory(prefix="sigma-authorized-evidence-") as temporary:
+        root = Path(temporary)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ):
+            asyncio.run(_production_authorized_acquisition(root / "projects" / "authorized.sigma"))
+
+
 if __name__ == "__main__":
+    import sys
+
+    if "--integrated" in sys.argv:
+        run_integrated_acquisition()
     test_supplied_landing_approved_alternatives()
     test_optional_role_supersession_blocks_link_follow()
     test_optional_authority_revocation_blocks_link_follow()
