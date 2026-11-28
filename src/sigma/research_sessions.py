@@ -17925,6 +17925,16 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         "sources": retained,
         "total": len(current),
         "completed_count": len(retained),
+        **(
+            {"failure_history": previous_stage["failure_history"]}
+            if isinstance(previous_stage, dict) and "failure_history" in previous_stage
+            else {}
+        ),
+        **(
+            {"failure_history_omitted_count": previous_stage["failure_history_omitted_count"]}
+            if isinstance(previous_stage, dict) and "failure_history_omitted_count" in previous_stage
+            else {}
+        ),
         **({"finished_at": _now()} if not current else {}),
     }
     record.setdefault("source_material_selection_history", []).append(
@@ -18107,6 +18117,9 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                     or compiled.get("incomplete_extract")
                     or not str(compiled.get("excerpt") or "").strip()
                 ):
+                    from sigma.research_source_quality import record_source_failure
+
+                    record_source_failure(stage, compiled, recorded_at=_now())
                     name = str(compiled.get("filename") or compiled.get("url") or source["id"])
                     reason = compiled.get("reason") or (
                         "incomplete_extract"

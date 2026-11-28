@@ -184,34 +184,82 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]]:
-    """Return bounded exact spans, including surrounding text where available.
-
-    Source record must be a verified saved extraction, not a URL pointer.
-    Offsets are Unicode code-point offsets in the immutable saved extract.
-    Publication/retrieval dates are copied only when recorded, never inferred.
-    """
+def _source_usable(source: Mapping[str, Any]) -> bool:
     text = source.get("excerpt")
     digest = source.get("excerpt_sha256")
     version = source.get("content_sha256") or source.get("sha256")
     source_id = source.get("id")
     quality = source.get("extraction_quality")
-    if (
-        source.get("status") != "retrieved"
-        or not isinstance(text, str)
-        or not text.strip()
-        or len(text) > MAX_SOURCE_CHARS
-        or not isinstance(digest, str)
-        or _digest(text) != digest
-        or not isinstance(version, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", version)
-        or not isinstance(source_id, str)
-        or not source_id
-        or source.get("retracted")
-        or source.get("retracted_by_artifact_ids")
-        or (isinstance(quality, Mapping) and quality.get("state") == "inadequate")
-    ):
+    return bool(
+        source.get("status") == "retrieved"
+        and isinstance(text, str)
+        and text.strip()
+        and len(text) <= MAX_SOURCE_CHARS
+        and isinstance(digest, str)
+        and _digest(text) == digest
+        and isinstance(version, str)
+        and re.fullmatch(r"[0-9a-f]{64}", version)
+        and isinstance(source_id, str)
+        and source_id
+        and not source.get("retracted")
+        and not source.get("retracted_by_artifact_ids")
+        and not (isinstance(quality, Mapping) and quality.get("state") == "inadequate")
+    )
+
+
+def _frozen_rows(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    stage = record.get("supplied_evidence_compilation")
+    sources = stage.get("sources") if isinstance(stage, Mapping) else None
+    if not isinstance(sources, list):
+        sources = record.get("uploaded_project_evidence", [])
+    optional = record.get("optional_external_evidence", [])
+    sources = sources if isinstance(sources, list) else []
+    optional = optional if isinstance(optional, list) else []
+    return [row for row in [*sources, *optional] if isinstance(row, Mapping)]
+
+
+def _source_key(source: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    return (
+        source.get("id"),
+        source.get("content_sha256") or source.get("sha256"),
+        source.get("excerpt_sha256"),
+    )
+
+
+def _trusted_sources(record: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
+    """Reject inconsistent same-version records and explicit source retractions."""
+    rows = _frozen_rows(record)
+    valid: dict[tuple[Any, Any, Any], Mapping[str, Any]] = {}
+    denied: set[tuple[Any, Any, Any]] = set()
+    unusable = 0
+    for row in rows:
+        key = _source_key(row)
+        if any(not isinstance(value, str) for value in key):
+            unusable += 1
+            continue
+        if not _source_usable(row):
+            denied.add(key)
+            unusable += 1
+            continue
+        if key in valid and valid[key] != row:
+            denied.add(key)
+            unusable += 1
+        else:
+            valid[key] = row
+    return [row for key, row in valid.items() if key not in denied], unusable
+
+
+def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]]:
+    """Return bounded exact spans in a saved source; no network access.
+
+    Offsets are Unicode code points. Dates are recorded values, never inferred.
+    """
+    if not _source_usable(source):
         return []
+    text = source["excerpt"]
+    digest = source["excerpt_sha256"]
+    version = source.get("content_sha256") or source["sha256"]
+    source_id = source["id"]
     terms = _terms(query[:1000])
     if not terms:
         return []
@@ -255,18 +303,14 @@ def lookup_saved_passages(
     record: Mapping[str, Any], *, query: str, limit: int = 4, byte_limit: int = 12000
 ) -> dict[str, Any]:
     """Lookup only this record's frozen sources, never perform network I/O."""
-    stage = record.get("supplied_evidence_compilation")
-    sources = stage.get("sources") if isinstance(stage, Mapping) else None
-    if not isinstance(sources, list):
-        sources = record.get("uploaded_project_evidence", [])
-    optional = record.get("optional_external_evidence", [])
-    if not isinstance(sources, list):
-        sources = []
-    if not isinstance(optional, list):
-        optional = []
-    rows = [row for row in [*sources, *optional] if isinstance(row, Mapping)]
+    rows, unusable = _trusted_sources(record)
     if not rows:
-        return {"status": "missing", "passages": [], "omitted_count": 0}
+        return {
+            "status": "inaccessible" if unusable else "missing",
+            "passages": [],
+            "omitted_count": 0,
+            "unusable_source_count": unusable,
+        }
     candidates: dict[str, dict[str, Any]] = {}
     conflicts: set[str] = set()
     for row in rows:
@@ -280,11 +324,15 @@ def lookup_saved_passages(
     if not candidates:
         status = (
             "inaccessible"
-            if conflicts
-            or any(row.get("status") != "retrieved" or not row.get("excerpt") for row in rows)
+            if conflicts or unusable
             else "missing"
         )
-        return {"status": status, "passages": [], "omitted_count": 0}
+        return {
+            "status": status,
+            "passages": [],
+            "omitted_count": len(conflicts),
+            "unusable_source_count": unusable,
+        }
     terms = _terms(query[:1000])
     ranked = sorted(
         candidates.values(),
@@ -301,7 +349,8 @@ def lookup_saved_passages(
     return {
         "status": "available" if selected else "omitted",
         "passages": selected,
-        "omitted_count": len(ranked) - len(selected),
+        "omitted_count": len(ranked) - len(selected) + len(conflicts),
+        "unusable_source_count": unusable,
     }
 
 
@@ -347,15 +396,20 @@ def valid_passage(row: Any) -> bool:
     )
 
 
-def passage_permissions(context: Mapping[str, Any]) -> set[str]:
-    """Only supplied, structurally exact, nonconflicting passage rows are citable.
+def passage_permissions(
+    context: Mapping[str, Any], *, record: Mapping[str, Any] | None = None
+) -> set[str]:
+    """Authorize only final-wire passages matching independent server-side originals.
 
-    Permission applies to the visible passage, never an entire original source,
-    proof, or obligation closure. A pointer or lookup history is insufficient.
+    A supplied row's own hashes are not authentication. The caller must pass
+    the trusted frozen session record, never the model output or its own copy
+    of the passage rows. No grant on absent provenance.
     """
     rows = context.get("retrieved_source_passages")
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or record is None:
         return set()
+    sources, _ = _trusted_sources(record)
+    by_key = {_source_key(source): source for source in sources}
     accepted: dict[str, Any] = {}
     denied: set[str] = set()
     for row in rows:
@@ -364,13 +418,37 @@ def passage_permissions(context: Mapping[str, Any]) -> set[str]:
         identifier = row["id"]
         if not valid_passage(row) or (identifier in accepted and accepted[identifier] != row):
             denied.add(identifier)
-        else:
-            accepted[identifier] = row
+            continue
+        source = by_key.get(
+            (row["source_id"], row["content_sha256"], row["extract_sha256"])
+        )
+        if source is None:
+            denied.add(identifier)
+            continue
+        text = source["excerpt"]
+        start, end = row["start"], row["end"]
+        left, right = row["context_start"], row["context_end"]
+        if (
+            right > len(text)
+            or text[start:end] != row["text"]
+            or text[left:right] != row["context"]
+            or row.get("publication_date") != source.get("publication_date")
+            or row.get("retrieved_at") != source.get("retrieved_at")
+            or row.get("source_incomplete") != source.get("incomplete_extract")
+        ):
+            denied.add(identifier)
+            continue
+        accepted[identifier] = row
     return set(accepted) - denied
 
 
-def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
-    """Record inspected source basis separately from the step's epistemic status."""
+def claim_basis(
+    step: Mapping[str, Any],
+    context: Mapping[str, Any],
+    *,
+    record: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Record validated citations separately from epistemic status and inspection."""
     ids = step.get("basis_passage_ids", [])
     if (
         not isinstance(ids, list)
@@ -378,7 +456,7 @@ def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str
         or any(not isinstance(item, str) for item in ids)
     ):
         raise ValueError("invalid_passage_citations")
-    if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context):
+    if len(ids) != len(set(ids)) or not set(ids) <= passage_permissions(context, record=record):
         raise ValueError("passage_citation_not_supplied")
     epistemic = step.get("epistemic_status")
     if not isinstance(epistemic, str):
@@ -391,9 +469,30 @@ def claim_basis(step: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str
     }.get(epistemic, "unverified")
     return {
         "epistemic_basis": classification,
-        "inspected_passage_ids": ids,
+        "cited_passage_ids": ids,
+        "inspection_status": "unknown",
         "independently_verified": False,
     }
+
+
+def read_saved_extract(
+    record: Mapping[str, Any], *, source_id: str, content_sha256: str, extract_sha256: str
+) -> dict[str, Any]:
+    """Return exact frozen original extract by version, not a new URL retrieval."""
+    sources, _ = _trusted_sources(record)
+    for source in sources:
+        if _source_key(source) == (source_id, content_sha256, extract_sha256):
+            return {
+                "status": "available",
+                "source_id": source_id,
+                "content_sha256": content_sha256,
+                "extract_sha256": extract_sha256,
+                "excerpt": source["excerpt"],
+                "source_incomplete": source.get("incomplete_extract"),
+                "retrieved_at": source.get("retrieved_at"),
+                "publication_date": source.get("publication_date"),
+            }
+    return {"status": "inaccessible"}
 
 
 def evidence_gap_advisory(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -442,3 +541,56 @@ def rank_method_sources(sources: list[dict[str, Any]], query: str) -> None:
         row["method_candidate"] = "not_selected"
     for _, _, index in sorted(candidates)[:3]:
         sources[index]["method_candidate"] = "selected"
+
+
+_FAILURE_CAUSES = {
+    "no_extractable_text",
+    "access_or_script_interstitial",
+    "navigation_or_index_only",
+    "headings_only",
+    "non_content_html_shell",
+    "known_incomplete_extract",
+    "extraction_failed",
+}
+
+
+def record_source_failure(
+    stage: dict[str, Any], source: Mapping[str, Any], *, recorded_at: str
+) -> None:
+    """Retain bounded typed acquisition failure history across explicit Resume."""
+    history = stage.setdefault("failure_history", [])
+    if not isinstance(history, list):
+        raise ValueError("invalid_source_failure_history")
+    omitted = stage.get("failure_history_omitted_count", 0)
+    if type(omitted) is not int or omitted < 0:
+        raise ValueError("invalid_source_failure_history")
+    quality = source.get("extraction_quality")
+    quality = quality if isinstance(quality, Mapping) else {}
+    reason = quality.get("reason")
+    retrieval = source.get("retrieval_status")
+    state = quality.get("state")
+    cause = (
+        reason
+        if isinstance(reason, str) and reason in _FAILURE_CAUSES
+        else "incomplete_extract"
+        if source.get("incomplete_extract") is True
+        else "retrieval_unavailable"
+        if retrieval == "unavailable" or source.get("status") == "unavailable"
+        else "unclassified_source_failure"
+    )
+    history.append(
+        {
+            "source_id": source.get("id"),
+            "content_sha256": source.get("content_sha256") or source.get("sha256"),
+            "excerpt_sha256": source.get("excerpt_sha256"),
+            "retrieval_status": retrieval if retrieval in ("retrieved", "unavailable") else "unknown",
+            "extraction_state": state if state in ("adequate", "partial", "inadequate") else "unknown",
+            "cause": cause,
+            "recorded_at": recorded_at,
+            "attempt_number": omitted + len(history) + 1,
+        }
+    )
+    if len(history) > 64:
+        discarded = len(history) - 64
+        del history[:discarded]
+        stage["failure_history_omitted_count"] = omitted + discarded

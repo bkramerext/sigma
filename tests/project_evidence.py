@@ -463,6 +463,15 @@ def test_extraction_quality_and_passages() -> None:
     advisory = research_source_quality.evidence_gap_advisory({})
     assert advisory["optional"]["status"] == "no_external_prerequisite_declared"
     assert advisory["optional"]["material_gaps"] == []
+    stage: dict = {}
+    for _ in range(70):
+        research_source_quality.record_source_failure(
+            stage, {"id": "source-a", "status": "unavailable"}, recorded_at="recorded"
+        )
+    assert len(stage["failure_history"]) == 64
+    assert stage["failure_history_omitted_count"] == 6
+    assert stage["failure_history"][-1]["attempt_number"] == 70
+    assert stage["failure_history"][-1]["cause"] == "retrieval_unavailable"
 
 
 def test_relevant_link_policy() -> None:
@@ -527,22 +536,152 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
             assert lookup["status"] == "available"
             row = lookup["passages"][0]
             wire = {"retrieved_source_passages": [row]}
-            assert research_source_quality.passage_permissions(wire) == {row["id"]}
+            assert research_source_quality.passage_permissions(wire, record=record) == {row["id"]}
             assert (
                 research_source_quality.claim_basis(
-                    {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]}, wire
+                    {"epistemic_status": "assumption", "basis_passage_ids": [row["id"]]},
+                    wire,
+                    record=record,
                 )["epistemic_basis"]
                 == "assumption"
             )
             assert not research_source_quality.passage_permissions(
-                {"retrieved_source_passages": [row, {**row, "text": "fake"}]}
+                {"retrieved_source_passages": [row, {**row, "text": "fake"}]}, record=record
             )
+            assert not research_source_quality.passage_permissions(wire)
+            forged = {
+                **row,
+                "text": "x" * len(row["text"]),
+                "context": "x" * len(row["context"]),
+            }
+            forged["passage_sha256"] = hashlib.sha256(forged["text"].encode()).hexdigest()
+            forged["context_sha256"] = hashlib.sha256(forged["context"].encode()).hexdigest()
+            assert research_source_quality.valid_passage(forged)
+            assert not research_source_quality.passage_permissions(
+                {"retrieved_source_passages": [forged]}, record=record
+            )
+            corrupt = {**result["sources"][1], "excerpt": "tampered"}
+            withdrawn = {**result["sources"][1], "retracted": True}
+            for bad in (corrupt, withdrawn):
+                invalid = {"optional_external_evidence": [bad]}
+                assert not research_source_quality.passage_permissions(wire, record=invalid)
+                assert (
+                    research_source_quality.lookup_saved_passages(invalid, query="evidence")[
+                        "status"
+                    ]
+                    == "inaccessible"
+                )
+            conflicting = {"optional_external_evidence": [result["sources"][1], withdrawn]}
+            assert not research_source_quality.passage_permissions(wire, record=conflicting)
+            original = research_source_quality.read_saved_extract(
+                record,
+                source_id=row["source_id"],
+                content_sha256=row["content_sha256"],
+                extract_sha256=row["extract_sha256"],
+            )
+            assert original["excerpt"] == result["sources"][1]["excerpt"]
             assert (
                 research_source_quality.lookup_saved_passages(
                     record, query="evidence", byte_limit=1
                 )["status"]
                 == "omitted"
             )
+
+
+def test_optional_failure_retry_and_interruption() -> None:
+    from sigma import research_source_quality
+
+    session_id = "11111111-1111-4111-8111-111111111111"
+    urls = frozenset(
+        {"https://example.org/transient", "https://example.org/permanent", "https://example.org/utf"}
+    )
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional-retry.sigma"
+        initialize_project(path, "Retry optional evidence", "Investigate")
+        transient = "https://example.org/transient"
+        permanent = "https://example.org/permanent"
+        malformed = "https://example.org/utf"
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+            def acquire(url: str, fetch, *, retry: bool = False):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=urls,
+                    attempt_limit=4,
+                    transport=fetch,
+                    retry_failed=retry,
+                )
+
+            def unavailable(_url: str):
+                raise OSError("temporary_failure")
+
+            failed = acquire(transient, unavailable)
+            assert failed["sources"][0]["retryable_failure"] is True
+            recovered = acquire(
+                transient, lambda url: (b"Evidence recovered", "text/plain", url), retry=True
+            )
+            assert recovered["status"] == "available"
+
+            def forbidden(_url: str):
+                raise ValueError("http_403")
+
+            failed = acquire(permanent, forbidden)
+            assert failed["sources"][0]["retryable_failure"] is False
+            again = acquire(
+                permanent,
+                lambda _url: (_ for _ in ()).throw(AssertionError("refetched")),
+                retry=True,
+            )
+            assert again == failed
+
+            bad = acquire(malformed, lambda url: (b"\\xff", "text/html", url))
+            assert bad["sources"][0]["retrieval_status"] == "retrieved"
+            assert bad["sources"][0]["extraction_quality"]["state"] == "inadequate"
+            assert research_source_quality.evidence_gap_advisory(
+                {"optional_external_evidence": bad["sources"]}
+            )["optional"]["status"] == "advisory_gaps"
+
+
+def test_optional_acquisition_pending_is_not_replayed() -> None:
+    url = "https://example.org/evidence"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "pending.sigma"
+        initialize_project(path, "Interrupted optional source", "Investigate")
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+            def acquire(transport=None):
+                return research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    query="evidence",
+                    approved_urls=frozenset({url}),
+                    attempt_limit=2,
+                    transport=transport,
+                )
+
+            assert acquire()["status"] == "denied"
+
+            def must_not_fetch(_url: str):
+                raise AssertionError("duplicate network attempt")
+
+            def interrupted(_url: str):
+                # The reservation must already be visible to another requester.
+                assert acquire(must_not_fetch)["status"] == "pending"
+                raise KeyboardInterrupt
+
+            try:
+                acquire(interrupted)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("interruption swallowed")
+            # Restart/re-entry must retain the durable uncertain attempt.
+            assert acquire(must_not_fetch)["status"] == "pending"
 
 
 def test_method_reference_relevance() -> None:
@@ -573,6 +712,8 @@ def test_method_reference_relevance() -> None:
 
 
 if __name__ == "__main__":
+    test_optional_acquisition_pending_is_not_replayed()
+    test_optional_failure_retry_and_interruption()
     test_method_reference_relevance()
     test_bounded_optional_acquisition_and_lookup()
     test_extraction_quality_and_passages()

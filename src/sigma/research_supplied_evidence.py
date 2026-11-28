@@ -117,6 +117,14 @@ def _fetch_url_once(
     raise ValueError("redirect_unresolved")
 
 
+def _transient_failure(exc: Exception) -> bool:
+    if isinstance(exc, ssl.SSLError):
+        return False
+    if isinstance(exc, ValueError):
+        return str(exc) in {f"http_{status}" for status in _TRANSIENT_HTTP_STATUSES}
+    return isinstance(exc, (OSError, http.client.HTTPException))
+
+
 def _fetch_url(url: str) -> tuple[bytes, str, str]:
     """Bounded retry for transient failures, without retrying invalid sources.
 
@@ -127,13 +135,7 @@ def _fetch_url(url: str) -> tuple[bytes, str, str]:
         try:
             return _fetch_url_once(url)
         except (ValueError, OSError, TimeoutError, http.client.HTTPException) as exc:
-            if isinstance(exc, ssl.SSLError):
-                raise
-            retryable = isinstance(exc, (OSError, TimeoutError, http.client.HTTPException))
-            if isinstance(exc, ValueError):
-                reason = str(exc)
-                retryable = any(reason == f"http_{status}" for status in _TRANSIENT_HTTP_STATUSES)
-            if not retryable or attempt == len(_RETRY_DELAYS_SECONDS):
+            if not _transient_failure(exc) or attempt == len(_RETRY_DELAYS_SECONDS):
                 raise
             time.sleep(_RETRY_DELAYS_SECONDS[attempt])
     raise AssertionError("unreachable source fetch retry state")
@@ -602,21 +604,22 @@ def acquire_external_evidence(
                     ):
                         raise ValueError("optional_source_extract_integrity_failed")
                     return saved, saved_payload
-                if not retry_failed or saved.get("extraction_quality", {}).get("reason") in {
-                    "navigation_or_index_only",
-                    "headings_only",
-                }:
+                if not retry_failed or saved.get("retryable_failure") is not True:
                     return saved, saved_payload
             cap = min(ledger["attempt_limit"], attempt_limit)
             if len(ledger["attempts"]) >= cap:
                 return {"status": "exhausted", "reason": "acquisition_budget_exhausted"}, None
             number = len(ledger["attempts"]) + 1
+            retry_delay = _RETRY_DELAYS_SECONDS[min(len(rows) - 1, 1)] if rows else 0.0
             ledger["attempts"].append(
                 {"number": number, "url": target, "parent_url": parent, "status": "pending"}
             )
             project_evidence._write(path, {ledger_path: encoded(ledger)})
         payload = None
+        retryable = False
         try:
+            if retry_delay:
+                time.sleep(retry_delay)
             fetched = (
                 transport(target)
                 if transport is not None
@@ -634,6 +637,7 @@ def acquire_external_evidence(
             payload = data
             result = read_link(target, fetched)
         except (OSError, ValueError, http.client.HTTPException) as exc:
+            retryable = _transient_failure(exc)
             result = {
                 "status": "unavailable",
                 "url": target,
@@ -641,6 +645,7 @@ def acquire_external_evidence(
                 "extraction_quality": research_source_quality.assess_extraction(None),
                 "reason": str(exc)[:160],
             }
+        result["retryable_failure"] = retryable
         result["id"] = "external:" + hashlib.sha256(target.encode("utf-8")).hexdigest()
         result["acquisition_attempt_number"] = number
         result["acquisition_parent_url"] = parent
@@ -672,9 +677,12 @@ def acquire_external_evidence(
         and first.get("extraction_quality", {}).get("reason")
         in {"navigation_or_index_only", "headings_only"}
     ):
-        candidates = research_source_quality.relevant_links(
-            payload.decode("utf-8"), first.get("resolved_url", url), query, approved_urls
-        )
+        try:
+            candidates = research_source_quality.relevant_links(
+                payload.decode("utf-8"), first.get("resolved_url", url), query, approved_urls
+            )
+        except (UnicodeError, ValueError):
+            candidates = []
         if candidates:
             try:
                 linked, _ = acquire(candidates[0], url)
