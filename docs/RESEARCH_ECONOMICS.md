@@ -238,3 +238,9 @@ evaluation/observation round trips retain controls, seed, output digest,
 rationale, evidence IDs, and unavailable token/advancement rates.
 Imports do not mutate saved records or dispatch work. These are
 provider-free engineering fixtures, not empirical RQ evidence.
+
+RED’s companion offline experiment/cost plan is documented in
+`docs/ONP_RESEARCH_DIAGNOSTICS_AND_SUPERVISOR_EXPERIMENTS.md` on its owned
+branch. Display and analysis consume only recorded, independently bound
+measurements; no model/effort change, live trial or proposed cost cap is
+authorized by this measurement proposal.

@@ -1485,7 +1485,7 @@ def _test_actual_canonical_alias_events(path: Any) -> None:
     assert start <= stamp <= end
     rates = research_metrics.project_obligation_rates(ledger)
     assert rates["observed_timed_alias_merges"] == 1
-    assert rates["deduplication_rate"] == 3600 / (end - start).total_seconds()
+    assert abs(rates["deduplication_rate"] * (end - start).total_seconds() / 3600 - 1) < 1e-9
     records, unavailable = sessions.read_session_snapshot(view.path)
     assert (
         research_metrics.frozen_obligation_rates(
