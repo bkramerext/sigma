@@ -15906,7 +15906,17 @@ async def _portfolio_supervisor_call(
             # The shared observational helper lands with the accounting owner.
             observe_partial = getattr(session_observability, "partial_provider_usage", None)
             if callable(observe_partial):
-                partial_usage = observe_partial(raw)
+                observed = observe_partial(raw)
+                if (
+                    isinstance(observed, dict)
+                    and set(observed)
+                    == {"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens"}
+                    and all(
+                        value is None or (type(value) is int and value >= 0)
+                        for value in observed.values()
+                    )
+                ):
+                    partial_usage = cast(dict[str, int | None], observed)
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
             text = chat._response_text(raw, model)
