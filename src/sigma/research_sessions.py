@@ -37,6 +37,7 @@ from sigma import (
     project_evidence,
     reference_efficiency,
     research_context_budget,
+    research_continuity,
     research_ethos,
     research_preferences,
     research_presence,
@@ -1675,6 +1676,41 @@ def _outcome_conclusion(record: dict[str, Any], outcome: dict[str, Any]) -> str:
                 f"- {len(unresolved) - 8} additional unresolved point(s) remain in the saved evidence."
             )
 
+    continuity = outcome.get("continuity_synthesis")
+    if isinstance(continuity, dict) and continuity.get("latest_changes"):
+        labels = {
+            "first_recorded": "first saved finding",
+            "new_claim_recorded": "different recorded claim",
+            "refinement_recorded": "recorded argument extension",
+            "correction_reported": "reported correction",
+            "retraction_reported": "reported retraction",
+            "repetition": "exact recorded recurrence",
+            "changed_unclassified": "other recorded change",
+        }
+        lines += [
+            "",
+            "### Research continuity",
+            "",
+            "These are changes in saved research records, not independent novelty or correctness assessments.",
+        ]
+        for change in continuity["latest_changes"][-4:]:
+            pointer = change["source"]
+            label = labels.get(change["kind"], "unclassified recorded change")
+            lines.append(f"- Artifact {pointer['artifact_sequence']}: {label}.")
+        additional = sum(continuity["change_counts"].values()) - min(
+            4, len(continuity["latest_changes"])
+        )
+        if additional:
+            lines.append(f"- {additional} additional saved change record(s) in the detailed Outcome.")
+        if continuity.get("unresolved"):
+            lines.append(
+                "Latest strategy-specific open issues and their source pointers are retained in the detailed Outcome; unlisted historical issues are not presumed resolved."
+            )
+        if continuity.get("blockers"):
+            lines.append(
+                "Recorded execution prerequisites and intellectual gaps are distinguished in the detailed Outcome; neither is an automatic stopping instruction."
+            )
+
     caveat_values = outcome.get("caveats", [])
     caveats = [
         str(item).strip()
@@ -2223,6 +2259,7 @@ def _outcome_without_metrics(record: dict[str, Any]) -> dict[str, Any]:
             if branch_findings
             else None,
         }
+        outcome["continuity_synthesis"] = research_continuity.session_synthesis(record, artifacts)
         outcome["conclusion"] = _outcome_conclusion(record, outcome)
         return outcome
     # Evaluate each strategy's evidence-supported conclusion rather than
@@ -2388,6 +2425,7 @@ def _outcome_without_metrics(record: dict[str, Any]) -> dict[str, Any]:
         "provisional": status in {"queued", "running", "paused"},
         "solution_review": solution_review,
     }
+    outcome["continuity_synthesis"] = research_continuity.session_synthesis(record, artifacts)
     outcome["conclusion"] = _outcome_conclusion(record, outcome)
     return outcome
 
