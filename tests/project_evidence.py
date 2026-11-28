@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -507,7 +509,7 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
             def fetch(url: str):
                 calls.append(url)
                 if url == base:
-                    return b"<a href='/paper'>Evidence study</a>", "text/html", url
+                    return b"<nav><a href='/paper'>Evidence study</a></nav>", "text/html", url
                 return b"Evidence study: qualified claim.", "text/plain", url
 
             def acquire(url: str):
@@ -593,7 +595,11 @@ def test_optional_failure_retry_and_interruption() -> None:
 
     session_id = "11111111-1111-4111-8111-111111111111"
     urls = frozenset(
-        {"https://example.org/transient", "https://example.org/permanent", "https://example.org/utf"}
+        {
+            "https://example.org/transient",
+            "https://example.org/permanent",
+            "https://example.org/utf",
+        }
     )
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "optional-retry.sigma"
@@ -637,12 +643,15 @@ def test_optional_failure_retry_and_interruption() -> None:
             )
             assert again == failed
 
-            bad = acquire(malformed, lambda url: (b"\\xff", "text/html", url))
+            bad = acquire(malformed, lambda url: (bytes([255]), "text/html", url))
             assert bad["sources"][0]["retrieval_status"] == "retrieved"
             assert bad["sources"][0]["extraction_quality"]["state"] == "inadequate"
-            assert research_source_quality.evidence_gap_advisory(
-                {"optional_external_evidence": bad["sources"]}
-            )["optional"]["status"] == "advisory_gaps"
+            assert (
+                research_source_quality.evidence_gap_advisory(
+                    {"optional_external_evidence": bad["sources"]}
+                )["optional"]["status"]
+                == "advisory_gaps"
+            )
 
 
 def test_optional_acquisition_pending_is_not_replayed() -> None:
@@ -684,6 +693,106 @@ def test_optional_acquisition_pending_is_not_replayed() -> None:
             assert acquire(must_not_fetch)["status"] == "pending"
 
 
+def test_optional_role_request_authority() -> None:
+    from sigma import research_source_quality
+
+    url = "https://example.org/evidence"
+    forbidden = "https://example.org/not-approved"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    project_id = "project"
+    strategy_id = "strategy"
+    record: dict = {
+        "id": session_id,
+        "project_id": project_id,
+        "research_context_version": 3,
+        "status": "running",
+        "cycle_limit": 3,
+        "strategy_runs": [
+            {
+                "strategy_id": strategy_id,
+                "status": "running",
+                "cycle": 1,
+                "pending_investigation": {"context_requests": []},
+                "current_question": "Find the missing qualification.",
+            }
+        ],
+    }
+    policy = {
+        "project_id": project_id,
+        "session_id": session_id,
+        "approved_urls": [url],
+        "attempt_limit": 1,
+        "allow_live": True,
+    }
+    calls = []
+
+    def resolve(_record, _role, _cycle):
+        return [
+            {
+                "request_id": hashlib.sha256(target.encode()).hexdigest(),
+                "kind": "external_evidence",
+                "target": target,
+            }
+            for target in (forbidden, url)
+        ]
+
+    def fetch(target: str):
+        calls.append(target)
+        return b"The qualification is x > 0.", "text/plain", target
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "optional-role.sigma"
+        initialize_project(path, "Role evidence", "Investigate")
+        with (
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_sessions, "_save"),
+        ):
+
+            def service():
+                asyncio.run(
+                    research_supplied_evidence.service_optional_role_evidence(
+                        str(path),
+                        session_id,
+                        strategy_id,
+                        "skeptic",
+                        1,
+                        asyncio.Lock(),
+                        request_resolver=resolve,
+                        transport=fetch,
+                    )
+                )
+
+            with patch.dict("os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": ""}):
+                record["optional_evidence_authority"] = policy
+                service()
+                assert not calls
+                assert all(
+                    item["status"] == "unavailable"
+                    and item["reason"] == "trusted_authority_unavailable"
+                    for item in record["optional_external_evidence_requests"]
+                )
+            with patch.dict(
+                "os.environ",
+                {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps({**policy, "session_id": "other"})},
+            ):
+                service()
+                assert not calls
+            with patch.dict(
+                "os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
+            ):
+                service()
+                service()
+            assert calls == [url]
+            assert [item["status"] for item in record["optional_external_evidence_requests"]] == [
+                "denied",
+                "available",
+            ]
+            assert len(record["optional_external_evidence"]) == 1
+            lookup = research_source_quality.lookup_saved_passages(record, query=url)
+            assert lookup["status"] == "available"
+            assert lookup["passages"][0]["text"] == "The qualification is x > 0."
+
+
 def test_method_reference_relevance() -> None:
     from sigma import research_reference_compiler, research_source_quality
 
@@ -712,6 +821,7 @@ def test_method_reference_relevance() -> None:
 
 
 if __name__ == "__main__":
+    test_optional_role_request_authority()
     test_optional_acquisition_pending_is_not_replayed()
     test_optional_failure_retry_and_interruption()
     test_method_reference_relevance()

@@ -17932,7 +17932,8 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         ),
         **(
             {"failure_history_omitted_count": previous_stage["failure_history_omitted_count"]}
-            if isinstance(previous_stage, dict) and "failure_history_omitted_count" in previous_stage
+            if isinstance(previous_stage, dict)
+            and "failure_history_omitted_count" in previous_stage
             else {}
         ),
         **({"finished_at": _now()} if not current else {}),

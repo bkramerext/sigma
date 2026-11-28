@@ -7,6 +7,7 @@ validation, including each redirect. No user-supplied text is an instruction.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import http.client
@@ -19,6 +20,7 @@ import ssl
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 from uuid import UUID
 
@@ -695,3 +697,220 @@ def acquire_external_evidence(
         else first["status"],
         "sources": results,
     }
+
+
+_OPTIONAL_AUTHORITY_ENV = "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY"
+
+
+def _optional_authority(record: dict[str, Any]) -> tuple[frozenset[str], int] | None:
+    """Server-operator scope only; never obtain permission from a saved project.
+
+    A missing or malformed setting fails closed. Scope binds one exact project
+    and session, at most sixteen HTTPS destinations and four durable attempts.
+    No environment setting is written or enabled by this code.
+    """
+    raw = os.environ.get(_OPTIONAL_AUTHORITY_ENV, "")
+    if not raw or len(raw) > 8192:
+        return None
+    try:
+        policy = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if (
+        not isinstance(policy, dict)
+        or set(policy) != {"project_id", "session_id", "approved_urls", "attempt_limit", "allow_live"}
+        or policy.get("allow_live") is not True
+        or not isinstance(record.get("project_id"), str)
+        or not isinstance(record.get("id"), str)
+        or policy["project_id"] != record["project_id"]
+        or policy["session_id"] != record["id"]
+        or type(policy["attempt_limit"]) is not int
+        or not 1 <= policy["attempt_limit"] <= MAX_OPTIONAL_ATTEMPTS
+        or not isinstance(policy["approved_urls"], list)
+        or not 1 <= len(policy["approved_urls"]) <= 16
+        or any(not isinstance(url, str) for url in policy["approved_urls"])
+    ):
+        return None
+    approved = frozenset(policy["approved_urls"])
+    if not all(_approved_external_url(url, approved) for url in approved):
+        return None
+    return approved, policy["attempt_limit"]
+
+
+async def service_optional_role_evidence(
+    path: str,
+    session_id: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+    *,
+    request_resolver: Callable[[dict[str, Any], str, int], list[dict[str, Any]]] | None = None,
+    transport: Callable[[str], tuple[bytes, str, str]] | None = None,
+) -> None:
+    """Bounded acquisition for accepted, immediately preceding role requests.
+
+    Invoked before model preflight, outside the provider gate. Never hold the
+    session state lock across transport. The durable acquisition ledger fences
+    duplicate and interrupted attempts independently of a role request.
+    """
+    from sigma import research_sessions
+
+    async with state_lock:
+        record = research_sessions._read(path, session_id)
+        authority = _optional_authority(record)
+        if (
+            record.get("research_context_version") != 3
+            or record.get("status") not in {"queued", "running"}
+        ):
+            return
+        branch = next(
+            (
+                row
+                for row in record.get("strategy_runs", [])
+                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+            ),
+            None,
+        )
+        if branch is None or branch.get("status") not in {"queued", "running"}:
+            return
+        prior_cycle = branch.get("cycle", 0)
+        if role == "skeptic":
+            if (
+                cycle != prior_cycle
+                or branch.get("pending_investigation") is None
+                or branch.get("pending_skeptic") is not None
+            ):
+                return
+        elif role == "investigator":
+            if (
+                record.get("turn_limit_stop_requested")
+                or cycle > record.get("cycle_limit", 0)
+                or cycle not in {prior_cycle, prior_cycle + 1}
+                or branch.get("pending_investigation") is not None
+                or branch.get("pending_skeptic") is not None
+                or any(
+                    row.get("role") == role
+                    and row.get("strategy_id") == strategy_id
+                    and row.get("cycle") == cycle
+                    and row.get("status") == "completed"
+                    for row in record.get("steps", [])
+                    if isinstance(row, dict)
+                )
+            ):
+                return
+        else:
+            return
+        branch_record = {
+            **record,
+            "strategy_id": strategy_id,
+            "artifacts": [
+                row
+                for row in record.get("artifacts", [])
+                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+            ],
+            "pending_investigation": branch.get("pending_investigation"),
+        }
+        question = str(branch.get("current_question") or record.get("problem") or "")[:1000]
+        project_id = record["project_id"]
+    if request_resolver is None:
+        # BLUE provides this existing dispatch contract in the integrated tree.
+        from importlib import import_module
+        from importlib.util import find_spec
+
+        if find_spec("sigma.research_context_access") is None:
+            return
+        request_resolver = import_module("sigma.research_context_access").role_retrieval_requests
+    requests = request_resolver(branch_record, role, cycle)
+    for request in requests[:4]:
+        target = request.get("target")
+        request_id = request.get("request_id")
+        if (
+            request.get("kind") != "external_evidence"
+            or not isinstance(target, str)
+            or not target.startswith(("https://", "http://"))
+            or not isinstance(request_id, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", request_id)
+        ):
+            continue
+        async with state_lock:
+            current = research_sessions._read(path, session_id)
+            if (
+                current.get("project_id") != project_id
+                or current.get("status") not in {"queued", "running"}
+                or _optional_authority(current) != authority
+            ):
+                return
+        if authority is None:
+            result = {
+                "status": "unavailable",
+                "reason": "trusted_authority_unavailable",
+                "sources": [],
+            }
+        else:
+            approved, attempt_limit = authority
+            result = await asyncio.to_thread(
+                acquire_external_evidence,
+                path,
+                session_id,
+                target,
+                query=question,
+                approved_urls=approved,
+                attempt_limit=attempt_limit,
+                transport=transport,
+                allow_live=transport is None,
+            )
+        async with state_lock:
+            current = research_sessions._read(path, session_id)
+            if current.get("project_id") != project_id:
+                return
+            sources = current.setdefault("optional_external_evidence", [])
+            requests_log = current.setdefault("optional_external_evidence_requests", [])
+            if not isinstance(sources, list) or not isinstance(requests_log, list):
+                return
+            for source in result.get("sources", []):
+                if not isinstance(source, dict) or not isinstance(source.get("id"), str):
+                    continue
+                identity = (
+                    source["id"],
+                    source.get("content_sha256"),
+                    source.get("excerpt_sha256"),
+                )
+                already_saved = any(
+                    isinstance(saved, dict)
+                    and (
+                        saved.get("id"),
+                        saved.get("content_sha256"),
+                        saved.get("excerpt_sha256"),
+                    )
+                    == identity
+                    for saved in sources
+                )
+                if not already_saved and len(sources) < MAX_OPTIONAL_ATTEMPTS:
+                    sources.append(source)
+            outcome = {
+                "request_id": request_id,
+                "strategy_id": strategy_id,
+                "destination_role": role,
+                "destination_cycle": cycle,
+                "status": result.get("status", "unavailable"),
+                "reason": result.get("reason") if authority is None else None,
+                "source_ids": [
+                    source["id"]
+                    for source in result.get("sources", [])
+                    if isinstance(source, dict) and isinstance(source.get("id"), str)
+                ],
+            }
+            if outcome not in requests_log:
+                requests_log[:] = [
+                    row
+                    for row in requests_log
+                    if not isinstance(row, dict) or row.get("request_id") != request_id
+                ]
+                requests_log.append(outcome)
+                if len(requests_log) > 16:
+                    del requests_log[:-16]
+            # Acquisition results are advisory and never mutate role status or
+            # mandatory premise checks. Even an intervening Stop keeps the
+            # already reserved attempt and its source checkpoint inspectable.
+            research_sessions._save(path, current)

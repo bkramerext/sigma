@@ -50,34 +50,40 @@ class HTMLShape(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _SKIP:
             self.skipped.append(tag)
+        if tag == "a" and not any(
+            item in {"script", "style", "form", "svg"} for item in self.skipped
+        ):
+            self.anchor = dict(attrs).get("href") or ""
+            self.anchor_text = []
         if self.skipped:
             return
         if tag in _HEADINGS:
             self.headings.append(tag)
-        if tag == "a":
-            self.anchor = dict(attrs).get("href") or ""
-            self.anchor_text = []
 
     def handle_endtag(self, tag: str) -> None:
-        if self.skipped:
-            if tag == self.skipped[-1]:
-                self.skipped.pop()
-            return
-        if tag in _HEADINGS and self.headings and tag == self.headings[-1]:
-            self.headings.pop()
         if tag == "a" and self.anchor is not None:
             if self.anchor and len(self.links) < MAX_LINKS:
                 label = " ".join(" ".join(self.anchor_text).split())[:200]
                 self.links.append((self.anchor[:2048], label))
             self.anchor = None
             self.anchor_text = []
+        if self.skipped:
+            if tag == self.skipped[-1]:
+                self.skipped.pop()
+            return
+        if tag in _HEADINGS and self.headings and tag == self.headings[-1]:
+            self.headings.pop()
 
     def handle_data(self, data: str) -> None:
-        if self.skipped or not any(char.isalnum() for char in data):
+        if not any(char.isalnum() for char in data):
             return
         if self.anchor is not None:
-            self.link_text = True
-            self.anchor_text.append(data[:200])
+            if not self.skipped:
+                self.link_text = True
+            if len(self.anchor_text) < 8:
+                self.anchor_text.append(data[:200])
+        elif self.skipped:
+            return
         elif self.headings:
             self.heading_text = True
         else:
@@ -98,7 +104,10 @@ def assess_extraction(
         return {"state": "unknown", "reason": "not_inspected"}
     normalized = " ".join(text.split())
     if not normalized:
-        return {"state": "inadequate", "reason": "no_extractable_text"}
+        reason = (
+            "navigation_or_index_only" if shape is not None and shape.links else "no_extractable_text"
+        )
+        return {"state": "inadequate", "reason": reason}
     if _DENIAL.match(normalized) and len(normalized) <= 500:
         return {"state": "inadequate", "reason": "access_or_script_interstitial"}
     if shape is not None and not shape.prose:
@@ -249,7 +258,9 @@ def _trusted_sources(record: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]]
     return [row for key, row in valid.items() if key not in denied], unusable
 
 
-def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]]:
+def query_passages(
+    source: Mapping[str, Any], query: str, *, fallback_first: bool = False
+) -> list[dict[str, Any]]:
     """Return bounded exact spans in a saved source; no network access.
 
     Offsets are Unicode code points. Dates are recorded values, never inferred.
@@ -261,7 +272,7 @@ def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]
     version = source.get("content_sha256") or source["sha256"]
     source_id = source["id"]
     terms = _terms(query[:1000])
-    if not terms:
+    if not terms and not fallback_first:
         return []
     # Stable non-overlapping index of the exact extract. Extend returned spans
     # with adjacent context without claiming unseen document content was read.
@@ -271,6 +282,8 @@ def query_passages(source: Mapping[str, Any], query: str) -> list[dict[str, Any]
         score = len(terms & _terms(text[start:stop]))
         if score:
             candidates.append((-score, start, stop))
+    if not candidates and fallback_first:
+        candidates.append((0, 0, min(len(text), MAX_PASSAGE_CHARS)))
     results = []
     for _, start, stop in sorted(candidates)[:MAX_PASSAGES]:
         context_start = max(0, start - 300)
@@ -304,6 +317,16 @@ def lookup_saved_passages(
 ) -> dict[str, Any]:
     """Lookup only this record's frozen sources, never perform network I/O."""
     rows, unusable = _trusted_sources(record)
+    # An explicit URL request names a frozen source, not lexical search terms
+    # taken from its domain. Follow only previously recorded parent provenance.
+    url_target = query.startswith(("https://", "http://"))
+    if url_target:
+        rows = [
+            row
+            for row in rows
+            if query in (row.get("url"), row.get("resolved_url"), row.get("acquisition_parent_url"))
+        ]
+        query = str(record.get("current_question") or record.get("problem") or "")
     if not rows:
         return {
             "status": "inaccessible" if unusable else "missing",
@@ -314,7 +337,7 @@ def lookup_saved_passages(
     candidates: dict[str, dict[str, Any]] = {}
     conflicts: set[str] = set()
     for row in rows:
-        for passage in query_passages(row, query):
+        for passage in query_passages(row, query, fallback_first=url_target):
             identifier = passage["id"]
             if identifier in candidates and candidates[identifier] != passage:
                 conflicts.add(identifier)
@@ -322,11 +345,7 @@ def lookup_saved_passages(
     for identifier in conflicts:
         candidates.pop(identifier, None)
     if not candidates:
-        status = (
-            "inaccessible"
-            if conflicts or unusable
-            else "missing"
-        )
+        status = "inaccessible" if conflicts or unusable else "missing"
         return {
             "status": status,
             "passages": [],
@@ -419,9 +438,7 @@ def passage_permissions(
         if not valid_passage(row) or (identifier in accepted and accepted[identifier] != row):
             denied.add(identifier)
             continue
-        source = by_key.get(
-            (row["source_id"], row["content_sha256"], row["extract_sha256"])
-        )
+        source = by_key.get((row["source_id"], row["content_sha256"], row["extract_sha256"]))
         if source is None:
             denied.add(identifier)
             continue
@@ -560,7 +577,7 @@ def record_source_failure(
     """Retain bounded typed acquisition failure history across explicit Resume."""
     history = stage.setdefault("failure_history", [])
     if not isinstance(history, list):
-        raise ValueError("invalid_source_failure_history")
+        raise TypeError("invalid_source_failure_history")
     omitted = stage.get("failure_history_omitted_count", 0)
     if type(omitted) is not int or omitted < 0:
         raise ValueError("invalid_source_failure_history")
@@ -583,8 +600,12 @@ def record_source_failure(
             "source_id": source.get("id"),
             "content_sha256": source.get("content_sha256") or source.get("sha256"),
             "excerpt_sha256": source.get("excerpt_sha256"),
-            "retrieval_status": retrieval if retrieval in ("retrieved", "unavailable") else "unknown",
-            "extraction_state": state if state in ("adequate", "partial", "inadequate") else "unknown",
+            "retrieval_status": retrieval
+            if retrieval in ("retrieved", "unavailable")
+            else "unknown",
+            "extraction_state": state
+            if state in ("adequate", "partial", "inadequate")
+            else "unknown",
             "cause": cause,
             "recorded_at": recorded_at,
             "attempt_number": omitted + len(history) + 1,
