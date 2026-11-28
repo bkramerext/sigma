@@ -6230,6 +6230,7 @@ function AboutArchitecture() {
     return <button
       type="button"
       className="about-diagram-help"
+      data-tooltip-disabled
       aria-label={"Explain " + label}
       aria-describedby={active ? tooltipId(key) : undefined}
       onPointerDown={event => { pointerType.current = event.pointerType; }}
@@ -6283,7 +6284,7 @@ function AboutArchitecture() {
     setSessionExpanded(next);
   }
 
-  return <section className="about-architecture" aria-label="Multi-Agent Research">
+  return <section className="about-architecture" aria-label="Multi-Agent Research Process">
     <div className="about-research-flow">
       <div className="about-flow-project">{card('project', 'Research Question', 'Start with a question you want to solve')}</div>
       <div className="about-flow-connector"><span>Try more than one way to answer it</span><i aria-hidden="true"/></div>
@@ -6318,7 +6319,7 @@ function AboutArchitecture() {
           <div className="about-session-detail-inner">
             <h4 id="about-session-detail-heading">How research turns work</h4>
             <p className="about-multi-agent-intro">For <strong>one strategy</strong>, each turn pairs an Investigator call with a subsequent Skeptic review. Later turns can respond to criticism.</p>
-            <p className="about-round-definition">Session Settings lets you choose a finite number of <strong>turns</strong> (9 per strategy by default) or <strong>Unlimited turns</strong>. In standard mode, each turn contains two <strong>agent calls</strong>: Investigator → Skeptic. Brainstorm mode uses two Investigators instead.</p>
+            <p className="about-round-definition">Session Settings lets you choose a finite number of <strong>turns</strong> (20 per strategy by default) or <strong>Unlimited turns</strong>. In standard mode, each turn contains two <strong>agent calls</strong>: Investigator → Skeptic. Brainstorm mode uses two Investigators instead.</p>
             <section className="about-agent-instantiation" aria-label="Example of three paired turns and six agent calls within one strategy">
               <h5>One strategy · Three example turns</h5>
               <div className="about-agent-turns">
@@ -6349,7 +6350,7 @@ function AboutArchitecture() {
             <p className="about-shared-budget"><strong>Why more turns?</strong> Later turns can test objections or revise claims. Progress is the goal, not a scheduler guarantee.</p>
             <div className="about-exploration-space" role="group" aria-label="Example of how much research fits into one session">
               <p className="about-exploration-title">How much can one session explore?</p>
-              <p>With three enabled strategies and the default nine turns per strategy:</p>
+              <p>Example with three enabled strategies and nine turns per strategy:</p>
               <div className="about-exploration-grid">
                 {strategyExamples.map(strategy => <div className="about-exploration-row" key={strategy.id}>
                   <span className="about-exploration-strategy">{strategy.title}</span>
@@ -6479,11 +6480,11 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <div className="about-disclosure-content"><AboutWorkflow/></div>
       </details>
       <details className="about-disclosure" data-about-section="researchArchitecture" open={aboutDisclosureState('researchArchitecture')} onToggle={event => rememberAboutDisclosure(event, 'researchArchitecture')}>
-        <summary>Research Architecture</summary>
+        <summary>Research Information Architecture</summary>
         <div className="about-disclosure-content"><AboutResearchArchitecture/></div>
       </details>
       <details className="about-disclosure about-architecture-disclosure" data-about-section="architecture" open={aboutDisclosureState('architecture')} onToggle={event => rememberAboutDisclosure(event, 'architecture')}>
-        <summary>Multi-Agent Research</summary>
+        <summary>Multi-Agent Research Process</summary>
         <div id="about-architecture-details" className="about-disclosure-content"><AboutArchitecture/></div>
       </details>
       <details className="about-disclosure" data-about-section="features" open={aboutDisclosureState('features')} onToggle={event => rememberAboutDisclosure(event, 'features')}>

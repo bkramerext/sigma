@@ -8,6 +8,16 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5196")
+SCREENSHOTS = os.environ.get("SIGMA_ABOUT_SCREENSHOT_DIR", "/tmp")
+
+
+def wait_for_saved_disclosure(page, section: str, opened: bool) -> None:
+    # The native toggle event is asynchronous; wait before closing/unmounting.
+    page.wait_for_function(
+        "([section, opened]) => JSON.parse(localStorage.getItem("
+        "'sigma.aboutDisclosureState.v1') || '{}')[section] === opened",
+        arg=[section, opened],
+    )
 
 
 def main() -> None:
@@ -16,8 +26,9 @@ def main() -> None:
     readme = (root / "README.md").read_text(encoding="utf-8")
     ui = (root / "frontend/src/main.tsx").read_text(encoding="utf-8")
     assert "## Research loop" in readme
-    assert "3 rounds × 3 turns × 3 strategies × 2 calls = 54 agent calls" in readme
-    assert "there is no separate round-end merge" in readme
+    assert "120 agent calls" in readme
+    assert "20 turns × 3 strategies × 2 calls" in readme
+    assert "without a separate user-facing round setting" in readme
     assert "researchPositionLabel(session, branch.cycle)" in ui
     assert "branch.calls_used} agent calls" in ui
     assert "branch.calls_used} agent turns" not in ui
@@ -80,7 +91,9 @@ def main() -> None:
                 opener.click()
                 dialog = page.get_by_role("dialog", name="About SIGMA")
                 expect(dialog).to_be_visible()
-                page.screenshot(path=f"/tmp/sigma-about-collapsed-{width}.png", full_page=False)
+                page.screenshot(
+                    path=f"{SCREENSHOTS}/sigma-about-collapsed-{width}.png", full_page=False
+                )
                 expect(dialog.locator(".about-intro")).to_be_visible()
                 expect(dialog.get_by_role("navigation", name="Legal information")).to_be_visible()
                 region = dialog.locator(".about-dialog-content > details").filter(
@@ -94,17 +107,24 @@ def main() -> None:
                 architecture.locator("summary").click()
                 expect(architecture).to_have_attribute("open", "")
                 expect(dialog.locator("#about-architecture-details")).to_be_visible()
-                expect(architecture.locator("summary")).to_have_text("Multi-Agent Research")
+                expect(architecture.locator("summary")).to_have_text("Multi-Agent Research Process")
                 overview = dialog.locator('[data-about-section="researchArchitecture"]')
+                expect(overview.locator("summary")).to_have_text(
+                    "Research Information Architecture"
+                )
                 expect(overview).not_to_have_attribute("open", "")
                 overview.locator("summary").click()
                 expect(overview.locator("svg.about-provenance-diagram")).to_be_visible()
                 expect(overview).to_contain_text("Source Material")
                 expect(overview).to_contain_text("Supervisor")
-                expect(overview).to_contain_text("Conceptual research flow")
+                expect(overview).to_contain_text("not a prescribed execution sequence")
                 overview.locator("summary").click()
                 expect(overview).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "researchArchitecture", False)
                 provenance = dialog.locator(".about-provenance-disclosure")
+                expect(provenance.locator("summary")).to_have_text(
+                    "Vision for Investigation Provenance"
+                )
                 expect(provenance).not_to_have_attribute("open", "")
                 provenance.locator("summary").click()
                 expect(provenance).to_have_attribute("open", "")
@@ -141,6 +161,7 @@ def main() -> None:
                 )
                 provenance.locator("summary").click()
                 expect(provenance).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "provenance", False)
                 expect(dialog.get_by_role("navigation", name="Legal information")).to_contain_text(
                     "Terms of Service"
                 )
@@ -209,7 +230,7 @@ def main() -> None:
                     expect(strategy_rounds.nth(i)).to_contain_text("Investigator")
                     expect(strategy_rounds.nth(i)).to_contain_text("Skeptic")
                 expect(details.locator(".about-shared-budget")).to_be_visible()
-                expect(details.locator(".about-shared-budget")).to_contain_text("Why more rounds?")
+                expect(details.locator(".about-shared-budget")).to_contain_text("Why more turns?")
                 expect(details.locator(".about-exploration-space")).to_be_visible()
                 expect(details.locator(".about-exploration-row")).to_have_count(3)
                 expect(details.locator(".about-exploration-round")).to_have_count(9)
@@ -220,18 +241,18 @@ def main() -> None:
                     "Export the research or write a report"
                 )
                 expect(
-                    details.get_by_role("heading", name="How one research round works")
+                    details.get_by_role("heading", name="How research turns work")
                 ).to_be_visible()
                 expect(details.locator(".about-agent-round")).to_have_count(3)
                 expect(details.locator(".about-agent-turn")).to_have_count(6)
                 expect(details.locator(".about-agent-round-pair")).to_have_count(3)
                 expect(details.locator(".about-agent-round-heading")).to_have_count(3)
                 expect(details.locator(".about-round-definition")).to_contain_text(
-                    "One research round"
+                    "20 per strategy by default"
                 )
                 expect(details.locator(".about-round-definition")).to_contain_text("two")
                 expect(details.locator(".about-agent-instantiation h5")).to_have_text(
-                    "One strategy · One round · Three turns"
+                    "One strategy · Three example turns"
                 )
                 for turn in range(1, 7):
                     expect(details.locator(".about-turn-number").nth(turn - 1)).to_have_text(
@@ -242,7 +263,7 @@ def main() -> None:
                         details.locator(".about-agent-round-heading").nth(turn_number - 1)
                     ).to_contain_text(f"Turn {turn_number} of 3")
                 expect(dialog.locator(".about-session-exploration-example")).to_contain_text(
-                    "3 rounds × 3 turns × 3 strategies × 2 agent calls = 54 maximum calls"
+                    "9 turns × 3 strategies × 2 agent calls = 54 maximum calls"
                 )
                 expect(details.locator(".about-exploration-round").first).to_contain_text("3 turns")
                 expect(
@@ -261,7 +282,7 @@ def main() -> None:
                 )
                 expect(details.locator(".about-agent-return svg path")).to_have_count(2)
                 expect(details.locator(".about-agent-instantiation-note")).to_contain_text(
-                    "These six calls illustrate one round"
+                    "These six calls illustrate three turns"
                 )
                 expect(details.locator(".about-multiple-sessions-note")).to_contain_text(
                     "revisit a strategy with new evidence"
@@ -278,7 +299,7 @@ def main() -> None:
                     and expanded_style["border"] == "rgb(76, 131, 168)"
                 ), (width, expanded_style)
                 page.screenshot(
-                    path=f"/tmp/sigma-about-agents-expanded-{width}.png", full_page=False
+                    path=f"{SCREENSHOTS}/sigma-about-agents-expanded-{width}.png", full_page=False
                 )
                 session_toggle.click()
                 expect(session_toggle).to_have_attribute("aria-expanded", "false")
@@ -300,7 +321,7 @@ def main() -> None:
                 )
                 assert hover_style["background"] != "none", (width, hover_style)
                 assert (
-                    hover_style["title"] == "rgb(240, 201, 153)"
+                    hover_style["title"] == "rgb(224, 196, 160)"
                     and hover_style["subtitle"] == "rgb(185, 194, 204)"
                 ), (width, hover_style)
                 tip = dialog.get_by_role("tooltip")
@@ -326,16 +347,24 @@ def main() -> None:
                     page.evaluate("scrollY"),
                     tipbox,
                 )
-                page.screenshot(path=f"/tmp/sigma-about-hover-popup-{width}.png")
+                page.screenshot(path=f"{SCREENSHOTS}/sigma-about-hover-popup-{width}.png")
                 page.keyboard.press("Escape")
                 expect(dialog.get_by_role("tooltip")).to_have_count(0)
                 architecture.locator("summary").focus()
                 help_button = dialog.get_by_role("button", name="Explain Research Question")
                 help_button.focus()
+                expect(help_button).to_be_focused()
+                expect(dialog.get_by_role("tooltip")).to_have_count(1)
                 expect(dialog.get_by_role("tooltip")).to_contain_text("central research question")
+                expect(help_button).to_have_attribute(
+                    "aria-describedby", "about-diagram-tooltip-project"
+                )
+                expect(dialog.locator("#sigma-ui-tooltip")).to_have_count(0)
                 page.keyboard.press("Escape")
                 expect(dialog).to_be_visible()
-                page.screenshot(path=f"/tmp/sigma-about-expanded-{width}.png", full_page=False)
+                page.screenshot(
+                    path=f"{SCREENSHOTS}/sigma-about-expanded-{width}.png", full_page=False
+                )
                 assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth"), (
                     width,
                     "dialog overflow",
@@ -344,15 +373,28 @@ def main() -> None:
                     width,
                     "page overflow",
                 )
+                wait_for_saved_disclosure(page, "features", True)
+                wait_for_saved_disclosure(page, "architecture", True)
                 page.mouse.click(1, 1)
                 expect(dialog).to_have_count(0)
                 expect(opener).to_be_focused()
                 opener.click()
                 dialog = page.get_by_role("dialog", name="About SIGMA")
                 expect(dialog).to_be_visible()
-                page.get_by_role("button", name="Close", exact=True).click()
+                # The user's section choices persist across dialog reopen.
+                expect(region).to_have_attribute("open", "")
+                expect(architecture).to_have_attribute("open", "")
+                # Reset only through the UI for the next independent viewport.
+                region.locator("summary").click()
+                expect(region).not_to_have_attribute("open", "")
+                architecture.locator("summary").click()
+                expect(architecture).not_to_have_attribute("open", "")
+                wait_for_saved_disclosure(page, "features", False)
+                wait_for_saved_disclosure(page, "architecture", False)
+                dialog.get_by_role("button", name="Close About SIGMA", exact=True).click()
                 expect(dialog).to_have_count(0)
                 expect(opener).to_be_focused()
+                print(f"About dialog: {width}px, persistence and return focus PASS")
             assert not errors, errors
 
             touch = browser.new_context(
@@ -377,7 +419,7 @@ def main() -> None:
             expect(dialog.get_by_role("tooltip")).to_contain_text("central research question")
             touch_page.keyboard.press("Escape")
             expect(dialog.get_by_role("tooltip")).to_have_count(0)
-            await_closed = touch_page.get_by_role("button", name="Close", exact=True)
+            await_closed = dialog.get_by_role("button", name="Close About SIGMA", exact=True)
             await_closed.tap()
             expect(dialog).to_have_count(0)
             touch.close()
