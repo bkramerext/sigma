@@ -3734,6 +3734,8 @@ def test_wave2_obligation_lifecycle(path: Path):
     from sigma.project_obligation_ids import (
         _group_update,
         _state,
+        assign_project_obligation_groups,
+        read_alias_events,
         read_obligation_groups,
         rebase_obligation_ids,
     )
@@ -3794,6 +3796,8 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert by_text[blocker]["kind"] == "context_access"
     assert group["first_observed_at"] == "2026-01-01T00:00:00Z"
     assert group["last_observed_at"] == "2026-01-02T00:00:00Z"
+
+    from sigma.project_bundle import read_file
 
     # Even when earlier context was omitted, the project allocator reuses
     # the canonical ID for a different request wording.
@@ -3910,6 +3914,35 @@ def test_wave2_obligation_lifecycle(path: Path):
     _, reused, _ = _group_update(migrated, {key1: [new_digest]})
     assert reused[key1] == groups[key1]
 
+    # Historical unknown timing cannot be backfilled. Multiple real events
+    # survive exact distinct time windows, and retries do not alter their bytes.
+    time_a = "2026-11-28T10:00:00+00:00"
+    time_b = "2026-11-28T11:00:00+00:00"
+    time_c = "2026-11-28T12:00:00+00:00"
+    digest_b = "b" * 64
+    digest_c = "c" * 64
+    initial, allocated, _ = _group_update(None, {key1: [raw]}, observed_at=time_a)
+    assert read_alias_events(initial)["events"] == []
+    once, _, _ = _group_update(initial, {key1: [raw, digest_b]}, observed_at=time_b)
+    twice, _, _ = _group_update(once, {key1: [raw, digest_b, digest_c]}, observed_at=time_c)
+    repeated, _, _ = _group_update(twice, {key1: [digest_c, raw]}, observed_at=time_c)
+    assert repeated == twice
+    timed = read_alias_events(twice)
+    assert timed["alias_history_complete"]
+    timed_events = timed["events"]
+    assert len({row["event_id"] for row in timed_events}) == 2
+    assert {row["merge_at"] for row in timed_events} == {time_b, time_c}
+    assert all(row["canonical_id"] == allocated[key1] for row in timed_events)
+    assert read_alias_events(legacy)["alias_history_complete"] is False
+    assert read_alias_events(legacy)["events"] == []
+    legacy_new, _, _ = _group_update(legacy, {key1: [raw, digest_b]}, observed_at=time_b)
+    assert not read_alias_events(legacy_new)["alias_history_complete"]
+    assert len(read_alias_events(legacy_new)["events"]) == 1
+    collision, _, _ = _group_update(twice, {key2: [digest_b]}, observed_at=time_c)
+    assert not read_alias_events(collision)["alias_history_complete"]
+    assert len(_state(collision)["alias_events"]) == 2  # historical record retained
+    assert read_alias_events(collision)["ambiguous_alias_event_count"] >= 1
+
     # Three equivalent observations retain reversible aliases even with a subset.
     paraphrase3 = "Verify whether every X is finite."
     digests = [
@@ -4024,7 +4057,6 @@ def test_wave2_obligation_lifecycle(path: Path):
             artifact("access1", [access_note]),
             artifact("access2", [same_access, same_access.replace("b" * 64, "d" * 64)]),
         ],
-        identity_path=view.path,
         unbounded_for_admission=True,
     )
     assert len(access_rows) == 2
@@ -4033,8 +4065,6 @@ def test_wave2_obligation_lifecycle(path: Path):
 
     # Offline consumers must use the frozen identity map rather than infer
     # compact aliases from current filesystem state.
-    from sigma.project_bundle import read_file
-
     frozen = read_file(view.path, "research-sessions/obligation-ids.json")
     offline = research_sessions.obligation_ledger_view(
         [first, second, third, fourth], identity_state=frozen
@@ -4193,6 +4223,89 @@ def test_wave2_obligation_lifecycle(path: Path):
     validate_review_dependencies(
         by_snapshot, [review(dependent, "addressed")], require_supported=True
     )
+
+    # Test the actual atomic JSON bundle in a separate clean namespace.
+    # The existing collision fixture deliberately lacks complete coverage.
+    with TemporaryDirectory() as temp:
+        event_project = initialize_project(
+            Path(temp) / "events.json",
+            "Alias timing",
+            "Verify finite X.",
+            research_mode="mathematical",
+        )
+        member = "research-sessions/obligation-ids.json"
+        event_scope = {**scope, "project_id": event_project.project.id}
+        original = {**first, **event_scope, "open_obligations": [question]}
+        equivalent = {**second, **event_scope, "open_obligations": [paraphrase]}
+        event_digest = research_sessions._obligation_identity(
+            question,
+            project_id=event_project.project.id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        alias_digest = research_sessions._obligation_identity(
+            paraphrase,
+            project_id=event_project.project.id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        before_time = datetime.now(UTC)
+        assigned_groups, _ = assign_project_obligation_groups(
+            event_project.path, {key1: [event_digest, alias_digest]}
+        )
+        after_time = datetime.now(UTC)
+        committed = read_file(event_project.path, member)
+        recorded = read_alias_events(committed)
+        assert recorded["alias_history_complete"]
+        assert len(recorded["events"]) == 1
+        event = recorded["events"][0]
+        assert event["canonical_id"] == assigned_groups[key1]
+        assert event["alias_id"] == alias_digest
+        assert event["kind"] == "canonical_alias_recorded"
+        assert event["merge_at"] == event["observed_at"]
+        assert before_time <= datetime.fromisoformat(event["merge_at"]) <= after_time
+        passive_events = research_sessions.obligation_ledger_view(
+            [original, equivalent], identity_path=event_project.path
+        )
+        offline_events = research_sessions.obligation_ledger_view(
+            [original, equivalent], identity_state=committed
+        )
+        assert passive_events == offline_events
+        assert passive_events["alias_history_complete"]
+        event_rows = [
+            alias
+            for row in passive_events["obligations"]
+            for alias in row.get("alias_observations", [])
+            if alias["kind"] == "canonical_alias_recorded"
+        ]
+        assert event_rows == [event]
+        assign_project_obligation_groups(event_project.path, {key1: [alias_digest, event_digest]})
+        assert read_file(event_project.path, member) == committed
+
+        # Copy/rebase preserves historical event IDs/time and introduces no
+        # event for copied namespace aliases or repeated dispatch/resume.
+        copied_original = {**original, "project_id": copied_id}
+        copied_equivalent = {**equivalent, "project_id": copied_id}
+        copied_events = rebase_obligation_ids(
+            committed,
+            [
+                (
+                    {"project_id": event_project.project.id, "artifacts": [original, equivalent]},
+                    {"project_id": copied_id, "artifacts": [copied_original, copied_equivalent]},
+                )
+            ],
+        )
+        assert read_alias_events(copied_events) == recorded
+        copied_alias = research_sessions._obligation_identity(
+            paraphrase,
+            project_id=copied_id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        same_copy, _, _ = _group_update(
+            copied_events, {key1: [new_digest, copied_alias]}, observed_at=time_c
+        )
+        assert read_alias_events(same_copy) == recorded
 
     records = [
         {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},

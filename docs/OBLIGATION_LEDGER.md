@@ -66,3 +66,129 @@ convert recovery into scientific resolution. Access notes with an explicit
 immutable source ID, version digest and cause digest may share a conservative
 identity; unqualified prose is not assumed to refer to the same source.
 No additional mandatory structured output is introduced.
+
+
+## Timestamped canonical alias events (M6 producer)
+
+The existing atomic identity member now stores `alias_events` keyed by a stable
+SHA-256 event ID (canonical compact ID and original legacy digest). It records
+the actual UTC allocation transaction time only when a new distinct
+unambiguous digest joins an established group. No event for a group's first
+identity, identical retry, legacy registration already present, or rebased
+copy aliases. The stored original alias ID and event ID/time survive copy and
+export. Later ambiguous aliases remain in saved event history but are excluded
+from supported measurement. No historical times are backfilled. This measures
+actual canonical alias recording, not when a proposition was first uttered.
+
+The passive v2 projection appends `canonical_alias_recorded` events to the
+matching row's `alias_observations` with `event_id`, `canonical_id`, `alias_id`,
+`equivalence_key`, and identical aware `merge_at`/`observed_at` timestamps.
+`equivalent_original_observed` remains a separate text-observation event, not
+a timed merge. `alias_history_complete` is false for pre-instrumentation
+history, known ambiguity, or events without a saved projected obligation.
+`alias_history_recording_started_at`, `ambiguous_alias_event_count`, and
+`unmapped_alias_event_count` qualify the inventory. Count distinct supported
+event IDs within the chosen window even if coverage is incomplete, but do not
+claim a complete deduplication rate from incomplete history. No new prompt
+fields, provider calls or live clocks in the read path.
+
+## Unified Persistent Research Knowledge proposal (O11 + E11)
+
+**Proposal only; explicit operator approval required before UI/API coding.**
+Co-authored contract with PURPLE's source-quality assessment (issue #942).
+Existing surface audit at green combined candidate 961f99bc:
+`frontend/src/main.tsx` ResearchWorkspace renders Current understanding before
+the session list (2381); ResearchSessionContents renders expandable Research
+artifacts (1276–1285), including open obligations and model-reported
+dispositions. Outcome provenance already identifies owning artifact/session.
+`revealEvidence` (2150) opens the owning session, evidence disclosure and
+artifact, focuses it and announces the location; reuse it, don't create
+parallel navigation. `ProjectDescriptionEditor.tsx` 270–324 has accessible
+Source Material disclosure and editable evidence rows; session source warning
+already reveals it. Preserve that behavior and its guest restrictions.
+Current Understanding is a synthesis, not the canonical ledger; do not
+repurpose Research Standards or existing editable source controls.
+
+**Placement and interaction.** One collapsed "Persistent research knowledge"
+disclosure immediately after Current understanding and before the existing
+session list; two stacked subsections, Obligations and Source quality. No
+new route, dialog, menu, polling loop or mandatory workflow. Header summary
+shows effective open/blocked/addressed totals plus an explicit unavailable
+state; expanding loads one authorized project-scoped passive snapshot.
+Use existing meaningful session/collaboration revision refresh, no live
+provider work. Preserve expansion/focus on refresh and ignore stale responses
+after project switches. Show a short status list and optional status/strategy
+filter (view-only, default all); expand a row for original observation
+history, aliases, chronology, advisory importance, specific justification,
+prerequisite IDs and blocking prerequisites. Distinguish reported disposition
+from effective supported closure; include retracted/superseded and unknown,
+reopening and invalidation reason. Dependency links reveal the corresponding
+ledger row; source links use existing evidence pointer/revealEvidence only
+when same project and authorized original available. Never turn pointers into
+citation permissions. No scoring, priority enforcement or editing.
+
+**Source quality.** Session-scoped read-only rows keyed by source ID + content
+SHA-256 + extract SHA-256; recorded retrieval/publication times or unknown.
+Separate transport (retrieved/unavailable/unknown), substantive extraction
+(adequate/partial/inadequate/unknown and typed reason), saved-extract remainder
+(unavailable remainder/no known truncation/unknown), and inspection provenance:
+distinct exact supplied passage IDs, reported cited/claimed-inspected subsets,
+independent verification not established. No coverage percentage without a
+known same-version denominator; no-known-truncation does not mean complete.
+Keep old/retracted/contradictory versions visible as historical evidence
+without permitting new use, and show acquisition attempt/recovery separately
+from scientific closure. Optional sources remain session-specific, never
+auto-added to editable Source Material. Match existing source row only with
+exact version/session attribution, not a URL that may have been edited.
+
+**Read contract (proposed, no endpoint added).** Existing GET
+`/api/projects/current-understanding?path=...` and
+`/api/projects/research-sessions/{session_id}?path=...` in api.py expose
+existing views; neither is the full project ledger. Add a single authorized
+GET `/api/projects/persistent-research-knowledge?path=...` only after approval.
+Reuse `project_obligation_ledger(path)` for canonical v2 rows, counts,
+reported_counts, original/disposition/alias histories, source refs, dependency
+graph, observed_window and acquisition blocker history. Add source-quality
+rows from frozen saved session `supplied_evidence_compilation` sources and
+source_readiness plus `optional_external_evidence`/requests; PURPLE
+`source_readiness()` and accepted-wire passage basis are the trusted producer
+seams, not browser inference. Project/source scope and accepted exact
+version validated server-side; no raw private request bodies, credentials or
+unapproved external URL fetching in response. Use existing project access
+checks and guest policy; private project data never leaks via a guessed ID.
+Bound response/row text and paginate via stable snapshot cursor if necessary;
+return explicit omission/unavailable counts and original references rather
+than silently dropping data. API response carries project ID, snapshot
+revision, coverage flags and two independently qualified subsections.
+No mutation and no inference from omitted records. Exact source projection
+fields/route security and payload limits must be reviewed with PURPLE before
+implementation.
+
+**States and accessibility.** Loading announcement via role=status,
+retryable sanitized error, empty project versus unavailable history explicitly
+different; retain known partial rows with unknown coverage indicator.
+Missing/withheld originals render disabled text and explanation, not dead
+links. Retracted and blocked labels visible in text; no color-only cues.
+Native details/summary or existing accessible button with aria-expanded and
+aria-controls, semantic lists, heading order, visible focus, keyboard
+Enter/Space, keyboard-accessible source links, no forced focus on refresh.
+320px width: stacked rows, wrap long IDs/math/text, no horizontal overflow;
+existing workspace scrolling, no new nested scroll trap. Read-only guest
+access restricted to authorized sample content.
+
+**Acceptance after approval.** Add provider-free browser checks alongside
+`browser_checks/current_understanding.py`,
+`browser_checks/epistemic_integrity.py`, and
+`browser_checks/source_material_735.py`. Test current/recorded counts,
+unresolved→blocked→accepted-addressed→reopened/retracted, dependency links,
+two equivalent originals and distinct conflicting propositions, missing
+legacy times and partial/unavailable history, empty/load/error/retry and
+project-switch races, keyboard/focus/announcements and 320px layout. Exercise
+existing artifact reveal (exact session/artifact, focus and viewport),
+source warning reveal unchanged, same URL different content versions,
+changed/disabled/removed source, partial extraction, missing/retracted/
+contradictory source, exact supplied/cited/claimed-inspected IDs and unknown
+coverage. Verify guest/foreign-project denial, no provider/acquisition or
+project mutations on view/filter/expand, and unchanged original bytes.
+Existing browser checks stay intact. O11/E11 remain partially met until
+operator approval, authorized UI implementation and actual browser evidence.

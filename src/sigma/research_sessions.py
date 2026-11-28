@@ -52,8 +52,10 @@ from sigma.plan_stream import ChatGPTProviderRejection, completed, failure
 from sigma.project_obligation_ids import (
     assign_project_obligation_groups,
     assign_project_obligation_ids,
+    read_alias_events,
     read_obligation_groups,
     read_project_obligation_groups,
+    read_project_obligation_state,
 )
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
@@ -11036,6 +11038,8 @@ def _obligation_ledger(
                 groups, assigned = assign_project_obligation_groups(identity_path, required)
         ambiguous_legacy_ids = set(getattr(assigned, "ambiguous_ids", set()))
         assigned_aliases.update(getattr(assigned, "group_aliases", {}))
+        if lifecycle_diagnostics is not None:
+            lifecycle_diagnostics["ambiguous_alias_ids"] = sorted(ambiguous_legacy_ids)
 
     # Prior-session obligations are frozen at session creation and seed the
     # current ledger. A later current-session note can explicitly reopen one.
@@ -11365,6 +11369,12 @@ def obligation_ledger_view(
 ) -> dict[str, Any]:
     """Passive saved history, with an optional immutable path-free identity snapshot."""
     diagnostics: dict[str, Any] = {}
+    if identity_path is not None:
+        if identity_state is not None:
+            raise ProjectError("Obligation identity snapshot must be used independently")
+        identity_state = read_project_obligation_state(identity_path)
+        if identity_state is not None:
+            identity_path = None
     ordered, missing = obligation_lifecycle.ordered_artifacts(artifacts)
     ledger, _, _ = _obligation_ledger(
         ordered,
@@ -11395,6 +11405,29 @@ def obligation_ledger_view(
     projection["disposition_history_complete"] = not projection["unmapped_dispositions"]
     projection["chronology_unknown_count"] = missing
     projection["chronology_status"] = "partial" if missing else "comparable_saved_times"
+    event_view = read_alias_events(identity_state)
+    by_id = {row["obligation_id"]: row for row in projection["obligations"]}
+    ambiguous_ids = set(diagnostics.get("ambiguous_alias_ids", []))
+    unmapped = 0
+    ambiguous_count = event_view["ambiguous_alias_event_count"]
+    for event in event_view["events"]:
+        identifier = event["canonical_id"]
+        if identifier in ambiguous_ids:
+            ambiguous_count += 1
+        elif identifier not in by_id:
+            # An allocated pending observation may not have a saved artifact yet.
+            # Do not pretend the projected historical inventory is complete.
+            unmapped += 1
+        else:
+            by_id[identifier].setdefault("alias_observations", []).append(event)
+    projection["alias_history_complete"] = (
+        event_view["alias_history_complete"] and not ambiguous_count and not unmapped
+    )
+    projection["alias_history_recording_started_at"] = event_view[
+        "alias_history_recording_started_at"
+    ]
+    projection["ambiguous_alias_event_count"] = ambiguous_count
+    projection["unmapped_alias_event_count"] = unmapped
     return projection
 
 
