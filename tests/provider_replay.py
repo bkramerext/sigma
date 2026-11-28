@@ -493,6 +493,7 @@ async def production_replay(root: Path) -> None:
     from research_sessions import investigation, provider_response, setup, skeptic, wait_for
 
     from sigma import research_sessions, session_log
+    from sigma.research_state import current_understanding
 
     baseline = root / "baseline.sigma"
     view, strategy, credential, config = await setup(baseline)
@@ -548,8 +549,6 @@ async def production_replay(root: Path) -> None:
         assert len(result["artifacts"]) == 1
         assert [step["role"] for step in result["steps"]] == ["investigator", "skeptic"]
     assert_accepted_equivalence(original, repeated)
-    from sigma.research_state import current_understanding
-
     original_state = current_understanding(str(recorded_path))
     repeated_state = current_understanding(str(replayed_path))
     assert original_state == repeated_state
@@ -593,6 +592,36 @@ async def production_replay(root: Path) -> None:
 
     with synthetic_transport(credential, config, forbidden):
         verify_history_migration(root, recorded_path, original)
+
+    # A separate fixture-driven new session tests cumulative research rather
+    # than pretending its changed context is strict replay of the first tape.
+    prior_id = repeated["artifacts"][0]["id"]
+    continuation_outputs = iter((investigation(1), skeptic(1)))
+    continuation_requests = []
+
+    def continuation(request: httpx.Request) -> httpx.Response:
+        continuation_requests.append(request_digest(request))
+        assert prior_id.encode("ascii") in request.content, "Prior accepted finding absent from continuation"
+        return httpx.Response(200, json=provider_response(next(continuation_outputs)))
+
+    with synthetic_transport(credential, config, continuation):
+        next_session = await research_sessions.start_session(
+            str(replayed_path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        continued = await wait_for(replayed_path, next_session["id"])
+        session_log.flush()
+    assert len(continuation_requests) == 2
+    assert continued["status"] == "ended" and continued["calls_used"] == 2
+    assert continued["id"] != repeated["id"]
+    assert len(continued["artifacts"]) == 1 and continued["artifacts"][0]["id"] != prior_id
+    assert research_sessions.get_session(str(replayed_path), repeated["id"])["artifacts"] == repeated["artifacts"]
+    cumulative = current_understanding(str(replayed_path))
+    assert cumulative["session_count"] == 2 and len(cumulative["findings"]) == 2
+    assert any(
+        row["first_source"]["artifact_id"] == prior_id
+        for row in cumulative["continuity"]["foundational_versions"]
+    )
+    print("PASS new bounded session receives prior accepted research without duplicate acceptance")
 
 
 def verify_history_migration(root: Path, source: Path, result: dict) -> None:
