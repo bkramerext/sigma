@@ -1327,6 +1327,104 @@ def _test_canonical_resolution_export(path: Any) -> None:
     print("PASS canonical v2 path-backed/frozen resolution rates and corrupted wire exclusion")
 
 
+def _assert_partial_measurement(
+    receipts: list[tuple[int, str, str]], saved: dict[str, Any], economics: dict[str, Any]
+) -> None:
+    """Reconcile an independent offline transport log to exact persisted receipt identities."""
+    steps = saved["steps"]
+    measured = economics["attempts"]
+    summary = economics["session"]
+    ledger = saved["hard_budget_ledger"]
+    # Only bounded structural metadata: no raw requests, outputs or provider secrets.
+    diagnostic = {
+        "transport": [(cycle, role, digest[:12]) for cycle, role, digest in receipts[:4]],
+        "saved": [
+            {
+                "id": row.get("id"),
+                "role": row.get("role"),
+                "cycle": row.get("cycle"),
+                "usage": row.get("observed_token_usage"),
+                "status": row.get("token_usage_status"),
+                "budget": row.get("hard_budget_status"),
+            }
+            for row in steps[:4]
+        ],
+        "projected": [
+            {
+                key: row.get(key)
+                for key in (
+                    "attempt_id",
+                    "role",
+                    "cycle",
+                    "receipt",
+                    "input_tokens",
+                    "output_tokens",
+                )
+            }
+            for row in measured[:4]
+        ],
+        "input_summary": summary["input_tokens"],
+        "output_summary": summary["output_tokens"],
+        "ledger": [(row.get("call_id"), row.get("status")) for row in ledger["calls"][:4]],
+    }
+    # The bounded one-pair fixture may terminate after AI #1 or record both
+    # roles. Neither path permits another cycle, a retry or duplicate dispatch.
+    slots = [(cycle, role) for cycle, role, _ in receipts]
+    assert slots in ([(1, "investigator")], [(1, "investigator"), (1, "skeptic")]), diagnostic
+    assert len({digest for _, _, digest in receipts}) == len(receipts), diagnostic
+    accepted_ids: set[str] = set()
+    for cycle, role, digest in receipts:
+        matches = [
+            row
+            for row in steps
+            if row.get("cycle") == cycle
+            and row.get("role") == role
+            and row.get("provider_input_audit", {}).get("request_body_sha256") == digest
+        ]
+        assert len(matches) == 1, diagnostic
+        step = matches[0]
+        identifier = step["id"]
+        assert isinstance(identifier, str) and identifier not in accepted_ids, diagnostic
+        accepted_ids.add(identifier)
+        assert step["provider_input_audit"]["status"] == "provider_response_received", diagnostic
+        assert step["observed_token_usage"] == {
+            "input_tokens": 17,
+            "output_tokens": None,
+            "cached_input_tokens": None,
+            "reasoning_tokens": None,
+        }, diagnostic
+        assert step["token_usage_status"] == "unavailable", diagnostic
+        assert step.get("hard_budget_status") == "unknown_usage_reserved", diagnostic
+        projected = [row for row in measured if row.get("attempt_id") == identifier]
+        assert len(projected) == 1, diagnostic
+        row = projected[0]
+        assert row["receipt"] == "confirmed", diagnostic
+        assert (row["cycle"], row["role"]) == (cycle, role), diagnostic
+        assert row["input_tokens"] == 17 and row["output_tokens"] is None, diagnostic
+        assert row["cached_input_tokens"] is None, diagnostic
+        assert row["api_rate_equivalent_usd"] is None, diagnostic
+        reservations = [row for row in ledger["calls"] if row.get("call_id") == identifier]
+        assert len(reservations) == 1 and reservations[0]["status"] == "unknown", diagnostic
+        assert reservations[0]["input_token_bound"] > 0, diagnostic
+        assert reservations[0]["output_token_reservation"] > 0, diagnostic
+    # Do not permit an unobserved metered or duplicated attempt to explain the subtotal.
+    assert len(accepted_ids) == len(receipts), diagnostic
+    confirmed = [row["attempt_id"] for row in measured if row["receipt"] == "confirmed"]
+    assert len(confirmed) == len(accepted_ids) and set(confirmed) == accepted_ids, diagnostic
+    for row in measured:
+        if row["attempt_id"] not in accepted_ids:
+            assert row["input_tokens"] is None and row["output_tokens"] is None, diagnostic
+    assert summary["input_tokens"]["reported_attempts"] == len(receipts), diagnostic
+    assert summary["input_tokens"]["known_subtotal"] == 17 * len(receipts), diagnostic
+    assert summary["output_tokens"]["reported_attempts"] == 0, diagnostic
+    assert summary["output_tokens"]["total"] is None, diagnostic
+    assert ledger["blocked_reason"], diagnostic
+    print(
+        f"PASS partial usage reconciliation: {len(receipts)} exact transport receipts, "
+        f"{17 * len(receipts)} reported input tokens, unknown output and retained liability"
+    )
+
+
 async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     """Production scheduler and durable records under the existing offline transport."""
     from uuid import uuid4
@@ -1344,7 +1442,8 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         "turns_per_round": 1,
         "model_calls": 4 if passage else 2,
     }
-    calls = []
+    calls: list[tuple[int, str]] = []
+    partial_receipts: list[tuple[int, str, str]] = []
     source = "A saved spectral boundary is a conditional mathematical claim."
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1367,6 +1466,9 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
                 ]
         raw = provider_response(output)
         if not passage:
+            assert role in ("research_investigator", "research_skeptic")
+            digest = hashlib.sha256(request.content).hexdigest()
+            partial_receipts.append((cycle, role.removeprefix("research_"), digest))
             raw["usage"] = {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}
         return httpx.Response(200, json=raw)
 
@@ -1413,14 +1515,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         assert links and links[0]["passages"][0]["source_id"] == "saved-source"
         assert links[0]["inspection_status"] == "unknown"
     else:
-        assert calls
-        first = saved["steps"][0]
-        assert first["observed_token_usage"]["input_tokens"] == 17
-        assert first["observed_token_usage"]["output_tokens"] is None
-        assert first["token_usage_status"] == "unavailable"
-        assert economics["session"]["input_tokens"]["known_subtotal"] == 17
-        assert economics["session"]["output_tokens"]["total"] is None
-        assert first.get("hard_budget_status") == "unknown_usage_reserved"
+        _assert_partial_measurement(partial_receipts, saved, economics)
     print(
         "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
     )
