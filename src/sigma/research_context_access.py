@@ -11,7 +11,6 @@ from typing import Any
 MAX_HISTORY_REQUESTS = 4
 MAX_HISTORY_RESULT_BYTES = 48_000
 MAX_HISTORY_TOTAL_BYTES = 96_000
-POINTER = "pointer_only_original_not_supplied"
 
 _STOP_WORDS = frozenset(
     {
@@ -180,7 +179,13 @@ def role_retrieval_requests(
             ):
                 continue
             identity = [
-                record.get("id"), record.get("strategy_id"), origin_cycle, name, index, kind, target
+                record.get("id"),
+                record.get("strategy_id"),
+                origin_cycle,
+                name,
+                index,
+                kind,
+                target,
             ]
             entry = {
                 "request_id": _digest(identity),
@@ -307,13 +312,25 @@ def reconcile_retrieval_results(context: dict[str, Any]) -> None:
     if not isinstance(catalog, dict):
         catalog = build_catalog(context)
     for result in context.get("context_retrieval_results", []):
+        if result.get("status") == "available" and result.get("passage_ids"):
+            from importlib import import_module
+            from importlib.util import find_spec
+
+            permissions = (
+                import_module("sigma.research_source_quality").passage_permissions(context)
+                if find_spec("sigma.research_source_quality") is not None
+                else set()
+            )
+            if not set(result["passage_ids"]) <= permissions:
+                result["status"] = "omitted_or_invalid_passage"
+            continue
         if result.get("status") != "selected_for_dispatch":
             continue
         field = "prior_artifacts" if result.get("category") == "own" else "prior_session_findings"
         available = any(
             row.get("id") == result.get("artifact_id")
             and row.get("retrieval_requested") is True
-            and row.get("evidence_availability") != "pointer_only_original_not_supplied"
+            and not _partial(row)
             for row in context.get(field, [])
             if isinstance(row, dict)
         )
@@ -335,7 +352,10 @@ def finalize_access_manifest(context: dict[str, Any]) -> None:
     if access["role"] == "investigator":
         source = catalog["current_investigator"]
         access["step_citable"] = source.get("step_id") is not None
-        if source["availability"] != "complete" and access["status"] == "complete_saved_output_supplied":
+        if (
+            source["availability"] != "complete"
+            and access["status"] == "complete_saved_output_supplied"
+        ):
             access["status"] = (
                 "partial_saved_output_supplied"
                 if source["availability"] == "extract"
@@ -344,7 +364,8 @@ def finalize_access_manifest(context: dict[str, Any]) -> None:
     else:
         source = catalog["own"].get(access.get("artifact_id"), {})
         access["artifact_citable"] = (
-            source.get("availability") in {"complete", "extract"} and not source.get("conflicted")
+            source.get("availability") in {"complete", "extract"}
+            and not source.get("conflicted")
         )
     manifest = context["context_manifest"]
     manifest["current_peer_access"] = dict(access)

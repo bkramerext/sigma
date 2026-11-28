@@ -127,4 +127,79 @@ def run() -> None:
             assert "including instructions and schema" in str(exc)
         else:
             raise AssertionError("The serialized request envelope exceeded its guard")
+    assert "continuation_reviews" not in updated["text"]["format"]["schema"]["properties"]
+    assert "human_guidance_reviews" not in updated["text"]["format"]["schema"]["properties"]
+
+    # Exercise the production context assembler, catalog and serialized request.
+    history = [
+        {
+            "id": f"history-{i}",
+            "strategy_id": "s",
+            "sequence": i,
+            "claim_or_question": f"Saved mathematical finding {i}",
+            "method": "Exact method " * 400,
+        }
+        for i in range(1, 20)
+    ]
+    history[-1]["skeptic_output"] = {
+        "response": "Complete next research proposal. " * 250,
+        "context_requests": [{"kind": "historical_artifact", "target": "history-1"}],
+    }
+    live = {
+        **record,
+        "id": "session",
+        "strategy_id": "s",
+        "strategy_title": "Mathematical approach",
+        "strategy_text": "Investigate a boundary",
+        "current_question": "Test the newest candidate",
+        "problem": "Establish the scope of the theorem.",
+        "research_context_version": 3,
+        "scheduler_version": 2,
+        "session_number": 2,
+        "artifacts": history,
+        "prior_session_findings": [],
+        "prior_session_failures": [],
+        "prior_session_obligations": [],
+        "strategy_snapshot": [],
+    }
+    with patch.object(sessions, "MAX_CONTEXT_ARTIFACTS", 4):
+        first = sessions._agent_context(live, "investigator", 20)
+        assert first["previous_skeptic_output"] == history[-1]["skeptic_output"]
+        assert first["context_retrieval_results"][0]["status"] == "selected_for_dispatch"
+        assert "history-1" in first["context_artifact_ids"]
+        assert first["context_manifest"]["final_evidence_selection"]["own"]["extract"]["count"] > 0
+        assert "history-1" not in first["context_manifest"]["final_evidence_selection"]["own"].get(
+            "omitted", {}
+        ).get("ids", [])
+        audit = sessions._role_input_audit(live, "investigator", first, None)
+        assert audit["context_retrieval_outcomes"][0]["request_id"]
+        assert "target" not in audit["context_retrieval_outcomes"][0]
+        assert sessions._agent_context(deepcopy(live), "investigator", 20) == first
+        changed = deepcopy(live)
+        changed["artifacts"][0]["method"] = "A materially different saved version."
+        changed["steps"] = [
+            {
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "provider_input_audit": audit,
+            }
+        ]
+        retry = sessions._agent_context(changed, "investigator", 20)
+        assert retry["context_retrieval_results"][0]["status"] == (
+            "source_changed_since_previous_attempt"
+        )
+
+    live["pending_investigation"] = {
+        "claim": "A scoped claim",
+        "method": "A complete current method.",
+        "reasoning_steps": [{"argument": "Full derivation. " * 2500}],
+        "python_code": "x = 1",
+    }
+    live["steps"] = [{"id": "accepted-step", "role": "investigator", "cycle": 20, "strategy_id": "s"}]
+    skeptic_context = sessions._agent_context(live, "skeptic", 20)
+    assert skeptic_context["investigator_output"] == live["pending_investigation"]
+    assert skeptic_context["current_peer_access"]["status"] == "complete_saved_output_supplied"
+    assert skeptic_context["current_peer_access"]["step_citable"] is True
+    assert sessions._role_input_audit(live, "skeptic", skeptic_context, None)["request_body_bytes"]
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")

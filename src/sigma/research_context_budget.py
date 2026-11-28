@@ -333,77 +333,81 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
 
     compacted: dict[str, int] = {}
     pointers: dict[str, list[str]] = {}
-    history_fields: tuple[tuple[str, str], ...] = (
+    history_fields = (
         ("prior_artifacts", "id"),
         ("prior_session_findings", "id"),
         ("other_strategy_evidence", "artifact_id"),
     )
-    if "current_peer_access" in context:
-        history_fields = tuple(reversed(history_fields))
-    for field, id_field in history_fields:
-        entries = context.get(field)
-        if not isinstance(entries, list):
+    material_ids = {
+        source_id
+        for group in manifest.get("sources", [])
+        if isinstance(group, dict)
+        and group.get("category") == "current_session_material_evidence"
+        and group.get("status") == "selected"
+        for source_id in group.get("source_ids", [])
+        if isinstance(source_id, str)
+    }
+    ranked: list[tuple[tuple[int, ...], str, str, int]] = []
+    modern = "current_peer_access" in context
+    if modern:
+        from sigma.research_context_access import history_relevance, relevance_terms
+
+        terms = relevance_terms(
+            str(context.get("question", "")) + " " + str(context.get("strategy", ""))
+        )
+    else:
+        terms = set()
+    for field_rank, (field, id_field) in enumerate(history_fields):
+        for index, row in enumerate(context.get(field, [])):
+            if not isinstance(row, dict) or not isinstance(row.get(id_field), str):
+                continue
+            material = field == "prior_artifacts" and row[id_field] in material_ids
+            current_peer = row.get("current_peer_argument") is True
+            requested = row.get("retrieval_requested") is True
+            critical = (
+                row.get("coordinator_decision")
+                in {"stop_decisive_counterexample", "stop_retracted_claim"}
+                or bool(row.get("retracted_by_artifact_ids"))
+            )
+            if modern:
+                # All history competes in one budget. Keep explicit requests
+                # and counterevidence/material before routine relevant history;
+                # the immediate full peer and mandatory premise stay outside it.
+                priority = (
+                    int(requested or material or critical),
+                    int(current_peer),
+                    history_relevance(terms, row),
+                    index,
+                    field_rank,
+                )
+            else:
+                priority = (
+                    field_rank,
+                    int(requested),
+                    int(material),
+                    int(current_peer),
+                    index,
+                )
+            ranked.append((priority, field, id_field, index))
+    for _, field, id_field, index in sorted(ranked):
+        if _bytes(context) <= limit:
+            break
+        entry = context[field][index]
+        marker = {
+            id_field: entry[id_field],
+            "evidence_availability": "pointer_only_original_not_supplied",
+            "note": "Saved original retained; not included or verified in this agent request.",
+        }
+        if field == "prior_artifacts":
+            for key in ("strategy_id", "session_id", "sequence"):
+                if key in entry:
+                    marker[key] = entry[key]
+            marker["extract_truncated_fields"] = ["budget_compacted_original_not_supplied"]
+        if _bytes(marker) >= _bytes(entry):
             continue
-        # Compact optional extracts before material evidence, then older
-        # entries before newer ones within each priority class.
-        material_ids = (
-            {
-                source_id
-                for group in manifest.get("sources", [])
-                if isinstance(group, dict)
-                and group.get("category") == "current_session_material_evidence"
-                and group.get("status") == "selected"
-                for source_id in group.get("source_ids", [])
-                if isinstance(source_id, str)
-            }
-            if field == "prior_artifacts"
-            else set()
-        )
-
-        # Bind per-field locals before the sort key: no loop-variable capture.
-        rows: list[Any] = entries
-        field_name = id_field
-        material: set[str] = material_ids
-
-        def is_material(
-            index: int, *, items: list[Any] = rows, key: str = field_name, ids: set[str] = material
-        ) -> bool:
-            item = items[index]
-            return isinstance(item, dict) and item.get(key) in ids
-
-        def has_current_peer_argument(index: int, *, items: list[Any] = rows) -> bool:
-            row = items[index]
-            return isinstance(row, dict) and row.get("current_peer_argument") is True
-
-        def requested(index: int, *, items: list[Any] = rows) -> bool:
-            row = items[index]
-            return isinstance(row, dict) and row.get("retrieval_requested") is True
-
-        indices = sorted(
-            range(len(rows)),
-            key=lambda i: (requested(i), is_material(i), has_current_peer_argument(i), i),
-        )
-        for index in indices:
-            entry = entries[index]
-            if _bytes(context) <= limit:
-                break
-            if not isinstance(entry, dict) or not isinstance(entry.get(id_field), str):
-                continue
-            marker = {
-                id_field: entry[id_field],
-                "evidence_availability": "pointer_only_original_not_supplied",
-                "note": "Saved original retained; not included or verified in this agent request.",
-            }
-            if field == "prior_artifacts":
-                for key in ("strategy_id", "session_id", "sequence"):
-                    if key in entry:
-                        marker[key] = entry[key]
-                marker["extract_truncated_fields"] = ["budget_compacted_original_not_supplied"]
-            if _bytes(marker) >= _bytes(entry):
-                continue
-            entries[index] = marker
-            compacted[field] = compacted.get(field, 0) + 1
-            pointers.setdefault(field, []).append(entry[id_field])
+        context[field][index] = marker
+        compacted[field] = compacted.get(field, 0) + 1
+        pointers.setdefault(field, []).append(entry[id_field])
 
     # A pointer is discoverable history, not a supplied source suitable as
     # evidence for an argument, cross-strategy link or obligation closure.

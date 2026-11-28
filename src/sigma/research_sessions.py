@@ -29,7 +29,7 @@ from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
 
 from sigma import (
     cloud_research,
@@ -410,16 +410,26 @@ class ContextReasoningAssessment(ReasoningAssessment):
     basis_passage_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
-class ContextInvestigator(Investigator):
-    context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
-    reasoning_steps: list[ContextReasoningStep] = Field(max_length=24)
-
-
-class ContextSkeptic(Skeptic):
-    context_requests: list[ContextRetrievalRequest] = Field(default_factory=list, max_length=2)
-    reasoning_assessments: list[ContextReasoningAssessment] = Field(max_length=24)
-    response: str = Field(min_length=1, max_length=12000)
-    argument_summary: str = Field(max_length=12000)
+ContextInvestigator = create_model(
+    "ContextInvestigator",
+    __base__=Investigator,
+    context_requests=(
+        list[ContextRetrievalRequest],
+        Field(default_factory=list, max_length=2),
+    ),
+    reasoning_steps=(list[ContextReasoningStep], Field(max_length=24)),
+)
+ContextSkeptic = create_model(
+    "ContextSkeptic",
+    __base__=Skeptic,
+    context_requests=(
+        list[ContextRetrievalRequest],
+        Field(default_factory=list, max_length=2),
+    ),
+    reasoning_assessments=(list[ContextReasoningAssessment], Field(max_length=24)),
+    response=(str, Field(min_length=1, max_length=12_000)),
+    argument_summary=(str, Field(max_length=12_000)),
+)
 
 
 def _role_schema_model(role: str, context: Mapping[str, Any]) -> type[BaseModel]:
@@ -4115,6 +4125,80 @@ def _research_schema(model: type[BaseModel]) -> dict[str, Any]:
     return schema
 
 
+def _inactive_role_lists(role: str, context: dict[str, Any]) -> set[str]:
+    """Omit only procedures whose entire authorized input is absent."""
+    if "current_peer_access" not in context:
+        return set()
+    fields = {
+        name
+        for name, supplied in (
+            ("human_guidance_reviews", context.get("human_guidance")),
+            ("continuation_reviews", context.get("approved_continuation")),
+            ("computational_citations", _computation_citation_targets(context)),
+        )
+        if not supplied
+    }
+    if role == "investigator":
+        if not context.get("prior_session_failure_attempt_ids"):
+            fields.add("prior_session_failure_attempt_ids")
+    else:
+        if not context.get("peer_handoffs"):
+            fields.add("peer_handoff_reviews")
+        if not context.get("obligation_ledger"):
+            fields.add("obligation_reviews")
+    return fields
+
+
+def _role_wire_schema(role: str, context: dict[str, Any]) -> dict[str, Any]:
+    schema = _research_schema(_role_schema_model(role, context))
+    inactive = _inactive_role_lists(role, context)
+    if "current_peer_access" not in context:
+        return schema
+
+    def drop_fields(node: dict[str, Any], names: set[str]) -> None:
+        for name in names:
+            node["properties"].pop(name, None)
+        node["required"] = list(node["properties"])
+
+    drop_fields(schema, inactive)
+    if not context.get("retrieved_source_passages"):
+        for definition in schema.get("$defs", {}).values():
+            if "basis_passage_ids" in definition.get("properties", {}):
+                drop_fields(definition, {"basis_passage_ids"})
+    # Retain only reachable definitions; strict provider schemas remain
+    # closed and fully required for every field actually offered.
+    definitions = schema.get("$defs", {})
+    reachable: set[str] = set()
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                name = ref.removeprefix("#/$defs/")
+                if name not in reachable:
+                    reachable.add(name)
+                    visit(definitions[name])
+            for key, value in node.items():
+                if key != "$defs":
+                    visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value)
+
+    visit(schema)
+    schema["$defs"] = {key: value for key, value in definitions.items() if key in reachable}
+    return schema
+
+
+def _normalize_inactive_role_lists(
+    role: str, context: dict[str, Any], data: dict[str, Any]
+) -> None:
+    for field in _inactive_role_lists(role, context):
+        if field in data and data[field] != []:
+            raise ProjectError(f"Research response included an unsupplied procedure: {field}")
+        data[field] = []
+
+
 def _role_instructions(role: str, context: dict[str, Any]) -> str:
     # Keep the established wire schema and pair-slot IDs; only change agent behavior.
     # In Brainstorm mode both participants investigate and challenge their own ideas.
@@ -4267,7 +4351,8 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "A result pointer or unavailable status is not evidence; rely only on "
             "actual supplied content and the final evidence permissions. "
             "For basis_passage_ids use only exact supplied retrieved_source_passages IDs; "
-            "otherwise use an empty array. Passage access does not independently verify a claim."
+            "when that field is offered. Passage access does not independently verify a claim. "
+            "The strict schema omits procedures with no authorized input; do not add them."
             if "current_peer_access" in context
             else ""
         )
@@ -4289,10 +4374,13 @@ _SECRET_LIKE_INPUT = re.compile(
 
 
 def _role_request_payload(
-    record: dict[str, Any], role: str, context: dict[str, Any]
+    record: dict[str, Any],
+    role: str,
+    context: dict[str, Any],
+    *,
+    enforce_limit: bool = True,
 ) -> dict[str, Any]:
     """Build the exact non-header request body used by a single agent call."""
-    schema_model = _role_schema_model(role, context)
     # Snapshot, not live preferences: a resumed session or retry must reuse
     # precisely the original ethos, regardless of subsequent user edits.
     context = dict(context)
@@ -4322,7 +4410,7 @@ def _role_request_payload(
         != len(input_text.encode("utf-8"))
     ):
         raise ProjectError("Final research evidence catalog or wire byte count is inconsistent")
-    if len(input_text.encode("utf-8")) > _agent_dispatch_guard_bytes(record):
+    if enforce_limit and len(input_text.encode("utf-8")) > _agent_dispatch_guard_bytes(record):
         raise _research_context_guard_error(
             context,
             record=record,
@@ -4341,7 +4429,7 @@ def _role_request_payload(
                 "type": "json_schema",
                 "name": f"research_{role}",
                 "strict": True,
-                "schema": _research_schema(schema_model),
+                "schema": _role_wire_schema(role, context),
             }
         },
     }
@@ -4359,7 +4447,7 @@ def _role_request_payload(
     # instructions and the strict schema must fit the conservative guard.
     body_bytes = len(_serialized_role_request(payload))
     limit = _agent_wire_guard_bytes(record)
-    if body_bytes > limit and "current_peer_access" in context:
+    if enforce_limit and body_bytes > limit and "current_peer_access" in context:
         raise ResearchContextLimitError(
             f"Serialized research request requires {body_bytes:,} UTF-8 bytes "
             f"(including instructions and schema); limit {limit:,}. "
@@ -4408,6 +4496,15 @@ def _role_input_audit(
                     context.get("context_manifest", {}).get("final_evidence_selection", {})
                 ),
                 "wire_guard_enforced": True,
+                "stable_instruction_schema_sha256": hashlib.sha256(
+                    _serialized_role_request(
+                        {
+                            "model": payload["model"],
+                            "instructions": payload["instructions"],
+                            "text": payload["text"],
+                        }
+                    )
+                ).hexdigest(),
             }
             if "current_peer_access" in context
             else {}
@@ -9272,6 +9369,7 @@ async def _call_provider(
                 "provider_response_id": raw.get("id"),
             },
         )
+    _normalize_inactive_role_lists(role, context, data)
     try:
         validated = schema_model.model_validate(data).model_dump(exclude_unset=True)
     except ValidationError as exc:
@@ -9690,19 +9788,13 @@ def _attach_requested_history(
             if category == "own" or row.get("id") not in approved
         ]
     rows, results = select_requested_history(requests, candidates, unavailable_history=unavailable)
-    for category, row in rows:
-        field = "prior_artifacts" if category == "own" else "prior_session_findings"
-        context[field] = [
-            item for item in context.get(field, []) if item.get("id") != row["id"]
-        ] + [row]
     # PURPLE owns the additive saved-passage service. Until its code is
     # integrated, report unavailable, rather than fabricating or fetching evidence.
     if any(result["kind"] == "external_evidence" for result in results):
+        from importlib import import_module
         from importlib.util import find_spec
 
         if find_spec("sigma.research_source_quality") is not None:
-            from importlib import import_module
-
             lookup = import_module("sigma.research_source_quality").lookup_saved_passages
             passages: dict[str, Any] = {}
             for result in results:
@@ -9714,6 +9806,49 @@ def _attach_requested_history(
                 result["omitted_count"] = found["omitted_count"]
                 passages.update({row["id"]: row for row in found["passages"]})
             context["retrieved_source_passages"] = list(passages.values())
+    # Exact pre-dispatch audits survive retries and restarts. Do not silently
+    # substitute a different source/version for the same causal request.
+    previous = {}
+    for step in record.get("steps", []):
+        if (
+            step.get("strategy_id") == strategy_id
+            and step.get("role") == role
+            and step.get("cycle") == cycle
+        ):
+            audit = step.get("provider_input_audit") or {}
+            for result in audit.get("context_retrieval_outcomes", []):
+                previous.setdefault(result["request_id"], result)
+    for result in results:
+        earlier = previous.get(result["request_id"])
+        if earlier and any(
+            earlier.get(key) is not None and earlier.get(key) != result.get(key)
+            for key in ("source_digest", "passage_ids")
+        ):
+            result["status"] = "source_changed_since_previous_attempt"
+    accepted_ids = {
+        item["artifact_id"]
+        for item in results
+        if item.get("status") == "selected_for_dispatch"
+    }
+    for category, row in rows:
+        if row["id"] not in accepted_ids:
+            continue
+        field = "prior_artifacts" if category == "own" else "prior_session_findings"
+        context[field] = [
+            item for item in context.get(field, []) if item.get("id") != row["id"]
+        ] + [row]
+    accepted_passages = {
+        identifier
+        for result in results
+        if result.get("status") == "available"
+        for identifier in result.get("passage_ids", [])
+    }
+    if "retrieved_source_passages" in context:
+        context["retrieved_source_passages"] = [
+            row
+            for row in context["retrieved_source_passages"]
+            if row["id"] in accepted_passages
+        ]
     context["context_retrieval_results"] = results
 
 
@@ -10382,23 +10517,27 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         # measurement. The full peer output is not a routine compaction target.
         role = "skeptic" if access["role"] == "investigator" else "investigator"
         limit = _agent_wire_guard_bytes(record)
-        for _ in range(3):
-            if _json_bytes(context) > _agent_dispatch_guard_bytes(record):
-                break
-            try:
-                _role_request_payload(record, role, context)
-                break
-            except ResearchContextLimitError:
-                if context.get("retrieved_source_passages"):
-                    context.pop("retrieved_source_passages")
-                    for result in context.get("context_retrieval_results", []):
-                        if result.get("passage_ids"):
-                            result["status"] = "omitted_dispatch_budget"
-                target = min(MAX_AGENT_CONTEXT_BYTES, max(1, limit // 2))
-                finalize_dispatch_evidence(context, limit=target)
-                reconcile_retrieval_results(context)
-                finalize_access_manifest(context)
-                _refresh_context_manifest_bytes(context)
+        for _ in range(4):
+            size = _json_bytes(context)
+            payload = _role_request_payload(record, role, context, enforce_limit=False)
+            wire_size = len(_serialized_role_request(payload))
+            excess = max(
+                0, wire_size - limit, size - _agent_dispatch_guard_bytes(record)
+            )
+            if not excess:
+                return
+            if context.get("retrieved_source_passages"):
+                context.pop("retrieved_source_passages")
+                for result in context.get("context_retrieval_results", []):
+                    if result.get("passage_ids"):
+                        result["status"] = "omitted_dispatch_budget"
+            target = min(MAX_AGENT_CONTEXT_BYTES, max(1, size - excess - 1024))
+            finalize_dispatch_evidence(context, limit=target)
+            reconcile_retrieval_results(context)
+            finalize_access_manifest(context)
+            _refresh_context_manifest_bytes(context)
+        # Fail safely in preflight if protected mandatory content cannot fit.
+        _role_request_payload(record, role, context)
 
 
 def _refresh_context_manifest_bytes(context: dict[str, Any]) -> None:
