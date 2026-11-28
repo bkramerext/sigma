@@ -918,7 +918,9 @@ def obligation_rates(
         return {"status": "unavailable", "window_start": window_start, "window_end": window_end}
     created: set[str] = set()
     aliases: set[str] = set()
-    alias_events: set[tuple[str, str, str]] = set()
+    alias_events: dict[str, tuple[str, str, datetime, str]] = {}
+    conflicting_events: set[str] = set()
+    alias_event_ids: dict[tuple[str, str], str] = {}
     equivalent_observations: set[tuple[str, str, str]] = set()
     unknown_alias_events = 0
     resolved: set[str] = set()
@@ -959,12 +961,35 @@ def obligation_rates(
                 ):
                     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
                     equivalent_observations.add((identifier, digest, observed_at.isoformat()))
+                if observation.get("kind") == "equivalent_original_observed":
+                    # Observation of equivalent wording is not an allocator event.
+                    continue
                 at = timestamp(observation.get("merge_at"))
                 alias = observation.get("alias_id")
-                if at is None or not isinstance(alias, str):
+                event_id = observation.get("event_id")
+                group = observation.get("equivalence_key")
+                if (
+                    observation.get("kind") != "canonical_alias_recorded"
+                    or observation.get("canonical_id") != identifier
+                    or at is None
+                    or timestamp(observation.get("observed_at")) != at
+                    or not isinstance(alias, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", alias) is None
+                    or not isinstance(event_id, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", event_id) is None
+                    or not isinstance(group, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", group) is None
+                ):
                     unknown_alias_events += 1
-                elif in_window(at):
-                    alias_events.add((identifier, alias, at.isoformat()))
+                    continue
+                event = (identifier, alias, at, group)
+                previous_event = alias_events.setdefault(event_id, event)
+                if previous_event != event:
+                    conflicting_events.add(event_id)
+                pair = (identifier, alias)
+                previous_id = alias_event_ids.setdefault(pair, event_id)
+                if previous_id != event_id:
+                    conflicting_events.update((previous_id, event_id))
         elif row.get("alias_ids"):
             unknown_alias_events += 1
         history = row.get("disposition_history")
@@ -1018,6 +1043,11 @@ def obligation_rates(
                     ):
                         reopened.add(identifier)
                 previous = effective
+    timed_events = sum(
+        event_id not in conflicting_events and in_window(event[2])
+        for event_id, event in alias_events.items()
+    )
+    unknown_alias_events += len(conflicting_events)
     duration_hours = (end - start).total_seconds() / 3600
     complete = (
         missing == 0
@@ -1047,11 +1077,13 @@ def obligation_rates(
         "current_reported_addressed": current_reported if canonical_v2 else None,
         "resolution_basis": "accepted_exact_wire_history" if canonical_v2 else "unavailable",
         "observed_aliases_all_time": len(aliases),
-        "observed_timed_alias_merges": len(alias_events),
+        "observed_timed_alias_merges": timed_events,
+        "conflicting_alias_event_count": len(conflicting_events),
+        "alias_history_complete": ledger.get("alias_history_complete") is True,
         "equivalent_original_observations": len(equivalent_observations),
         "unknown_alias_timing_observations": unknown_alias_events,
         "deduplication_rate": (
-            len(alias_events) / duration_hours
+            timed_events / duration_hours
             if complete
             and unknown_alias_events == 0
             and ledger.get("alias_history_complete") is True

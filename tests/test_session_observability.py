@@ -972,6 +972,51 @@ def _test_independent_rq() -> None:
     partial = {**observed_ledger, "chronology_unknown_count": 1}
     assert research_metrics.project_obligation_rates(partial)["resolution_per_hour"] is None
     assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
+    # Canonical producer event identity, not wording or a guessed timestamp.
+    timed = deepcopy(observed_ledger)
+    timed["alias_history_complete"] = True
+    event = {
+        "kind": "canonical_alias_recorded",
+        "event_id": "a" * 64,
+        "canonical_id": "canonical",
+        "alias_id": "b" * 64,
+        "equivalence_key": "c" * 64,
+        "merge_at": "2026-01-01T01:30:00+00:00",
+        "observed_at": "2026-01-01T01:30:00+00:00",
+    }
+    timed["obligations"][0]["alias_observations"] = [
+        event,
+        deepcopy(event),
+        {
+            "kind": "equivalent_original_observed",
+            "text": "Equivalent recorded wording",
+            "observed_at": event["observed_at"],
+            "merge_at": None,
+        },
+    ]
+    dedup = research_metrics.project_obligation_rates(timed)
+    assert dedup["observed_timed_alias_merges"] == 1
+    assert dedup["equivalent_original_observations"] == 1
+    assert dedup["deduplication_rate"] == 1
+    assert research_metrics.obligation_rates(
+        timed, window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T01:30:00+00:00",
+    )["observed_timed_alias_merges"] == 0
+    assert research_metrics.obligation_rates(
+        timed, window_start="2026-01-01T01:30:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )["observed_timed_alias_merges"] == 1
+    legacy = {**timed, "alias_history_complete": False}
+    assert research_metrics.project_obligation_rates(legacy)["deduplication_rate"] is None
+    assert research_metrics.project_obligation_rates(legacy)["observed_timed_alias_merges"] == 1
+    conflicting = deepcopy(timed)
+    conflicting["obligations"][0]["alias_observations"].append(
+        {**event, "event_id": "d" * 64}
+    )
+    rejected = research_metrics.project_obligation_rates(conflicting)
+    assert rejected["observed_timed_alias_merges"] == 0
+    assert rejected["conflicting_alias_event_count"] == 2
+    assert rejected["deduplication_rate"] is None
 
     def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
         result = {
@@ -1457,6 +1502,89 @@ def _assert_partial_measurement(
     )
 
 
+def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None:
+    """Capture actual saved production metrics through the private diagnostic archive."""
+    from pathlib import Path
+
+    from sigma import project_bundle, project_diagnostic_bundle, research_sessions
+
+    source = Path(path)
+    members = project_bundle._files(source, include_private=False)
+    original = dict(members)
+    raw_record = members[f"research-sessions/{saved['id']}.json"]
+    projected = research_metrics.from_saved_record(
+        json.loads(raw_record),
+        expand_audit=research_sessions._expand_role_input_audit,
+        estimate_cost=research_sessions._estimate_cost,
+    )
+    captured = project_diagnostic_bundle.capture(
+        source, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+    )
+    assert captured
+    archive = project_diagnostic_bundle.encode(captured)
+    assert archive["private"] is True
+    decoded = project_diagnostic_bundle.decode(
+        archive, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+    )
+    assert decoded == captured
+    snapshot = next(
+        json.loads(raw)
+        for raw in decoded.values()
+        if json.loads(raw)["source_session_id"] == saved["id"]
+    )
+    economics = snapshot["saved_evidence"]["economics"]
+    # Every metric family survives compression/import, including nulls,
+    # definitions, per-attempt settings, context estimates and provenance.
+    assert set(projected) <= set(economics)
+    assert {key: economics[key] for key in projected} == projected
+    assert "project_obligation_rates" in economics
+    assert economics["advisory"]["automatic_stop"] is False
+    assert economics["definitions"] == projected["definitions"]
+    assert all(
+        key in economics
+        for key in (
+            "session",
+            "roles",
+            "strategies",
+            "turns",
+            "attempts",
+            "retry_origins",
+            "source_coverage",
+            "recorded_research_changes",
+            "predispatch_estimates",
+            "supervisor_timeline",
+        )
+    )
+    try:
+        project_diagnostic_bundle.decode(archive, members, budget=1)
+    except project_bundle.BundleError:
+        pass
+    else:
+        raise AssertionError("Oversized private diagnostic import accepted")
+    # A valid digest and compression cannot authorize credential-bearing data.
+    unsafe = deepcopy(snapshot)
+    unsafe["saved_evidence"]["economics"]["authorization"] = "fixture-secret"
+    raw = project_diagnostic_bundle._json(unsafe)
+    digest = hashlib.sha256(raw).hexdigest()
+    forged = {
+        "version": archive["version"],
+        "private": True,
+        "sessions": {saved["id"]: [digest]},
+        "blobs": {digest: project_bundle._compressed_member(raw)},
+    }
+    try:
+        project_diagnostic_bundle.decode(
+            forged, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+        )
+    except project_bundle.BundleError:
+        pass
+    else:
+        raise AssertionError("Unsafe private economics import accepted")
+    assert members == original
+    assert project_bundle._files(source, include_private=False) == original
+    print("PASS all private measurement families round-trip, bounds and passive import")
+
+
 async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     """Production scheduler and durable records under the existing offline transport."""
     from uuid import uuid4
@@ -1556,6 +1684,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         assert links[0]["inspection_status"] == "unknown"
     else:
         _assert_partial_measurement(partial_receipts, saved, economics)
+    _assert_private_metrics_round_trip(path, saved)
     print(
         "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
     )
