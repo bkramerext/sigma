@@ -612,6 +612,7 @@ def _test_economics() -> None:
     assert coverage["extraction_quality"]["inadequate"] == 1
     assert coverage["extraction_quality"]["unknown"] == 1
     assert coverage["inspected_claims"] is None
+    _test_passage_development()
     changes = research_metrics.recorded_research_changes(
         {"change_counts": {"repetition": 2, "refinement_recorded": 1}, "blockers": []}
     )
@@ -643,6 +644,82 @@ def _test_economics() -> None:
     assert estimates["entries"][0]["actual_minus_estimate"] == 9 - (len(raw) + 3) // 4
     assert estimates["entries"][1]["settled_input_tokens"] is None
     assert estimates["entries"][1]["actual_minus_estimate"] is None
+
+
+def _test_passage_development() -> None:
+    # This isolated adapter test substitutes the verifier. The real trusted
+    # frozen source/span validation is covered by PURPLE and integrated replay.
+    basis = {
+        "epistemic_basis": "deductive",
+        "cited_passage_ids": ["passage:one"],
+        "inspection_status": "unknown",
+        "independently_verified": False,
+    }
+    output = {
+        "reasoning_steps": [
+            {"basis_passage_ids": ["passage:one"], "passage_basis": basis},
+            {"basis_passage_ids": ["passage:missing"], "passage_basis": basis},
+            {"argument": "Legacy without passage provenance"},
+        ]
+    }
+    record = {
+        "artifacts": [
+            {
+                "id": "artifact",
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "investigator_output": output,
+                "retracted_by_artifact_ids": ["later"],
+            }
+        ]
+    }
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": output,
+    }
+    body = {
+        "input": json.dumps(
+            {
+                "retrieved_source_passages": [
+                    {
+                        "id": "passage:one",
+                        "source_id": "doc",
+                        "content_sha256": "a" * 64,
+                        "extract_sha256": "b" * 64,
+                    }
+                ]
+            }
+        )
+    }
+    with (
+        patch.object(research_metrics, "find_spec", return_value=object()),
+        patch.object(research_metrics, "import_module") as module,
+    ):
+        verifier = module.return_value
+        verifier.passage_permissions.return_value = {"passage:one"}
+        verifier.claim_basis.return_value = basis
+        result = research_metrics.passage_development(record, row, body)
+        assert result is not None
+        assert result["unknown_claim_rows"] == 2
+        links = result["validated_citation_relations"]
+        assert len(links) == 1
+        assert links[0]["withdrawn"] is True
+        assert links[0]["inspection_status"] == "unknown"
+        assert links[0]["independent_verification"] is None
+        assert links[0]["passages"][0]["content_sha256"] == "a" * 64
+        assert verifier.passage_permissions.call_args.kwargs["record"] is record
+        assert (
+            research_metrics.passage_development(record, {**row, "status": "failed"}, body) is None
+        )
+        verifier.passage_permissions.return_value = set()
+        denied = research_metrics.passage_development(record, row, body)
+        assert denied is not None and not denied["validated_citation_relations"]
+    with patch.object(research_metrics, "find_spec", return_value=None):
+        assert research_metrics.passage_development(record, row, body) is None
 
 
 def _test_independent_rq() -> None:

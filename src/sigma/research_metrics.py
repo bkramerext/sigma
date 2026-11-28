@@ -117,6 +117,7 @@ def passage_development(
         or row.get("observability_conflict")
         or row.get("attempt_status") in ("not_dispatched", "preparing", "reserved")
         or row.get("simulated") is True
+        or record.get("simulated") is True
         or record.get("mode") == "mock"
     ):
         return None
@@ -145,24 +146,27 @@ def passage_development(
     artifacts = record.get("artifacts")
     pair = (
         [
-        item
-        for item in artifacts
-        if isinstance(item, dict)
-        and item.get("strategy_id", record.get("strategy_id")) == _strategy(row, record)
-        and item.get("strategy_cycle", item.get("sequence")) == row.get("cycle")
+            item
+            for item in artifacts
+            if isinstance(item, dict)
+            and item.get("strategy_id", record.get("strategy_id")) == _strategy(row, record)
+            and item.get("strategy_cycle", item.get("sequence")) == row.get("cycle")
         ]
         if isinstance(artifacts, list)
         else []
     )
     withdrawn = None
     artifact_id = None
-    if len(pair) == 1:
+    if len(pair) == 1 and pair[0].get(f"{row['role']}_output") == output:
         artifact_id = _safe_label(pair[0].get("id"))
         withdrawn = bool(pair[0].get("retracted_by_artifact_ids"))
     links = []
     unknown = 0
-    for index, item in enumerate(claims):
-        basis = item.get("passage_basis") if isinstance(item, dict) else None
+    for index, item in enumerate(claims[:128]):
+        if not isinstance(item, dict):
+            unknown += 1
+            continue
+        basis = item.get("passage_basis")
         if not isinstance(basis, dict):
             unknown += 1
             continue
@@ -195,12 +199,8 @@ def passage_development(
                     {
                         "passage_id": _safe_label(identifier),
                         "source_id": _safe_label(provenance[identifier].get("source_id")),
-                        "content_sha256": _safe_label(
-                            provenance[identifier].get("content_sha256")
-                        ),
-                        "extract_sha256": _safe_label(
-                            provenance[identifier].get("extract_sha256")
-                        ),
+                        "content_sha256": _safe_label(provenance[identifier].get("content_sha256")),
+                        "extract_sha256": _safe_label(provenance[identifier].get("extract_sha256")),
                     }
                     for identifier in ids
                 ],
@@ -211,7 +211,7 @@ def passage_development(
     return {
         "recorded_claim_rows": len(claims),
         "validated_citation_relations": links,
-        "unknown_claim_rows": unknown,
+        "unknown_claim_rows": unknown + max(0, len(claims) - 128),
         "delivered_passages_with_verified_source": len(provenance),
         "qualification": "A validated citation is not actual inspection or claim verification.",
     }
@@ -527,13 +527,15 @@ def project(
     changes = recorded_research_changes(continuity)
     source_metrics = source_coverage(record)
     passage_observations = [
-        entry["passage_development"] for entry in entries
+        entry["passage_development"]
+        for entry in entries
         if entry["passage_development"] is not None
     ]
     source_metrics["attempts_with_validated_passage_inventory"] = len(passage_observations)
     source_metrics["recorded_cited_claim_rows_known_subtotal"] = (
         sum(len(item["validated_citation_relations"]) for item in passage_observations)
-        if passage_observations else None
+        if passage_observations
+        else None
     )
     return {
         "version": 1,
