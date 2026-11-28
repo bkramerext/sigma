@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -47,6 +47,7 @@ def _argument(artifact: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _signature(artifact: Mapping[str, Any]) -> dict[str, Any]:
     review = _object(artifact.get("objective_review"))
     skeptic = _object(artifact.get("skeptic_output"))
+    investigator = _object(artifact.get("investigator_output"))
     return {
         "claim": artifact.get("claim_or_question"),
         "method": artifact.get("method"),
@@ -65,8 +66,13 @@ def _signature(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "skeptic_stop_reason": skeptic.get("stop_reason"),
         "objective_retracted": skeptic.get("objective_retracted"),
         "evidence": artifact.get("evidence_status"),
-        "python_execution": artifact.get("python_execution"),
-        "sage_execution": artifact.get("sage_execution"),
+        "python_execution": investigator.get("python_execution") or artifact.get("python_execution"),
+        "sage_execution": investigator.get("sage_execution") or artifact.get("sage_execution"),
+        "scientific_review": artifact.get("scientific_objective_review"),
+        "strategy_review": artifact.get("strategy_review"),
+        "obligation_dispositions": artifact.get("obligation_dispositions"),
+        "obligation_reviews": skeptic.get("obligation_reviews"),
+        "peer_relations": skeptic.get("cross_strategy_relations"),
     }
 
 
@@ -211,7 +217,7 @@ def recorded_blockers(record: Mapping[str, Any], entries: Sequence[Entry]) -> li
     infrastructure = {
         "context_limit", "context_failure", "provider_usage_limit_recovery_available",
         "provider_response_incomplete", "backend_memory_pressure", "provider_failure",
-        "provider_or_strategy_failure", "budget_limit_reached",
+        "budget_limit_reached",
     }
     for branch in [record, *_rows(record.get("strategy_runs"))]:
         code = _text(branch.get("termination_reason_code"))
@@ -240,21 +246,20 @@ def peer_relationships(entries: Sequence[Entry]) -> list[dict[str, Any]]:
     counts = Counter((source.get("session_id"), source.get("artifact_id")) for _, _, source in entries)
     prior: dict[tuple[Any, Any], Mapping[str, Any]] = {}
     relations: list[dict[str, Any]] = []
+    by_source: dict[tuple[Any, Any, str], list[dict[str, Any]]] = defaultdict(list)
     for _, artifact, source in entries:
         key = (source.get("session_id"), source.get("artifact_id"))
         if counts[key] != 1:
             continue
         skeptic = _object(artifact.get("skeptic_output"))
         withdrawn = set(_texts(skeptic.get("retracted_cross_strategy_source_artifact_ids")))
-        for relation in relations:
-            if (
-                relation["source"]["session_id"] == source.get("session_id")
-                and relation["source"]["strategy_id"] == source.get("strategy_id")
-                and relation["source"]["artifact_id"] in withdrawn
-            ):
-                relation["withdrawn_by"] = dict(source)
+        for identifier in withdrawn:
+            for relation in by_source[(key[0], source.get("strategy_id"), identifier)]:
+                if relation["withdrawn_by"] is None:
+                    relation["withdrawn_by"] = dict(source)
         for row in _rows(skeptic.get("cross_strategy_relations")):
-            target = prior.get((key[0], row.get("artifact_id")))
+            target_id = _text(row.get("artifact_id"))
+            target = prior.get((key[0], target_id))
             if (
                 target is not None
                 and target.get("strategy_id") == row.get("strategy_id")
@@ -262,11 +267,16 @@ def peer_relationships(entries: Sequence[Entry]) -> list[dict[str, Any]]:
                 and row.get("relation") in ("supports", "contradicts", "complements", "overlaps")
                 and _text(row.get("rationale")).strip()
             ):
-                relations.append(
-                    {"source": dict(source), "target": dict(target), "relation": row["relation"],
-                     "rationale": row["rationale"][:500], "withdrawn_by": None,
-                     "qualification": "Reported relationship; no independent equivalence or correctness inferred."}
-                )
+                relationship = {
+                    "source": dict(source),
+                    "target": dict(target),
+                    "relation": row["relation"],
+                    "rationale": row["rationale"][:500],
+                    "withdrawn_by": None,
+                    "qualification": "Reported relationship; no independent equivalence or correctness inferred.",
+                }
+                relations.append(relationship)
+                by_source[(key[0], source.get("strategy_id"), _text(key[1]))].append(relationship)
         prior[key] = source
     return relations
 
@@ -311,6 +321,9 @@ def build_continuity(
     *,
     explicit_changes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
+    by_session: dict[str, list[Entry]] = defaultdict(list)
+    for entry in entries:
+        by_session[_text(entry[0].get("id"))].append(entry)
     return {
         "qualification": "A read-only projection of saved research; no independent verification, mandatory path or completeness inferred.",
         "changes": recorded_changes(entries, explicit_changes=explicit_changes),
@@ -325,7 +338,77 @@ def build_continuity(
             blocker
             for session in sessions
             for blocker in recorded_blockers(
-                session, [entry for entry in entries if entry[0] is session]
+                session, by_session[_text(session.get("id"))]
             )
         ],
+    }
+
+
+def session_synthesis(
+    record: Mapping[str, Any], artifacts: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Compact session-end evidence view, with no model calls or writes."""
+    session_id = _text(record.get("id"))
+    project_id = _text(record.get("project_id"))
+    counts = Counter(_text(artifact.get("id")) for artifact in artifacts)
+    entries: list[Entry] = []
+    for artifact in artifacts:
+        identifier = _text(artifact.get("id"))
+        strategy_id = _text(artifact.get("strategy_id") or record.get("strategy_id"))
+        if (
+            not identifier
+            or counts[identifier] != 1
+            or not session_id
+            or not strategy_id
+            or artifact.get("session_id", session_id) != session_id
+            or artifact.get("project_id", project_id) != project_id
+        ):
+            continue
+        source = {
+            "project_id": project_id,
+            "session_id": session_id,
+            "strategy_id": strategy_id,
+            "artifact_id": identifier,
+            "artifact_sequence": artifact.get("sequence"),
+            "record_path": f"artifacts/{identifier}",
+            "available": True,
+        }
+        entries.append((record, artifact, source))
+    changes = recorded_changes(entries)
+    latest: dict[str, tuple[Mapping[str, Any], Mapping[str, Any]]] = {}
+    for _, artifact, source in entries:
+        latest[_text(source["strategy_id"])] = (artifact, source)
+    unresolved: list[dict[str, Any]] = []
+    for artifact, source in latest.values():
+        review = _object(artifact.get("objective_review"))
+        notes = list(
+            dict.fromkeys(
+                _texts(artifact.get("open_obligations"))
+                + _texts(artifact.get("objections"))
+                + _texts(review.get("unresolved_objections"))
+            )
+        )
+        if notes:
+            unresolved.append(
+                {
+                    "source": dict(source),
+                    "notes": [note[:400] for note in notes[:4]],
+                    "additional_notes": max(0, len(notes) - 4),
+                    "qualification": "Latest reported open issues only; historical issues remain inspectable.",
+                }
+            )
+    blockers = recorded_blockers(record, entries)
+    return {
+        "session_id": session_id,
+        "status": _text(record.get("status")) or "unknown",
+        "partial": record.get("status") in {"queued", "running", "paused", "stopped", "failed"},
+        "change_counts": dict(Counter(row["kind"] for row in changes)),
+        "latest_changes": changes[-8:],
+        "additional_changes": max(0, len(changes) - 8),
+        "unresolved": unresolved[:8],
+        "additional_strategies_with_unresolved": max(0, len(unresolved) - 8),
+        "blockers": blockers[:8],
+        "additional_blockers": max(0, len(blockers) - 8),
+        "excluded_records": len(artifacts) - len(entries),
+        "qualification": "Recorded session changes, not independent novelty or truth. Other saved records remain available; no missing issue is presumed resolved.",
     }
