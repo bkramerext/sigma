@@ -499,7 +499,14 @@ with sync_playwright() as playwright:
     )
     assert state_after_cancel["started"] == state_before["started"] + 1
 
-    failed_question = "After the repeated provider failure, can the saved research still support a useful answer about the investigators’ evidence and the skeptic’s unresolved objections?"
+    # Ask specifically about the session-level record rather than only the
+    # artifact arguments. The bounded relevance selector may legitimately
+    # omit a session when an artifact for it is already supplied.
+    failed_question = (
+        "After the repeated provider failure, what does the saved session record say about "
+        "session_settings, call_limit, cycle_limit, current_action, supervisor_reviews, "
+        "steps and provider_input_audit, and what remains unresolved?"
+    )
     page.evaluate(
         "async () => fetch('/api/__fixture/qa-control', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fail_next:1})})"
     )
@@ -618,12 +625,25 @@ with sync_playwright() as playwright:
     assert preview.evaluate("el => el.scrollHeight - el.clientHeight - el.scrollTop < 2"), (
         "The last answer content must be reachable through its scrollport"
     )
-    citation = card.locator(".ai-paper-preview a").filter(has_text="Session #1").first
+    # Artifact labels also begin with Session #1. Require an actual
+    # session-only citation, independently of the marker under test.
+    saved_links = preview.locator("a").evaluate_all(
+        "nodes => nodes.map(a => ({href:a.getAttribute('href'),label:a.textContent.trim()}))"
+    )
+    session_links = [
+        link
+        for link in saved_links
+        if link["label"] == "Session #1"
+        and link["href"]
+        and "reveal_session=" in link["href"]
+        and "reveal_artifact=" not in link["href"]
+    ]
+    assert session_links, ("Expected a real session-level citation", saved_links)
+    citation_url = session_links[0]["href"]
+    citation = preview.locator(f'a[href="{citation_url}"]').first
     expect(citation).to_be_visible()
-    citation_url = citation.get_attribute("href")
-    assert "reveal_session=" in citation_url
     citation_params = parse_qs(urlsplit(citation_url).query)
-    assert citation_params["reveal_outcome"] == ["1"]
+    assert citation_params.get("reveal_outcome") == ["1"], saved_links
     assert "reveal_artifact" not in citation_params
     cited_session = citation_params["reveal_session"][0]
     audit_after = page.evaluate(
@@ -757,7 +777,11 @@ with sync_playwright() as playwright:
         isinstance(link["href"], str) and link["href"].startswith("/project?")
         for link in link_specs
     ), link_specs
-    assert any("reveal_session=" in link["href"] for link in link_specs), link_specs
+    assert any(
+        "reveal_session=" in link["href"] and "reveal_artifact=" not in link["href"]
+        for link in link_specs
+    ), link_specs
+    assert any(link["href"] == citation_url for link in link_specs), link_specs
     for link in link_specs:
         params = parse_qs(urlsplit(link["href"]).query)
         if "reveal_artifact" in params:
