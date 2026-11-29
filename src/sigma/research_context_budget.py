@@ -302,7 +302,9 @@ def active_obligation_status(status: Any) -> bool:
     return status in import_module("sigma.obligation_lifecycle").OPEN_STATES
 
 
-def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
+def compact_dispatch_context(
+    context: dict[str, Any], *, limit: int, preserve_requested: bool = False
+) -> bool:
     """Compact repeated and older context before the hard dispatch byte guard.
 
     Return True when the context fits. An oversized current Investigator
@@ -398,7 +400,7 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
                 # and counterevidence/material before routine relevant history;
                 # the immediate full peer and mandatory premise stay outside it.
                 priority = (
-                    int(requested or material or critical),
+                    2 if requested else int(material or critical),
                     int(current_peer),
                     history_relevance(terms, row),
                     index,
@@ -418,11 +420,15 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
             if isinstance(row, dict) and isinstance(row.get("id"), str):
                 # Explicitly requested trusted passages compete with historical
                 # evidence rather than being discarded before routine history.
-                ranked.append(((1, 0, 0, index, 3), "retrieved_source_passages", "id", index))
+                ranked.append(((2, 0, 0, index, 3), "retrieved_source_passages", "id", index))
     for _, field, id_field, index in sorted(ranked):
         if _bytes(context) <= limit:
             break
         entry = context[field][index]
+        if preserve_requested and (
+            field == "retrieved_source_passages" or entry.get("retrieval_requested") is True
+        ):
+            continue
         if field == "retrieved_source_passages":
             context[field][index] = None
             for result in context.get("context_retrieval_results", []):
@@ -682,7 +688,9 @@ def restrict_obligation_citations_to_supplied_context(
             obligation["source_artifact_availability"] = "incomplete_extract_original_not_supplied"
 
 
-def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
+def finalize_dispatch_evidence(
+    context: dict[str, Any], *, limit: int, preserve_requested: bool = False
+) -> None:
     """Finalize the dispatch-only evidence contract, after all guidance/tools.
 
     Include catalog bytes in compaction. A bounded number of passes is enough
@@ -697,7 +705,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         if _bytes(context) <= limit:
             break
         before = _bytes(context)
-        compact_dispatch_context(context, limit=limit)
+        compact_dispatch_context(context, limit=limit, preserve_requested=preserve_requested)
         catalog = build_catalog(context)
         if _bytes(context) >= before:
             break
