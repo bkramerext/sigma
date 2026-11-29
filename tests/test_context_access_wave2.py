@@ -224,7 +224,9 @@ def run() -> None:
         assert "Address every supplied intervention" not in lean["instructions"]
         supplied = {
             **base_context,
-            "approved_continuation": {"sources": [{"artifact_id": "a"}]},
+            "approved_continuation": {
+                "sources": [{"artifact_id": "a", "artifact": {"id": "a"}}]
+            },
             "human_guidance": [{"intervention_id": "h"}],
             "prior_session_failure_attempt_ids": ["f"],
         }
@@ -233,9 +235,12 @@ def run() -> None:
         assert "Address every supplied intervention" in prompt
         assert "Never infer or invent attempt IDs" in prompt
         assert "SHA-256 of exact displayed stdout/stderr" in prompt
-        assert sessions._role_request_payload(
-            prior_record, role, {**base_context, "research_instruction_profile": "lean-v1"}
-        )["instructions"] == old["instructions"]
+        assert (
+            sessions._role_request_payload(
+                prior_record, role, {**base_context, "research_instruction_profile": "lean-v1"}
+            )["instructions"]
+            == old["instructions"]
+        )
     legacy_schema = payload["text"]["format"]["schema"]
     assert "context_requests" not in legacy_schema["properties"]
     updated = sessions._role_request_payload(
