@@ -1142,6 +1142,9 @@ def test_output_bound_comparisons() -> None:
 
 
 def main() -> None:
+    from supervisor_experiment import dry_run
+
+    asyncio.run(dry_run())
     test_independent_role_contributions()
     test_offline_supervisor_comparisons()
     test_supervisor_actual_access_and_intervention()
