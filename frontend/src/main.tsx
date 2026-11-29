@@ -6,6 +6,7 @@ import LeanExplorerPage from './LeanExplorerPage';
 import { adoptLatestWindowSignIn, windowAuthUrl } from './window-auth';
 import SessionLogButton from './SessionLogButton';
 import ResearchDiagnostics from './ResearchDiagnostics';
+import { DiagnosticSummary } from './DiagnosticDisclosure';
 import SessionSettingsDialog, { defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
 import { sessionValidationDetail } from './session-validation-diagnostics';
 import DialogDismissButton from './DialogDismissButton';
@@ -1178,10 +1179,10 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       data-tooltip={active ? 'Show plain text' : 'Convert to markdown'}
       onClick={() => void onClick()}>{markdownSymbol}</button>;
   const outcomeFormatToggle = markdownButton('all research sections', (['conclusion', 'reasoning', 'citations', 'assessments'] as OutcomeMarkdownSection[]).every(section => activeSections.has(section)), toggleAllMarkdown);
-  const renderMetricGroup = (title: string, items: OutcomeMetric[] | undefined) => <div className="outcome-metric-group">
-    <h5>{title}</h5>
+  const renderMetricGroup = (title: string, items: OutcomeMetric[] | undefined) => <details className="outcome-subsection outcome-metric-group">
+    <DiagnosticSummary id={title === 'Operational' ? 'operational' : 'quality'}>{title}</DiagnosticSummary><div className="outcome-subsection-content">
     {items?.length ? <dl>{items.map((item, index) => <div className="outcome-label-value" key={`${item.label}:${index}`}><dt>{item.label}</dt><dd><span>{item.value}</span>{item.detail && <small>{item.detail}</small>}</dd></div>)}</dl> : <p className="outcome-unavailable">No {title.toLowerCase()} metrics are available for this session.</p>}
-  </div>;
+  </div></details>;
   const researchReferences = (
       <details className="outcome-subsection outcome-source-material">
         <summary><DisclosureChevron expanded={false}/>Research Standards</summary>
@@ -1225,7 +1226,6 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       {conversionProgress && <p className="outcome-markdown-progress" role="status">{conversionProgress}</p>}
       {conversionError && <p className="outcome-conclusion-format-error" role="alert">{conversionError}</p>}
       {showComputationProvenance && provenancePrelude}
-      <ResearchDiagnostics session={session} path={path} guest={guest}/>
       {!advancedOutcomeDetails && <div className="outcome-simple">
         <div className="outcome-summary-text"><div className="outcome-summary-title"><span className="outcome-summary-kicker">{resultLabel}</span></div>
           {simpleOutcomeMarkdown ? <div className="outcome-markdown"><Suspense fallback={<p>{simpleResult}</p>}><RenderedMarkdown body={simpleResult}/></Suspense></div> : <p>{simpleResult}</p>}
@@ -1241,7 +1241,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         </div>
         {qualificationItems.length > 0 && <div className="outcome-qualifications"><strong>Qualifications and unresolved questions</strong><ul>{simpleQualifications.map((item, index) => <li key={index}>{item}</li>)}</ul>{qualificationItems.length > simpleQualifications.length && <small>{qualificationItems.length - simpleQualifications.length} more saved qualification{qualificationItems.length - simpleQualifications.length === 1 ? '' : 's'} in Advanced Outcome.</small>}</div>}
       </div>}
-      {!advancedOutcomeDetails && researchReferences}
+      {!advancedOutcomeDetails && <>{researchReferences}<ResearchDiagnostics session={session} path={path} guest={guest}/></>}
       {advancedOutcomeDetails && <div className="outcome-subsections outcome-advanced">
         <details className="outcome-subsection outcome-conclusion" open>
           <summary><DisclosureChevron expanded={false}/>Conclusion</summary>
@@ -1257,6 +1257,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
           </div>
         </details>
         {researchReferences}
+        <ResearchDiagnostics session={session} path={path} guest={guest}/>
         {approvedPackets.length > 0 && <details className="outcome-subsection continuation-evidence">
           <summary><DisclosureChevron expanded={false}/>Researcher-approved inherited evidence · {approvedSourceIds.size} source{approvedSourceIds.size === 1 ? '' : 's'}</summary>
           <div className="outcome-subsection-content">

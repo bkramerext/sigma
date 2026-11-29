@@ -855,9 +855,29 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 diag_toggle.click()
             diag = diag_row.locator(".research-diagnostics")
             expect(diag).to_be_visible()
-            diag.locator("summary").focus()
+            diag.locator(":scope > summary").focus()
             diag_page.keyboard.press("Enter")
             expect(diag).to_have_attribute("open", "")
+            assert diag.evaluate(
+                "el => el.previousElementSibling?.querySelector('summary')?.textContent.trim() === 'Research Standards'"
+            )
+            groups = diag.locator(".diagnostic-group")
+            expect(groups).to_have_count(4)
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
+            first = groups.first.locator("summary")
+            first.click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(1)
+            first.click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
+            for group in groups.all():
+                group.locator("summary").click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(4)
+            evidence_label = first.locator("[data-tooltip]")
+            evidence_label.hover()
+            expect(diag_page.get_by_role("tooltip")).to_contain_text("What evidence agents")
+            evidence_label.focus()
+            expect(evidence_label).to_be_focused()
+            expect(diag_page.get_by_role("tooltip")).to_contain_text("What evidence agents")
             expect(diag.get_by_role("region", name="Evidence and access")).to_contain_text(
                 "Mandatory source omitted"
             )

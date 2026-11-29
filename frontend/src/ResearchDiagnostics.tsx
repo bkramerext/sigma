@@ -1,4 +1,5 @@
 import './research-diagnostics.css';
+import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
 
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -77,10 +78,10 @@ function observedAt(value: unknown) {
 }
 function Blocker({ item }: { item: Row }) {
   const counts = row(item.counts);
-  return <li>{label(item.role, roleLabels, 'Participant')}: {label(item.kind, blockerLabels, 'Unclassified access limitation')}
+  return <li>{label(item.role, roleLabels, 'Participant')}: <DiagnosticLabel id="blocker">{label(item.kind, blockerLabels, 'Unclassified access limitation')}</DiagnosticLabel>
     {item.kind === 'final_context_access_gap' && <> · {label(item.category, { own: 'Own', prior: 'Prior', continuation: 'Continuation', peer: 'Peer' }, 'Source')} · {label(item.status, { omitted: 'Omitted', pointer_only: 'Pointer only', conflicted: 'Conflicted' })}</>}
     {number(item.count) !== null && <> · {count(item.count)} observations</>}
-    {item.kind === 'final_retrieval_gap' && <ul>{Object.entries(retrievalLabels).filter(([key]) => (number(counts[key]) ?? 0) > 0).map(([key, name]) => <li key={key}>{name}: {count(counts[key])}</li>)}</ul>}
+    {item.kind === 'final_retrieval_gap' && <ul>{Object.entries(retrievalLabels).filter(([key]) => (number(counts[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id="retrieval">{name}</DiagnosticLabel>: {count(counts[key])}</li>)}</ul>}
   </li>;
 }
 export default function ResearchDiagnostics({ session, path, guest }: { session: unknown; path: string; guest: boolean }) {
@@ -116,10 +117,10 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
     return number(metric.known_subtotal) !== null ? `${count(metric.known_subtotal)} known subtotal; total unknown` : 'Total unknown; no known subtotal';
   };
   return <details className="outcome-subsection research-diagnostics" data-testid="research-diagnostics-disclosure">
-    <summary>Research Diagnostics · {blockerCount} recent blocker observations · {problemAttempts.length} recorded problem attempts</summary>
+    <DiagnosticSummary id="diagnostics">Research Diagnostics · {blockerCount} recent blocker observations · {problemAttempts.length} recorded problem attempts</DiagnosticSummary>
     <div className="outcome-subsection-content research-diagnostics-content">
       <p>Recorded observations, not live probes or research instructions. Missing historical data remains unknown.</p>
-      <section aria-label="Evidence and access"><h4>Evidence and access — for the researcher</h4>
+      <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="evidence">Evidence and access — for the researcher</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Evidence and access">
         {!recent.length && <p>No saved Supervisor access observations; access unknown.</p>}
         {reviews.length > recent.length && <p>{reviews.length - recent.length} earlier reviews not shown; see Session log.</p>}
         {recent.map((review, index) => {
@@ -131,8 +132,8 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
           </div>;
         })}
         <p>Access limitations are not evidence of poor agent behavior. Optional omissions do not imply mandatory evidence is missing.</p>
-      </section>
-      <section aria-label="Agent process guidance"><h4>Agent process guidance — separate from infrastructure</h4>
+      </section></details>
+      <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="guidance">Agent process guidance — separate from infrastructure</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Agent process guidance">
         {!recent.length && <p>No recorded guidance; delivery unknown.</p>}
         {recent.map((review, index) => {
           const assessment = row(review.assessment);
@@ -140,31 +141,31 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
           const access = row(row(review.input_observation).participant_access);
           const receiptLabels = { accepted_response_not_acknowledgment: 'Receipt observed (not acknowledgment)', uncertain: 'Receipt uncertain', none_in_saved_request: 'None in saved request' };
           return <div key={index}><strong>Review {reviews.length - recent.length + index + 1}</strong> · {assessment.action === 'continue' ? 'No intervention' : guidance && ['nudge', 'redirect'].includes(String(assessment.action)) ? guidance : 'Guidance unavailable or not a safe process template'}
-            <p>Prior guidance receipt: Investigator — {label(row(access.investigator).guidance_receipt, receiptLabels)}; Skeptic — {label(row(access.skeptic).guidance_receipt, receiptLabels)}.</p>
+            <p><DiagnosticLabel id="receiptGuidance">Prior guidance receipt</DiagnosticLabel>: Investigator — {label(row(access.investigator).guidance_receipt, receiptLabels)}; Skeptic — {label(row(access.skeptic).guidance_receipt, receiptLabels)}.</p>
             {review.recurrence_status === 'exact_observed_recurrence_suppressed' && <p>Repeated guidance suppressed; causal effect not established.</p>}
           </div>;
         })}
-      </section>
-      <section aria-label="Provider and funding"><h4>Provider and funding</h4>
+      </section></details>
+      <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="funding">Provider and funding</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Provider and funding">
         {stoppedByUser ? <p>Stopped by user; previous dispatch liability may remain.</p> : saved.provider_usage_limited === true ? <p>Provider usage exhausted. Review existing stop guidance before Resume.</p> : null}
-        <ul>{Object.entries(providerLabels).filter(([key]) => (number(categories[key]) ?? 0) > 0).map(([key, name]) => <li key={key}>{name}: {count(categories[key])}</li>)}</ul>
+        <ul>{Object.entries(providerLabels).filter(([key]) => (number(categories[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id="providerLimit">{name}</DiagnosticLabel>: {count(categories[key])}</li>)}</ul>
         {!problemAttempts.length && <p>No problem attempts in the available inventory; missing history may be unknown.</p>}
-        {problemAttempts.length > 0 && <ul>{problemAttempts.slice(-8).map((attempt, index) => <li key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · {label(attempt.status, attemptLabels)} · {label(attempt.attempt_status, attemptLabels)}{number(attempt.cycle) !== null && <> · Pair {count(attempt.cycle)}</>}</li>)}</ul>}
+        {problemAttempts.length > 0 && <ul>{problemAttempts.slice(-8).map((attempt, index) => <li key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · <DiagnosticLabel id="attempt">{label(attempt.status, attemptLabels)}</DiagnosticLabel> · <DiagnosticLabel id="attempt">{label(attempt.attempt_status, attemptLabels)}</DiagnosticLabel>{number(attempt.cycle) !== null && <> · Pair {count(attempt.cycle)}</>}</li>)}</ul>}
         {problemAttempts.length > 8 && <p>{problemAttempts.length - 8} earlier problem attempts not shown.</p>}
-        <p>Input tokens: {tokenSummary('input_tokens')}. Output tokens: {tokenSummary('output_tokens')}.</p>
-        <p>Recorded API-rate equivalent: {money(row(usage.api_rate_equivalent_usd).total)} (not actual charges). Reserved tokens: {count(resources.reserved_tokens)}. Reserved cost: {money(resources.reserved_cost_usd)}.</p>
-        <p>Ledger inventory: {resources.ledger_inventory_complete === true ? 'Complete' : 'Unknown or incomplete'}.</p>
+        <p><DiagnosticLabel id="input_tokens">Input tokens</DiagnosticLabel>: {tokenSummary('input_tokens')}. <DiagnosticLabel id="output_tokens">Output tokens</DiagnosticLabel>: {tokenSummary('output_tokens')}.</p>
+        <p><DiagnosticLabel id="api_rate_equivalent_usd">Recorded API-rate equivalent</DiagnosticLabel>: {money(row(usage.api_rate_equivalent_usd).total)} (not actual charges). <DiagnosticLabel id="reservedTokens">Reserved tokens</DiagnosticLabel>: {count(resources.reserved_tokens)}. <DiagnosticLabel id="reservedCost">Reserved cost</DiagnosticLabel>: {money(resources.reserved_cost_usd)}.</p>
+        <p><DiagnosticLabel id="inventory">Ledger inventory</DiagnosticLabel>: {resources.ledger_inventory_complete === true ? 'Complete' : 'Unknown or incomplete'}.</p>
         <ul>{['unknown', 'unknown_supervisor_abandoned', 'unknown_compiler_abandoned', 'reserved'].filter(key => (number(liability[key]) ?? 0) > 0).map(key => <li key={key}>{label(key, attemptLabels)}: {count(liability[key])} · retained bound {money(heldCost[key])}</li>)}</ul>
         <p>Unknown usage is not zero. Opening this disclosure never retries a request. Existing Resume safeguards remain in effect.</p>
-      </section>
-      <section aria-label="Execution capability"><h4>Execution capability</h4>
+      </section></details>
+      <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="capability">Execution capability</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Execution capability">
         {(['python', 'sagemath'] as const).map(runtime => {
           const tool = row(capabilities[runtime]);
           const step = rows(saved.steps).find(item => item.id === tool.step_id);
-          return <p key={runtime}><strong>{runtime === 'python' ? 'Python' : 'SageMath'}:</strong> {tool.available === true ? 'Available at saved observation' : tool.available === false ? 'Unavailable at saved observation' : 'Availability unknown'} · {observedAt(tool.observed_at)}{step && <> · {label(step.role, roleLabels, 'Participant')}{number(step.cycle) !== null && <> · Pair {count(step.cycle)}</>}</>}.</p>;
+          return <p key={runtime}><strong><DiagnosticLabel id="runtime">{runtime === 'python' ? 'Python' : 'SageMath'}</DiagnosticLabel>:</strong> {tool.available === true ? 'Available at saved observation' : tool.available === false ? 'Unavailable at saved observation' : 'Availability unknown'} · {observedAt(tool.observed_at)}{step && <> · {label(step.role, roleLabels, 'Participant')}{number(step.cycle) !== null && <> · Pair {count(step.cycle)}</>}</>}.</p>;
         })}
         <p>Availability is historical, not a current runtime probe. No recorded executions does not mean a runtime is unavailable.</p>
-      </section>
+      </section></details>
       <p className="research-diagnostics-log"><a className="text-view-link" href={`/session?${new URLSearchParams({ session_log: saved.id, path })}`}>Inspect authorized saved diagnostics in the Session log</a>.</p>
     </div>
   </details>;

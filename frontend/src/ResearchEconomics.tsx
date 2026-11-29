@@ -1,4 +1,5 @@
 import './research-economics.css';
+import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
 
 // The saved projection is the only source of values. Rendering never dispatches,
 // reconstructs totals, imputes missing scores, or changes a research decision.
@@ -37,17 +38,17 @@ function Usage({ row }: { row: Row }) {
       const value = object(row[key]);
       const cost = key === 'api_rate_equivalent_usd';
       const complete = row.inventory_complete === true && numeric(value.total);
-      return <div key={key}><dt>{title}</dt><dd>
+      return <div key={key}><dt><DiagnosticLabel id={key}>{title}</DiagnosticLabel></dt><dd>
         {complete ? amount(value.total, cost) : 'Unavailable'}
-        {!complete && numeric(value.known_subtotal) && <small>At least {amount(value.known_subtotal, cost)} recorded ({numeric(value.reported_attempts) ? value.reported_attempts : '?'} of {numeric(row.attempts) ? row.attempts : '?'} identified attempts)</small>}
+        {!complete && numeric(value.known_subtotal) && <small><DiagnosticLabel id="subtotal">At least {amount(value.known_subtotal, cost)} recorded ({numeric(value.reported_attempts) ? value.reported_attempts : '?'} of {numeric(row.attempts) ? row.attempts : '?'} identified attempts)</DiagnosticLabel></small>}
       </dd></div>;
     })}
-    <div><dt>Attempt inventory</dt><dd>{numeric(row.attempts) ? row.attempts : 'Unavailable'} · {row.inventory_complete === true ? 'Complete' : 'Incomplete or unknown'}</dd></div>
+    <div><dt><DiagnosticLabel id="inventory">Attempt inventory</DiagnosticLabel></dt><dd>{numeric(row.attempts) ? row.attempts : 'Unavailable'} · {row.inventory_complete === true ? 'Complete' : 'Incomplete or unknown'}</dd></div>
   </dl>;
 }
 
 function Scope({ name, row }: { name: string; row: Row }) {
-  return <details className="economics-scope"><summary>{name}</summary><Usage row={row}/></details>;
+  return <details className="outcome-subsection economics-scope"><DiagnosticSummary id="usage">{name}</DiagnosticSummary><div className="outcome-subsection-content"><Usage row={row}/></div></details>;
 }
 
 function score(row: Row, key: string): number | null {
@@ -55,12 +56,12 @@ function score(row: Row, key: string): number | null {
   return row.committed === true && numeric(value) && value <= 10 ? value : null;
 }
 
-function DimensionChart({ slots, dimension, title }: { slots: Row[]; dimension: string; title: string }) {
+function DimensionChart({ slots, dimension, title }: { slots: Row[]; dimension: typeof dimensions[number][0]; title: string }) {
   const x = (index: number) => 28 + (slots.length === 1 ? 132 : index * 264 / Math.max(1, slots.length - 1));
   const y = (value: number) => 110 - value * 10;
   const values = slots.map(row => score(row, dimension));
   return <figure className="economics-chart">
-    <figcaption>{title}</figcaption>
+    <figcaption><DiagnosticLabel id={dimension}>{title}</DiagnosticLabel></figcaption>
     <svg viewBox="0 0 304 136" role="img" aria-label={title + ' over recorded review slots, scale zero to ten'}>
       {[0, 5, 10].map(value => <g key={value}><text x="3" y={y(value) + 4} fontSize="10" fill="currentColor">{value}</text><line x1="28" x2="292" y1={y(value)} y2={y(value)} stroke="currentColor" opacity=".22"/></g>)}
       {values.map((value, index) => {
@@ -88,23 +89,23 @@ function Timeline({ value }: { value: unknown }) {
     group.push(row);
     groups.set(id, group);
   }
-  return <section aria-label="Supervisor longitudinal dimensions">
-    <h5>Supervisor dimensions over time</h5>
+  return <details className="outcome-subsection economics-group"><DiagnosticSummary id="supervisor">Supervisor dimensions over time</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Supervisor longitudinal dimensions">
     <p>Recorded process observations, not independent research quality. Fixed 0–10 scale; missing assessments are not zero.</p>
     {!groups.size && <p>No recorded Supervisor assessments.</p>}
-    {[...groups.entries()].map(([id, slots], groupIndex) => <details key={groupIndex} className="economics-scope">
-      <summary>Supervisor timeline · Strategy {id ?? 'unattributed'}</summary>
+    {[...groups.entries()].map(([id, slots], groupIndex) => <details key={groupIndex} className="outcome-subsection economics-scope">
+      <DiagnosticSummary id="supervisor">Supervisor timeline · Strategy {id ?? 'unattributed'}</DiagnosticSummary><div className="outcome-subsection-content">
       <div className="economics-charts">{dimensions.map(([key, title]) => <DimensionChart key={key} slots={slots} dimension={key} title={title}/>)}</div>
-      <h6>Recorded review slots</h6>
+      <details className="outcome-subsection economics-scope"><DiagnosticSummary id="reviewSlots">Recorded review slots</DiagnosticSummary><div className="outcome-subsection-content">
       {slots.map((slot, index) => <div className="economics-slot" key={index}>
         <strong>Cycle {cycleLabel(slot.cycle)} · slot {index + 1} · {humanize(slot.status)}</strong>
         <dl className="economics-values">
-          {dimensions.map(([key, title]) => <div key={key}><dt>{title}</dt><dd>{score(slot, key) ?? 'Unavailable'}</dd></div>)}
-          <div><dt>Latch</dt><dd>{slot.latch === true ? 'Recorded as latched' : slot.latch === false ? 'Recorded as not latched' : 'Not recorded'}</dd></div>
+          {dimensions.map(([key, title]) => <div key={key}><dt><DiagnosticLabel id={key}>{title}</DiagnosticLabel></dt><dd>{score(slot, key) ?? 'Unavailable'}</dd></div>)}
+          <div><dt><DiagnosticLabel id="latch">Latch</DiagnosticLabel></dt><dd>{slot.latch === true ? 'Recorded as latched' : slot.latch === false ? 'Recorded as not latched' : 'Not recorded'}</dd></div>
         </dl>
       </div>)}
+      </div></details></div>
     </details>)}
-  </section>;
+  </section></details>;
 }
 
 function Advisory({ value }: { value: unknown }) {
@@ -117,14 +118,14 @@ function Advisory({ value }: { value: unknown }) {
   const blockers = Array.isArray(row.blockers) ? rows(row.blockers) : rows(row.recorded_blockers);
   const categories = object(row.provider_limit_categories);
   return <section aria-label="Research advisory">
-    <h5>Research advisory</h5><p>{explanation}</p>
+    <h5><DiagnosticLabel id="advisory">Research advisory</DiagnosticLabel></h5><p>{explanation}</p>
     <p>Advisory only — no automatic stop. Difficult, worthwhile research can have long periods without a resolved result.</p>
-    <h6>Recorded blockers</h6>
+    <details className="outcome-subsection economics-scope"><DiagnosticSummary id="advisoryBlockers">Recorded blockers</DiagnosticSummary><div className="outcome-subsection-content">
     {blockers.length ? <ul>{blockers.map((item, index) => <li key={index}>{humanize(item.kind)} · {humanize(item.code)}{typeof item.source_id === 'string' && <> · source {item.source_id}</>}</li>)}</ul>
       : <p>{Array.isArray(row.blockers) || Array.isArray(row.recorded_blockers) ? 'No blockers recorded in this inventory.' : 'Blocker inventory unavailable.'}</p>}
-    <h6>Provider access and limits</h6>
+    </div></details><details className="outcome-subsection economics-scope"><DiagnosticSummary id="advisoryLimits">Provider access and limits</DiagnosticSummary><div className="outcome-subsection-content">
     {Object.entries(categories).filter(([, count]) => numeric(count)).length ? <ul>{Object.entries(categories).filter(([, count]) => numeric(count)).map(([key, count]) => <li key={key}>{humanize(key)}: {String(count)}</li>)}</ul> : <p>No provider-limit counts available.</p>}
-    <p>Provider access and recovery are not scientific closure.</p>
+    <p>Provider access and recovery are not scientific closure.</p></div></details>
   </section>;
 }
 
@@ -133,22 +134,22 @@ export default function ResearchEconomics({ value }: { value: unknown }) {
   if (data.version !== 1) return <p className="outcome-unavailable">Detailed token economics and longitudinal observations are unavailable for this session.</p>;
   return <div className="research-economics" aria-label="Research measurement details">
     <section aria-label="Token usage and API-rate equivalent">
-      <h5>Token usage and API-rate equivalent</h5>
+      <h5><DiagnosticLabel id="usage">Token usage and API-rate equivalent</DiagnosticLabel></h5>
       <p>{label(object(data.definitions).price_basis, 'Historical pricing basis unavailable.')} Cached input is part of input; reasoning is part of output. Costs are estimates, not a provider bill or subscription allowance.</p>
       <h6>Session totals</h6><Usage row={object(data.session)}/>
-      <h6>By role</h6>{rows(data.roles).map((row, index) => <Scope key={index} name={'Role · ' + humanize(row.role)} row={row}/>)}
-      <h6>By strategy and turn</h6>
+      <details className="outcome-subsection economics-group"><DiagnosticSummary id="roles">By role</DiagnosticSummary><div className="outcome-subsection-content">{rows(data.roles).map((row, index) => <Scope key={index} name={'Role · ' + humanize(row.role)} row={row}/>)}
+      </div></details><details className="outcome-subsection economics-group"><DiagnosticSummary id="strategies">By strategy and turn</DiagnosticSummary><div className="outcome-subsection-content">
       {rows(data.strategies).map((row, index) => <Scope key={index} name={'Strategy · ' + label(row.strategy_id, 'unattributed')} row={row}/>)}
       {rows(data.turns).map((row, index) => <Scope key={index} name={'Turn · ' + label(row.strategy_id, 'unattributed') + ' · cycle ' + cycleLabel(row.cycle) + ' · ' + humanize(row.role)} row={row}/>)}
-      <details className="economics-scope"><summary>Attempt receipts and recovery</summary>
+      </div></details><details className="outcome-subsection economics-scope"><DiagnosticSummary id="receipts">Attempt receipts and recovery</DiagnosticSummary><div className="outcome-subsection-content">
         {rows(data.attempts).map((row, index) => <div className="economics-slot" key={index}>
           <strong>{humanize(row.role)} · {label(row.strategy_id, 'unattributed')} · cycle {cycleLabel(row.cycle)}</strong>
-          <p>{humanize(row.receipt)} receipt · {humanize(row.status)} · {humanize(row.attempt_status)} · usage {humanize(row.usage_status)}{typeof row.automatic_retry_of === 'string' && <> · retry of {row.automatic_retry_of}</>}{numeric(row.resume_sequence) && <> · resume sequence {row.resume_sequence}</>}</p>
-          <dl className="economics-values">{fields.map(([key, title]) => <div key={key}><dt>{title}</dt><dd>{amount(row[key], key === 'api_rate_equivalent_usd')}</dd></div>)}</dl>
+          <p><DiagnosticLabel id="receipts">{humanize(row.receipt)} receipt</DiagnosticLabel> · <DiagnosticLabel id="status">{humanize(row.status)}</DiagnosticLabel> · <DiagnosticLabel id="attempt">{humanize(row.attempt_status)}</DiagnosticLabel> · <DiagnosticLabel id={row.usage_status === 'partial' ? 'partialReported' : 'usage'}>usage {humanize(row.usage_status)}</DiagnosticLabel>{typeof row.automatic_retry_of === 'string' && <> · retry of {row.automatic_retry_of}</>}{numeric(row.resume_sequence) && <> · resume sequence {row.resume_sequence}</>}</p>
+          <dl className="economics-values">{fields.map(([key, title]) => <div key={key}><dt><DiagnosticLabel id={key}>{title}</DiagnosticLabel></dt><dd>{amount(row[key], key === 'api_rate_equivalent_usd')}</dd></div>)}</dl>
         </div>)}
         <p>Unrecorded attempts: {numeric(data.unrecorded_attempts) ? data.unrecorded_attempts : 'Unavailable'} · Not dispatched: {numeric(data.not_dispatched_attempts) ? data.not_dispatched_attempts : 'Unavailable'}</p>
-      </details>
-      <details className="economics-scope"><summary>Unattributed usage</summary>{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}</details>
+      </div></details>
+      <details className="outcome-subsection economics-scope"><DiagnosticSummary id="unattributed">Unattributed usage</DiagnosticSummary>{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}</details>
     </section>
     <Timeline value={data.supervisor_timeline}/>
     <Advisory value={data.advisory}/>

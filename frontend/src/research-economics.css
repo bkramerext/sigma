@@ -3,7 +3,7 @@
 .research-economics h5, .research-economics h6 { margin: .65rem 0 .35rem; font-size: inherit; }
 .research-economics h5 { font-weight: 650; }
 .research-economics p { margin: .35rem 0 .65rem; }
-.economics-scope { min-width: 0; margin: .35rem 0; border: 1px solid currentColor; border-radius: 5px; padding: .4rem .6rem; }
+.economics-scope, .economics-group { min-width: 0; margin: .35rem 0; }
 .economics-scope summary { cursor: pointer; overflow-wrap: anywhere; }
 .economics-scope summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .economics-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .4rem .8rem; margin: .5rem 0; }
