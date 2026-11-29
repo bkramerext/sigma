@@ -1,0 +1,18 @@
+.research-economics { min-width: 0; max-width: 100%; display: grid; gap: 1rem; overflow-wrap: anywhere; }
+.research-economics section { min-width: 0; }
+.research-economics h5, .research-economics h6 { margin: .65rem 0 .35rem; font-size: inherit; }
+.research-economics h5 { font-weight: 650; }
+.research-economics p { margin: .35rem 0 .65rem; }
+.economics-scope { min-width: 0; margin: .35rem 0; border: 1px solid currentColor; border-radius: 5px; padding: .4rem .6rem; }
+.economics-scope summary { cursor: pointer; overflow-wrap: anywhere; }
+.economics-scope summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.economics-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .4rem .8rem; margin: .5rem 0; }
+.economics-values > div { min-width: 0; border-bottom: 1px solid #8885; padding-bottom: .3rem; }
+.economics-values dt { font-size: .88em; }
+.economics-values dd { margin: .15rem 0; font-variant-numeric: tabular-nums; }
+.economics-values small { display: block; }
+.economics-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .65rem; min-width: 0; }
+.economics-chart { margin: .4rem 0; min-width: 0; }
+.economics-chart svg { display: block; width: 100%; height: auto; max-width: 100%; }
+.economics-chart small { display: block; }
+.economics-slot { border-top: 1px solid #8885; padding-top: .55rem; margin-top: .65rem; min-width: 0; }
