@@ -97,13 +97,13 @@ function Timeline({ value }: { value: unknown }) {
       <DiagnosticSummary id="supervisor">Supervisor timeline · Strategy {id ?? 'unattributed'}</DiagnosticSummary><div className="outcome-subsection-content">
       <div className="economics-charts">{dimensions.map(([key, title]) => <DimensionChart key={key} slots={slots} dimension={key} title={title}/>)}</div>
       <details className="outcome-subsection economics-scope"><DiagnosticSummary id="reviewSlots">Recorded review slots</DiagnosticSummary><div className="outcome-subsection-content">
-      {slots.map((slot, index) => <div className="economics-slot" key={index}>
-        <strong><DiagnosticLabel id="recordedSlot">Cycle {cycleLabel(slot.cycle)} · slot {index + 1} · {humanize(slot.status)}</DiagnosticLabel></strong>
+      {slots.map((slot, index) => <details className="outcome-subsection economics-slot" key={index}>
+        <DiagnosticSummary id="recordedSlot">Cycle {cycleLabel(slot.cycle)} · slot {index + 1} · {humanize(slot.status)}</DiagnosticSummary>
         <dl className="economics-values">
           {dimensions.map(([key, title]) => <div key={key}><dt><DiagnosticLabel id={key}>{title}</DiagnosticLabel></dt><dd>{score(slot, key) ?? <DiagnosticLabel id="missingScore">Unavailable</DiagnosticLabel>}</dd></div>)}
           <div><dt><DiagnosticLabel id="latch">Latch</DiagnosticLabel></dt><dd>{slot.latch === true ? 'Recorded as latched' : slot.latch === false ? 'Recorded as not latched' : 'Not recorded'}</dd></div>
         </dl>
-      </div>)}
+      </details>)}
       </div></details></div>
     </details>)}
   </section></details>;
@@ -143,11 +143,11 @@ export default function ResearchEconomics({ value }: { value: unknown }) {
       {rows(data.strategies).map((row, index) => <Scope key={index} name={'Strategy · ' + label(row.strategy_id, 'unattributed')} row={row}/>)}
       {rows(data.turns).map((row, index) => <Scope key={index} name={'Turn · ' + label(row.strategy_id, 'unattributed') + ' · cycle ' + cycleLabel(row.cycle) + ' · ' + humanize(row.role)} row={row}/>)}
       </div></details><details className="outcome-subsection economics-scope"><DiagnosticSummary id="receipts">Attempt receipts and recovery</DiagnosticSummary><div className="outcome-subsection-content">
-        {rows(data.attempts).map((row, index) => <div className="economics-slot" key={index}>
-          <strong>{humanize(row.role)} · {label(row.strategy_id, 'unattributed')} · cycle {cycleLabel(row.cycle)}</strong>
+        {rows(data.attempts).map((row, index) => <details className="outcome-subsection economics-slot" key={index}>
+          <DiagnosticSummary id="receiptState">{humanize(row.role)} · {label(row.strategy_id, 'unattributed')} · cycle {cycleLabel(row.cycle)} · {humanize(row.status)}</DiagnosticSummary>
           <p><DiagnosticLabel id="receiptState">{humanize(row.receipt)} receipt</DiagnosticLabel> · <DiagnosticLabel id={diagnosticStatusId('attempt', row.status)}>{humanize(row.status)}</DiagnosticLabel> · <DiagnosticLabel id={diagnosticStatusId('attempt', row.attempt_status)}>{humanize(row.attempt_status)}</DiagnosticLabel> · <DiagnosticLabel id={['partial', 'partial_reported'].includes(String(row.usage_status)) ? 'partialReported' : 'usage'}>usage {humanize(row.usage_status)}</DiagnosticLabel>{typeof row.automatic_retry_of === 'string' && <> · <DiagnosticLabel id="retryOf">retry of {row.automatic_retry_of}</DiagnosticLabel></>}{numeric(row.resume_sequence) && <> · <DiagnosticLabel id="resumeSequence">resume sequence {row.resume_sequence}</DiagnosticLabel></>}</p>
           <dl className="economics-values">{fields.map(([key, title]) => <div key={key}><dt><DiagnosticLabel id={key}>{title}</DiagnosticLabel></dt><dd>{amount(row[key], key === 'api_rate_equivalent_usd')}</dd></div>)}</dl>
-        </div>)}
+        </details>)}
         <p><DiagnosticLabel id="unrecordedAttempts">Unrecorded attempts</DiagnosticLabel>: {numeric(data.unrecorded_attempts) ? data.unrecorded_attempts : 'Unavailable'} · <DiagnosticLabel id="notDispatched">Not dispatched</DiagnosticLabel>: {numeric(data.not_dispatched_attempts) ? data.not_dispatched_attempts : 'Unavailable'}</p>
       </div></details>
       <details className="outcome-subsection economics-scope"><DiagnosticSummary id="unattributed">Unattributed usage</DiagnosticSummary><div className="outcome-subsection-content">{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}</div></details>

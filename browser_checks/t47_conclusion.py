@@ -389,7 +389,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             advanced_diagnostics = simple_outcome.locator(".research-diagnostics")
             expect(advanced_diagnostics).to_be_visible()
             assert advanced_diagnostics.evaluate(
-                "el => el.previousElementSibling?.classList.contains('outcome-source-material')"
+                """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
+                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
+                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             check_economics(page, session["id"])
             for session in sessions:
@@ -649,7 +651,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             simple_diagnostics = row.locator(".research-diagnostics")
             expect(simple_diagnostics).to_be_visible()
             assert simple_diagnostics.evaluate(
-                "el => el.previousElementSibling?.classList.contains('outcome-source-material')"
+                """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
+                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
+                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(row.locator(".session-summary .stopped-session-guidance")).to_be_visible()
             expect(row.locator(".session-outcome .research-pause-guidance")).to_have_count(0)
@@ -879,20 +883,27 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             diag_page.keyboard.press("Enter")
             expect(diag).to_have_attribute("open", "")
             assert diag.evaluate(
-                "el => el.previousElementSibling?.querySelector('summary')?.textContent.trim() === 'Research Standards'"
+                """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
+                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
+                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(chevron).not_to_have_css("transform", closed_transform)
             groups = diag.locator(".diagnostic-group")
             expect(groups).to_have_count(4)
             expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
-            first = groups.first.locator("summary")
+            first = groups.first.locator(":scope > summary")
             first.click()
             expect(diag.locator(".diagnostic-group[open]")).to_have_count(1)
             first.click()
             expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
             for group in groups.all():
-                group.locator("summary").click()
+                group.locator(":scope > summary").click()
             expect(diag.locator(".diagnostic-group[open]")).to_have_count(4)
+            records = diag.locator("details.diagnostic-record")
+            assert records.count() > 0
+            expect(diag.locator("details.diagnostic-record[open]")).to_have_count(0)
+            for record in records.all():
+                record.locator(":scope > summary").click()
             evidence_label = first.locator("[data-tooltip]")
             evidence_label.hover()
             expect(diag_page.get_by_role("tooltip")).to_contain_text("What evidence agents")

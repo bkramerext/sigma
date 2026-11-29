@@ -341,7 +341,21 @@ from sigma.api import app
                     page.route("**/api/**", route_api)
                     page.goto(ui_url + "/project?path=" + quote(str(project), safe=""))
                     disclosure = page.get_by_test_id("project-knowledge-disclosure")
-                    expect(disclosure).to_be_visible()
+                    # The ledger must be in a loaded session Outcome, not a transient empty-state.
+                    expect(
+                        page.locator(".session-outcome").get_by_test_id(
+                            "project-knowledge-disclosure"
+                        )
+                    ).to_be_visible()
+                    expect(disclosure).to_have_count(1)
+                    expect(disclosure.locator(":scope > summary")).to_have_attribute(
+                        "aria-label", "Research ledger"
+                    )
+                    assert disclosure.evaluate(
+                        """el => el.closest('.session-outcome') &&
+                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
+                        el.nextElementSibling?.classList.contains('research-diagnostics')"""
+                    )
                     summary = disclosure.locator(":scope > summary")
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary.focus()
@@ -390,7 +404,12 @@ from sigma.api import app
                         has_text="fixture bound applies"
                     )
                     expect(row).to_have_count(1)
-                    row.locator("summary").press("Enter")
+                    row.locator(":scope > details > summary").press("Enter")
+                    dependencies = row.locator("summary").filter(has_text="Dependencies ·")
+                    expect(dependencies.locator("..")).not_to_have_attribute("open", "")
+                    expect(row.get_by_role("button", name="o1", exact=True)).to_have_count(0)
+                    dependencies.click()
+                    expect(row.get_by_text("Blocking", exact=True)).to_be_visible()
                     expect(row).to_contain_text("Blocking")
                     expect(row).to_contain_text("Requires the foundational fixture bound.")
                     dependency = row.get_by_role("button", name="o1", exact=True)
@@ -403,13 +422,21 @@ from sigma.api import app
                     prerequisite = obligations.locator(".knowledge-rows > li").filter(
                         has_text="Check whether every fixture X is finite."
                     )
-                    expect(prerequisite.locator("details")).to_have_attribute("open", "")
+                    expect(prerequisite.locator(":scope > details")).to_have_attribute("open", "")
+                    expect(prerequisite.locator(".knowledge-subsection[open]")).to_have_count(0)
+                    observations = prerequisite.locator("summary").filter(
+                        has_text="Original observations ·"
+                    )
+                    observations.click()
                     expect(prerequisite).to_contain_text("Accepted basis unavailable")
                     expect(prerequisite).to_contain_text("Reported status: Addressed")
                     expect(prerequisite).to_contain_text(
                         "Determine whether every fixture X is finite."
                     )
                     # Verify the pointer through the existing real reveal path.
+                    prerequisite.locator("summary").filter(
+                        has_text="Original supporting material ·"
+                    ).click()
                     original_action = prerequisite.get_by_role(
                         "button", name="Inspect original in Session", exact=False
                     ).first

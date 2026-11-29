@@ -258,8 +258,19 @@ def main():
                 economics = saved_view["outcome"]["metrics"]["economics"]
                 assert economics["version"] == 1
                 baseline = session_file.read_bytes()
-                knowledge = page.get_by_test_id("project-knowledge-disclosure")
+                knowledge = outcome.get_by_test_id("project-knowledge-disclosure")
+                expect(knowledge).to_be_visible()
+                expect(knowledge.locator(":scope > summary")).to_have_attribute(
+                    "aria-label", "Research ledger"
+                )
+                assert knowledge.evaluate(
+                    """el => el.previousElementSibling?.classList.contains('outcome-source-material')
+                        && el.nextElementSibling?.classList.contains('research-diagnostics')"""
+                )
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
+                other_details = outcome.locator("details.outcome-other-details")
+                expect(other_details).not_to_have_attribute("open", "")
+                open_disclosure(other_details)
                 metrics = outcome.locator(".outcome-other-details > details").filter(
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
@@ -406,8 +417,11 @@ def main():
                     headings[2].click()
                     expect(header).to_have_attribute("aria-expanded", "false")
                     expect(understanding).not_to_have_attribute("open", "")
-                    expect(knowledge).not_to_have_attribute("open", "")
                     open_disclosure(understanding)
+                    header.click()
+                    expect(header).to_have_attribute("aria-expanded", "true")
+                    expect(outcome.locator("details[open]")).to_have_count(0)
+                    expect(knowledge).not_to_have_attribute("open", "")
                     open_disclosure(knowledge, ready=knowledge.locator(".knowledge-content"))
                     expect(knowledge.get_by_text("Obligations", exact=True).first).to_be_visible()
                     # On the final integrated layout all new groups must be
@@ -418,17 +432,19 @@ def main():
                         "knowledge-source-disclosure",
                     ):
                         group = knowledge.get_by_test_id(group_id)
-                        if group.count():
-                            expect(group).not_to_have_attribute("open", "")
-                            open_disclosure(group)
-                            child = group.locator("details").first
-                            if child.count():
-                                open_disclosure(child)
-                    header.click()
-                    expect(header).to_have_attribute("aria-expanded", "true")
-                    expect(outcome.locator("details[open]")).to_have_count(0)
+                        expect(group).to_have_count(1)
+                        expect(group).not_to_have_attribute("open", "")
+                        open_disclosure(group)
+                        child = group.locator("details").first
+                        if child.count():
+                            open_disclosure(child)
+                            for nested in child.locator(":scope > div > details").all():
+                                expect(nested).not_to_have_attribute("open", "")
+                                open_disclosure(nested)
                     open_disclosure(outcome.locator(".outcome-conclusion"))
                     open_disclosure(diagnostics)
+                    expect(other_details).not_to_have_attribute("open", "")
+                    open_disclosure(other_details)
                     open_disclosure(metrics)
                     # Expand each visible new diagnostic/measurement group and
                     # its actual available nested records, then reset again.
@@ -437,6 +453,7 @@ def main():
                         (metrics, "details.economics-group"),
                     ):
                         groups = parent.locator(selector)
+                        assert groups.count() >= 3
                         for index in range(groups.count()):
                             group = groups.nth(index)
                             expect(group).not_to_have_attribute("open", "")
@@ -447,6 +464,10 @@ def main():
                         if scope.is_visible():
                             expect(scope).not_to_have_attribute("open", "")
                             open_disclosure(scope)
+                    for record in metrics.locator("details.economics-slot").all():
+                        if record.is_visible():
+                            expect(record).not_to_have_attribute("open", "")
+                            open_disclosure(record)
                     headings[3].click()
                     expect(
                         workspace.locator(
@@ -464,6 +485,22 @@ def main():
                 expect(headings[3]).to_have_attribute("aria-expanded", "false")
                 headings[3].click()
                 expect(paper).to_have_attribute("aria-expanded", "false")
+                # Close all four panes manually, leaving the Project field state
+                # intact, then use the title's all-closed -> Project reveal path.
+                for heading in headings:
+                    if heading.get_attribute("aria-expanded") == "false":
+                        heading.click()
+                field = workspace.locator("#project-pane-content .sigma-subsection-toggle").first
+                if field.get_attribute("aria-expanded") == "false":
+                    field.click()
+                expect(field).to_have_attribute("aria-expanded", "true")
+                for heading in headings:
+                    if heading.get_attribute("aria-expanded") == "true":
+                        heading.click()
+                    expect(heading).to_have_attribute("aria-expanded", "false")
+                title.click()
+                expect(headings[0]).to_have_attribute("aria-expanded", "true")
+                expect(field).to_have_attribute("aria-expanded", "false")
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

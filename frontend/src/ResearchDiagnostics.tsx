@@ -127,10 +127,10 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
         {recent.map((review, index) => {
           const obs = row(review.input_observation);
           const blockers = rows(obs.researcher_access_blockers);
-          return <div key={index}><strong>Review {reviews.length - recent.length + index + 1}{number(review.cycle) !== null ? ` · Pair ${count(review.cycle)}` : ''}</strong>
+          return <details className="outcome-subsection diagnostic-record" key={index}><DiagnosticSummary id="evidence">Review {reviews.length - recent.length + index + 1}{number(review.cycle) !== null ? ` · Pair ${count(review.cycle)}` : ''} · {blockers.length} recorded blockers</DiagnosticSummary>
             {!Array.isArray(obs.researcher_access_blockers) ? <p>Access observation unknown.</p> : !blockers.length ? <p>No blockers recorded in this observation.</p> : <ul>{blockers.slice(0, 12).map((item, i) => <Blocker key={i} item={item}/>)}</ul>}
             {blockers.length > 12 && <p>{blockers.length - 12} additional blocker observations not shown.</p>}
-          </div>;
+          </details>;
         })}
         <p>Access limitations are not evidence of poor agent behavior. Optional omissions do not imply mandatory evidence is missing.</p>
       </section></details>
@@ -141,10 +141,10 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
           const guidance = typeof assessment.guidance === 'string' && safeGuidance.has(assessment.guidance) ? assessment.guidance : null;
           const access = row(row(review.input_observation).participant_access);
           const receiptLabels = { accepted_response_not_acknowledgment: 'Receipt observed (not acknowledgment)', uncertain: 'Receipt uncertain', none_in_saved_request: 'None in saved request' };
-          return <div key={index}><strong>Review {reviews.length - recent.length + index + 1}</strong> · {assessment.action === 'continue' ? 'No intervention' : guidance && ['nudge', 'redirect'].includes(String(assessment.action)) ? guidance : 'Guidance unavailable or not a safe process template'}
+          return <details className="outcome-subsection diagnostic-record" key={index}><DiagnosticSummary id="guidance">Review {reviews.length - recent.length + index + 1} · {assessment.action === 'continue' ? 'No intervention' : guidance && ['nudge', 'redirect'].includes(String(assessment.action)) ? guidance : 'Guidance unavailable or not a safe process template'}</DiagnosticSummary>
             <p><DiagnosticLabel id="receiptGuidance">Prior guidance receipt</DiagnosticLabel>: Investigator — <DiagnosticLabel id="guidanceDelivery">{label(row(access.investigator).guidance_receipt, receiptLabels)}</DiagnosticLabel>; Skeptic — <DiagnosticLabel id="guidanceDelivery">{label(row(access.skeptic).guidance_receipt, receiptLabels)}</DiagnosticLabel>.</p>
             {review.recurrence_status === 'exact_observed_recurrence_suppressed' && <p><DiagnosticLabel id="guidanceRecurrence">Repeated guidance suppressed</DiagnosticLabel>; causal effect not established.</p>}
-          </div>;
+          </details>;
         })}
       </section></details>
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="funding">Provider and funding</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Provider and funding">

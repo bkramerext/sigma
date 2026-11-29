@@ -106,6 +106,9 @@ def check_economics(page: Page, session_id: str) -> None:
 
     page.on("request", record_write)
     try:
+        other_details = row.locator("details.outcome-other-details")
+        if other_details.get_attribute("open") is None:
+            other_details.locator(":scope > summary").click()
         summary.focus()
         summary.press("Enter")
         panel = row.locator(".research-economics")
@@ -138,7 +141,21 @@ def check_economics(page: Page, session_id: str) -> None:
         turn.click()
         expect(turn.locator("..")).to_contain_text("Unavailable")
         panel.get_by_text("Attempt receipts and recovery", exact=True).click()
+        receipts = (
+            panel.locator("details.economics-scope")
+            .filter(has=page.get_by_text("Attempt receipts and recovery", exact=True))
+            .locator("details.economics-slot")
+        )
+        expect(receipts).to_have_count(len(fixture_economics()["attempts"]))
+        expect(panel.locator("details.economics-slot[open]")).to_have_count(0)
+        expect(receipts.first.locator("dl")).not_to_be_visible()
+        receipts.first.locator(":scope > summary").click()
+        expect(receipts.first.locator("dl")).to_be_visible()
+        expect(panel.locator("details.economics-slot[open]")).to_have_count(1)
+        for receipt in receipts.all()[1:]:
+            receipt.locator(":scope > summary").click()
         expect(panel).to_contain_text("retry of attempt-1")
+        expect(panel.get_by_text("retry of attempt-1", exact=True)).to_be_visible()
         panel.get_by_text("Supervisor dimensions over time", exact=True).click()
         panel.get_by_text("Supervisor timeline · Strategy alpha", exact=True).click()
         panel.get_by_text("Supervisor timeline · Strategy beta", exact=True).click()
@@ -149,6 +166,13 @@ def check_economics(page: Page, session_id: str) -> None:
         expect(panel.locator("[data-score-segment]")).to_have_count(5)
         for slots in panel.get_by_text("Recorded review slots", exact=True).all():
             slots.click()
+            records = slots.locator("../..").locator("details.economics-slot")
+            assert records.count() > 0
+            for record in records.all():
+                expect(record).not_to_have_attribute("open", "")
+                expect(record.locator("dl")).not_to_be_visible()
+                record.locator(":scope > summary").click()
+                expect(record.locator("dl")).to_be_visible()
         expect(panel.get_by_text("Not recorded", exact=True)).to_have_count(5)
         panel.get_by_text("Recorded blockers", exact=True).click()
         input_label = panel.get_by_text("Input tokens", exact=True).first

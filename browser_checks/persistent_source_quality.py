@@ -187,7 +187,22 @@ from sigma.api import app
                     page.route("**/api/**", proxy)
                     page.goto(ui_url + "/project?path=" + quote(str(project), safe=""))
                     disclosure = page.get_by_test_id("project-knowledge-disclosure")
-                    expect(disclosure).to_be_visible()
+                    # The ledger must be in a loaded session Outcome, not a transient empty-state.
+                    expect(
+                        page.locator(".session-outcome").get_by_test_id(
+                            "project-knowledge-disclosure"
+                        )
+                    ).to_be_visible()
+                    expect(disclosure).to_have_count(1)
+                    expect(disclosure.locator(":scope > summary")).to_have_attribute(
+                        "aria-label", "Research ledger"
+                    )
+                    assert disclosure.evaluate(
+                        """el => el.closest('.session-outcome') &&
+                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
+                        (!el.parentElement.querySelector('.research-diagnostics') ||
+                         el.nextElementSibling?.classList.contains('research-diagnostics'))"""
+                    )
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary = disclosure.locator(":scope > summary")
                     summary.focus()

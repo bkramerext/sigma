@@ -1,6 +1,8 @@
 // Stable semantic IDs, not display labels. Domain-owned registries use this same pattern.
 // This is content only; FloatingTooltip remains the shared renderer.
 const hoverText = {
+  "sessionConfiguration": "The model, strategy and settings recorded when the session was configured.",
+  "sessionFacts": "Saved timing, build and activity information about this session, not a scientific assessment.",
   "recordedComputations": "Counts saved local execution records and reported completions, not independently verified results.",
   "computationEvidenceLimit": "A computational claim without saved local execution evidence is not supported by a recorded run.",
   "compileStandards": "Before research turns, SIGMA prepares guidance from selected methodology notes, not evidence for the claim.",
