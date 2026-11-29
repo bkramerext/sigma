@@ -265,8 +265,9 @@ from sigma.api import app
                     partial_ledger = partial.json()["obligations"]
                     assert partial_ledger["coverage_status"] == "partial"
                     assert partial_ledger["counts"] == ledger["counts"]
-                    assert partial_ledger["unavailable_session_count"] > (
-                        ledger["unavailable_session_count"]
+                    assert (
+                        partial_ledger["unavailable_session_count"]
+                        > (ledger["unavailable_session_count"])
                     )
                 finally:
                     malformed_path.unlink(missing_ok=True)
@@ -300,7 +301,7 @@ from sigma.api import app
                         headless=True,
                     )
                     page = browser.new_page(viewport={"width": 1440, "height": 1000})
-                    errors, provider_calls = [], []
+                    errors, provider_calls, preference_writes = [], [], []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.on(
                         "request",
@@ -317,6 +318,11 @@ from sigma.api import app
                     fail_next = [True]
 
                     def route_api(route):
+                        if (
+                            "/api/user-preferences/research-settings" in route.request.url
+                            and route.request.method not in {"GET", "HEAD", "OPTIONS"}
+                        ):
+                            preference_writes.append(route.request.url)
                         if endpoint in route.request.url and fail_next[0]:
                             fail_next[0] = False
                             route.fulfill(status=503, json={"error": "Fixture unavailable"})
@@ -399,6 +405,7 @@ from sigma.api import app
                     expect(disclosure).not_to_contain_text("fixture X is finite")
                     assert not errors, errors
                     assert not provider_calls, provider_calls
+                    assert not preference_writes, preference_writes
                     browser.close()
                 assert session.read_bytes() == original
                 assert identity.read_bytes() == identity_bytes
