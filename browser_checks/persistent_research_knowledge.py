@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -347,8 +348,35 @@ from sigma.api import app
                     summary.press("Enter")
                     expect(disclosure.get_by_role("alert")).to_contain_text("unavailable")
                     disclosure.get_by_role("button", name="Retry").click()
+                    obligations_group = page.get_by_test_id("knowledge-obligations-disclosure")
+                    source_group = page.get_by_test_id("knowledge-source-disclosure")
+                    for group in (obligations_group, source_group):
+                        expect(group.locator(":scope > summary")).to_be_visible()
+                        expect(group).not_to_have_attribute("open", "")
+                        expect(group.locator(":scope > summary > svg.disclosure-chevron")).to_be_visible()
+                    # Both groups are discoverable before expanding any obligation rows.
+                    source_group.locator(":scope > summary").click()
+                    expect(source_group).to_have_attribute("open", "")
+                    expect(obligations_group).not_to_have_attribute("open", "")
+                    source_group.locator(":scope > summary").click()
+                    obligations_group.locator(":scope > summary").click()
+                    expect(source_group).not_to_have_attribute("open", "")
                     obligations = disclosure.get_by_role("region", name="Obligations")
                     expect(obligations).to_contain_text("Reported addressed:")
+                    for status in (
+                        "Unresolved", "Actionable", "Blocked", "Addressed",
+                        "Superseded", "Retracted", "Unknown",
+                    ):
+                        term = obligations.locator("dt").get_by_text(status, exact=True)
+                        expect(term).to_have_attribute("data-tooltip", re.compile(".+"))
+                        expect(term).to_have_attribute("tabindex", "0")
+                    from source_quality_view import assert_label_tooltip
+
+                    assert_label_tooltip(
+                        page,
+                        obligations.locator("dt").get_by_text("Addressed", exact=True),
+                        "The saved ledger supports a recorded resolution; this is not independent scientific proof.",
+                    )
                     expect(obligations).to_contain_text("Currently supported addressed:")
                     obligations.get_by_label("Status").select_option("blocked")
                     row = obligations.locator(".knowledge-rows > li").filter(
@@ -359,6 +387,11 @@ from sigma.api import app
                     expect(row).to_contain_text("Blocking")
                     expect(row).to_contain_text("Requires the foundational fixture bound.")
                     dependency = row.get_by_role("button", name="o1", exact=True)
+                    assert dependency.evaluate("""el => {
+                        const style = getComputedStyle(el);
+                        return style.borderTopWidth === '0px' && style.textDecorationLine.includes('underline')
+                            && style.backgroundColor === 'rgba(0, 0, 0, 0)';
+                    }""")
                     dependency.click()
                     prerequisite = obligations.locator(".knowledge-rows > li").filter(
                         has_text="Check whether every fixture X is finite."
@@ -370,9 +403,19 @@ from sigma.api import app
                         "Determine whether every fixture X is finite."
                     )
                     # Verify the pointer through the existing real reveal path.
-                    prerequisite.get_by_role(
+                    original_action = prerequisite.get_by_role(
                         "button", name="Inspect original in Session", exact=False
-                    ).first.click()
+                    ).first
+                    assert original_action.evaluate("""el => {
+                        const style = getComputedStyle(el);
+                        return style.borderTopWidth === '0px' && style.textDecorationLine.includes('underline')
+                            && style.backgroundColor === 'rgba(0, 0, 0, 0)';
+                    }""")
+                    assert_label_tooltip(
+                        page, original_action,
+                        "Open the exact saved supporting artifact in its owning session.",
+                    )
+                    original_action.click()
                     original_record = json.loads(original)
                     first_artifact = original_record["artifacts"][0]["id"]
                     element_id = f"research-artifact-{original_record['id']}-{first_artifact}"
@@ -391,6 +434,7 @@ from sigma.api import app
                         assert any(row["current_use_status"] == "retracted" for row in rows)
                         assert_source_quality(page, rows)
                     else:
+                        source_group.locator(":scope > summary").click()
                         expect(
                             disclosure.get_by_role("region", name="Source quality")
                         ).to_contain_text("unavailable")
@@ -399,6 +443,7 @@ from sigma.api import app
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
+                    page.get_by_test_id("knowledge-obligations-disclosure").locator(":scope > summary").click()
                     expect(disclosure.get_by_role("region", name="Obligations")).to_contain_text(
                         "No saved obligations"
                     )
