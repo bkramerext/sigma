@@ -482,16 +482,20 @@ def exercise(ui_url: str, root: Path, public_pdf: bytes) -> None:
               });
               const exportResult = await fetch(
                 '/api/projects/download?' + new URLSearchParams({path}));
+              const sessions = await fetch(
+                '/api/projects/research-sessions?' + new URLSearchParams({path}));
               const knowledge = await fetch(
                 '/api/projects/persistent-research-knowledge?' + new URLSearchParams({path}));
               return {list: (await list.json()).projects,
-                      open: open.status, export: exportResult.status, knowledge: knowledge.status};
+                      open: open.status, export: exportResult.status,
+                      sessions: sessions.status, knowledge: knowledge.status};
             }""",
             sandbox_path,
         )
         assert guest_b["list"] == [], guest_b
         assert guest_b["open"] == 404, guest_b
         assert guest_b["export"] == 404, guest_b
+        assert guest_b["sessions"] in (403, 404), guest_b
         assert guest_b["knowledge"] == 404, guest_b
         other_context.close()
 
