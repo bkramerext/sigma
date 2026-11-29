@@ -847,23 +847,26 @@ async def _paired_acceptance(path: Path) -> None:
         },
     )
     # Exact arithmetic examples are distinct, meaningful checks, not padding.
+    # Saved pair projections repeat reviewed reasoning and summary in multiple
+    # fields. Leave room for that representation under the separate retrieval cap
+    # while still exercising substantial (>6 kB) accepted outputs in both roles.
     argument = "For positive integers, n(n+1) is positive and even. "
     argument += " ".join(
         f"For n={n}, the factors are {n} and {n + 1}; their product {n * (n + 1)} "
         f"equals twice {n * (n + 1) // 2}, a positive integer. This verifies the bounded case."
-        for n in range(1, 67)
+        for n in range(1, 53)
     )
     review = "The universal nonnegative-domain claim fails at n=0: 0 times 1 is 0. "
     review += " ".join(
         f"At n={n}, the exact product {n * (n + 1)} is even since it equals "
         f"2 times {n * (n + 1) // 2}; this finite check does not remove the zero endpoint."
-        for n in range(1, 73)
+        for n in range(1, 56)
     )
     summary = "The positive-domain consequence is distinct from its false extension to zero. "
     summary += " ".join(
         f"For n={n}, the product {n * (n + 1)} is positive and even; "
         "the check supports only the explicitly tested positive-domain example."
-        for n in range(1, 48)
+        for n in range(1, 36)
     )
     assert 6000 < len(argument) <= 12_000
     assert 6000 < len(review) <= 12_000
@@ -939,16 +942,23 @@ async def _paired_acceptance(path: Path) -> None:
             elif cycle == 2:
                 assert context["previous_skeptic_output"]["response"] == review
                 results = retrieval(context, "skeptic")
-                assert [row["status"] for row in results] == [
-                    "selected_for_dispatch",
-                    "not_found_or_inaccessible",
-                ]
+                statuses = [row["status"] for row in results]
+                expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
+                assert statuses == expected, statuses
                 first_artifact = results[0]["artifact_id"]
                 original = next(
                     row for row in context["prior_artifacts"] if row["id"] == first_artifact
                 )
                 assert original["investigator_output"]["reasoning_steps"][0]["argument"] == argument
                 assert original["skeptic_output"]["response"] == review
+                oversized = {**original, "method": "x" * 48_001}
+                denied_rows, denied_results = select_requested_history(
+                    [{"kind": "historical_artifact", "target": first_artifact}],
+                    [("own", oversized)],
+                    unavailable_history=False,
+                )
+                assert not denied_rows
+                assert denied_results[0]["status"] == "omitted_result_budget"
                 output["claim"] = (
                     "A conditional result requires an unavailable independent premise."
                 )
@@ -988,10 +998,9 @@ async def _paired_acceptance(path: Path) -> None:
                 ]
             elif cycle == 2:
                 results = retrieval(context, "investigator")
-                assert [row["status"] for row in results] == [
-                    "selected_for_dispatch",
-                    "not_found_or_inaccessible",
-                ]
+                statuses = [row["status"] for row in results]
+                expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
+                assert statuses == expected, statuses
                 assert results[0]["artifact_id"] == first_artifact
                 assert context["peer_input_access"]["retrieval_status_counts"] == {
                     "selected_for_dispatch": 1,
@@ -1055,8 +1064,7 @@ async def _paired_acceptance(path: Path) -> None:
             saved = sessions._read(str(path), session_id)
             if saved["status"] in {"ended", "failed", "stopped", "paused", "completed"}:
                 branches = [
-                    (row.get("status"), row.get("reason"))
-                    for row in saved.get("strategy_runs", [])
+                    (row.get("status"), row.get("reason")) for row in saved.get("strategy_runs", [])
                 ]
                 steps = [
                     (row.get("cycle"), row.get("role"), row.get("status"), row.get("error"))
