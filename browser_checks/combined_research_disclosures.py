@@ -188,12 +188,19 @@ def main():
                 baseline = session_file.read_bytes()
                 knowledge = page.get_by_test_id("project-knowledge-disclosure")
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
-                metrics = outcome.get_by_test_id("research-metrics-disclosure")
+                metrics = outcome.locator(".outcome-other-details > details").filter(
+                    has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
+                )
                 disclosures = (knowledge, diagnostics, metrics)
                 for disclosure in disclosures:
                     open_disclosure(disclosure)
                 expect(knowledge).to_contain_text("Obligations")
                 expect(knowledge).to_contain_text("Source quality")
+                expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
+                expect(diagnostics).to_contain_text("Recorded observations")
+                expect(metrics).to_contain_text(
+                    re.compile("Token usage and API-rate equivalent|Detailed token economics")
+                )
                 for width in (1440, 390, 320):
                     page.set_viewport_size({"width": width, "height": 900})
                     for disclosure in disclosures:
