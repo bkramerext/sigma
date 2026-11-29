@@ -20280,11 +20280,7 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
             if stage.get("status") == "blocked":
                 # Resume retries only unavailable sources. Do not refetch or
                 # discard successful sources when the backend restarts.
-                saved[:] = [
-                    item
-                    for item in saved
-                    if not _source_material_unavailable(item)
-                ]
+                saved[:] = [item for item in saved if not _source_material_unavailable(item)]
                 stage["status"] = "pending"
             completed_ids = {item.get("id") for item in saved}
             source = next((item for item in inputs if item["id"] not in completed_ids), None)
