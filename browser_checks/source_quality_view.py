@@ -11,15 +11,23 @@ from playwright.sync_api import Page, expect
 def assert_label_tooltip(page, label, expected: str) -> None:
     expect(label).to_have_attribute("data-tooltip", expected)
     expect(label).not_to_have_attribute("title", re.compile(".*"))
-    label.hover()
     tooltip = page.locator("#sigma-ui-tooltip")
+    page.mouse.move(0, 0)
+    label.hover()
+    assert label.evaluate("el => el.matches(':hover')")
     expect(tooltip).to_have_text(expected)
     page.mouse.move(0, 0)
+    expect(tooltip).not_to_be_visible()
+    # A mouse interaction does not necessarily activate :focus-visible.
+    # Traverse away and back using the actual sequential keyboard order.
     label.focus()
+    page.keyboard.press("Shift+Tab")
+    expect(label).not_to_be_focused()
+    page.keyboard.press("Tab")
+    expect(label).to_be_focused()
+    assert label.evaluate("el => el.matches(':focus-visible')")
     expect(tooltip).to_have_text(expected)
-    assert label.evaluate("el => document.activeElement === el")
     label.evaluate("el => el.blur()")
-
 
 
 def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> None:
@@ -49,17 +57,30 @@ def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> No
             if expected[field]:
                 expect(row.get_by_text(expected[field], exact=True).first).to_be_visible()
         for label in (
-            "Saved session", "Source origin", "Document version", "Extract version",
-            "Publication date", "Retrieval date", "Extraction reason",
-            "Saved extract remainder", "Inspection provenance", "Audit coverage",
+            "Saved session",
+            "Source origin",
+            "Document version",
+            "Extract version",
+            "Publication date",
+            "Retrieval date",
+            "Extraction reason",
+            "Saved extract remainder",
+            "Inspection provenance",
+            "Audit coverage",
         ):
             term = row.locator("dt").get_by_text(label, exact=True)
             expect(term).to_have_attribute("data-tooltip", re.compile(".+"))
             expect(term).to_have_attribute("tabindex", "0")
         if index == 0:
             for label, expected_tip in (
-                ("Document version", "A hash of the contents of the original document SIGMA retrieved."),
-                ("Extract version", "A hash of the text SIGMA extracted from that document for research use."),
+                (
+                    "Document version",
+                    "A hash of the contents of the original document SIGMA retrieved.",
+                ),
+                (
+                    "Extract version",
+                    "A hash of the text SIGMA extracted from that document for research use.",
+                ),
             ):
                 assert_label_tooltip(page, row.get_by_text(label, exact=True), expected_tip)
         for label, field in (

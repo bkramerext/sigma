@@ -353,7 +353,9 @@ from sigma.api import app
                     for group in (obligations_group, source_group):
                         expect(group.locator(":scope > summary")).to_be_visible()
                         expect(group).not_to_have_attribute("open", "")
-                        expect(group.locator(":scope > summary > svg.disclosure-chevron")).to_be_visible()
+                        expect(
+                            group.locator(":scope > summary > svg.disclosure-chevron")
+                        ).to_be_visible()
                     # Both groups are discoverable before expanding any obligation rows.
                     source_group.locator(":scope > summary").click()
                     expect(source_group).to_have_attribute("open", "")
@@ -364,8 +366,13 @@ from sigma.api import app
                     obligations = disclosure.get_by_role("region", name="Obligations")
                     expect(obligations).to_contain_text("Reported addressed:")
                     for status in (
-                        "Unresolved", "Actionable", "Blocked", "Addressed",
-                        "Superseded", "Retracted", "Unknown",
+                        "Unresolved",
+                        "Actionable",
+                        "Blocked",
+                        "Addressed",
+                        "Superseded",
+                        "Retracted",
+                        "Unknown",
                     ):
                         term = obligations.locator("dt").get_by_text(status, exact=True)
                         expect(term).to_have_attribute("data-tooltip", re.compile(".+"))
@@ -412,7 +419,8 @@ from sigma.api import app
                             && style.backgroundColor === 'rgba(0, 0, 0, 0)';
                     }""")
                     assert_label_tooltip(
-                        page, original_action,
+                        page,
+                        original_action,
                         "Open the exact saved supporting artifact in its owning session.",
                     )
                     original_action.click()
@@ -443,7 +451,9 @@ from sigma.api import app
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
-                    page.get_by_test_id("knowledge-obligations-disclosure").locator(":scope > summary").click()
+                    page.get_by_test_id("knowledge-obligations-disclosure").locator(
+                        ":scope > summary"
+                    ).click()
                     expect(disclosure.get_by_role("region", name="Obligations")).to_contain_text(
                         "No saved obligations"
                     )

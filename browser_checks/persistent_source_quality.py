@@ -201,7 +201,9 @@ from sigma.api import app
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
-                    page.get_by_test_id("knowledge-source-disclosure").locator(":scope > summary").click()
+                    page.get_by_test_id("knowledge-source-disclosure").locator(
+                        ":scope > summary"
+                    ).click()
                     section = disclosure.get_by_role("region", name="Source quality")
                     expect(section).to_contain_text("No saved sources in this snapshot")
                     expect(section.locator("details")).to_have_count(0)

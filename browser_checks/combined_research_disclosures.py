@@ -231,9 +231,20 @@ def main():
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
                 disclosures = (knowledge, diagnostics, metrics)
+                obligations_group = knowledge.get_by_test_id("knowledge-obligations-disclosure")
+                source_group = knowledge.get_by_test_id("knowledge-source-disclosure")
+                open_disclosure(knowledge, ready=obligations_group.locator(":scope > summary"))
+                for group in (obligations_group, source_group):
+                    expect(group.locator(":scope > summary")).to_be_visible()
+                    expect(group).not_to_have_attribute("open", "")
                 open_disclosure(
-                    knowledge, ready=knowledge.get_by_role("region", name="Obligations")
+                    source_group, ready=knowledge.get_by_role("region", name="Source quality")
                 )
+                expect(obligations_group).not_to_have_attribute("open", "")
+                open_disclosure(
+                    obligations_group, ready=knowledge.get_by_role("region", name="Obligations")
+                )
+                expect(source_group).to_have_attribute("open", "")
                 open_disclosure(diagnostics)
                 open_disclosure(metrics)
                 expect(knowledge).to_contain_text("Obligations")
