@@ -18,6 +18,7 @@ from sigma import obligation_lifecycle, research_sessions
 from sigma.project_obligation_ids import read_project_obligation_state
 from sigma.projects import inspect_project
 
+# Bounds for the passive project knowledge projection.
 MAX_SESSIONS = 128
 MAX_RECORD_ITEMS = 4096
 MAX_ROWS = 128
