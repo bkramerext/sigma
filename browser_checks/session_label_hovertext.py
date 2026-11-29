@@ -1,0 +1,197 @@
+"""Real-browser label hover/focus checks on an isolated saved-session fixture."""
+
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import quote
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+REPO = Path(__file__).resolve().parents[1]
+ARCHIVE = (
+    REPO
+    / "docs/evaluations/fixtures/t17-8-answer-free/live-session-91e96112-27ce-412e-841f-5cbf67cbba75.json"
+)
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def ready(url, process):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AssertionError(f"Isolated server exited: {process.returncode}")
+        try:
+            with urlopen(url, timeout=1):
+                return
+        except OSError:
+            time.sleep(0.1)
+    raise AssertionError(f"Isolated server unavailable: {url}")
+
+
+def check_hint(page, target, visible_text, explanation):
+    expect(target).to_have_text(visible_text)
+    assert target.get_attribute("title") is None
+    target.hover()
+    tooltip = page.get_by_role("tooltip")
+    expect(tooltip).to_contain_text(explanation)
+    expect(target).to_have_attribute("aria-describedby", "sigma-ui-tooltip")
+    bounds = tooltip.bounding_box()
+    assert bounds is not None
+    width = page.viewport_size["width"]
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1, bounds
+    page.mouse.move(0, 0)
+    page.keyboard.press("Tab")
+    target.focus()
+    expect(target).to_be_focused()
+    expect(tooltip).to_contain_text(explanation)
+    target.evaluate("element => element.blur()")
+    expect(target).to_have_text(visible_text)
+
+
+with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary:
+    root = Path(temporary)
+    project_path = root / "hovertext.sigma"
+    archived = json.loads(ARCHIVE.read_text(encoding="utf-8"))
+    session = archived["research_sessions"][0]
+    # Deliberately synthetic projection state in a copy, never in saved user history.
+    for artifact in session["artifacts"]:
+        artifact.setdefault("objective_review", {})["status"] = "partial"
+        artifact["objective_review"]["verification_status"] = "incomplete"
+    session["project_path"] = str(project_path)
+    sessions_path = project_path / "research-sessions"
+    sessions_path.mkdir(parents=True)
+    (project_path / "project.json").write_text(json.dumps(archived["project"]), encoding="utf-8")
+    (sessions_path / f"{session['id']}.json").write_text(json.dumps(session), encoding="utf-8")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("SIGMA_", "OPENAI_", "ANTHROPIC_"))
+    }
+    env["SIGMA_PROJECTS_ROOT"] = str(root)
+    for key, name in (
+        ("SIGMA_STATE_DIR", "state"),
+        ("SIGMA_AUTH_HOME", "auth"),
+        ("SIGMA_CLOUD_AUTH_HOME", "cloud"),
+    ):
+        directory = root / name
+        directory.mkdir(mode=0o700)
+        env[key] = str(directory)
+    api_port, ui_port = free_port(), free_port()
+    while api_port == ui_port:
+        ui_port = free_port()
+    api_url = f"http://127.0.0.1:{api_port}"
+    ui_url = f"http://127.0.0.1:{ui_port}"
+    api = subprocess.Popen(
+        [
+            "uv", "run", "python", "-m", "uvicorn", "sigma.server:create_app",
+            "--factory", "--host", "127.0.0.1", "--port", str(api_port),
+        ],
+        cwd=REPO,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    env["SIGMA_API_TARGET"] = api_url
+    ui = subprocess.Popen(
+        [
+            "npm", "--prefix", "frontend", "run", "dev", "--",
+            "--host", "127.0.0.1", "--port", str(ui_port), "--strictPort",
+        ],
+        cwd=REPO,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        ready(api_url + "/openapi.json", api)
+        ready(ui_url, ui)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=os.environ.get(
+                    "SIGMA_BROWSER_EXECUTABLE",
+                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                ),
+                headless=True,
+            )
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            provider_requests = []
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def prevent_provider(route):
+                provider_requests.append(route.request.url)
+                route.abort()
+
+            page.route("**/api/projects/research-sessions/start", prevent_provider)
+            page.route("**/api/projects/text/convert", prevent_provider)
+            page.goto(f"{ui_url}/project?path={quote(str(project_path), safe='')}")
+            row = page.locator(f'li[data-session-id="{session["id"]}"]')
+            expect(row).to_be_visible(timeout=20000)
+            understanding = page.locator(".current-understanding")
+            expect(understanding).to_be_visible()
+            header = understanding.locator(":scope > summary > span").first
+            check_hint(page, header, "Current understanding", "not independent verification")
+            if understanding.get_attribute("open") is None:
+                header.click()
+            qualifier = understanding.locator("p.hint").filter(
+                has_text="partial reported · Incomplete"
+            ).first
+            expect(qualifier).to_have_text("partial reported · Incomplete")
+            check_hint(
+                page, qualifier.get_by_text("partial reported", exact=True),
+                "partial reported", "not a complete solution",
+            )
+            check_hint(
+                page, qualifier.get_by_text("Incomplete", exact=True),
+                "Incomplete", "evidence or checks are still missing",
+            )
+            disclosure = row.locator(".session-row-disclosure")
+            if disclosure.get_attribute("aria-expanded") != "true":
+                disclosure.click()
+            outcome = row.locator(".session-outcome")
+            check_hint(
+                page, outcome.locator(".outcome-confidence strong").first,
+                "Verification:", "not independent proof",
+            )
+            standards = outcome.locator(".outcome-source-material > summary")
+            check_hint(page, standards, "Research Standards", "not independent evidence")
+            was_open = standards.evaluate("element => element.parentElement.open")
+            standards.press("Enter")
+            assert standards.evaluate("element => element.parentElement.open") != was_open
+            row.locator(".session-settings-action").click()
+            dialog = page.get_by_role("dialog", name="Session Settings")
+            expect(dialog).to_be_visible()
+            check_hint(page, dialog.get_by_text("Turns", exact=True), "Turns", "Maximum research turns")
+            check_hint(
+                page, dialog.get_by_text("Steering level", exact=True).first,
+                "Steering level", "does not direct the research",
+            )
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0)
+            page.set_viewport_size({"width": 390, "height": 844})
+            check_hint(
+                page, qualifier.get_by_text("Incomplete", exact=True),
+                "Incomplete", "evidence or checks are still missing",
+            )
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not provider_requests, provider_requests
+            assert not errors, errors
+            browser.close()
+    finally:
+        for process in (ui, api):
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()

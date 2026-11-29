@@ -337,19 +337,20 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                 className={'session-transcript-entry chat-history-entry chat-history-' + entry.role}>
                 <div className="session-transcript-entry-heading">
                   {entry.pending
-                    ? <span className="chat-disclosure-button session-transcript-pending-heading">
+                    ? <span className="chat-disclosure-button session-transcript-pending-heading" tabIndex={0} data-tooltip={getHoverText('transcriptPending')}>
                         <svg aria-hidden="true" className="disclosure-chevron" viewBox="0 0 12 12">
                           <path d="m4 2 4 4-4 4"/>
                         </svg>
-                        <strong data-tooltip={entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.correlationUnknown || entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : undefined}>{name}</strong>
+                        <strong>{name}</strong>
                       </span>
                     : <button type="button" className="chat-disclosure-button" aria-expanded={expanded}
+                        data-tooltip={entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.correlationUnknown || entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : getHoverText('transcriptAccepted')}
                         aria-controls={'transcript-entry-' + entry.id}
                         onClick={() => setExpandedEntries(current => ({ ...current, [entry.id]: !expanded }))}>
                         <svg aria-hidden="true" className={'disclosure-chevron' + (expanded ? ' is-expanded' : '')} viewBox="0 0 12 12">
                           <path d="m4 2 4 4-4 4"/>
                         </svg>
-                        <strong data-tooltip={entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.correlationUnknown || entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : undefined}>{name}</strong>
+                        <strong>{name}</strong>
                       </button>}
                   {entry.pending && <small className="session-transcript-pending">Awaiting response…</small>}
                   {!entry.pending && <button type="button" className={'session-transcript-entry-markdown' + (asMarkdown ? ' is-active' : '')}

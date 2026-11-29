@@ -94,11 +94,57 @@ const hoverText = {
   "transcriptTurn": "Saved transcript grouping by research turn and strategy, where those identifiers are available.",
   "transcriptRaw": "A provider or raw response record is not necessarily an accepted research finding; identifiers help trace the attempt.",
   "transcriptReconstructed": "Recovered from saved session state; original transcript timing or event details may be unavailable.",
-  "transcriptSupervisor": "Recorded Supervisor process ratings, not proof or an independent measure of scientific correctness."
+  "transcriptSupervisor": "Recorded Supervisor process ratings, not proof or an independent measure of scientific correctness.",
+  "findingPartial": "The saved agent review reported only a partial contribution, not a complete solution.",
+  "findingCandidate": "The saved review reported a possible solution; it has not been independently verified.",
+  "findingRefutation": "A counterexample or refutation was reported for this local approach, not necessarily for the project objective.",
+  "findingRetraction": "The saved review reported withdrawing the earlier claim.",
+  "findingUnassessed": "The saved finding does not have an assessment establishing its contribution.",
+  "findingVerificationIncomplete": "The saved review records incomplete verification; important evidence or checks are still missing.",
+  "findingVerification": "The verification declaration in the saved review, not an independent proof check by SIGMA. Missing or unknown means no reliable verification record.",
+  "questionDisposition": "The recorded status of this question or proof task. A reported resolution is not independent proof, and unreconciled history is not necessarily open.",
+  "changeDisposition": "An explicit saved change or later assessment, not an inferred relationship between differently worded findings.",
+  "evidenceNavigation": "Opens the saved session and its referenced research artifact, when available.",
+  "sessionStatus": "The lifecycle of the research session, separate from the research result. A completed session does not establish a proof.",
+  "statusIncomplete": "The saved review indicates incomplete evidence or verification, not necessarily a failed session.",
+  "inheritedSource": "Opens the session containing this approved source record.",
+  "priorSource": "Opens the earlier session containing this saved finding.",
+  "attemptState": "The role and saved execution status of this provider attempt, not whether its claim is true.",
+  "metricSourceSteps": "Saved step IDs used in the session metric projection.",
+  "metricSourceArtifacts": "Saved artifact IDs used in the session metric projection.",
+  "metricSourceExecutions": "Saved computation execution IDs used in the session metric projection.",
+  "metricSourceStrategies": "Saved strategy IDs used in the session metric projection.",
+  "roleOutputField": "A field from the saved, structurally validated role output. Validation does not establish the scientific claim.",
+  "transcriptPending": "A provider response is still awaited; this is not accepted research output.",
+  "transcriptAccepted": "A saved response accepted into the research transcript; acceptance does not establish correctness.",
+  "statusSection": "Execution status, recorded token usage, research result and verification are separate.",
+  "conclusionSection": "The saved session conclusion or summary. It may be provisional or incomplete.",
+  "humanFeedback": "Saved human guidance and its delivery status; a receipt is not proof that an agent acted on it.",
+  "researchStandardTier": "The category of methodology source used to guide the research, not a rating of proof validity.",
+  "compileUsage": "Provider-reported usage for this compilation attempt; unavailable or partial usage is not zero.",
+  "compileRetry": "The recorded decision about whether to retry this compilation attempt.",
+  "artifactOrigin": "The identifier and originating session, strategy and research position of a saved artifact."
 } as const;
 
 export type HoverTextId = keyof typeof hoverText;
 
 export function getHoverText(id: HoverTextId): string {
   return hoverText[id];
+}
+
+// Current-understanding status codes are saved semantic values, not labels.
+export function findingStatusHoverText(status: string): string {
+  switch (status) {
+    case 'partial_reported': return getHoverText('findingPartial');
+    case 'candidate_reported': return getHoverText('findingCandidate');
+    case 'local_refutation_reported': return getHoverText('findingRefutation');
+    case 'objective_retraction_reported': return getHoverText('findingRetraction');
+    default: return getHoverText('findingUnassessed');
+  }
+}
+
+// The current-understanding read model exposes a qualified display string, not
+// the original verification code. Preserve its wording and do not infer proof.
+export function findingVerificationHoverText(verification: string): string {
+  return getHoverText(verification === 'Incomplete' ? 'findingVerificationIncomplete' : 'findingVerification');
 }
