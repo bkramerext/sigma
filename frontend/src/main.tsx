@@ -2211,11 +2211,14 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => { cancelled = true; };
   }, [evidenceReveal, path, projectId, expandedSessionIds, sessions]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (collapseGeneration > 0) return;
+    let cancelled = false;
+    const cancel = () => { cancelled = true; };
     const params = new URLSearchParams(window.location.search);
     if (params.get('reveal_understanding') === '1') {
       requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (cancelled) return;
         const understanding = document.querySelector<HTMLElement>('.current-understanding');
         if (understanding instanceof HTMLDetailsElement) understanding.open = true;
         if (understanding) { understanding.scrollIntoView({ block: 'center', behavior: 'smooth' }); understanding.classList.add('citation-highlight'); window.setTimeout(() => understanding.classList.remove('citation-highlight'), 2400); }
@@ -2223,16 +2226,18 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     }
     const sessionId = params.get('reveal_session');
     const artifactId = params.get('reveal_artifact');
-    if (!sessionId || !artifactId || !expandedSessionIds.has(sessionId)) return;
+    if (!sessionId || !artifactId || !expandedSessionIds.has(sessionId)) return cancel;
     if (!advancedOutcomeDetails) {
-      void onEnableAdvancedOutcome().catch(() => setAnnouncement('The owning session is open. Enable Advanced Outcome to inspect this artifact.'));
-      return;
+      void onEnableAdvancedOutcome().catch(() => { if (!cancelled) setAnnouncement('The owning session is open. Enable Advanced Outcome to inspect this artifact.'); });
+      return cancel;
     }
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cancelled) return;
       const row = document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(sessionId)}"]`);
       const evidence = row?.querySelector<HTMLDetailsElement>('.outcome-evidence-subsection');
       if (evidence) evidence.open = true;
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cancelled) return;
       const artifact = document.getElementById(`research-artifact-${sessionId}-${artifactId}`);
       if (!artifact) return;
       const disclosure = artifact.querySelector<HTMLDetailsElement>('details');
@@ -2241,6 +2246,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       artifact.classList.add('citation-highlight'); window.setTimeout(() => artifact.classList.remove('citation-highlight'), 2400);
     }));
     }));
+    return cancel;
   }, [advancedOutcomeDetails, expandedSessionIds, onEnableAdvancedOutcome, sessions, collapseGeneration]);
 
   async function removeSession(target: ResearchSession) {
@@ -3472,7 +3478,9 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   // An older refresh must never clear a newer paper selection or preview.
   const expandedPaperIdRef = useRef('');
   const collapseGeneration = useProjectDisclosureResetGeneration();
+  const paperCollapseGeneration = useRef(collapseGeneration);
   useProjectDisclosureReset(() => {
+    paperCollapseGeneration.current = collapseGeneration;
     setExpanded(false);
     setDraftPaperExpanded(false);
     setExpandedOtherPaperRunIds(new Set());
@@ -3917,7 +3925,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           const next = chosen.progress as PaperProgress | null;
           if (!(hasPaperStopIntent(runId) && ['active', 'queued'].includes(next?.status ?? '')))
             setPaperProgress(next);
-          if (!hasPaperStopIntent(runId) && (next?.status === 'active' || next?.status === 'queued')) setDraftPaperExpanded(true);
+          if (paperCollapseGeneration.current === 0 && !hasPaperStopIntent(runId) && (next?.status === 'active' || next?.status === 'queued')) setDraftPaperExpanded(true);
         } else if (!runId && !newPaperRequested) {
           const own = runs.filter(run => run.can_control && run.status !== 'complete' && !run.paper_id);
           if (own.length) { selectPaperRun(own[own.length - 1].run_id); void refresh(undefined, true); }
@@ -9735,6 +9743,8 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
         // Preserve the existing authored-field save boundary. A failed save
         // must not hide its editor or recursively close the pending fields.
         if (!(await collapseProjectPane()) || !(await collapseStrategiesPane())) return;
+        citationRevealHandled.current = true;
+        setFocusStrategy('');
         setCollapsedStrategies(new Set(view?.project.strategies.map(strategy => strategy.id) ?? []));
         closeNativeProjectDisclosures(root);
         setProjectDisclosureGeneration(generation => generation + 1);

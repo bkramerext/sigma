@@ -163,6 +163,39 @@ def main():
                         prohibited.append((request.method, target.path))
                         route.abort()
                         return
+                    if request.method == "GET" and target.path == "/api/projects/papers":
+                        # Only the paper disclosure is a controlled fixture;
+                        # no paper generation or fabricated research evidence.
+                        route.fulfill(
+                            json={
+                                "papers": [
+                                    {
+                                        "paper_id": "collapse-fixture",
+                                        "paper_version": 1,
+                                        "title": "Disclosure fixture",
+                                        "download_basename": "disclosure-fixture",
+                                        "created_at": "2026-01-01T00:00:00Z",
+                                        "snapshot_sha256": "0" * 64,
+                                        "validation_warnings": [],
+                                        "pdf_available": False,
+                                        "generation": {
+                                            "mode": "chatgpt",
+                                            "model": "gpt-6",
+                                            "reasoning_effort": "high",
+                                            "call_limit": 1,
+                                        },
+                                    }
+                                ],
+                                "next_paper_number": 2,
+                                "runs": [],
+                            }
+                        )
+                        return
+                    if request.method == "GET" and target.path == (
+                        "/api/projects/papers/collapse-fixture"
+                    ):
+                        route.fulfill(status=404, json={"error": "Read-only disclosure fixture"})
+                        return
                     if request.url.startswith(ui_url + "/api/"):
                         # Match the isolated knowledge browser fixture: forward only
                         # local API requests with the already trusted dev origin.
@@ -361,7 +394,8 @@ def main():
                     expect(understanding).not_to_have_attribute("open", "")
                     expect(knowledge).not_to_have_attribute("open", "")
                     open_disclosure(understanding)
-                    open_disclosure(knowledge, ready=knowledge.locator(":scope > summary"))
+                    open_disclosure(knowledge, ready=knowledge.locator(".knowledge-content"))
+                    expect(knowledge.get_by_text("Obligations", exact=True).first).to_be_visible()
                     # On the final integrated layout all new groups must be
                     # independently reset. On the pre-peer layout this same
                     # regression still exercises the existing native children.
@@ -382,12 +416,40 @@ def main():
                     open_disclosure(outcome.locator(".outcome-conclusion"))
                     open_disclosure(diagnostics)
                     open_disclosure(metrics)
+                    # Expand each visible new diagnostic/measurement group and
+                    # its actual available nested records, then reset again.
+                    for parent, selector in (
+                        (diagnostics, "details.diagnostic-group"),
+                        (metrics, "details.economics-group"),
+                    ):
+                        groups = parent.locator(selector)
+                        for index in range(groups.count()):
+                            group = groups.nth(index)
+                            expect(group).not_to_have_attribute("open", "")
+                            open_disclosure(group)
+                    scopes = metrics.locator("details.economics-scope")
+                    for index in range(scopes.count()):
+                        scope = scopes.nth(index)
+                        if scope.is_visible():
+                            expect(scope).not_to_have_attribute("open", "")
+                            open_disclosure(scope)
                     headings[3].click()
                     expect(
                         workspace.locator(
                             "#papers-pane-content .saved-paper-expand[aria-expanded='true']"
                         )
                     ).to_have_count(0)
+                # A real rendered paper card is required, not a vacuous
+                # zero-count assertion. Its read-only listing is a controlled
+                # browser fixture; research/knowledge data still use real API.
+                paper = workspace.locator("[data-paper-id='collapse-fixture'] .saved-paper-expand")
+                expect(paper).to_have_count(1)
+                paper.click()
+                expect(paper).to_have_attribute("aria-expanded", "true")
+                title.click()
+                expect(headings[3]).to_have_attribute("aria-expanded", "false")
+                headings[3].click()
+                expect(paper).to_have_attribute("aria-expanded", "false")
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

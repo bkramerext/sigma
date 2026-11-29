@@ -26,7 +26,7 @@ export function useProjectDisclosureReset(reset: () => void): void {
 // Set the actual state rather than clicking summaries (which may contain
 // unrelated actions). Only the current project workspace is traversed.
 export function closeNativeProjectDisclosures(root: HTMLElement): void {
-  for (const detail of root.querySelectorAll<HTMLDetailsElement>('details[open]')) {
+  root.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(detail => {
     detail.open = false;
-  }
+  });
 }
