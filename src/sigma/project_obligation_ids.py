@@ -7,10 +7,12 @@ exports and imports preserve it. Saved legacy 64-digit IDs are never rewritten.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from sigma.obligation_lifecycle import artifact_notes, group_digest, legacy_digest, note_scope
@@ -32,6 +34,57 @@ class AliasLookup(dict[str, str]):
         super().__init__(values)
         self.ambiguous_ids = ambiguous_ids
         self.group_aliases = group_aliases or {}
+
+
+def _event_id(canonical_id: str, alias_id: str) -> str:
+    return hashlib.sha256(f"canonical-alias-v1:{canonical_id}:{alias_id}".encode()).hexdigest()
+
+
+def _recorded_time(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _validate_events(state: dict[str, Any]) -> None:
+    """Reject invalid event records; never infer an absent historical timestamp."""
+    events = state.get("alias_events")
+    if events is None:
+        if "alias_history_recording_started_at" in state or "alias_history_complete" in state:
+            raise ValueError("Incomplete obligation event state")
+        return
+    start = state.get("alias_history_recording_started_at")
+    if (
+        not isinstance(events, dict)
+        or not isinstance(start, str)
+        or not _recorded_time(start)
+        or type(state.get("alias_history_complete")) is not bool
+    ):
+        raise ValueError("Invalid obligation event state")
+    lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
+    groups = state.get("groups", {})
+    started = datetime.fromisoformat(start)
+    for key, row in events.items():
+        if (
+            not isinstance(row, dict)
+            or row.get("kind") != "canonical_alias_recorded"
+            or not isinstance(row.get("alias_id"), str)
+            or row["alias_id"] not in lookup
+            or not isinstance(row.get("canonical_id"), str)
+            or lookup[row["alias_id"]] != row["canonical_id"]
+            or not isinstance(row.get("equivalence_key"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", row["equivalence_key"])
+            or groups.get(row["equivalence_key"]) != row["canonical_id"]
+            or row.get("event_id") != key
+            or key != _event_id(row["canonical_id"], row["alias_id"])
+            or not _recorded_time(row.get("merge_at"))
+            or row.get("observed_at") != row["merge_at"]
+            or datetime.fromisoformat(row["merge_at"]) < started
+        ):
+            raise ValueError("Invalid canonical alias event")
 
 
 def _state(raw: bytes | None) -> dict[str, Any]:
@@ -80,6 +133,7 @@ def _state(raw: bytes | None) -> dict[str, Any]:
             or not set(aliases.values()) <= set(mapping.values()) | set(groups.values())
         ):
             raise ValueError("Ambiguous obligation alias map")
+        _validate_events(state)
         return state
     except (ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
         raise ProjectError("Project obligation ID allocation state is invalid") from exc
@@ -108,6 +162,8 @@ def _update(raw: bytes | None, identities: list[str]) -> tuple[bytes, dict[str, 
         _fingerprint(digest)
         if digest not in mapping and digest not in aliases:
             mapping[digest] = _allocate(state)
+            if "alias_events" in state:
+                state["alias_history_complete"] = False
     lookup = {**mapping, **aliases}
     return _encode_state(state), {digest: lookup[digest] for digest in identities}
 
@@ -187,9 +243,21 @@ def _alias_result(
 
 
 def _group_update(
-    raw: bytes | None, requested: dict[str, list[str]]
+    raw: bytes | None,
+    requested: dict[str, list[str]],
+    *,
+    observed_at: str | None = None,
 ) -> tuple[bytes, dict[str, str], AliasLookup]:
     state = _state(raw)
+    if observed_at is not None:
+        if not _recorded_time(observed_at):
+            raise ProjectError("Obligation event requires an aware timestamp")
+        if "alias_events" not in state:
+            state["alias_history_recording_started_at"] = observed_at
+            state["alias_history_complete"] = not any(
+                state.get(field) for field in ("by_digest", "groups", "digest_aliases")
+            )
+            state["alias_events"] = {}
     mapping = state["by_digest"]
     aliases = state.setdefault("digest_aliases", {})
     groups = state.setdefault("groups", {})
@@ -197,17 +265,23 @@ def _group_update(
     lookup = {**mapping, **aliases}
     occupied = set(groups.values())
     claims, ambiguous = _claims(state, requested)
+    known_groups = {key for digest, key in owners.items() if digest not in ambiguous}
+    known_ids = {identifier for digest, identifier in lookup.items() if digest not in ambiguous}
+    known_groups.update(key for key, identifier in groups.items() if identifier in known_ids)
     id_claims: dict[str, set[str]] = {}
     for digest, keys in claims.items():
         if digest in lookup:
             id_claims.setdefault(lookup[digest], set()).update(keys)
     if ambiguous:
         state["ambiguous_digests"] = sorted(ambiguous)
+        if "alias_events" in state:
+            state["alias_history_complete"] = False
     for key, digests in requested.items():
         _fingerprint(key)
         for digest in digests:
             _fingerprint(digest)
-        if key not in groups:
+        existed = key in groups
+        if not existed:
             existing = sorted(
                 {
                     lookup[digest]
@@ -222,12 +296,39 @@ def _group_update(
             groups[key] = existing[0] if existing else _allocate(state)
             occupied.add(groups[key])
         identifier = groups[key]
-        for digest in digests:
+        # A first identity establishes a group, not a deduplication. Previously
+        # mapped aliases (including copies) must never be timestamped retroactively.
+        has_identity = key in known_groups or any(
+            digest in lookup and digest not in ambiguous for digest in digests
+        )
+        for digest in dict.fromkeys(digests):
             if digest not in ambiguous:
                 owners[digest] = key
                 if digest not in lookup:
                     aliases[digest] = identifier
                     lookup[digest] = identifier
+                    if has_identity and observed_at is not None:
+                        if datetime.fromisoformat(observed_at) < datetime.fromisoformat(
+                            state["alias_history_recording_started_at"]
+                        ):
+                            raise ProjectError("Obligation event clock precedes recording start")
+                        event_id = _event_id(identifier, digest)
+                        state["alias_events"].setdefault(
+                            event_id,
+                            {
+                                "kind": "canonical_alias_recorded",
+                                "event_id": event_id,
+                                "canonical_id": identifier,
+                                "alias_id": digest,
+                                "equivalence_key": key,
+                                "merge_at": observed_at,
+                                "observed_at": observed_at,
+                            },
+                        )
+                    elif has_identity and "alias_events" in state:
+                        # Pure legacy/test calls without a clock cannot claim coverage.
+                        state["alias_history_complete"] = False
+                    has_identity = True
     return (
         _encode_state(state),
         {key: groups[key] for key in requested},
@@ -293,7 +394,9 @@ def assign_project_obligation_groups(
     legacy = AliasLookup({}, set())
 
     def update(raw: bytes | None) -> bytes:
-        encoded, groups, aliases = _group_update(raw, requested)
+        encoded, groups, aliases = _group_update(
+            raw, requested, observed_at=datetime.now(UTC).isoformat()
+        )
         selected.update(groups)
         legacy.update(aliases)
         legacy.ambiguous_ids.update(aliases.ambiguous_ids)
@@ -304,10 +407,8 @@ def assign_project_obligation_groups(
     return selected, legacy
 
 
-def read_project_obligation_groups(
-    path: str, requested: dict[str, list[str]]
-) -> tuple[dict[str, str], AliasLookup]:
-    """Passive lookup: never allocate IDs or create missing storage."""
+def read_project_obligation_state(path: str) -> bytes | None:
+    """Read the immutable identity/event member without creating storage."""
     project = project_path(path)
     if project.suffix == ".json":
         raw = _decode(read_bundle(project)).get(_MEMBER)
@@ -316,7 +417,34 @@ def read_project_obligation_groups(
         if target.is_symlink() or target.parent.is_symlink():
             raise ProjectError("Obligation ID state must be a regular file")
         raw = read_file(project, _MEMBER) if target.exists() else None
-    return read_obligation_groups(raw, requested)
+    return raw
+
+
+def read_project_obligation_groups(
+    path: str, requested: dict[str, list[str]]
+) -> tuple[dict[str, str], AliasLookup]:
+    """Passive lookup: never allocate IDs or create missing storage."""
+    return read_obligation_groups(read_project_obligation_state(path), requested)
+
+
+def read_alias_events(raw: bytes | None) -> dict[str, Any]:
+    """Project committed events without granting ambiguous aliases authority."""
+    state = _state(raw)
+    ambiguous = set(state.get("ambiguous_digests", []))
+    lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
+    ambiguous_ids = {lookup[digest] for digest in ambiguous if digest in lookup}
+    events = list(state.get("alias_events", {}).values())
+    eligible = [
+        row
+        for row in events
+        if row["alias_id"] not in ambiguous and row["canonical_id"] not in ambiguous_ids
+    ]
+    return {
+        "events": eligible,
+        "alias_history_complete": state.get("alias_history_complete") is True and not ambiguous,
+        "alias_history_recording_started_at": state.get("alias_history_recording_started_at"),
+        "ambiguous_alias_event_count": len(events) - len(eligible),
+    }
 
 
 def read_obligation_groups(
@@ -443,6 +571,13 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
         raise ProjectError("Copied obligation group collision")
     if groups:
         state["groups"] = {**retained, **rebased_groups}
+    # Rebind the group reference to the copied strategy namespace. The event
+    # ID, original alias digest and actual recording instant are immutable.
+    for row in state.get("alias_events", {}).values():
+        key = row["equivalence_key"]
+        if key in rebased_keys and rebased_keys[key] != key:
+            row.setdefault("original_equivalence_key", key)
+            row["equivalence_key"] = rebased_keys[key]
     owners = state.get("digest_groups", {})
     if owners:
         state["digest_groups"] = {
