@@ -1149,9 +1149,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     def supplied(context: dict, target: str) -> str:
         identifier = "external:" + hashlib.sha256(target.encode()).hexdigest()
         matches = [
-            row
-            for row in context["retrieved_source_passages"]
-            if row["source_id"] == identifier
+            row for row in context["retrieved_source_passages"] if row["source_id"] == identifier
         ]
         assert len(matches) == 1, matches
         row = dict(matches[0])
@@ -1255,9 +1253,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert finished["status"] == "ended", finished["message"]
     assert transport_calls == [first, second], transport_calls
     assert [(cycle, role) for cycle, role, _ in receipts] == [
-        (cycle, role)
-        for cycle in range(1, 4)
-        for role in ("investigator", "skeptic")
+        (cycle, role) for cycle in range(1, 4) for role in ("investigator", "skeptic")
     ]
     final = research_sessions._read(str(path), session_id)
     assert final["artifacts"][0] == saved["artifacts"][0]
@@ -1279,9 +1275,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert {row["status"] for row in outcomes} == {"available", "denied", "exhausted"}
     assert len({row["request_id"] for row in outcomes}) == len(outcomes)
     for cycle, role, digest in receipts:
-        step = next(
-            row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role
-        )
+        step = next(row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role)
         assert step["provider_input_audit"]["request_body_sha256"] == digest
         if (cycle, role) in {(1, "skeptic"), (2, "investigator")}:
             key = "reasoning_steps" if role == "investigator" else "reasoning_assessments"
