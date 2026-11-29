@@ -1,9 +1,11 @@
 import { Component, createContext, createElement, forwardRef, lazy, Suspense, type Dispatch, type SetStateAction, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type Ref, type ReactNode, type SyntheticEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import SessionLogPage from './SessionLogPage';
+import ResearchEconomics from './ResearchEconomics';
 import LeanExplorerPage from './LeanExplorerPage';
 import { adoptLatestWindowSignIn, windowAuthUrl } from './window-auth';
 import SessionLogButton from './SessionLogButton';
+import ResearchDiagnostics from './ResearchDiagnostics';
 import SessionSettingsDialog, { defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
 import { sessionValidationDetail } from './session-validation-diagnostics';
 import DialogDismissButton from './DialogDismissButton';
@@ -41,6 +43,7 @@ import GlobalSettingsDialog from './GlobalSettingsDialog';
 import SigmaSelect from './SigmaSelect';
 import GlobalModelPill from './GlobalModelPill';
 import ProjectDescriptionEditor, { type ProjectDescriptionDraft, type ProjectDescriptionEditorHandle } from './ProjectDescriptionEditor';
+import PersistentResearchKnowledge from './PersistentResearchKnowledge';
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 
 // A failure while presenting historical research must never unmount the app.
@@ -165,7 +168,7 @@ type PortfolioCombination = { strategy_ids: string[]; basis_artifact_ids: string
 type PortfolioRelation = { source_strategy_id: string; source_artifact_id: string; target_strategy_id: string; target_artifact_id: string; relation: string; rationale: string };
 type PortfolioDecision = { status?: string; strategy_actions?: PortfolioStrategyAction[]; combination_candidates?: PortfolioCombination[]; conflict_candidates?: PortfolioRelation[]; overlap_warnings?: PortfolioRelation[]; limitations?: string[] };
 type OutcomeMetric = { label: string; value: string; detail?: string };
-type ResearchOutcomeMetrics = { operational: OutcomeMetric[]; research_quality: OutcomeMetric[]; sources: { session_id: string | null; step_ids: string[]; artifact_ids: string[]; execution_ids: string[]; strategy_ids: string[] } };
+type ResearchOutcomeMetrics = { economics?: unknown; operational: OutcomeMetric[]; research_quality: OutcomeMetric[]; sources: { session_id: string | null; step_ids: string[]; artifact_ids: string[]; execution_ids: string[]; strategy_ids: string[] } };
 type OutcomeArgumentStep = { number: number; title: string; argument: string; epistemic_status: string; basis_artifact_ids: string[]; research_artifact_id?: string; review?: { disposition: string; rationale: string; objection?: string; basis_artifact_ids: string[] } };
 type StrategyFinding = { strategy_id: string; strategy_title: string; status: string; execution_status?: string; failure_reason?: string; claim: string; research_artifact_id: string; research_artifact_ids?: string[]; reasoning_steps: OutcomeArgumentStep[]; skeptic_response: string; objections: string[]; open_obligations: string[] };
 type ResearchMethodReference = { id: string; tier: 'general' | 'discipline' | 'branch'; title: string; url: string; notes: string; branch?: string };
@@ -1222,6 +1225,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       {conversionProgress && <p className="outcome-markdown-progress" role="status">{conversionProgress}</p>}
       {conversionError && <p className="outcome-conclusion-format-error" role="alert">{conversionError}</p>}
       {showComputationProvenance && provenancePrelude}
+      <ResearchDiagnostics session={session} path={path} guest={guest}/>
       {!advancedOutcomeDetails && <div className="outcome-simple">
         <div className="outcome-summary-text"><div className="outcome-summary-title"><span className="outcome-summary-kicker">{resultLabel}</span></div>
           {simpleOutcomeMarkdown ? <div className="outcome-markdown"><Suspense fallback={<p>{simpleResult}</p>}><RenderedMarkdown body={simpleResult}/></Suspense></div> : <p>{simpleResult}</p>}
@@ -1294,6 +1298,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
           <summary><DisclosureChevron expanded={false}/>Metrics</summary>
           <div className="outcome-subsection-content">
             {session.outcome.metrics ? <div className="outcome-metrics-groups">{renderMetricGroup('Operational', session.outcome.metrics.operational)}{renderMetricGroup('Research quality', session.outcome.metrics.research_quality)}</div> : <p className="outcome-unavailable">Metrics are not available for this historical session.</p>}
+            <ResearchEconomics value={session.outcome.metrics?.economics}/>
           </div>
         </details>
           <details className="outcome-subsection">
@@ -2146,7 +2151,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     }));
   }
 
-  function revealEvidence(source: EvidencePointer) {
+  function revealEvidence(source: Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id' | 'available'>) {
     if (source.project_id !== projectId || !source.available) return;
     revealSession(source.session_id);
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2163,7 +2168,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
       } else if (row) {
         row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        setAnnouncement('The owning session is open; inspect its evidence.');
+        setAnnouncement(advancedOutcomeDetails
+          ? 'The owning session is open; inspect its evidence.'
+          : 'The owning session is open. Enable Advanced Outcome to inspect its original artifacts.');
       }
     }));
   }
@@ -2382,6 +2389,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
+    <ResearchDisplayBoundary key={`knowledge:${projectId}`} label="Persistent research knowledge">
+      <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
+        revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
+        onEvidence={revealEvidence}/>
+    </ResearchDisplayBoundary>
     <div className="session-table">
       {(sessions.length || admittingSession) ? <ol className="session-list" aria-label="Research sessions">
         {admittingSession && <li className="session-row session-admission-pending" aria-label="Session starting" role="status" aria-live="polite">
