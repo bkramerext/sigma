@@ -472,14 +472,17 @@ def exercise(ui_url: str, root: Path, public_pdf: bytes) -> None:
               });
               const exportResult = await fetch(
                 '/api/projects/download?' + new URLSearchParams({path}));
+              const sessions = await fetch(
+                '/api/projects/research-sessions?' + new URLSearchParams({path}));
               return {list: (await list.json()).projects,
-                      open: open.status, export: exportResult.status};
+                      open: open.status, export: exportResult.status, sessions: sessions.status};
             }""",
             sandbox_path,
         )
         assert guest_b["list"] == [], guest_b
         assert guest_b["open"] == 404, guest_b
         assert guest_b["export"] == 404, guest_b
+        assert guest_b["sessions"] in (403, 404), guest_b
         other_context.close()
 
         # Create a second project without navigating so this tab has its
