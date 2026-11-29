@@ -43,3 +43,7 @@ Next: register standalone browser check with PURPLE; inspect exact-head CI and i
 ## First CI correction batch
 
 7fcd38fe: five workflows passed (Frontend build, Project Types browser, Storage & Migration, SIGMA verification, Browser verification); Ruff lint passed, Ruff format alone failed for new test. Existing browser workflow had not registered the new test. Coordinator authorized RED registration directly on #957; independent step added to group 1 with same dependency guards, all existing steps retained. Fixed reported formatting; now actual sequential Tab focus must independently show tooltip after pointer leave and hide; advanced provenance and transcript check included. Historical superseded/refuted finding and human/unknown transcript labels clarified. Local pinned Ruff / application execution unavailable; next exact-head CI must demonstrate results. No merge.
+
+## Second CI correction batch
+
+c0484423: Ruff, Frontend build, Storage & Migration, SIGMA verification and Project Types browser all passed. Browser verification failed only in the newly registered RED test before UI assertions: isolated random-port request rejected with HTTP 403 Untrusted browser origin (job 141457854744). Other browser shards passed; no assertion relaxation. Reused existing combined test's localhost-only trusted-origin forwarding and no-dispatch guard. No production security or application changes. GREEN source review converged; existing Status verification label discrepancy reported to Coordinator, explicitly out of scope for this correction. Exact-head CI pending.

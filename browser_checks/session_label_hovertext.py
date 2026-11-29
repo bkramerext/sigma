@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
@@ -156,12 +156,36 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
-            def prevent_provider(route):
-                provider_requests.append(route.request.url)
-                route.abort()
+            def guard(route):
+                request = route.request
+                target = urlsplit(request.url)
+                if target.scheme in {"http", "https"} and target.hostname != "127.0.0.1":
+                    provider_requests.append(request.url)
+                    route.abort()
+                    return
+                if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+                    target.path.startswith("/api/projects/research-sessions/")
+                    or target.path.startswith("/api/projects/text/convert")
+                    or target.path.startswith("/api/projects/proposals/generate")
+                    or target.path.startswith("/api/projects/papers/")
+                    or target.path.startswith("/api/projects/source-material/")
+                ):
+                    provider_requests.append(request.url)
+                    route.abort()
+                    return
+                if request.url.startswith(ui_url + "/api/"):
+                    # Match the existing combined disclosure fixture: forward only
+                    # local API requests using the trusted development origin.
+                    route.fulfill(
+                        response=route.fetch(
+                            url=request.url.replace(ui_url, api_url, 1),
+                            headers={**request.headers, "origin": "http://127.0.0.1:5173"},
+                        )
+                    )
+                else:
+                    route.continue_()
 
-            page.route("**/api/projects/research-sessions/start", prevent_provider)
-            page.route("**/api/projects/text/convert", prevent_provider)
+            page.route("**/*", guard)
             page.goto(f"{ui_url}/project?path={quote(str(project_path), safe='')}")
             row = page.locator(f'li[data-session-id="{session["id"]}"]')
             expect(row).to_be_visible(timeout=20000)
