@@ -463,10 +463,19 @@ async def materialize_checkpoint(path: Path, case: dict[str, Any]) -> dict[str, 
             str(uuid4()),
             view.project.id,
             credential["identity"],
-            session_settings={"supervisor_mode": "none", "turn_limit": 1},
         )
-        await wait_for(path, started["id"])
+        # Paired admission without flat settings has no Supervisor allowance.
+        # Steering "none" in flat settings still schedules observation calls.
+        admitted = research_sessions._read(str(path), started["id"])
+        assert admitted["scheduler_version"] == 2
+        assert admitted["cycle_limit"] == 1 and admitted["call_limit"] == 2
+        assert admitted["supervisor_ceiling_calls"] == 0
+        finished = await wait_for(path, started["id"])
         saved = research_sessions._read(str(path), started["id"])
+    assert finished["status"] in ("ended", "completed"), finished["message"]
+    assert saved["calls_used"] == saved["call_limit"] == 2
+    assert saved["cycle_limit"] == 1 and saved["supervisor_ceiling_calls"] == 0
+    assert not saved["supervisor_reviews"], saved["supervisor_reviews"]
     assert len(receipts) == 2 and len(saved["artifacts"]) == 1
     steps = [
         step
@@ -503,7 +512,20 @@ async def materialize_checkpoint(path: Path, case: dict[str, Any]) -> dict[str, 
             "build": research_sessions.build_commit(),
             "policy": saved["agent_role_policy_version"],
             "materialization_limits": limits,
-            "saved_session_settings": saved["session_settings"],
+            "effective_paired_configuration": {
+                key: saved[key]
+                for key in (
+                    "scheduler_version",
+                    "cycle_limit",
+                    "call_limit",
+                    "supervisor_ceiling_calls",
+                    "research_round_limit",
+                    "turns_per_round",
+                    "model",
+                    "reasoning_effort",
+                )
+            },
+            "saved_session_settings": saved.get("session_settings"),
             "observation_kind": "synthetic_production_checkpoint",
         },
     }
