@@ -1032,10 +1032,21 @@ async def _paired_acceptance(path: Path) -> None:
         synthetic_transport(credential, config, handler),
         patch.object(sessions, "_portfolio_role_call", side_effect=ordered_call),
     ):
+        # The legacy paired settings derive their provider-call ceiling from
+        # the three pairs (six calls), ignoring a larger model_calls value.
+        # Use the actual flat Session Settings admission contract, with a
+        # bounded allowance for recovery and no Supervisor calls.
         started = await sessions.start_session(
-            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+            str(path),
+            strategy.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            session_settings={"turn_limit": 3, "supervisor_mode": "none"},
         )
         session_id = started["id"]
+        admitted = sessions._read(str(path), session_id)
+        assert admitted["cycle_limit"] == 3 and admitted["call_limit"] >= 7
         # Fail at the actual terminal reason, not 30 seconds later when a
         # branch has already ended or rejected an output.
         for _ in range(3000):
@@ -1070,6 +1081,8 @@ async def _paired_acceptance(path: Path) -> None:
     assert finished["status"] == "ended", finished["message"]
     final = sessions._read(str(path), session_id)
     assert len(final["artifacts"]) == 3
+    assert not final["supervisor_reviews"]
+    assert final["calls_used"] == 7 <= final["call_limit"]
     assert final["artifacts"][:2] == before["artifacts"]
     assert [(cycle, role) for cycle, role, _ in seen] == [
         (1, "investigator"),
