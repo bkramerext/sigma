@@ -37,9 +37,7 @@ def main() -> None:
         saved = json.loads(original)
         sources = saved["supplied_evidence_compilation"]["sources"]
         assert len(sources) == 3
-        expected_versions = {
-            (row["content_sha256"], row["excerpt_sha256"]): row for row in sources
-        }
+        expected_versions = {(row["content_sha256"], row["excerpt_sha256"]): row for row in sources}
         assert len(expected_versions) == 3
         # A foreign saved record must not join even with the same source ID.
         foreign = json.loads(original)
@@ -139,9 +137,9 @@ from sigma.api import app
                 assert source_view["unavailable_session_count"] >= 1
                 rows = source_view["rows"]
                 assert len(rows) == 3, rows
-                assert {
-                    (row["content_sha256"], row["extract_sha256"]) for row in rows
-                } == set(expected_versions)
+                assert {(row["content_sha256"], row["extract_sha256"]) for row in rows} == set(
+                    expected_versions
+                )
                 for row in rows:
                     expected = expected_versions[(row["content_sha256"], row["extract_sha256"])]
                     assert row["session_id"] == saved["id"], row
