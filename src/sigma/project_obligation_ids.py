@@ -59,12 +59,14 @@ def _validate_events(state: dict[str, Any]) -> None:
     start = state.get("alias_history_recording_started_at")
     if (
         not isinstance(events, dict)
+        or not isinstance(start, str)
         or not _recorded_time(start)
         or type(state.get("alias_history_complete")) is not bool
     ):
         raise ValueError("Invalid obligation event state")
     lookup = {**state["by_digest"], **state.get("digest_aliases", {})}
-    canonical_ids = set(state.get("groups", {}).values())
+    groups = state.get("groups", {})
+    started = datetime.fromisoformat(start)
     for key, row in events.items():
         if (
             not isinstance(row, dict)
@@ -72,14 +74,15 @@ def _validate_events(state: dict[str, Any]) -> None:
             or not isinstance(row.get("alias_id"), str)
             or row["alias_id"] not in lookup
             or not isinstance(row.get("canonical_id"), str)
-            or row["canonical_id"] not in canonical_ids
             or lookup[row["alias_id"]] != row["canonical_id"]
             or not isinstance(row.get("equivalence_key"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", row["equivalence_key"])
+            or groups.get(row["equivalence_key"]) != row["canonical_id"]
             or row.get("event_id") != key
             or key != _event_id(row["canonical_id"], row["alias_id"])
             or not _recorded_time(row.get("merge_at"))
             or row.get("observed_at") != row["merge_at"]
+            or datetime.fromisoformat(row["merge_at"]) < started
         ):
             raise ValueError("Invalid canonical alias event")
 
@@ -305,6 +308,10 @@ def _group_update(
                     aliases[digest] = identifier
                     lookup[digest] = identifier
                     if has_identity and observed_at is not None:
+                        if datetime.fromisoformat(observed_at) < datetime.fromisoformat(
+                            state["alias_history_recording_started_at"]
+                        ):
+                            raise ProjectError("Obligation event clock precedes recording start")
                         event_id = _event_id(identifier, digest)
                         state["alias_events"].setdefault(
                             event_id,
@@ -564,6 +571,13 @@ def rebase_obligation_ids(raw: bytes, pairs: list[tuple[dict[str, Any], dict[str
         raise ProjectError("Copied obligation group collision")
     if groups:
         state["groups"] = {**retained, **rebased_groups}
+    # Rebind the group reference to the copied strategy namespace. The event
+    # ID, original alias digest and actual recording instant are immutable.
+    for row in state.get("alias_events", {}).values():
+        key = row["equivalence_key"]
+        if key in rebased_keys and rebased_keys[key] != key:
+            row.setdefault("original_equivalence_key", key)
+            row["equivalence_key"] = rebased_keys[key]
     owners = state.get("digest_groups", {})
     if owners:
         state["digest_groups"] = {

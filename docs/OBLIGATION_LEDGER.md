@@ -76,7 +76,11 @@ the actual UTC allocation transaction time only when a new distinct
 unambiguous digest joins an established group. No event for a group's first
 identity, identical retry, legacy registration already present, or rebased
 copy aliases. The stored original alias ID and event ID/time survive copy and
-export. Later ambiguous aliases remain in saved event history but are excluded
+export. A strategy-ID rebase updates the event's group reference against the
+authoritative copied group map, retaining its original equivalence key, event
+ID, alias digest and timestamp. Events with a group mismatch or a timestamp
+before recording started are rejected; a clock regression cannot commit such
+an event. Later ambiguous aliases remain in saved event history but are excluded
 from supported measurement. No historical times are backfilled. This measures
 actual canonical alias recording, not when a proposition was first uttered.
 

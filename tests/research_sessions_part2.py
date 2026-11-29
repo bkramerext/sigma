@@ -3933,6 +3933,35 @@ def test_wave2_obligation_lifecycle(path: Path):
     assert len({row["event_id"] for row in timed_events}) == 2
     assert {row["merge_at"] for row in timed_events} == {time_b, time_c}
     assert all(row["canonical_id"] == allocated[key1] for row in timed_events)
+    # A valid event ID and alias do not authorize an unrelated group, or a
+    # timestamp before the authoritative recording start.
+    separate, _, _ = _group_update(twice, {key2: ["d" * 64]}, observed_at=time_c)
+    for fields in (
+        {"equivalence_key": key2},
+        {"equivalence_key": "e" * 64},
+        {"merge_at": "2026-11-28T08:59:59Z", "observed_at": "2026-11-28T08:59:59Z"},
+    ):
+        invalid = _state(separate)
+        invalid["alias_events"][timed_events[0]["event_id"]].update(fields)
+        try:
+            read_alias_events(json.dumps(invalid).encode())
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("An inconsistent alias event must be rejected")
+    try:
+        _group_update(twice, {key1: ["d" * 64]}, observed_at="2026-11-28T09:00:00Z")
+    except ProjectError:
+        pass
+    else:
+        raise AssertionError("A new alias event cannot predate recording start")
+    # Compare instants, not timestamp spelling or timezone offsets.
+    equal_instant = _state(separate)
+    stamp = "2026-11-28T05:00:00-05:00"
+    equal_instant["alias_events"][timed_events[0]["event_id"]].update(
+        {"merge_at": stamp, "observed_at": stamp}
+    )
+    assert read_alias_events(json.dumps(equal_instant).encode())["alias_history_complete"]
     assert read_alias_events(legacy)["alias_history_complete"] is False
     assert read_alias_events(legacy)["events"] == []
     legacy_new, _, _ = _group_update(legacy, {key1: [raw, digest_b]}, observed_at=time_b)
@@ -4306,6 +4335,39 @@ def test_wave2_obligation_lifecycle(path: Path):
             copied_events, {key1: [new_digest, copied_alias]}, observed_at=time_c
         )
         assert read_alias_events(same_copy) == recorded
+
+        # Copy with a new strategy ID rebinds the group while retaining
+        # original event ID/digest/time, and cannot manufacture another event.
+        new_strategy = str(uuid4())
+        moved_original = {**copied_original, "strategy_id": new_strategy}
+        moved_equivalent = {**copied_equivalent, "strategy_id": new_strategy}
+        moved = rebase_obligation_ids(
+            committed,
+            [
+                (
+                    {"project_id": event_project.project.id, "artifacts": [original, equivalent]},
+                    {"project_id": copied_id, "artifacts": [moved_original, moved_equivalent]},
+                )
+            ],
+        )
+        moved_key = group_digest(question, strategy_id=new_strategy, assumptions=["X > 0"])
+        assert moved_key != key1
+        moved_event = read_alias_events(moved)["events"][0]
+        assert moved_event == {
+            **event,
+            "equivalence_key": moved_key,
+            "original_equivalence_key": key1,
+        }
+        moved_projection = research_sessions.obligation_ledger_view(
+            [moved_original, moved_equivalent], identity_state=moved
+        )
+        assert moved_projection["alias_history_complete"]
+        assert [
+            row
+            for obligation in moved_projection["obligations"]
+            for row in obligation.get("alias_observations", [])
+            if row["kind"] == "canonical_alias_recorded"
+        ] == [moved_event]
 
     records = [
         {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},
