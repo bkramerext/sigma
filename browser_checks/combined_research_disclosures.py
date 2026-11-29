@@ -46,7 +46,7 @@ def wait_for(url, process):
     raise AssertionError(f"Server not ready: {url}")
 
 
-def open_disclosure(locator):
+def open_disclosure(locator, *, ready=None):
     expect(locator).to_have_count(1)
     expect(locator).to_be_visible()
     summary = locator.locator(":scope > summary")
@@ -56,6 +56,10 @@ def open_disclosure(locator):
         expect(summary).to_be_focused()
         summary.press("Enter")
     expect(locator).to_have_attribute("open", "")
+    if ready is not None:
+        # Native details opens before the lazy saved snapshot has rendered.
+        # Wait for actual content, not the transient loading indicator.
+        expect(ready).to_be_visible()
     body = locator.inner_text().strip()
     assert len(body) > len(summary.inner_text().strip()), body
 
@@ -227,8 +231,11 @@ def main():
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
                 disclosures = (knowledge, diagnostics, metrics)
-                for disclosure in disclosures:
-                    open_disclosure(disclosure)
+                open_disclosure(
+                    knowledge, ready=knowledge.get_by_role("region", name="Obligations")
+                )
+                open_disclosure(diagnostics)
+                open_disclosure(metrics)
                 expect(knowledge).to_contain_text("Obligations")
                 expect(knowledge).to_contain_text("Source quality")
                 expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
