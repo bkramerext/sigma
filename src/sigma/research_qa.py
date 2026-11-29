@@ -528,7 +528,7 @@ def _with_navigation(record: dict[str, Any], context: dict[str, Any]) -> dict[st
             item["navigation_available"] = available
             if available:
                 item["navigation_url"] = (
-                    f"/project?{urlencode({**base_query, 'reveal_session': session_id})}"
+                    f"/project?{urlencode({**base_query, 'reveal_session': session_id, 'reveal_outcome': '1'})}"
                 )
             else:
                 item["navigation_unavailable_reason"] = (
@@ -607,7 +607,7 @@ def _with_navigation(record: dict[str, Any], context: dict[str, Any]) -> dict[st
                         {
                             **item,
                             "label": f"Session #{number}",
-                            "navigation_url": f"/project?{urlencode({**base_query, 'reveal_session': sid})}",
+                            "navigation_url": f"/project?{urlencode({**base_query, 'reveal_session': sid, 'reveal_outcome': '1'})}",
                         }
                     )
                 continue

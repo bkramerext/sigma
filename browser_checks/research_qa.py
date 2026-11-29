@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -193,6 +194,31 @@ def verify_negative_geometry_controls(title_line, before):
                 original_style,
             )
         assert_same_title_geometry(before, title_geometry(title_line))
+
+
+def assert_session_navigation(page, session_id, *, outcome):
+    """Check the actual workspace scrollport and exact citation target."""
+    row = page.locator(f'li[data-session-id="{session_id}"]')
+    expect(row.locator(".session-row-disclosure")).to_have_attribute("aria-expanded", "true")
+    expect(row).to_have_class(re.compile("citation-highlight"))
+    page.wait_for_function(
+        """({id, outcome}) => {
+          const row = document.querySelector('li[data-session-id="' + CSS.escape(id) + '"]');
+          const viewport = row?.closest('.workspace-content');
+          const header = row?.querySelector('.session-row-disclosure');
+          const result = row?.querySelector('.session-outcome');
+          if (!viewport || !header || !result) return false;
+          const frame = viewport.getBoundingClientRect();
+          const target = (outcome ? result : header).getBoundingClientRect();
+          const desired = viewport.scrollTop + target.top - frame.top - 20;
+          const clamped = Math.max(0, Math.min(desired, viewport.scrollHeight - viewport.clientHeight));
+          return Math.abs(viewport.scrollTop - clamped) <= 4
+            && target.top >= frame.top - 4
+            && target.top <= Math.min(frame.bottom, innerHeight) - 40
+            && document.documentElement.scrollLeft === 0;
+        }""",
+        arg={"id": session_id, "outcome": outcome},
+    )
 
 
 with sync_playwright() as playwright:
@@ -596,6 +622,10 @@ with sync_playwright() as playwright:
     expect(citation).to_be_visible()
     citation_url = citation.get_attribute("href")
     assert "reveal_session=" in citation_url
+    citation_params = parse_qs(urlsplit(citation_url).query)
+    assert citation_params["reveal_outcome"] == ["1"]
+    assert "reveal_artifact" not in citation_params
+    cited_session = citation_params["reveal_session"][0]
     audit_after = page.evaluate(
         "async path => (await (await fetch('/api/projects/audit?' + new URLSearchParams({path}))).json())",
         path,
@@ -701,6 +731,12 @@ with sync_playwright() as playwright:
         for link in link_specs
     ), link_specs
     assert any("reveal_session=" in link["href"] for link in link_specs), link_specs
+    for link in link_specs:
+        params = parse_qs(urlsplit(link["href"]).query)
+        if "reveal_artifact" in params:
+            assert "reveal_outcome" not in params
+        elif "reveal_session" in params:
+            assert params["reveal_outcome"] == ["1"]
     browser_page.screenshot(path=evidence_path("research-qa-browser-desktop.png"), full_page=True)
     browser_page.set_viewport_size({"width": 390, "height": 844})
     browser_page.screenshot(path=evidence_path("research-qa-browser-mobile.png"), full_page=True)
@@ -720,11 +756,16 @@ with sync_playwright() as playwright:
     # Navigate every kind of citation that was actually returned. In particular,
     # session-level links must open a highlighted session and its Outcome.
     for param in ("reveal_understanding", "reveal_strategy", "reveal_artifact", "reveal_session"):
-        available = [link for link in link_specs if param + "=" in link["href"]]
+        available = [
+            link
+            for link in link_specs
+            if param + "=" in link["href"]
+            and (param != "reveal_session" or "reveal_artifact=" not in link["href"])
+        ]
         if not available:
             continue
         with browser_page.expect_navigation():
-            browser_page.locator("main ul a").filter(has_text=available[0]["label"]).first.click()
+            browser_page.locator(f'main ul a[href="{available[0]["href"]}"]').first.click()
         browser_page.wait_for_function(
             "key => new URL(location.href).searchParams.has(key)", arg=param
         )
@@ -741,24 +782,39 @@ with sync_playwright() as playwright:
                 browser_page.locator("[id^='research-artifact-'].citation-highlight")
             ).to_be_visible()
         else:
-            expect(browser_page.locator("li[data-session-id].citation-highlight")).to_be_visible()
+            target = parse_qs(urlsplit(available[0]["href"]).query)["reveal_session"][0]
+            assert_session_navigation(browser_page, target, outcome=True)
         browser_page.go_back()
         browser_page.wait_for_function("new URL(location.href).searchParams.has('qa_browser')")
     browser_page.close()
 
     citation.click()
     page.wait_for_function("new URL(location.href).searchParams.has('reveal_session')")
-    session = page.locator("li[data-session-id]").first
+    session = page.locator(f'li[data-session-id="{cited_session}"]')
     expect(session.locator(".session-row-disclosure")).to_have_attribute("aria-expanded", "true")
     expect(session).to_have_class(re.compile("citation-highlight"))
     page.wait_for_function(
-        """() => {
-          const row = document.querySelector('li[data-session-id]');
+        """id => {
+          const row = document.querySelector('li[data-session-id="' + CSS.escape(id) + '"]');
           if (!row) return false;
           const rect = row.querySelector('.session-outcome').getBoundingClientRect();
           return rect.top >= 0 && rect.top <= innerHeight - 40;
-        }"""
+        }""",
+        arg=cited_session,
     )
+    assert_session_navigation(page, cited_session, outcome=True)
+
+    # An ordinary Session return has no Q/A focus marker and must align its
+    # header, not the Outcome. Use a separate page so the existing Back
+    # navigation and saved Q/A library state below are still exercised.
+    ordinary = context.new_page()
+    ordinary.set_viewport_size({"width": 390, "height": 480})
+    split = urlsplit(citation_url)
+    params = parse_qs(split.query)
+    params.pop("reveal_outcome")
+    ordinary.goto(UI + urlunsplit(split._replace(query=urlencode(params, doseq=True))))
+    assert_session_navigation(ordinary, cited_session, outcome=False)
+    ordinary.close()
 
     page.go_back()
     page.get_by_role("button", name="Research Q/A", exact=True).click()

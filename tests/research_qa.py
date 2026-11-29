@@ -1120,6 +1120,10 @@ print("portable Q/A concurrent save/list/remove passed")
         assert "reveal_strategy=strategy-fixture" in enriched["sources"][1]["navigation_url"]
         assert "reveal_artifact=artifact-fixture" in enriched["sources"][3]["navigation_url"]
         assert "reveal_session=session-fixture" in enriched["sources"][4]["navigation_url"]
+        for index in (2, 4):
+            assert "reveal_outcome=1" in enriched["sources"][index]["navigation_url"]
+        for index in (0, 1, 3):
+            assert "reveal_outcome=" not in enriched["sources"][index]["navigation_url"]
         doc = research_qa.markdown_document(enriched)
         assert "[Project · Prime project]" in doc and "[Strategy · Modular approach]" in doc
         assert "Session #unknown" not in doc and "Research version:" not in doc
