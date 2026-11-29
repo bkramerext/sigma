@@ -1673,6 +1673,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => window.removeEventListener('sigma-project-section-opened', opened);
   }, [path]);
   const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set());
+  // Inspecting a saved original is a local view action, not a global preference change.
+  const [evidenceReveal, setEvidenceReveal] = useState<(Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id'> & { path: string }) | null>(null);
+  const completedEvidenceReveal = useRef<typeof evidenceReveal>(null);
   useEffect(() => {
     const dialog = missingTypeDialog.current;
     if (!dialog) return;
@@ -2153,27 +2156,42 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   function revealEvidence(source: Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id' | 'available'>) {
     if (source.project_id !== projectId || !source.available) return;
+    const owner = sessions.find(item => item.id === source.session_id);
+    if (!owner?.artifacts.some(item => item.id === source.artifact_id)) {
+      setAnnouncement('The saved original is unavailable in this session.');
+      return;
+    }
+    setEvidenceReveal({ ...source, path });
     revealSession(source.session_id);
+  }
+
+  useEffect(() => {
+    const source = evidenceReveal;
+    if (!source || completedEvidenceReveal.current === source || source.path !== path
+        || source.project_id !== projectId || !expandedSessionIds.has(source.session_id)) return;
+    // Wait for the local advanced view and owning session to render. Never
+    // select a substitute artifact or persist a display preference.
+    let cancelled = false;
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cancelled) return;
       const row = document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(source.session_id)}"]`);
       const evidence = row?.querySelector<HTMLDetailsElement>('.outcome-evidence-subsection');
-      if (evidence) evidence.open = true;
       const artifact = document.getElementById(`research-artifact-${source.session_id}-${source.artifact_id}`);
-      if (artifact) {
-        const disclosure = artifact.querySelector<HTMLDetailsElement>('details');
-        if (disclosure) disclosure.open = true;
-        artifact.tabIndex = -1;
-        artifact.focus({ preventScroll: true });
-        artifact.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
-      } else if (row) {
-        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        setAnnouncement(advancedOutcomeDetails
-          ? 'The owning session is open; inspect its evidence.'
-          : 'The owning session is open. Enable Advanced Outcome to inspect its original artifacts.');
+      if (!evidence || !artifact || !row?.contains(artifact)) {
+        setAnnouncement('The owning session is open; the saved original could not be displayed.');
+        return;
       }
+      evidence.open = true;
+      const disclosure = artifact.querySelector<HTMLDetailsElement>('details');
+      if (disclosure) disclosure.open = true;
+      artifact.tabIndex = -1;
+      artifact.focus({ preventScroll: true });
+      artifact.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      completedEvidenceReveal.current = source;
+      setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
     }));
-  }
+    return () => { cancelled = true; };
+  }, [evidenceReveal, path, projectId, expandedSessionIds, sessions]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2500,7 +2518,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                 {!pendingAction && strategyLiveStatusLines(item).length > 5 && <small className="session-progress-inline">and {strategyLiveStatusLines(item).length - 5} others</small>}
               </div>
             </div>
-            {sessionExpanded ? <ResearchDisplayBoundary label={`Session ${item.session_number}`}><ResearchSessionContents path={path} session={{ ...item, current_action: currentAction }} expanded={sessionExpanded} guest={guest} advancedOutcomeDetails={advancedOutcomeDetails} busy={busy || !canControl} onEnableAdvancedOutcome={onEnableAdvancedOutcome} onViewStrategy={onViewStrategy} onViewPriorSession={revealSession} onForkFromFindings={onForkFromFindings} onInterventionSaved={interventionSaved}/></ResearchDisplayBoundary> : <div id={`session-content-${item.id}`} hidden/>}
+            {sessionExpanded ? <ResearchDisplayBoundary label={`Session ${item.session_number}`}><ResearchSessionContents path={path} session={{ ...item, current_action: currentAction }} expanded={sessionExpanded} guest={guest} advancedOutcomeDetails={advancedOutcomeDetails || (evidenceReveal?.path === path && evidenceReveal.project_id === projectId && evidenceReveal.session_id === item.id)} busy={busy || !canControl} onEnableAdvancedOutcome={onEnableAdvancedOutcome} onViewStrategy={onViewStrategy} onViewPriorSession={revealSession} onForkFromFindings={onForkFromFindings} onInterventionSaved={interventionSaved}/></ResearchDisplayBoundary> : <div id={`session-content-${item.id}`} hidden/>}
           </li></SessionRenderBoundary>;
         })}
       </ol> : !confirmStart && <p className="sessions-empty">No sessions yet. Use <span className="sr-only">Play</span><svg className="sessions-empty-play-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg> in Strategies to start one.</p>}
