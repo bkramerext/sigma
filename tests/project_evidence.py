@@ -1096,7 +1096,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     from uuid import uuid4
 
     import httpx
-    from provider_replay import synthetic_transport
+    from provider_replay import ReplayMismatch, synthetic_transport
     from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
     from sigma import research_source_quality, session_log
@@ -1160,14 +1160,14 @@ async def _production_authorized_acquisition(path: Path) -> None:
         assert research_source_quality.valid_passage(row)
         assert any(
             result["target"] == target
-            and result["status"] == "selected_for_dispatch"
+            and result["status"] == "available"
             and row["id"] in result["passage_ids"]
             for result in context["context_retrieval_results"]
         )
         passage_ids[target] = row["id"]
         return row["id"]
 
-    async def handler(http_request: httpx.Request) -> httpx.Response:
+    async def fixture_response(http_request: httpx.Request) -> httpx.Response:
         payload = json.loads(http_request.content)
         context = json.loads(payload["input"])
         cycle = context["cycle"]
@@ -1201,6 +1201,17 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 output["context_requests"] = [request(denied), request(exhausted)]
         return httpx.Response(200, json=provider_response(output))
 
+    async def handler(http_request: httpx.Request) -> httpx.Response:
+        # A caught provider error must not conceal the first failed fixture assertion.
+        try:
+            return await fixture_response(http_request)
+        except (AssertionError, KeyError, StopIteration, TypeError, ValueError) as exc:
+            import traceback
+
+            raise ReplayMismatch(
+                f"External evidence receipt {len(receipts)}: {traceback.format_exc()}"
+            ) from exc
+
     async def defer_worker(*_args) -> None:
         return None
 
@@ -1215,6 +1226,8 @@ async def _production_authorized_acquisition(path: Path) -> None:
     session_id = started["id"]
     initial = research_sessions._read(str(path), session_id)
     assert initial["research_context_version"] == 3
+    assert initial["cycle_limit"] == 3 and initial["call_limit"] == 6
+    assert initial["supervisor_ceiling_calls"] == 0
     policy = {
         "project_id": initial["project_id"],
         "project_path": initial["project_path"],
@@ -1237,7 +1250,32 @@ async def _production_authorized_acquisition(path: Path) -> None:
         # Start the actual worker from durable initial state, as after restart.
         worker = asyncio.create_task(research_sessions._worker(session_id, str(path)))
         research_sessions._tasks[session_id] = worker
-        await asyncio.wait_for(before_resume.wait(), timeout=30)
+        for _ in range(3000):
+            if before_resume.is_set():
+                break
+            current = research_sessions._read(str(path), session_id)
+            if worker.done() or current["status"] in {
+                "ended",
+                "failed",
+                "stopped",
+                "paused",
+                "completed",
+            }:
+                branches = [
+                    (row.get("status"), row.get("reason"))
+                    for row in current.get("strategy_runs", [])
+                ]
+                steps = [
+                    (row.get("cycle"), row.get("role"), row.get("status"), row.get("error"))
+                    for row in current.get("steps", [])
+                ]
+                raise AssertionError(
+                    f"External evidence worker ended before barrier: {current['message']}; "
+                    f"branches={branches}; steps={steps}; receipts={receipts}; "
+                    f"acquisitions={transport_calls}"
+                )
+            await asyncio.sleep(0.01)
+        assert before_resume.is_set(), "External evidence worker did not reach pause boundary"
         saved = research_sessions._read(str(path), session_id)
         assert len(saved["artifacts"]) == 1 and len(receipts) == 2
         assert transport_calls == [first]
@@ -1257,6 +1295,9 @@ async def _production_authorized_acquisition(path: Path) -> None:
     ]
     final = research_sessions._read(str(path), session_id)
     assert final["artifacts"][0] == saved["artifacts"][0]
+    assert final["calls_used"] == final["call_limit"] == 6
+    assert not final["supervisor_reviews"], final["supervisor_reviews"]
+    assert len(final["artifacts"]) == 3
     assert len(final["optional_external_evidence"]) == 2
     raw_ledger = project_evidence._read(
         str(path), f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
