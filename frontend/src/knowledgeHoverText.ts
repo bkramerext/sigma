@@ -1,6 +1,6 @@
 /** Semantic labels for the project knowledge surface; use the existing FloatingTooltip. */
 export const knowledgeHoverText = {
-  "knowledge": "Saved research issues and source records across this project, not a new research run.",
+  "knowledge": "Saved obligations and source records across the whole project, not just this session and not established scientific knowledge.",
   "obligations": "Questions, objections or prerequisites that still need attention or have a recorded resolution.",
   "sourceQuality": "Saved information about how sources were retrieved, extracted and used. It is not scientific verification.",
   "open": "Unresolved, actionable and blocked obligations together.",

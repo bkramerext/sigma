@@ -1,14 +1,10 @@
 .persistent-research-knowledge {
-  margin: .75rem 0;
   min-width: 0;
-  border-top: 1px solid var(--line, #9995);
-  padding: .5rem 0;
   overflow-wrap: anywhere;
 }
 .persistent-research-knowledge > summary {
   cursor: pointer;
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-weight: inherit;
 }
 .knowledge-summary { font-weight: 400; font-size: .85rem; }
 .knowledge-content { min-width: 0; padding: .5rem .75rem; }
@@ -61,3 +57,7 @@
   .workspace-page .persistent-research-knowledge button.text-view-link { min-height: 44px; }
   .knowledge-subsection > section { padding-inline-start: 10px; }
 }
+
+/* Research ledger is an Outcome peer, not a standalone Sessions heading. */
+.workspace-page .persistent-research-knowledge.outcome-subsection > summary.knowledge-disclosure-heading { font-size: inherit; padding: 8px 0; }
+.knowledge-row-content > details.knowledge-subsection { margin-block: .35rem; }

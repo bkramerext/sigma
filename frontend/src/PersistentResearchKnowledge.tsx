@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import './persistent-research-knowledge.css';
+import { useProjectDisclosureReset, useProjectDisclosureResetGeneration } from './project-disclosure-reset';
 import { knowledgeTip, getKnowledgeHoverText, type KnowledgeHoverTextId } from './knowledgeHoverText';
 
 type EvidencePointer = { project_id: string; session_id: string; session_number: number; artifact_id: string; available: true };
@@ -57,6 +58,9 @@ function Chevron() {
 
 export default function PersistentResearchKnowledge({ path, projectId, visible, revision, onEvidence }: Props) {
   const [open, setOpen] = useState(false);
+  const generation = useProjectDisclosureResetGeneration();
+  const generationRef = useRef(generation);
+  useProjectDisclosureReset(() => { generationRef.current = generation; setOpen(false); });
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -98,7 +102,9 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
   const displayed = ledger?.rows.filter(row => filter === 'all' || row.status === filter) ?? [];
   function revealDependency(id: string) {
     setFilter('all');
+    const requestedGeneration = generationRef.current;
     requestAnimationFrame(() => {
+      if (requestedGeneration !== generationRef.current) return;
       const row = rowRefs.current.get(id);
       if (!row) return;
       const ancestor = row.closest<HTMLDetailsElement>('.knowledge-subsection');
@@ -109,8 +115,8 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
     });
   }
 
-  return <details className="persistent-research-knowledge" data-testid="project-knowledge-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="knowledge-disclosure-heading" aria-label="Persistent research knowledge"><Chevron/><span><Term id="knowledge">Persistent research knowledge</Term>
+  return <details className="outcome-subsection persistent-research-knowledge" data-testid="project-knowledge-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="knowledge-disclosure-heading" aria-label="Research ledger"><Chevron/><span><Term id="knowledge">Research ledger</Term>
       {counts && <span className="knowledge-summary"> · <Term id="open">{counts.unresolved + counts.actionable + counts.blocked} open</Term> · <Term id="blocked">{counts.blocked} blocked</Term> · <Term id="addressed">{counts.addressed} addressed</Term></span>}
       {ledger && ledger.coverage_status !== 'complete' && <span className="knowledge-summary"> · <Term id="historyCoverage">{label(ledger.coverage_status)} history</Term></span>}
     </span></summary>
@@ -135,40 +141,45 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
             <details ref={element => { if (element) rowRefs.current.set(row.obligation_id, element); else rowRefs.current.delete(row.obligation_id); }}>
               <summary className="knowledge-disclosure-heading"><Chevron/><span>{row.obligation_id} · {row.text || 'Original text unavailable'}</span><span className="knowledge-row-status" {...statusTip(row.status)}>{label(row.status)}</span></summary>
               <div className="knowledge-row-content">
-                <p><Term id="effectiveStatus">Effective status:</Term> <span {...statusTip(row.status)}>{label(row.status)}</span> · <Term id="reportedStatus">Reported status:</Term> <span {...statusTip(row.reported_status)}>{label(row.reported_status)}</span></p>
+                <p><Term id="effectiveStatus">Effective status:</Term> <span {...statusTip(row.status)}>{label(row.status)}</span> · <Term id="reportedStatus">Reported status:</Term> <span {...knowledgeTip('reportedStatus')}>{label(row.reported_status)}</span></p>
                 <p><Term id="kind">Kind:</Term> {label(row.kind)} · <Term id="basis">Basis:</Term> <span {...basisTip(row.justification_status)}>{label(row.justification_status)}</span></p>
                 {!row.text_complete && <p><Term id="bounded">Bounded summary; inspect the saved original for complete wording.</Term></p>}
                 {row.rationale && <p>{row.rationale}</p>}
                 <p><Term id="firstObserved">First observed:</Term> {dateLabel(row.first_observed_at)} · <Term id="lastObserved">Last observed:</Term> {dateLabel(row.last_observed_at)}</p>
                 {row.chronology_status && <p><Term id="chronology">{label(row.chronology_status)}</Term></p>}
                 {row.importance && <p><Term id="importance">Advisory importance:</Term> {label(row.importance.level)}. {row.importance.reason}</p>}
-                <h5 {...knowledgeTip('dependencies')}>Dependencies</h5>
+                <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="dependencies">Dependencies · {row.depends_on.length}</Term></span></summary>
                 {row.depends_on.length ? <ul>{row.depends_on.map(id => <li key={id}>
                   {ledger.rows.some(candidate => candidate.obligation_id === id) ? <button type="button" className="text-view-link" data-tooltip={getKnowledgeHoverText('dependencyAction')} onClick={() => revealDependency(id)}>{id}</button> : <span>{id} (original unavailable in this view)</span>}
                    — {row.blocking_dependencies.includes(id) ? <Term id="blocking">Blocking</Term> : <Term id="nonblocking">Not currently blocking</Term>}
                 </li>)}</ul> : <p>No recorded prerequisites.</p>}
                 {row.omitted_dependency_count > 0 && <p>{row.omitted_dependency_count} additional prerequisites omitted.</p>}
                 {row.dependency_rationale && <p>{row.dependency_rationale}</p>}
-                {row.alias_count > 0 && <p><Term id="aliases">Aliases ({row.alias_count}):</Term> {row.alias_ids.join(', ')}{row.alias_count > row.alias_ids.length ? ' · additional aliases omitted' : ''}</p>}
+                </details>
+                {(row.alias_count > 0 || row.alias_observations.length > 0 || row.omitted_alias_event_count > 0) && <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="aliases">Aliases and history · {row.alias_count}</Term></span></summary>{row.alias_count > 0 && <p><Term id="aliases">Aliases ({row.alias_count}):</Term> {row.alias_ids.join(', ')}{row.alias_count > row.alias_ids.length ? ' · additional aliases omitted' : ''}</p>}
                 {row.alias_observations.length > 0 && <ul>{row.alias_observations.map((event, index) => <li key={index}>{label(event.kind)} · {event.alias_id || event.text || 'Alias unavailable'} · {event.merge_at ? dateLabel(event.merge_at) : 'Merge time unknown'}</li>)}</ul>}
                 {row.omitted_alias_event_count > 0 && <p>{row.omitted_alias_event_count} additional alias events omitted.</p>}
-                <h5 {...knowledgeTip('observations')}>Original observations</h5>
+                </details>}
+                <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="observations">Original observations · {row.original_observations.length}</Term></span></summary>
                 {row.original_observations.length ? <ul>{row.original_observations.map((event, index) => <li key={index}>{event.text || 'Original unavailable'}{event.truncated ? ' (excerpt)' : ''} · {dateLabel(event.observed_at)}</li>)}</ul> : <p>No recorded original observation.</p>}
                 {row.omitted_original_count > 0 && <p>{row.omitted_original_count} additional observations omitted.</p>}
-                <h5 {...knowledgeTip('dispositions')}>Disposition history</h5>
-                {row.disposition_history.length ? <ul>{row.disposition_history.map((event, index) => <li key={index}>{event.event_type === 'reopened' ? <Term id="reopened">Reopened</Term> : <span {...statusTip(event.status)}>{label(event.status)}</span>} · {dateLabel(event.observed_at)}{event.basis_validation && <> · <span {...basisTip(event.basis_validation)}>{label(event.basis_validation)}</span></>}{event.rationale ? ' · ' + event.rationale : ''}{event.truncated ? ' (excerpt)' : ''}</li>)}</ul> : <p>No recorded dispositions.</p>}
+                </details>
+                <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="dispositions">Disposition history · {row.disposition_history.length}</Term></span></summary>
+                {row.disposition_history.length ? <ul>{row.disposition_history.map((event, index) => <li key={index}>{event.event_type === 'reopened' ? <Term id="reopened">Reopened</Term> : <span {...knowledgeTip('reportedStatus')}>{label(event.status)}</span>} · {dateLabel(event.observed_at)}{event.basis_validation && <> · <span {...basisTip(event.basis_validation)}>{label(event.basis_validation)}</span></>}{event.rationale ? ' · ' + event.rationale : ''}{event.truncated ? ' (excerpt)' : ''}</li>)}</ul> : <p>No recorded dispositions.</p>}
                 {row.omitted_disposition_count > 0 && <p>{row.omitted_disposition_count} additional dispositions omitted.</p>}
+                </details>
                 {row.acquisition_access_status && <p><Term id="sourceAccess">Source access:</Term> {label(row.acquisition_access_status)} (not scientific resolution).</p>}
-                <h5 {...knowledgeTip('originalMaterial')}>Original supporting material</h5>
+                <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="originalMaterial">Original supporting material · {row.source_refs.length}</Term></span></summary>
                 {row.source_refs.length ? <ul>{row.source_refs.map((source, index) => <li key={index}>{source.available && source.project_id === projectId ? <button type="button" className="text-view-link" data-tooltip={getKnowledgeHoverText('inspectOriginal')} onClick={() => onEvidence(source)}>Inspect original in Session {source.session_number}</button> : <span>Original unavailable</span>}</li>)}</ul> : <p>Original pointer unavailable.</p>}
                 {row.omitted_source_count > 0 && <p>{row.omitted_source_count} additional source pointers omitted.</p>}
-              </div>
+              </details>
+                </div>
             </details>
           </li>)}</ul>
           </section>
         </details>
         <details className="knowledge-subsection" data-testid="knowledge-source-disclosure">
-          <summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="sourceQuality">Source quality</Term></span></summary>
+          <summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="sourceQuality">Source quality</Term>{sourceAvailable && <span className="knowledge-summary"> · <Term id="sourceInventory">{(current!.source_quality as { rows?: unknown[] }).rows?.length ?? 'Unknown'} recorded sources</Term></span>}</span></summary>
           {SourceQuality && sourceAvailable ? <Suspense fallback={<p role="status">Loading source quality…</p>}><SourceQuality value={current?.source_quality}/></Suspense> : <section aria-label="Source quality"><p>Source quality projection unavailable.</p></section>}
         </details>
       </>}

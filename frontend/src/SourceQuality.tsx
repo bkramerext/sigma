@@ -37,9 +37,7 @@ const count = (ids: string[] | null) => ids === null ? 'unknown' : String(ids.le
 const wrap: React.CSSProperties = { overflowWrap: 'anywhere', minWidth: 0 };
 
 function PassageList({ label, ids, tip }: { label: string; ids: string[] | null; tip: KnowledgeHoverTextId }) {
-  return <div><strong><span {...knowledgeTip(tip)}>{label}:</span> <span {...(ids === null ? knowledgeTip('unknownPassages') : {})}>{count(ids)}</span></strong>
-    {ids && ids.length > 0 && <ul>{ids.map(id => <li key={id} style={wrap}>{id}</li>)}</ul>}
-  </div>;
+  return ids && ids.length > 0 ? <details className="knowledge-subsection"><summary className="knowledge-disclosure-heading"><svg aria-hidden="true" className="disclosure-chevron" viewBox="0 0 12 12"><path d="m4 2 4 4-4 4"/></svg><span><strong><span {...knowledgeTip(tip)}>{label}:</span> {count(ids)}</strong></span></summary><ul>{ids.map(id => <li key={id} style={wrap}>{id}</li>)}</ul></details> : <p><strong><span {...knowledgeTip(tip)}>{label}:</span> <span {...(ids === null ? knowledgeTip('unknownPassages') : {})}>{count(ids)}</span></strong></p>;
 }
 
 export default function SourceQuality({ value }: { value?: SourceQualityView | null }) {
