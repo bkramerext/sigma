@@ -118,9 +118,10 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
     return number(metric.known_subtotal) !== null ? `${count(metric.known_subtotal)} known subtotal; total unknown` : 'Total unknown; no known subtotal';
   };
   return <details className="outcome-subsection research-diagnostics" data-testid="research-diagnostics-disclosure">
-    <DiagnosticSummary id="diagnostics">Research Diagnostics · {blockerCount} recent blocker observations · {problemAttempts.length} recorded problem attempts</DiagnosticSummary>
+    <DiagnosticSummary id="diagnostics">Research Diagnostics</DiagnosticSummary>
     <div className="outcome-subsection-content research-diagnostics-content">
       <p>Recorded observations, not live probes or research instructions. Missing historical data remains unknown.</p>
+      <p>{blockerCount} recent blocker observations · {problemAttempts.length} recorded problem attempts</p>
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="evidence">Evidence and access — for the researcher</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Evidence and access">
         {!recent.length && <p>No saved Supervisor access observations; access unknown.</p>}
         {reviews.length > recent.length && <p>{reviews.length - recent.length} earlier reviews not shown; see Session log.</p>}

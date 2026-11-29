@@ -116,7 +116,7 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
   }
 
   return <details className="outcome-subsection persistent-research-knowledge" data-testid="project-knowledge-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="knowledge-disclosure-heading" aria-label="Research ledger"><Chevron/><span><Term id="knowledge">Research ledger</Term>
+    <summary aria-label="Research ledger"><Chevron/><span><Term id="knowledge">Research ledger</Term>
       {counts && <span className="knowledge-summary"> · <Term id="open">{counts.unresolved + counts.actionable + counts.blocked} open</Term> · <Term id="blocked">{counts.blocked} blocked</Term> · <Term id="addressed">{counts.addressed} addressed</Term></span>}
       {ledger && ledger.coverage_status !== 'complete' && <span className="knowledge-summary"> · <Term id="historyCoverage">{label(ledger.coverage_status)} history</Term></span>}
     </span></summary>

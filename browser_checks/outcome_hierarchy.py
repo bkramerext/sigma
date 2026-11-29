@@ -98,7 +98,7 @@ with sync_playwright() as playwright:
                 expect(references).not_to_have_attribute("open", "")
             simple = outcome.locator(".outcome-simple")
             expect(simple).to_be_visible()
-            expect(outcome.locator(".outcome-subsection")).to_have_count(0)
+            expect(outcome.locator(".outcome-advanced")).to_have_count(0)
             expect(simple.locator(".outcome-summary-kicker")).to_contain_text(
                 "Historical session summary"
             )
@@ -127,27 +127,18 @@ with sync_playwright() as playwright:
             save.click()
             expect(dialog).to_be_hidden()
             expect(row.locator(".outcome-subsections")).to_be_visible()
-            sections = row.locator(".outcome-subsection > summary").all_text_contents()
-            labels = [label.strip() for label in sections]
-            assert labels[:4] == [
-                "Conclusion",
-                "Research References",
-                "Reasoning / proof",
-                "Citations, evidence & obligations",
-            ], labels
-            other = row.locator(".outcome-other-details")
-            expect(other.locator(":scope > .outcome-subsection").first).to_contain_text("Metrics")
-            expect(other).to_contain_text("Status")
-            expect(other).to_have_css("row-gap", "7px")
-            other_gaps = other.locator(":scope > .outcome-subsection").evaluate_all(
-                """sections => sections.slice(1).map((item, index) =>
-                  Math.round(item.getBoundingClientRect().top -
-                    sections[index].getBoundingClientRect().bottom))"""
-            )
-            assert other_gaps and all(gap == 7 for gap in other_gaps), other_gaps
-            # The Conclusion and References cards now share the same grid
-            # spacing as the remaining outcome subsections.
             advanced = row.locator(".outcome-subsections.outcome-advanced")
+            labels = advanced.locator(":scope > details > summary").all_text_contents()
+            assert labels[:2] == ["Conclusion", "Research Standards"], labels
+            start = labels.index("Metrics")
+            assert labels[start : start + 4] == [
+                "Metrics",
+                "Status",
+                "Strategy Assessments",
+                "Provenance",
+            ], labels
+            expect(advanced.locator(".outcome-other-details")).to_have_count(0)
+            # All top-level Outcome cards share the same grid spacing.
             expect(advanced).to_have_css("row-gap", "7px")
             expect(row.locator(".outcome-conclusion")).to_have_css("margin-bottom", "0px")
             adjacent = advanced.locator(":scope > .outcome-subsection").evaluate_all(
@@ -200,7 +191,7 @@ with sync_playwright() as playwright:
             other_rows = open_project(page, PROJECTS[1][1])
             expand(other_rows.first)
             expect(other_rows.first.locator(".outcome-simple")).to_be_visible()
-            expect(other_rows.first.locator(".outcome-subsection")).to_have_count(0)
+            expect(other_rows.first.locator(".outcome-advanced")).to_have_count(0)
             settings.click()
             dialog = page.get_by_role("dialog", name="Settings")
             dialog.get_by_role("tab", name="Preferences").click()

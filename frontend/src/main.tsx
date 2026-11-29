@@ -1301,7 +1301,6 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             })}</ol></section>}
           </div>
         </details>}
-        <details className="outcome-subsection outcome-other-details" aria-label="Other Outcome details"><summary data-tooltip={getHoverText('otherOutcome')}><DisclosureChevron expanded={false}/>Other Outcome details</summary>
         <details className="outcome-subsection">
           <DiagnosticSummary id="metrics">Metrics</DiagnosticSummary>
           <div className="outcome-subsection-content">
@@ -1375,7 +1374,6 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         </li>)}</ol>}
         </div>
       </details>}
-        </details>
         </>}
       </div>
     </section>
