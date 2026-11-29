@@ -1041,21 +1041,29 @@ async def _paired_acceptance(path: Path) -> None:
         synthetic_transport(credential, config, handler),
         patch.object(sessions, "_portfolio_role_call", side_effect=ordered_call),
     ):
-        # The legacy paired settings derive their provider-call ceiling from
-        # the three pairs (six calls), ignoring a larger model_calls value.
-        # Use the actual flat Session Settings admission contract, with a
-        # bounded allowance for recovery and no Supervisor calls.
+        # Paired project admission without flat Session Settings has no
+        # Supervisor reviews. Flat steering "none" is observation-only, not
+        # disabled. The clipped first receipt exhausts the original six-call
+        # ceiling before the last pair; explicitly authorize one replacement
+        # via the real protocol repair path, not an enlarged hidden allowance.
         started = await sessions.start_session(
             str(path),
             strategy.id,
             str(uuid4()),
             view.project.id,
             credential["identity"],
-            session_settings={"turn_limit": 3, "supervisor_mode": "none"},
         )
         session_id = started["id"]
         admitted = sessions._read(str(path), session_id)
-        assert admitted["cycle_limit"] == 3 and admitted["call_limit"] >= 7
+        assert admitted["cycle_limit"] == 3 and admitted["call_limit"] == 6
+        assert admitted["supervisor_ceiling_calls"] == 0
+        exhausted = await wait_for(path, session_id)
+        assert exhausted["status"] == "ended", exhausted["message"]
+        checkpoint = sessions._read(str(path), session_id)
+        assert checkpoint["calls_used"] == len(seen) == 5
+        assert len(checkpoint["artifacts"]) == 2
+        assert not checkpoint["supervisor_reviews"], checkpoint["supervisor_reviews"]
+        await sessions.control_session(str(path), session_id, "repair", additional_calls=1)
         # Fail at the actual terminal reason, not 30 seconds later when a
         # branch has already ended or rejected an output.
         for _ in range(3000):
@@ -1080,6 +1088,9 @@ async def _paired_acceptance(path: Path) -> None:
         assert before["research_context_version"] == 3
         assert len(before["artifacts"]) == 2 and len(seen) == 5
         assert before["artifacts"][0]["id"] == first_artifact
+        assert before["artifacts"] == checkpoint["artifacts"]
+        assert before["call_limit"] == 7
+        assert before["call_limit_adjustments"][-1]["additional_calls"] == 1
         await sessions.control_session(str(path), session_id, "pause")
         paused = await wait_for(path, session_id)
         assert paused["status"] == "paused" and len(seen) == 5
@@ -1089,8 +1100,9 @@ async def _paired_acceptance(path: Path) -> None:
     assert finished["status"] == "ended", finished["message"]
     final = sessions._read(str(path), session_id)
     assert len(final["artifacts"]) == 3
-    assert not final["supervisor_reviews"]
-    assert final["calls_used"] == 7 <= final["call_limit"]
+    assert not final["supervisor_reviews"], final["supervisor_reviews"]
+    assert final["supervisor_ceiling_calls"] == 0
+    assert final["calls_used"] == final["call_limit"] == 7
     assert final["artifacts"][:2] == before["artifacts"]
     assert [(cycle, role) for cycle, role, _ in seen] == [
         (1, "investigator"),
