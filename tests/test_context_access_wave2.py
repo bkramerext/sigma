@@ -197,6 +197,48 @@ def run() -> None:
     audit = sessions._role_input_audit(record, "investigator", {"problem": 'λ"\\'}, None)
     assert audit["request_body_bytes"] == len(encoded)
     assert audit["request_body_byte_limit"] >= len(encoded)
+    # Same scientific schema and safeguards, less repeated procedural prose.
+    # The profile is frozen in the session record, not injected by context.
+    base_context = {
+        "current_peer_access": {},
+        "scheduler_version": 2,
+        "research_method_version": sessions.RESEARCH_METHOD_VERSION,
+        "session_settings": {"supervisor_mode": "light"},
+    }
+    prior_record = {**record, "agent_role_policy_version": 2}
+    lean_record = {
+        **prior_record,
+        "research_instruction_profile": sessions.LEAN_INSTRUCTION_PROFILE,
+    }
+    for role in ("investigator", "skeptic"):
+        old = sessions._role_request_payload(prior_record, role, base_context)
+        lean = sessions._role_request_payload(lean_record, role, base_context)
+        assert len(lean["instructions"].encode()) < 0.85 * len(old["instructions"].encode())
+        assert lean["text"] == old["text"]
+        assert lean["input"] == old["input"]
+        assert "independent substantive ideas" in lean["instructions"]
+        assert "without manufacturing objections" in lean["instructions"]
+        assert "unchanged obligations" in lean["instructions"]
+        assert "Never treat absence" in lean["instructions"]
+        assert "inspect every selected source" not in lean["instructions"]
+        assert "Address every supplied intervention" not in lean["instructions"]
+        supplied = {
+            **base_context,
+            "approved_continuation": {"sources": [{"artifact_id": "a", "artifact": {"id": "a"}}]},
+            "human_guidance": [{"intervention_id": "h"}],
+            "prior_session_failure_attempt_ids": ["f"],
+        }
+        prompt = sessions._role_request_payload(lean_record, role, supplied)["instructions"]
+        assert "inspect every selected source" in prompt
+        assert "Address every supplied intervention" in prompt
+        assert "Never infer or invent attempt IDs" in prompt
+        assert "SHA-256 of exact displayed stdout/stderr" in prompt
+        assert (
+            sessions._role_request_payload(
+                prior_record, role, {**base_context, "research_instruction_profile": "lean-v1"}
+            )["instructions"]
+            == old["instructions"]
+        )
     legacy_schema = payload["text"]["format"]["schema"]
     assert "context_requests" not in legacy_schema["properties"]
     updated = sessions._role_request_payload(
