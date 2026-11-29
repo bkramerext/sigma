@@ -80,8 +80,20 @@ def main():
         while ui_port == api_port:
             ui_port = free_port()
         api_url, ui_url = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{ui_port}"
-        env = os.environ.copy()
-        env.update(SIGMA_PROJECTS_ROOT=str(root), SIGMA_CLOUD_AUTH_ENABLED="false")
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("SIGMA_", "OPENAI_", "ANTHROPIC_"))
+        }
+        env["SIGMA_PROJECTS_ROOT"] = str(root)
+        for key, name in (
+            ("SIGMA_STATE_DIR", "state"),
+            ("SIGMA_AUTH_HOME", "auth"),
+            ("SIGMA_CLOUD_AUTH_HOME", "cloud-auth"),
+        ):
+            directory = root / name
+            directory.mkdir(mode=0o700)
+            env[key] = str(directory)
         api = subprocess.Popen(
             [
                 "uv",
@@ -147,13 +159,25 @@ def main():
                         prohibited.append((request.method, target.path))
                         route.abort()
                         return
-                    route.continue_()
+                    if request.url.startswith(ui_url + "/api/"):
+                        # Match the isolated knowledge browser fixture: forward only
+                        # local API requests with the already trusted dev origin.
+                        route.fulfill(
+                            response=route.fetch(
+                                url=request.url.replace(ui_url, api_url, 1),
+                                headers={**request.headers, "origin": "http://127.0.0.1:5173"},
+                            )
+                        )
+                    else:
+                        route.continue_()
 
                 page.route("**/*", guard)
                 # An ordinary saved-session return link must still reveal the
                 # exact header. It must not inherit the Q/A Outcome intent.
-                url = ui_url + "/project?" + urlencode(
-                    {"path": str(project_path), "reveal_session": session["id"]}
+                url = (
+                    ui_url
+                    + "/project?"
+                    + urlencode({"path": str(project_path), "reveal_session": session["id"]})
                 )
                 page.goto(url)
                 row = page.locator(f'li[data-session-id="{session["id"]}"]')
@@ -186,7 +210,9 @@ def main():
                 # Allow the existing legacy read/migration path to complete
                 # before observing the read-only disclosure interaction.
                 response = page.request.get(
-                    ui_url + "/api/projects/research-sessions?" + urlencode({"path": str(project_path)})
+                    ui_url
+                    + "/api/projects/research-sessions?"
+                    + urlencode({"path": str(project_path)})
                 )
                 assert response.ok, response.status
                 saved_view = next(
@@ -210,22 +236,39 @@ def main():
                 expect(metrics.locator(".research-economics")).to_be_visible()
                 usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
                 totals = usage.locator(":scope > dl.economics-values")
-                for key, label in (("input_tokens", "Input tokens"), ("output_tokens", "Output tokens")):
+                for key, label in (
+                    ("input_tokens", "Input tokens"),
+                    ("output_tokens", "Output tokens"),
+                ):
                     metric = economics["session"][key]
-                    displayed = totals.locator(":scope > div").filter(
-                        has=page.get_by_text(label, exact=True)
-                    ).locator("dd")
+                    displayed = (
+                        totals.locator(":scope > div")
+                        .filter(has=page.get_by_text(label, exact=True))
+                        .locator("dd")
+                    )
                     if economics["session"]["inventory_complete"] and metric["total"] is not None:
-                        expect(displayed).to_contain_text(f'{metric["total"]:,}')
+                        expect(displayed).to_contain_text(f"{metric['total']:,}")
                     else:
                         expect(displayed).to_contain_text("Unavailable")
                         if metric["known_subtotal"] is not None:
-                            expect(displayed).to_contain_text(f'At least {metric["known_subtotal"]:,} recorded')
-                for group, prefix in (("roles", "Role"), ("strategies", "Strategy"), ("turns", "Turn")):
+                            expect(displayed).to_contain_text(
+                                f"At least {metric['known_subtotal']:,} recorded"
+                            )
+                for group, prefix in (
+                    ("roles", "Role"),
+                    ("strategies", "Strategy"),
+                    ("turns", "Turn"),
+                ):
                     if economics[group]:
-                        scope = usage.locator("details.economics-scope").filter(
-                            has=page.locator("summary").filter(has_text=re.compile(r"^" + prefix + " ·"))
-                        ).first
+                        scope = (
+                            usage.locator("details.economics-scope")
+                            .filter(
+                                has=page.locator("summary").filter(
+                                    has_text=re.compile(r"^" + prefix + " ·")
+                                )
+                            )
+                            .first
+                        )
                         expect(scope).to_be_visible()
                         open_disclosure(scope)
                 timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
