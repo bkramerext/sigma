@@ -249,7 +249,8 @@ def _save_short_name(
     if name_file.exists():
         return
     temporary = name_file.with_name(f".short-name-{uuid4().hex}.tmp")
-    with temporary.open("x", encoding="utf-8") as stream:
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(name[:64].strip() + "\n")
         stream.flush()
         os.fsync(stream.fileno())

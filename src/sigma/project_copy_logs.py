@@ -27,6 +27,27 @@ def _safe_file(path: Path) -> None:
         raise ProjectError("Session diagnostic log has unsafe ownership or permissions.")
 
 
+def _read_private_short_name(path: Path) -> str:
+    """Repair legacy display metadata created with the process umask.
+
+    Only the owner-controlled regular metadata file is eligible. Never relax
+    validation for actual diagnostic logs, writable-by-others files or links.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) & ~0o644
+        ):
+            raise ProjectError("Session diagnostic log has unsafe ownership or permissions.")
+        if info.st_mode & 0o077:
+            os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode) & 0o600)
+        return stream.read()
+
+
 def _safe_directory(path: Path) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -105,9 +126,10 @@ def clone_project_logs(
                     (".short-name-", ".session-header-")
                 ):
                     continue  # Operational lock and staging files never follow.
-                _safe_file(child)
+                if child.name != ".short-name":
+                    _safe_file(child)
                 if child.name == ".short-name":
-                    data = _rewrite(child.read_text(encoding="utf-8"), mapping)
+                    data = _rewrite(_read_private_short_name(child), mapping)
                     target_file = staged / child.name
                     target_file.write_text(data, encoding="utf-8")
                     target_file.chmod(0o600)
