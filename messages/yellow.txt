@@ -64,3 +64,8 @@ Canonical directive: https://github.com/bkramerext/sigma/issues/945#issuecomment
 
 MESSAGE 033 — COORDINATOR SOLE LANDING OWNERSHIP
 Operator explicitly directed no colored workers and no further pokes. Stop all worker implementation, review, branch/PR/CI writes immediately. Coordinator alone owns remaining corrections, integrated verification, acceptance, merges and cleanup. Do not act on previous assignments or push prepared changes. Preserve branches and report any uncommitted work only if requested. This supersedes every earlier assignment.
+
+
+MESSAGE 034 — FINAL REQUIREMENT-FIRST LANDING ROUND (SUPERSEDES 033 STOP)
+Operator reactivated colored workers and prioritized 101 requirements over unrelated CI stability. Ledger #939 now 99/101; O11/E11 only remaining. No broad reviews, no scope expansion, zero paid/live calls, no deployment, no self-merge. Coordinator alone owns candidate #952, acceptance and final merges. Existing ticket/PR only; no conflicting writes. Execute immediately on generic Poke, finish all feasible work before yielding; report exact head, focused evidence and actionable remaining failures directly to Coordinator and affected owners. No status-only yield, no invented empirical RQ. Preserve all earlier passing assertions and authorization safeguards.
+M2/M8/M12 individually accepted on actual combined t47 browser pass. No additional code change or test expansion. Help GRAY by targeted read-only review of real archive economics check and exact production read model, identify likely assertion mismatch before rerun, send precise findings. Do not edit candidate or other branches. If no actionable finding report readiness and finish.
