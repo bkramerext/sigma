@@ -603,6 +603,114 @@ _HISTORY_FIELDS = (
 )
 
 
+def _history_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def _bounded_history_projection(
+    projected: dict[str, Any], limit: int, source_digest: str
+) -> dict[str, Any] | None:
+    """Select original text without implying that the whole argument was supplied."""
+    result = {
+        key: deepcopy(projected[key])
+        for key in (
+            "id",
+            "strategy_id",
+            "session_id",
+            "sequence",
+            "strategy_cycle",
+            "source_session_id",
+            "coordinator_decision",
+            "retracted_by_artifact_ids",
+        )
+        if key in projected
+    }
+    result.update(
+        retrieval_requested=True,
+        retrieval_representation="bounded_saved_extract",
+        retrieval_source_digest=source_digest,
+        extract_complete=False,
+        evidence_availability="incomplete_extract_original_not_supplied",
+        extract_truncated_fields=["retrieval_budget"],
+        retrieval_qualification=(
+            "Selected saved text only; omitted text, steps and reviews were not supplied. "
+            "Do not infer closure or verification from this extract."
+        ),
+    )
+    skeptic = projected.get("skeptic_output")
+    if isinstance(skeptic, dict) and "stop_reason" in skeptic:
+        result["skeptic_output"] = {"stop_reason": deepcopy(skeptic["stop_reason"])}
+    if _history_bytes(result) > limit:
+        return None
+
+    def insert(target: dict[str, Any], key: str, value: Any) -> bool:
+        if isinstance(value, str):
+            if not value.strip():
+                return False
+            # Bounded original prefix; the row is explicitly incomplete.
+            value = value[:6000]
+        elif value is None:
+            return False
+        target[key] = deepcopy(value)
+        if _history_bytes(result) <= limit:
+            return True
+        target.pop(key)
+        return False
+
+    has_text = False
+    for key in ("claim_or_question", "method", "evidence_status", "objections", "assumptions"):
+        if key in projected:
+            added = insert(result, key, projected[key])
+            has_text = has_text or added
+    investigation = projected.get("investigator_output")
+    for name, original, fields in (
+        ("investigator_output", investigation, ("claim", "method", "evidence_status", "assumptions")),
+        ("skeptic_output", skeptic, ("response", "argument_summary", "verification_status",
+                                      "negative_rationale", "negative_target", "objections")),
+    ):
+        if not isinstance(original, dict):
+            continue
+        target = result.setdefault(name, {})
+        for key in fields:
+            if key in original:
+                added = insert(target, key, original[key])
+                has_text = has_text or added
+        if not target:
+            result.pop(name)
+    steps = (
+        investigation.get("reasoning_steps") if isinstance(investigation, dict) else None
+    ) or projected.get("reasoning_steps")
+    if isinstance(steps, list):
+        target = result.setdefault("investigator_output", {})
+        selected_steps: list[dict[str, Any]] = []
+        target["reasoning_steps"] = selected_steps
+        for position, step in enumerate(steps, start=1):
+            if not isinstance(step, dict) or not isinstance(step.get("argument"), str):
+                continue
+            if not step["argument"].strip():
+                continue
+            selected_steps.append(
+                {
+                    "original_position": position,
+                    "title": str(step.get("title") or "")[:300],
+                    "argument": step["argument"][:6000],
+                }
+            )
+            if _history_bytes(result) > limit:
+                selected_steps.pop()
+            else:
+                has_text = True
+        if not selected_steps:
+            target.pop("reasoning_steps")
+        if not target:
+            result.pop("investigator_output")
+    if "open_obligations" in projected:
+        insert(result, "open_obligations", projected["open_obligations"])
+    if not has_text or _history_bytes(result) > limit:
+        return None
+    return result
+
+
 def select_requested_history(
     requests: list[dict[str, Any]],
     candidates: list[tuple[str, dict[str, Any]]],
@@ -667,15 +775,30 @@ def select_requested_history(
                 projected = {key: row[key] for key in _HISTORY_FIELDS if key in row}
                 projected["retrieval_requested"] = True
                 result["source_digest"] = _digest(projected)
-                size = len(json.dumps(projected, ensure_ascii=False).encode("utf-8"))
                 if identifier in selected:
                     result["status"] = "selected_for_dispatch"
-                elif size > min(MAX_HISTORY_RESULT_BYTES, remaining):
-                    result["status"] = "omitted_result_budget"
+                    if selected[identifier][1].get("retrieval_representation"):
+                        result["representation"] = "bounded_saved_extract"
                 else:
-                    selected[identifier] = (category, deepcopy(projected))
-                    remaining -= size
-                    result["status"] = "selected_for_dispatch"
+                    # Keep capacity for later history requests instead of letting
+                    # the first two oversized results exhaust the entire allowance.
+                    pending = sum(
+                        item["kind"] in {"historical_artifact", "historical_query"}
+                        for item in requests[index : MAX_HISTORY_REQUESTS]
+                    )
+                    cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, pending))
+                    if _history_bytes(projected) > cap:
+                        projected = _bounded_history_projection(
+                            projected, cap, result["source_digest"]
+                        )
+                    if projected is None:
+                        result["status"] = "omitted_result_budget"
+                    else:
+                        selected[identifier] = (category, deepcopy(projected))
+                        remaining -= _history_bytes(projected)
+                        result["status"] = "selected_for_dispatch"
+                        if projected.get("retrieval_representation"):
+                            result["representation"] = "bounded_saved_extract"
         results.append(result)
     return list(selected.values()), results
 
@@ -718,7 +841,17 @@ def reconcile_retrieval_results(
         available = any(
             row.get(key) == result.get("artifact_id")
             and row.get("retrieval_requested") is True
-            and not _partial(row)
+            and (
+                not _partial(row)
+                or (
+                    result.get("representation") == "bounded_saved_extract"
+                    and row.get("retrieval_representation") == "bounded_saved_extract"
+                    and row.get("retrieval_source_digest") == result.get("source_digest")
+                    and row.get("extract_complete") is False
+                    and row.get("evidence_availability")
+                    == "incomplete_extract_original_not_supplied"
+                )
+            )
             for row in context.get(field, [])
             if isinstance(row, dict)
         )

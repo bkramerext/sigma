@@ -4504,6 +4504,11 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "source-extract:<source_id>:<content_sha256>:<extract_sha256>:<offset> "
             "using the exact supplied identity and a 1600-character aligned offset. "
             "Only the saved extract is available; this cannot fetch an unavailable remainder. "
+            "Historical retrieval is restricted to your own strategy; other-strategy "
+            "historical summaries do not authorize access to their originals. "
+            "Cross-strategy transfers require existing peer or approved-continuation "
+            "authorization. A bounded_saved_extract contains only selected saved text, "
+            "not the entire original or a complete argument for closure. "
             "Results arrive on a subsequent ordinary role turn; "
             "no additional model call is implied. Use [] when unnecessary. "
             "A result pointer or unavailable status is not evidence; rely only on "
@@ -10688,7 +10693,7 @@ def _agent_context(
         "reason": "bounded obligation selection; saved originals retained",
     }
     context = dispatch
-    compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES)
+    _compact_role_context(record, context)
     if finalize:
         _finalize_role_context(record, context)
     else:
@@ -10734,6 +10739,17 @@ def _agent_dispatch_guard_bytes(record: Mapping[str, Any]) -> int:
     }:
         return MAX_AGENT_DISPATCH_HEADROOM_BYTES
     return MAX_AGENT_CONTEXT_BYTES
+
+
+def _compact_role_context(record: dict[str, Any], context: dict[str, Any]) -> None:
+    """Use reviewed hard-limit headroom for explicit requests, not routine history."""
+    ceiling = _agent_dispatch_guard_bytes(record)
+    preserve = "current_peer_access" in context and ceiling > MAX_AGENT_CONTEXT_BYTES
+    compact_dispatch_context(
+        context, limit=MAX_AGENT_CONTEXT_BYTES, preserve_requested=preserve
+    )
+    if preserve and _json_bytes(context) > ceiling:
+        compact_dispatch_context(context, limit=ceiling)
 
 
 def _research_context_guard_error(
@@ -10947,7 +10963,14 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         pool_dispatch_notes(context)
         pool_dispatch_source_excerpts(context, record=record)
         context["peer_input_access"] = _saved_peer_input_access(record, context)
-    finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
+    finalize_dispatch_evidence(
+        context,
+        limit=MAX_AGENT_CONTEXT_BYTES,
+        preserve_requested=(
+            "current_peer_access" in context
+            and _agent_dispatch_guard_bytes(record) > MAX_AGENT_CONTEXT_BYTES
+        ),
+    )
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
@@ -10965,7 +10988,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             excess = max(0, wire_size - limit, size - _agent_dispatch_guard_bytes(record))
             if not excess:
                 return
-            target = min(MAX_AGENT_CONTEXT_BYTES, max(1, size - excess - 1024))
+            target = min(_agent_dispatch_guard_bytes(record), max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
             finalize_access_manifest(context)
@@ -13376,7 +13399,7 @@ def _portfolio_context(
         )
     if record.get("research_context_version") == 3:
         _restore_requested_peers(record, context, strategy_id, peer_candidates)
-    compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES)
+    _compact_role_context(record, context)
     if finalize:
         _finalize_role_context(record, context)
     else:
@@ -14670,7 +14693,7 @@ async def _portfolio_role_call(
                 )
                 if guidance_group is not None:
                     context["context_manifest"]["sources"].append(guidance_group)
-                compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES)
+                _compact_role_context(record, context)
                 _finalize_role_context(record, context)
                 if _json_bytes(context["context_manifest"]) > MAX_CONTEXT_MANIFEST_BYTES:
                     raise _research_context_manifest_guard_error(context)
@@ -20585,7 +20608,7 @@ async def _worker(session_id: str, path: str) -> None:
             )
             if guidance_group is not None:
                 context["context_manifest"]["sources"].append(guidance_group)
-            compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES)
+            _compact_role_context(record, context)
             _finalize_role_context(record, context)
             if _json_bytes(context["context_manifest"]) > MAX_CONTEXT_MANIFEST_BYTES:
                 raise _research_context_manifest_guard_error(context)

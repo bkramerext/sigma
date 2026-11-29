@@ -101,6 +101,68 @@ def run() -> None:
     )
     assert not rows and outcomes[0]["status"] == "ambiguous_saved_identity"
 
+    # Reproduce the observed 100–150 KB originals with synthetic mathematics,
+    # including large derived reviews and repeated reasoning. Never commit a
+    # private project export or treat the bounded representation as closure.
+    large_rows = [
+        {
+            "id": f"large-{index}",
+            "strategy_id": "s",
+            "claim_or_question": "A mathematical claim",
+            "method": "Test the boundary.",
+            "investigator_output": {
+                "claim": "A mathematical claim",
+                "method": "Test the boundary.",
+                "reasoning_steps": [
+                    {"argument": "Original derivation λ \\" * 500, "title": "Step"}
+                    for _ in range(12)
+                ],
+            },
+            "skeptic_output": {"response": "The argument has limitations."},
+            "objective_review": {"details": "Duplicate administrative review" * 2000},
+        }
+        for index in range(4)
+    ]
+    frozen = deepcopy(large_rows)
+    requests = [{**request, "target": row["id"]} for row in large_rows]
+    selected, outcomes = select_requested_history(
+        requests, [("own", row) for row in large_rows], unavailable_history=False
+    )
+    assert len(selected) == len(outcomes) == 4
+    assert all(row["status"] == "selected_for_dispatch" for row in outcomes)
+    assert all(row["representation"] == "bounded_saved_extract" for row in outcomes)
+    assert sum(len(json.dumps(row, ensure_ascii=False).encode()) for _, row in selected) <= 96_000
+    assert large_rows == frozen
+    retrieved = {
+        "prior_artifacts": [row for _, row in selected],
+        "context_retrieval_results": outcomes,
+    }
+    reconcile_retrieval_results(retrieved)
+    assert all(row["status"] == "selected_for_dispatch" for row in outcomes)
+    from sigma.research_evidence_catalog import build_catalog
+
+    catalog = build_catalog(retrieved)
+    assert all(
+        source["availability"] == "extract" and not source["closure_argument"]
+        for source in catalog["own"].values()
+    )
+    # Routine context pressure cannot discard an explicit request while
+    # hard-budget headroom remains; a strict pass still can.
+    pressure = {
+        "current_peer_access": {},
+        "context_manifest": {"sources": []},
+        "prior_artifacts": [selected[0][1], {"id": "routine", "method": "x" * 12000}],
+    }
+    sessions.compact_dispatch_context(pressure, limit=5000, preserve_requested=True)
+    assert pressure["prior_artifacts"][0]["retrieval_requested"] is True
+    assert pressure["prior_artifacts"][1]["evidence_availability"] == (
+        "pointer_only_original_not_supplied"
+    )
+    sessions.compact_dispatch_context(pressure, limit=5000)
+    assert pressure["prior_artifacts"][0]["evidence_availability"] == (
+        "pointer_only_original_not_supplied"
+    )
+
     causal = {
         "id": "session",
         "strategy_id": "s",
@@ -957,8 +1019,10 @@ async def _paired_acceptance(path: Path) -> None:
                     [("own", oversized)],
                     unavailable_history=False,
                 )
-                assert not denied_rows
-                assert denied_results[0]["status"] == "omitted_result_budget"
+                assert denied_results[0]["status"] == "selected_for_dispatch"
+                assert denied_results[0]["representation"] == "bounded_saved_extract"
+                assert denied_rows[0][1]["extract_complete"] is False
+                assert denied_rows[0][1]["method"] != oversized["method"]
                 output["claim"] = (
                     "A conditional result requires an unavailable independent premise."
                 )
