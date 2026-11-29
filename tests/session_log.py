@@ -349,6 +349,85 @@ def test_session_log_short_name_is_stable_and_delete_scoped(tmp_path: Path):
         ).exists()
 
 
+def test_save_copy_repairs_only_legacy_short_name_permissions(tmp_path: Path) -> None:
+    from sigma.project_copy_logs import clone_project_logs
+    from sigma.projects import ProjectError
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    source = tmp_path / "source.json"
+    destination = tmp_path / "copy.json"
+    source.touch()
+    destination.touch()
+    root = tmp_path / "logs"
+    project_id = "a12ca401-2210-4c88-8fe6-84a33b1e5eea"
+    copied_id = "b12ca401-2210-4c88-8fe6-84a33b1e5eea"
+    session_id = "d0231c99-5425-4a20-8ff2-fc52c1800b8c"
+    copied_session = "e0231c99-5425-4a20-8ff2-fc52c1800b8c"
+    with patch.object(session_log, "_root", lambda _: root):
+        previous_umask = os.umask(0o022)
+        try:
+            session_log._save_short_name(source, project_id, "ONP")
+        finally:
+            os.umask(previous_umask)
+        name = root / project_id / ".short-name"
+        assert name.stat().st_mode & 0o777 == 0o600
+        log = root / project_id / f"{session_id}.md"
+        session_log._ensure(log, project_id, session_id, 3)
+        event = {"seq": 1, "type": "session_event", "message": "saved research"}
+        session_log._append_frame(log, event)
+        name.chmod(0o644)  # Reproduce a legacy write under umask 022.
+        assert clone_project_logs(
+            source,
+            destination,
+            project_id,
+            copied_id,
+            {session_id: copied_session},
+            {session_id: 3},
+        )
+        copied_name = root / copied_id / ".short-name"
+        assert name.stat().st_mode & 0o777 == 0o600
+        assert copied_name.stat().st_mode & 0o777 == 0o600
+        assert copied_name.read_text(encoding="utf-8") == "ONP\n"
+        copied_log = root / copied_id / f"{copied_session}.md"
+        assert session_log._frames(copied_log)[0] == [event]
+
+        rejected_id = "c12ca401-2210-4c88-8fe6-84a33b1e5eea"
+
+        def reject_copy():
+            try:
+                clone_project_logs(
+                    source,
+                    destination,
+                    project_id,
+                    rejected_id,
+                    {session_id: copied_session},
+                    {session_id: 3},
+                )
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Unsafe diagnostic member was accepted")
+            assert not (root / rejected_id).exists()
+
+        log.chmod(0o644)
+        reject_copy()
+        assert log.stat().st_mode & 0o777 == 0o644
+        log.chmod(0o600)
+        name.chmod(0o664)
+        reject_copy()
+        assert name.stat().st_mode & 0o777 == 0o664
+        name.chmod(0o600)
+        alias = tmp_path / "outside-name"
+        os.link(name, alias)
+        reject_copy()
+        alias.unlink()
+        name.unlink()
+        alias.write_text("external metadata", encoding="utf-8")
+        name.symlink_to(alias)
+        reject_copy()
+        assert alias.read_text(encoding="utf-8") == "external metadata"
+
+
 def test_session_log_failure_is_best_effort(tmp_path: Path):
     tmp_path.mkdir(parents=True, exist_ok=True)
     project_file = tmp_path / "project.json"
@@ -2011,6 +2090,7 @@ def main() -> None:
         test_readable_markdown_pairs_provider_traffic_and_keeps_canonical_json(root)
         test_legacy_and_markdown_frames_can_be_read_from_the_same_append_only_file(root)
         test_session_log_short_name_is_stable_and_delete_scoped(root / "lifecycle")
+        test_save_copy_repairs_only_legacy_short_name_permissions(root / "save-copy")
         test_session_log_failure_is_best_effort(root / "failure")
         test_slow_storage_does_not_block_research_caller_and_keeps_order(root / "slow")
         test_delayed_session_a_write_does_not_block_session_b_read(root / "isolated-read")
