@@ -93,8 +93,10 @@ def install_economics_fixture(page: Page, session_id: str) -> None:
 
 def check_economics(page: Page, session_id: str) -> None:
     row = page.locator(f'li[data-session-id="{session_id}"]')
-    summary = row.locator("summary").filter(has_text="Metrics").filter(
-        has=page.get_by_text("Metrics", exact=True)
+    summary = (
+        row.locator("summary")
+        .filter(has_text="Metrics")
+        .filter(has=page.get_by_text("Metrics", exact=True))
     )
     writes: list[str] = []
 
