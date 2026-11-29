@@ -1655,7 +1655,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     else:
         raise AssertionError("Oversized private diagnostic import accepted")
     # Numeric category labels must survive, but never arbitrary metadata.
-    numeric = {
+    numeric: dict[str, Any] = {
         "attempts": [
             {"context_allocation": {"byte_weights": {"audit_metadata": 4, "tool_metadata": 5}}}
         ]
