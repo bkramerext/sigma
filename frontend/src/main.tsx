@@ -41,6 +41,7 @@ import GlobalSettingsDialog from './GlobalSettingsDialog';
 import SigmaSelect from './SigmaSelect';
 import GlobalModelPill from './GlobalModelPill';
 import ProjectDescriptionEditor, { type ProjectDescriptionDraft, type ProjectDescriptionEditorHandle } from './ProjectDescriptionEditor';
+import PersistentResearchKnowledge from './PersistentResearchKnowledge';
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 
 // A failure while presenting historical research must never unmount the app.
@@ -2146,7 +2147,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     }));
   }
 
-  function revealEvidence(source: EvidencePointer) {
+  function revealEvidence(source: Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id' | 'available'>) {
     if (source.project_id !== projectId || !source.available) return;
     revealSession(source.session_id);
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2163,7 +2164,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
       } else if (row) {
         row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        setAnnouncement('The owning session is open; inspect its evidence.');
+        setAnnouncement(advancedOutcomeDetails
+          ? 'The owning session is open; inspect its evidence.'
+          : 'The owning session is open. Enable Advanced Outcome to inspect its original artifacts.');
       }
     }));
   }
@@ -2379,6 +2382,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
+    <ResearchDisplayBoundary key={`knowledge:${projectId}`} label="Persistent research knowledge">
+      <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
+        revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
+        onEvidence={revealEvidence}/>
+    </ResearchDisplayBoundary>
     <div className="session-table">
       {(sessions.length || admittingSession) ? <ol className="session-list" aria-label="Research sessions">
         {admittingSession && <li className="session-row session-admission-pending" aria-label="Session starting" role="status" aria-live="polite">

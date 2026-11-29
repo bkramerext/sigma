@@ -1107,6 +1107,7 @@ _GUEST_PROJECT_READ_PATHS = {
     "/api/projects/events",
     "/api/projects/research-limits",
     "/api/projects/current-understanding",
+    "/api/projects/persistent-research-knowledge",
     "/api/projects/research-sessions",
     "/api/projects/research-executions",
     "/api/projects/papers",
