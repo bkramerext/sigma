@@ -233,9 +233,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
                 hint.get_by_role("button", name="Advanced Outcome").click()
             advanced = outcome.locator(".outcome-advanced")
             expect(advanced).to_be_visible()
+            other_details = advanced.locator("details.outcome-other-details")
+            expect(other_details).not_to_have_attribute("open", "")
+            other_details.locator(":scope > summary").click()
             provenance = advanced.locator("summary").filter(has_text="Provenance").first
             check_hint(page, provenance, "Provenance", "Where saved findings")
             provenance.click()
+            configuration = advanced.locator("summary").filter(
+                has_text="Session and configuration"
+            )
+            expect(configuration.locator("..")).not_to_have_attribute("open", "")
+            configuration.click()
             check_hint(
                 page,
                 advanced.get_by_text("Model and thinking", exact=True),

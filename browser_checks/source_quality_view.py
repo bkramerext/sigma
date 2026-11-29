@@ -41,11 +41,11 @@ def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> No
     expect(
         section.get_by_text("Saved transport and extraction status", exact=False)
     ).to_be_visible()
-    details = section.locator("details")
+    details = section.locator(":scope > details")
     expect(details).to_have_count(len(expected_rows))
     for index, expected in enumerate(expected_rows):
         row = details.nth(index)
-        summary = row.locator("summary")
+        summary = row.locator(":scope > summary")
         for field in ("source_id", "retrieval_status", "extraction_state", "current_use_status"):
             value = expected[field]
             if value:
@@ -90,9 +90,17 @@ def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> No
         ):
             ids = expected[field]
             count = "unknown" if ids is None else str(len(ids))
-            expect(row.get_by_text(f"{label}: {count}", exact=True)).to_be_visible()
-            for identifier in ids or []:
-                expect(row.get_by_text(identifier, exact=True).first).to_be_visible()
+            passage_count = row.get_by_text(f"{label}: {count}", exact=True)
+            expect(passage_count).to_be_visible()
+            if ids:
+                inventory = row.locator("details").filter(
+                    has=page.locator("summary").filter(has_text=label)
+                )
+                expect(inventory).not_to_have_attribute("open", "")
+                expect(inventory.locator("li").first).not_to_be_visible()
+                inventory.locator(":scope > summary").click()
+                for identifier in ids:
+                    expect(inventory.get_by_text(identifier, exact=True).first).to_be_visible()
         expect(
             row.get_by_text("independent verification not established", exact=False)
         ).to_be_visible()

@@ -188,6 +188,14 @@ from sigma.api import app
                     page.goto(ui_url + "/project?path=" + quote(str(project), safe=""))
                     disclosure = page.get_by_test_id("project-knowledge-disclosure")
                     expect(disclosure).to_be_visible()
+                    expect(disclosure.locator(":scope > summary")).to_have_attribute(
+                        "aria-label", "Research ledger"
+                    )
+                    assert disclosure.evaluate(
+                        """el => el.closest('.session-outcome') &&
+                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
+                        el.nextElementSibling?.classList.contains('research-diagnostics')"""
+                    )
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary = disclosure.locator(":scope > summary")
                     summary.focus()
