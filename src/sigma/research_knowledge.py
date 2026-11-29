@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from importlib import import_module
 from importlib.util import find_spec
 from typing import Any
@@ -96,8 +97,20 @@ def knowledge_view(path: str) -> dict[str, Any]:
     artifacts: list[dict[str, Any]] = []
     safe_records: list[dict[str, Any]] = []
     pointers: dict[tuple[str, str], dict[str, Any]] = {}
-    ambiguous_pointers: set[tuple[str, str]] = set()
+    # Artifact IDs are used as evidence identities across the project. Never
+    # allow an ambiguous saved identity to enter the ledger or authorize basis.
+    artifact_counts = Counter(
+        item["id"]
+        for record in records
+        if isinstance(record.get("artifacts"), list)
+        for item in record["artifacts"]
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    )
+    ambiguous_ids = {key for key, count in artifact_counts.items() if count > 1}
     for record in sorted(records, key=lambda row: (str(row.get("created_at")), str(row["id"]))):
+        if type(record.get("session_number")) is not int or record["session_number"] < 1:
+            unavailable += 1
+            continue
         raw = record.get("artifacts", [])
         steps = record.get("steps", [])
         if not isinstance(raw, list) or not isinstance(steps, list):
@@ -109,6 +122,7 @@ def knowledge_view(path: str) -> dict[str, Any]:
                 or not isinstance(item.get("id"), str)
                 or not item["id"]
                 or len(item["id"]) > 128
+                or item["id"] in ambiguous_ids
                 or item.get("project_id", project_id) != project_id
                 or item.get("session_id", record["id"]) != record["id"]
             ):
@@ -118,9 +132,6 @@ def knowledge_view(path: str) -> dict[str, Any]:
             accepted_artifacts.append(artifact)
             artifacts.append(artifact)
             pointer_key = (record["id"], item["id"])
-            if pointer_key in pointers:
-                ambiguous_pointers.add(pointer_key)
-                unavailable += 1
             pointers[pointer_key] = {
                 "project_id": project_id,
                 "session_id": record["id"],
@@ -129,16 +140,36 @@ def knowledge_view(path: str) -> dict[str, Any]:
                 "available": True,
             }
         safe_records.append({**record, "artifacts": accepted_artifacts})
-    for pointer_key in ambiguous_pointers:
-        pointers.pop(pointer_key, None)
     identity = read_project_obligation_state(view.path)
     if identity is None:
         # Match the canonical path-backed view for absent identity state.
         identity = b'{"next":1,"by_digest":{}}'
+    accepted_steps = research_sessions._session_obligation_steps(safe_records)
+    if ambiguous_ids:
+        # A saved review referencing an ambiguous artifact cannot establish
+        # closure even if its original request audit is otherwise intact.
+        accepted_steps = [
+            step
+            for step in accepted_steps
+            if not any(
+                isinstance(review, dict)
+                and isinstance(review.get("basis_artifact_ids"), list)
+                and any(
+                    isinstance(identifier, str) and identifier in ambiguous_ids
+                    for identifier in review["basis_artifact_ids"]
+                )
+                for review in (
+                    step["output"].get("obligation_reviews", [])
+                    if isinstance(step.get("output"), dict)
+                    and isinstance(step["output"].get("obligation_reviews"), list)
+                    else []
+                )
+            )
+        ]
     ledger = research_sessions.obligation_ledger_view(
         artifacts,
         identity_state=identity,
-        accepted_steps=research_sessions._session_obligation_steps(safe_records),
+        accepted_steps=accepted_steps,
     )
     blockers, unavailable_acquisition = research_sessions._project_acquisition_blockers(
         view.path, safe_records
@@ -152,9 +183,7 @@ def knowledge_view(path: str) -> dict[str, Any]:
                 continue
             sid, aid = ref.get("session_id"), ref.get("artifact_id")
             pointer = (
-                pointers.get((sid, aid))
-                if isinstance(sid, str) and isinstance(aid, str)
-                else None
+                pointers.get((sid, aid)) if isinstance(sid, str) and isinstance(aid, str) else None
             )
             if pointer is not None and ref.get("project_id") == project_id:
                 sources.append(pointer)
