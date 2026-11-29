@@ -106,9 +106,6 @@ def check_economics(page: Page, session_id: str) -> None:
 
     page.on("request", record_write)
     try:
-        other_details = row.locator("details.outcome-other-details")
-        if other_details.get_attribute("open") is None:
-            other_details.locator(":scope > summary").click()
         summary.focus()
         summary.press("Enter")
         panel = row.locator(".research-economics")

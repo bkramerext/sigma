@@ -268,10 +268,31 @@ def main():
                         && el.nextElementSibling?.classList.contains('research-diagnostics')"""
                 )
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
-                other_details = outcome.locator("details.outcome-other-details")
-                expect(other_details).not_to_have_attribute("open", "")
-                open_disclosure(other_details)
-                metrics = outcome.locator(".outcome-other-details > details").filter(
+                expect(diagnostics.locator(":scope > summary")).to_have_text("Research Diagnostics")
+                expect(outcome.locator(".outcome-other-details")).to_have_count(0)
+                peers = outcome.locator(".outcome-advanced > details > summary")
+                labels = peers.all_text_contents()
+                start = labels.index("Metrics")
+                assert labels[start : start + 4] == [
+                    "Metrics",
+                    "Status",
+                    "Strategy Assessments",
+                    "Provenance",
+                ], labels
+                assert knowledge.evaluate(
+                    """el => {
+                        const a = el.querySelector(':scope > summary');
+                        const b = el.previousElementSibling.querySelector(':scope > summary');
+                        const properties = ['fontSize', 'fontWeight', 'padding', 'gap',
+                                            'alignItems', 'color', 'lineHeight'];
+                        const equal = (x, y, props) => props.every(
+                            p => getComputedStyle(x)[p] === getComputedStyle(y)[p]);
+                        return equal(a, b, properties) &&
+                            equal(a.querySelector('svg'), b.querySelector('svg'),
+                                  ['width', 'height', 'flexBasis', 'alignSelf']);
+                    }"""
+                ), "Research ledger heading must match Research Standards"
+                metrics = outcome.locator(".outcome-advanced > details").filter(
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
                 disclosures = (knowledge, diagnostics, metrics)
@@ -295,6 +316,13 @@ def main():
                 expect(knowledge).to_contain_text("Source quality")
                 expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
                 expect(diagnostics).to_contain_text("Recorded observations")
+                expect(
+                    diagnostics.get_by_text(
+                        re.compile(
+                            r"\d+ recent blocker observations · \d+ recorded problem attempts"
+                        )
+                    )
+                ).to_be_visible()
                 expect(metrics.locator(".research-economics")).to_be_visible()
                 usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
                 totals = usage.locator(":scope > dl.economics-values")
@@ -443,8 +471,7 @@ def main():
                                 open_disclosure(nested)
                     open_disclosure(outcome.locator(".outcome-conclusion"))
                     open_disclosure(diagnostics)
-                    expect(other_details).not_to_have_attribute("open", "")
-                    open_disclosure(other_details)
+                    expect(metrics).not_to_have_attribute("open", "")
                     open_disclosure(metrics)
                     # Expand each visible new diagnostic/measurement group and
                     # its actual available nested records, then reset again.

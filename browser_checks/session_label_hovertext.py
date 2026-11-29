@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -233,10 +234,10 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
                 hint.get_by_role("button", name="Advanced Outcome").click()
             advanced = outcome.locator(".outcome-advanced")
             expect(advanced).to_be_visible()
-            other_details = advanced.locator("details.outcome-other-details")
-            expect(other_details).not_to_have_attribute("open", "")
-            other_details.locator(":scope > summary").click()
-            provenance = advanced.locator("summary").filter(has_text="Provenance").first
+            expect(advanced.locator(".outcome-other-details")).to_have_count(0)
+            provenance = advanced.locator(":scope > details > summary").filter(
+                has_text=re.compile(r"^Provenance$")
+            )
             check_hint(page, provenance, "Provenance", "Where saved findings")
             provenance.click()
             configuration = advanced.locator("summary").filter(has_text="Session and configuration")
