@@ -25,6 +25,7 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 def run() -> dict[str, Any]:
     _test_economics()
     _test_independent_rq()
+    _test_stage0_packets()
     assert (
         obs.observed_reasoning(
             {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}
@@ -461,6 +462,115 @@ def run() -> dict[str, Any]:
         "rejected": 0.0,
     }
     return record
+
+
+def _test_stage0_packets() -> None:
+    from sigma import rq_benchmarks as rq
+    from sigma import rq_experiment_packets as packets
+
+    cases = packets.frozen_cases()
+    assert len(cases) == 6 and cases == packets.frozen_cases()
+    assert len({case["sha256"] for case in cases}) == 6
+    assert {
+        (case["state"]["domain"], case["state"]["partition"]) for case in cases
+    } == {
+        (domain, partition)
+        for domain in ("deductive", "empirical", "computational")
+        for partition in ("development", "held_out")
+    }
+    for case in cases:
+        assert case["sha256"] == rq.freeze(case["state"])
+        assert len(case["state"]["starting_evidence"]) >= 3
+        assert case["state"]["starting_findings"] == []
+    state = cases[0]["state"]
+    result = {
+        "artifacts": [
+            {
+                "id": "finding-1",
+                "claim_or_question": "Synthetic invariant measure claim.",
+                "investigator_output": {
+                    "reasoning_steps": [{"argument": "A finite matrix has a stationary vector."}],
+                    "model": "PRIVATE_ARM_MARKER",
+                },
+                "supervisor_score": 10,
+            }
+        ],
+        "steps": [
+            {
+                "id": "step-1",
+                "role": "investigator",
+                "status": "completed",
+                "output": {"claim": "Synthetic role evidence."},
+            },
+            {
+                "id": "supervisor-1",
+                "role": "supervisor",
+                "status": "completed",
+                "output": {"response": "PRIVATE_ARM_MARKER"},
+            },
+        ],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {
+                        "input_tokens": {"total": 100},
+                        "output_tokens": {"total": None},
+                    }
+                }
+            }
+        },
+    }
+    original = deepcopy(result)
+    kwargs = {
+        "blind_id": "random-case-4d31a9",
+        "seed": 7,
+        "controls": deepcopy(packets.FIXED_CONTROLS),
+        "variant_settings": {"steering": "PRIVATE_ARM_MARKER"},
+    }
+    envelope = packets.make_review_packet(state, result, **kwargs)
+    packet, binding = envelope["packet"], envelope["private_binding"]
+    assert "PRIVATE_ARM_MARKER" not in json.dumps(packet)
+    assert "supervisor-1" not in json.dumps(packet)
+    assert "PRIVATE_ARM_MARKER" in json.dumps(binding)
+    assert "reported_total_tokens" not in packet
+    assert binding["packet_sha256"] == rq.freeze(packet)
+    # No invented judgments: empty review remains unknown.
+    unreviewed = packets.bind_review(
+        packet, binding, state, result, [],
+        reviewer_packet_sha256=binding["packet_sha256"],
+    )
+    assert unreviewed["evaluation"]["contributions_per_100k_tokens"] is None
+    assert not unreviewed["evaluation"]["assessment_complete"]
+    # Synthetic test-only judgment checks binding, never empirical efficacy.
+    review = {
+        "finding_id": "finding-1", "reviewer_kind": "human",
+        "reviewer_id": "fixture-reviewer", "kind": "refinement",
+        "rigor": "conditional", "importance": "local", "alignment": "objective",
+        "evidence_ids": ["step-1"], "rationale": "Synthetic binding fixture.",
+    }
+    observed = packets.bind_review(
+        packet, binding, state, result, [review],
+        reviewer_packet_sha256=binding["packet_sha256"],
+    )
+    assert observed["evaluation"]["assessment_complete"]
+    assert observed["evaluation"]["total_tokens"] is None
+    assert rq.decode_observation(rq.encode_observation(observed)) == observed
+    for altered_packet, altered_result, altered_review in (
+        ({**packet, "objective": "Changed"}, result, review),
+        (packet, {**result, "artifacts": [{"id": "finding-1", "claim": "Changed"}]}, review),
+        (packet, result, {**review, "evidence_ids": ["supervisor-1"]}),
+    ):
+        try:
+            packets.bind_review(
+                altered_packet, binding, state, altered_result, [altered_review],
+                reviewer_packet_sha256=binding["packet_sha256"],
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid blind packet binding accepted")
+    assert result == original
+    print("PASS Stage-0 frozen balanced corpus and private blind packet/output binding")
 
 
 def _test_economics() -> None:
