@@ -65,3 +65,17 @@ test('resume clears old notices and a new failure is independently dismissible',
   assert.deepEqual(currentSourceMaterialWarnings([old,
     { sequence: 3, kind: 'source_material.selection_refreshed' }]), []);
 });
+
+
+test('settled unavailable sources remain visible after completion and resume', () => {
+  const events = [{ sequence: 6, kind: 'source_material.compilation.completed' },
+    { sequence: 7, kind: 'resumed' }];
+  const stage = { status: 'completed', sources: [
+    { id: 'first', status: 'retrieved' },
+    { id: 'second', status: 'unavailable', url: 'https://example.org/blocked', reason: 'http_403' },
+  ] };
+  assert.deepEqual(currentSourceMaterialWarnings(events, stage), [
+    { sequence: -2, message: 'https://example.org/blocked (http_403)' },
+  ]);
+  assert.deepEqual(currentSourceMaterialWarnings([], stage), currentSourceMaterialWarnings(events, stage));
+});

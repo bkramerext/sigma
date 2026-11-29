@@ -34,13 +34,26 @@ export function sourceMaterialOverflowCopy(
   };
 }
 
+export type SourceMaterialStage = {
+  status?: string;
+  sources?: readonly { id: string; status?: string; filename?: string; url?: string; reason?: string }[];
+};
+
 /** Only failures in the current retrieval attempt belong in the session.
  * Derive from durable events so polling never duplicates notices and a
  * reopened session still explains its current failures.
  */
 export function currentSourceMaterialWarnings(
   events: readonly (SourceMaterialEvent & { sequence?: number })[],
+  stage?: SourceMaterialStage,
 ): { sequence: number; message: string }[] {
+  // Settled gaps are frozen session inputs, not transient retrieval notices.
+  // Use stable negative keys distinct from event sequences, even after Resume.
+  if (stage?.status === 'completed' && Array.isArray(stage.sources)) {
+    return stage.sources.flatMap((source, index) => source.status === 'unavailable'
+      ? [{ sequence: -(index + 1), message: `${source.filename || source.url || source.id} (${source.reason || 'unavailable'})` }]
+      : []);
+  }
   const warnings = new Map<number, string>();
   const ordered = [...events].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
   for (const event of ordered) {
