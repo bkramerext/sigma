@@ -1,0 +1,327 @@
+"""Mandatory integrated browser smoke for all approved read-only disclosures.
+
+Individual owners' detailed acceptance suites remain mandatory. This check
+uses the existing archived saved-session fixture and real API and frontend;
+it does not manufacture source, usage, or research-quality evidence.
+"""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+REPO = Path(__file__).resolve().parents[1]
+ARCHIVE = (
+    REPO
+    / "docs/evaluations/fixtures/t17-8-answer-free/live-session-91e96112-27ce-412e-841f-5cbf67cbba75.json"
+)
+CHROME = os.environ["SIGMA_BROWSER_EXECUTABLE"]
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def wait_for(url, process):
+    import urllib.error
+    import urllib.request
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        assert process.poll() is None, f"Server exited: {process.returncode}"
+        try:
+            with urllib.request.urlopen(url, timeout=1):
+                return
+        except (OSError, urllib.error.URLError):
+            time.sleep(0.1)
+    raise AssertionError(f"Server not ready: {url}")
+
+
+def open_disclosure(locator, *, ready=None):
+    expect(locator).to_have_count(1)
+    expect(locator).to_be_visible()
+    summary = locator.locator(":scope > summary")
+    expect(summary).to_be_visible()
+    if locator.get_attribute("open") is None:
+        summary.focus()
+        expect(summary).to_be_focused()
+        summary.press("Enter")
+    expect(locator).to_have_attribute("open", "")
+    if ready is not None:
+        # Native details opens before the lazy saved snapshot has rendered.
+        # Wait for actual content, not the transient loading indicator.
+        expect(ready).to_be_visible()
+    body = locator.inner_text().strip()
+    assert len(body) > len(summary.inner_text().strip()), body
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="sigma-combined-disclosures-") as temp:
+        root = Path(temp)
+        project_path = root / "disclosures.sigma"
+        session_dir = project_path / "research-sessions"
+        session_dir.mkdir(parents=True)
+        archived = json.loads(ARCHIVE.read_text(encoding="utf-8"))
+        session = archived["research_sessions"][0]
+        session["status"] = "paused"
+        session["message"] = "Paused by user. Saved research remains available."
+        session["project_path"] = str(project_path.resolve())
+        session_file = session_dir / f"{session['id']}.json"
+        session_file.write_text(json.dumps(session, ensure_ascii=False), encoding="utf-8")
+        (project_path / "project.json").write_text(
+            json.dumps(archived["project"]), encoding="utf-8"
+        )
+        api_port, ui_port = free_port(), free_port()
+        while ui_port == api_port:
+            ui_port = free_port()
+        api_url, ui_url = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{ui_port}"
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("SIGMA_", "OPENAI_", "ANTHROPIC_"))
+        }
+        env["SIGMA_PROJECTS_ROOT"] = str(root)
+        for key, name in (
+            ("SIGMA_STATE_DIR", "state"),
+            ("SIGMA_AUTH_HOME", "auth"),
+            ("SIGMA_CLOUD_AUTH_HOME", "cloud-auth"),
+        ):
+            directory = root / name
+            directory.mkdir(mode=0o700)
+            env[key] = str(directory)
+        api = subprocess.Popen(
+            [
+                "uv",
+                "run",
+                "--project",
+                str(REPO),
+                "python",
+                "-m",
+                "uvicorn",
+                "sigma.server:create_app",
+                "--factory",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(api_port),
+            ],
+            cwd=REPO,
+            env=env,
+        )
+        env["SIGMA_API_TARGET"] = api_url
+        ui = None
+        try:
+            ui = subprocess.Popen(
+                [
+                    "npm",
+                    "--prefix",
+                    str(REPO / "frontend"),
+                    "run",
+                    "dev",
+                    "--",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(ui_port),
+                    "--strictPort",
+                ],
+                cwd=REPO,
+                env=env,
+            )
+            wait_for(api_url + "/openapi.json", api)
+            wait_for(ui_url, ui)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=CHROME, headless=True)
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                prohibited = []
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+
+                def guard(route):
+                    request = route.request
+                    target = urlsplit(request.url)
+                    if target.scheme in {"http", "https"} and target.hostname != "127.0.0.1":
+                        prohibited.append((request.method, target.hostname, target.path))
+                        route.abort()
+                        return
+                    if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+                        target.path.startswith("/api/projects/research-sessions/")
+                        or target.path.startswith("/api/projects/text/convert")
+                        or target.path.startswith("/api/projects/proposals/generate")
+                        or target.path.startswith("/api/projects/papers/")
+                        or target.path.startswith("/api/projects/source-material/")
+                    ):
+                        prohibited.append((request.method, target.path))
+                        route.abort()
+                        return
+                    if request.url.startswith(ui_url + "/api/"):
+                        # Match the isolated knowledge browser fixture: forward only
+                        # local API requests with the already trusted dev origin.
+                        route.fulfill(
+                            response=route.fetch(
+                                url=request.url.replace(ui_url, api_url, 1),
+                                headers={**request.headers, "origin": "http://127.0.0.1:5173"},
+                            )
+                        )
+                    else:
+                        route.continue_()
+
+                page.route("**/*", guard)
+                # An ordinary saved-session return link must still reveal the
+                # exact header. It must not inherit the Q/A Outcome intent.
+                url = (
+                    ui_url
+                    + "/project?"
+                    + urlencode({"path": str(project_path), "reveal_session": session["id"]})
+                )
+                page.goto(url)
+                row = page.locator(f'li[data-session-id="{session["id"]}"]')
+                header = row.locator("button.session-row-disclosure")
+                expect(header).to_have_attribute("aria-expanded", "true", timeout=20000)
+                expect(row).to_have_class(re.compile("citation-highlight"))
+                page.wait_for_function(
+                    """id => {
+                      const row = document.querySelector(
+                        'li[data-session-id="' + CSS.escape(id) + '"]');
+                      const header = row?.querySelector('.session-row-disclosure');
+                      const viewport = row?.closest('.workspace-content');
+                      if (!header || !viewport) return false;
+                      const rect = header.getBoundingClientRect();
+                      const frame = viewport.getBoundingClientRect();
+                      const max = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+                      const wanted = Math.max(0, Math.min(max,
+                        viewport.scrollTop + rect.top - frame.top - 20));
+                      return rect.top >= frame.top - 1 && rect.bottom <= frame.bottom + 1
+                        && Math.abs(wanted - viewport.scrollTop) <= 3;
+                    }""",
+                    arg=session["id"],
+                )
+                outcome = row.get_by_role("region", name="Research outcome")
+                expect(outcome).to_be_visible()
+                hint = outcome.locator(".advanced-outcome-hint")
+                if hint.is_visible():
+                    hint.get_by_role("button", name="Advanced Outcome").click()
+                expect(outcome.locator(".outcome-subsections")).to_be_visible()
+                # Allow the existing legacy read/migration path to complete
+                # before observing the read-only disclosure interaction.
+                response = page.request.get(
+                    ui_url
+                    + "/api/projects/research-sessions?"
+                    + urlencode({"path": str(project_path)})
+                )
+                assert response.ok, response.status
+                saved_view = next(
+                    item for item in response.json()["sessions"] if item["id"] == session["id"]
+                )
+                economics = saved_view["outcome"]["metrics"]["economics"]
+                assert economics["version"] == 1
+                baseline = session_file.read_bytes()
+                knowledge = page.get_by_test_id("project-knowledge-disclosure")
+                diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
+                metrics = outcome.locator(".outcome-other-details > details").filter(
+                    has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
+                )
+                disclosures = (knowledge, diagnostics, metrics)
+                open_disclosure(
+                    knowledge, ready=knowledge.get_by_role("region", name="Obligations")
+                )
+                open_disclosure(diagnostics)
+                open_disclosure(metrics)
+                expect(knowledge).to_contain_text("Obligations")
+                expect(knowledge).to_contain_text("Source quality")
+                expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
+                expect(diagnostics).to_contain_text("Recorded observations")
+                expect(metrics.locator(".research-economics")).to_be_visible()
+                usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
+                totals = usage.locator(":scope > dl.economics-values")
+                for key, label in (
+                    ("input_tokens", "Input tokens"),
+                    ("output_tokens", "Output tokens"),
+                ):
+                    metric = economics["session"][key]
+                    displayed = (
+                        totals.locator(":scope > div")
+                        .filter(has=page.get_by_text(label, exact=True))
+                        .locator("dd")
+                    )
+                    if economics["session"]["inventory_complete"] and metric["total"] is not None:
+                        expect(displayed).to_contain_text(f"{metric['total']:,}")
+                    else:
+                        expect(displayed).to_contain_text("Unavailable")
+                        if metric["known_subtotal"] is not None:
+                            expect(displayed).to_contain_text(
+                                f"At least {metric['known_subtotal']:,} recorded"
+                            )
+                for group, prefix in (
+                    ("roles", "Role"),
+                    ("strategies", "Strategy"),
+                    ("turns", "Turn"),
+                ):
+                    if economics[group]:
+                        scope = (
+                            usage.locator("details.economics-scope")
+                            .filter(
+                                has=page.locator("summary").filter(
+                                    has_text=re.compile(r"^" + prefix + " ·")
+                                )
+                            )
+                            .first
+                        )
+                        expect(scope).to_be_visible()
+                        open_disclosure(scope)
+                timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
+                if economics["supervisor_timeline"]:
+                    scope = timeline.locator("details.economics-scope").first
+                    open_disclosure(scope)
+                    expect(scope.locator("figure.economics-chart")).to_have_count(5)
+                else:
+                    expect(timeline).to_contain_text("No recorded Supervisor assessments.")
+                expect(metrics.get_by_role("region", name="Research advisory")).to_contain_text(
+                    "Advisory only — no automatic stop"
+                )
+                for width in (1440, 390, 320):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    for disclosure in disclosures:
+                        expect(disclosure).to_have_attribute("open", "")
+                        expect(disclosure).to_be_visible()
+                        assert disclosure.evaluate(
+                            "el => el.getBoundingClientRect().width <= innerWidth + 1"
+                        ), f"Disclosure exceeds viewport at {width}px"
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth + 1"
+                    ), f"Page overflow at {width}px"
+                # Toggle only Diagnostics and prove the other two states survive.
+                summary = diagnostics.locator(":scope > summary")
+                summary.focus()
+                summary.press("Enter")
+                expect(diagnostics).not_to_have_attribute("open", "")
+                expect(knowledge).to_have_attribute("open", "")
+                expect(metrics).to_have_attribute("open", "")
+                open_disclosure(diagnostics)
+                assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
+                assert not prohibited, prohibited
+                assert not errors, errors
+                browser.close()
+        finally:
+            for process in (ui, api):
+                if process is not None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+    print("PASS combined project knowledge, diagnostics and metrics; ordinary return preserved")
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sigma.project_bundle import _decode, portable_bundle
+from sigma.project_obligation_ids import rebase_obligation_ids
 from sigma.projects import ProjectError
 
 _SESSION_FILE = re.compile(r"research-sessions/([0-9a-f-]{36})\.json$")
@@ -201,6 +202,7 @@ def rebase_copy(
         # paper metadata, Q/A, citations, run/execution ownership and nested
         # research artifacts all carry project/session references.
         staged: dict[str, Any] = {}
+        obligation_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for name, raw in rewritten.items():
             if not name.endswith(".json"):
                 staged[name] = raw
@@ -228,6 +230,12 @@ def rebase_copy(
                 and not isinstance(data.get("idempotency_key"), str)
             ):
                 data["idempotency_key"] = str(uuid4())
+            if (
+                session_match is not None
+                and isinstance(original_data, dict)
+                and isinstance(data, dict)
+            ):
+                obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.
                 # A clone must never replay it using the old request identity.
@@ -282,6 +290,11 @@ def rebase_copy(
         # References to separately archived snapshots and their digest fields
         # must agree with the rebased immutable bytes. Q/A historical digests
         # without an archived source remain unchanged, as provenance.
+        obligation_member = "research-sessions/obligation-ids.json"
+        if obligation_member in members:
+            staged[obligation_member] = rebase_obligation_ids(
+                members[obligation_member], obligation_pairs
+            )
         for name, record in list(staged.items()):
             if isinstance(record, (dict, list)):
                 record = _rewrite(record, digest_map)

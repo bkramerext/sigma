@@ -1834,6 +1834,16 @@ def current_understanding_view(path: str):
     return current_understanding(path)
 
 
+@app.get("/api/projects/persistent-research-knowledge")
+def persistent_research_knowledge_view(path: str):
+    from sigma.research_knowledge import knowledge_view
+
+    return JSONResponse(
+        knowledge_view(path),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 class WorkspacePresenceRequest(BaseModel):
     viewer_id: str = Field(min_length=36, max_length=36)
 
@@ -1983,7 +1993,9 @@ async def research_sessions_view(path: str):
     return {
         "sessions": sessions,
         "max_concurrent_sessions": research_sessions.get_limits(path)["max_concurrent_sessions"],
-        "current_understanding": build_current_understanding(project.id, sessions),
+        "current_understanding": build_current_understanding(
+            project.id, sessions, current_desired_outcomes=project.desired_outcomes
+        ),
     }
 
 

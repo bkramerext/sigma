@@ -1,0 +1,9 @@
+.research-diagnostics { margin-block: .65rem; min-width: 0; }
+.research-diagnostics > summary { cursor: pointer; overflow-wrap: anywhere; }
+.research-diagnostics-content { min-width: 0; overflow-wrap: anywhere; }
+.research-diagnostics-content section { margin-block: .9rem; padding-block-start: .55rem; border-top: 1px solid var(--border, currentColor); }
+.research-diagnostics-content h4 { margin-block: .3rem; }
+.research-diagnostics-content p { margin-block: .35rem; }
+.research-diagnostics-content ul { padding-inline-start: 1.25rem; }
+.research-diagnostics-log { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.research-diagnostics > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

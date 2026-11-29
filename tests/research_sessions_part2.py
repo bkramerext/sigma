@@ -3723,6 +3723,664 @@ async def test_duplicate_strategy_dispatch_is_fenced_during_provider_call(path: 
     assert len(finished["artifacts"]) == 1
 
 
+def test_wave2_obligation_lifecycle(path: Path):
+    """O1–O11: conservative groups, aliases, graph, provenance and passive view."""
+    from sigma.obligation_lifecycle import (
+        acquisition_blockers,
+        group_digest,
+        observed_window,
+        validate_review_dependencies,
+    )
+    from sigma.project_obligation_ids import (
+        _group_update,
+        _state,
+        assign_project_obligation_groups,
+        read_alias_events,
+        read_obligation_groups,
+        rebase_obligation_ids,
+    )
+
+    view = initialize_project(
+        path, "Obligation lifecycle", "Check a scoped claim.", research_mode="mathematical"
+    )
+    project_id = view.project.id
+    strategy_id = str(uuid4())
+    question = "Check whether every X is finite."
+    paraphrase = "Determine whether every X is finite."
+    distinct = "Verify whether some X is finite."
+    case_distinct = "Determine whether every x is finite."
+    blocker = "Retrieve the missing source document."
+    scope = {"project_id": project_id, "strategy_id": strategy_id, "assumptions": ["X > 0"]}
+
+    def artifact(identifier, notes, date=None, **extra):
+        return {
+            **scope,
+            "id": identifier,
+            "open_obligations": notes,
+            "created_at": date,
+            **extra,
+        }
+
+    first = artifact("first", [question, distinct, case_distinct, blocker], "2026-01-01T00:00:00Z")
+    second = artifact(
+        "second",
+        [paraphrase, blocker],
+        "2026-01-02T00:00:00Z",
+        objective_review={
+            "obligation_impacts": [
+                {
+                    "text": paraphrase,
+                    "impact": "nonblocking_followup",
+                    "rationale": "Advisory judgment; this discovery remains available.",
+                }
+            ]
+        },
+    )
+    saved = deepcopy([first, second])
+    ledger, _, _ = research_sessions._obligation_ledger(
+        [first, second],
+        project_id=project_id,
+        strategy_id=strategy_id,
+        identity_path=view.path,
+        unbounded_for_admission=True,
+        lifecycle_history=True,
+    )
+    assert [first, second] == saved
+    assert len(ledger) == 4, ledger
+    by_text = {row["text"]: row for row in ledger}
+    group = by_text[question]
+    identifier = group["obligation_id"]
+    assert group["source_artifact_ids"] == ["first", "second"]
+    assert [row["text"] for row in group["original_observations"]] == [question, paraphrase]
+    assert group["importance"]["level"] == "nonblocking_followup"
+    assert by_text[blocker]["kind"] == "context_access"
+    assert group["first_observed_at"] == "2026-01-01T00:00:00Z"
+    assert group["last_observed_at"] == "2026-01-02T00:00:00Z"
+
+    from sigma.project_bundle import read_file
+
+    # Even when earlier context was omitted, the project allocator reuses
+    # the canonical ID for a different request wording.
+    resumed, _, _ = research_sessions._obligation_ledger(
+        [second], project_id=project_id, strategy_id=strategy_id, identity_path=view.path
+    )
+    assert next(row for row in resumed if row["text"] == paraphrase)["obligation_id"] == identifier
+
+    def review(target, status, **extra):
+        return {
+            "obligation_id": target,
+            "status": status,
+            "basis_artifact_ids": ["first"],
+            "basis_step_ids": [],
+            "rationale": "Explicitly supported scoped fixture disposition.",
+            **extra,
+        }
+
+    prerequisite = by_text[distinct]["obligation_id"]
+    dependent = identifier
+    blocked_id = by_text[blocker]["obligation_id"]
+    reviews = [
+        review(
+            dependent, "blocked", depends_on=[prerequisite], dependency_rationale="Needs bound."
+        ),
+        review(blocked_id, "blocked"),
+        review(dependent, "addressed"),  # prerequisite not resolved; must reject
+        review(prerequisite, "addressed"),
+        review(prerequisite, "unresolved", depends_on=[dependent], dependency_rationale="Cycle"),
+    ]
+    third = artifact("third", [], "2026-01-03T00:00:00Z", obligation_dispositions=reviews)
+    fourth = artifact("fourth", [blocker], obligation_dispositions=[])
+    rows = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth], identity_path=view.path
+    )
+    assert rows["counts"]["addressed"] == 0, rows
+    assert rows["reported_counts"]["addressed"] == 1, rows
+    assert rows["counts"]["blocked"] == 2, rows
+    by_id = {row["obligation_id"]: row for row in rows["obligations"]}
+    assert by_id[dependent]["blocking_dependencies"] == [prerequisite]
+    assert by_id[prerequisite]["justification_status"] == "accepted_basis_unavailable"
+    assert by_id[dependent]["status"] == "blocked"
+    assert by_id[dependent]["rejected_dispositions"]
+    assert by_id[prerequisite]["rejected_dispositions"]
+    assert by_id[blocked_id]["last_observed_at"] is None
+    assert by_id[dependent]["observed_age_seconds"] == 86400
+    assert research_sessions.obligation_ledger_view([])["obligations"] == []
+
+    # A legacy case-folded collision cannot silently merge two propositions.
+    raw = research_sessions._obligation_identity(
+        question, project_id=project_id, strategy_id=strategy_id, assumptions=["X > 0"]
+    )
+    key1 = group_digest(question, strategy_id=strategy_id, assumptions=["X > 0"])
+    key2 = group_digest(question.replace("X", "x"), strategy_id=strategy_id, assumptions=["X > 0"])
+    assert key1 != key2
+    legacy = json.dumps({"next": 2, "by_digest": {raw: "o1"}}).encode()
+    encoded, groups, _ = _group_update(legacy, {key1: [raw], key2: [raw]})
+    assert groups[key1] != groups[key2] and "o1" not in groups.values()
+    assert _state(encoded)["by_digest"] == {raw: "o1"}
+    assert raw in _state(encoded)["ambiguous_digests"]
+    fresh, fresh_groups, _ = _group_update(None, {key1: [raw], key2: [raw]})
+    subset_raw, subset_group, subset_aliases = _group_update(fresh, {key1: [raw]})
+    assert subset_group[key1] == fresh_groups[key1]
+    assert raw not in subset_aliases
+    assert raw in _state(subset_raw)["ambiguous_digests"]
+
+    # Disjoint allocation must detect a collision against the prior owner,
+    # including passive reads before the second allocation and after restart.
+    for earlier, later_key in ((key1, key2), (key2, key1)):
+        first_state, first_ids, _ = _group_update(legacy, {earlier: [raw]})
+        passive, old_aliases = read_obligation_groups(first_state, {later_key: [raw]})
+        assert not passive and raw not in old_aliases
+        later_state, later_ids, old_aliases = _group_update(first_state, {later_key: [raw]})
+        assert later_ids[later_key] != first_ids[earlier]
+        assert raw not in old_aliases and "o1" in old_aliases.ambiguous_ids
+        assert raw in _state(later_state)["ambiguous_digests"]
+        both, aliases = read_obligation_groups(later_state, {earlier: [raw], later_key: [raw]})
+        assert both == {**first_ids, **later_ids} and raw not in aliases
+        assert "o1" not in aliases.group_aliases.get(later_key, [])
+
+    # Two distinct digests pointing to one old compact ID are equally
+    # ambiguous. Neither ordering may arbitrarily claim the historic ID.
+    other_digest = "f" * 64
+    legacy_alias = json.dumps(
+        {"next": 2, "by_digest": {raw: "o1"}, "digest_aliases": {other_digest: "o1"}}
+    ).encode()
+    for requested in (
+        {key1: [raw], key2: [other_digest]},
+        {key2: [other_digest], key1: [raw]},
+    ):
+        assert not read_obligation_groups(legacy_alias, requested)[0]
+        _, allocated, _ = _group_update(legacy_alias, requested)
+        assert len(set(allocated.values())) == 2 and "o1" not in allocated.values()
+
+    # Copy migration preserves the source's historic compact IDs without
+    # mutating its state or treating the copied project as the original.
+    copied_id = str(uuid4())
+    copied = deepcopy(first)
+    copied["project_id"] = copied_id
+    migrated = rebase_obligation_ids(
+        encoded,
+        [
+            (
+                {"project_id": project_id, "artifacts": [first]},
+                {"project_id": copied_id, "artifacts": [copied]},
+            )
+        ],
+    )
+    new_digest = research_sessions._obligation_identity(
+        question, project_id=copied_id, strategy_id=strategy_id, assumptions=["X > 0"]
+    )
+    assert _state(migrated)["digest_aliases"][new_digest] == "o1"
+    assert not _state(encoded).get("digest_aliases")
+    _, reused, _ = _group_update(migrated, {key1: [new_digest]})
+    assert reused[key1] == groups[key1]
+
+    # Historical unknown timing cannot be backfilled. Multiple real events
+    # survive exact distinct time windows, and retries do not alter their bytes.
+    time_a = "2026-11-28T10:00:00+00:00"
+    time_b = "2026-11-28T11:00:00+00:00"
+    time_c = "2026-11-28T12:00:00+00:00"
+    digest_b = "b" * 64
+    digest_c = "c" * 64
+    initial, allocated, _ = _group_update(None, {key1: [raw]}, observed_at=time_a)
+    assert read_alias_events(initial)["events"] == []
+    once, _, _ = _group_update(initial, {key1: [raw, digest_b]}, observed_at=time_b)
+    twice, _, _ = _group_update(once, {key1: [raw, digest_b, digest_c]}, observed_at=time_c)
+    repeated, _, _ = _group_update(twice, {key1: [digest_c, raw]}, observed_at=time_c)
+    assert repeated == twice
+    timed = read_alias_events(twice)
+    assert timed["alias_history_complete"]
+    timed_events = timed["events"]
+    assert len({row["event_id"] for row in timed_events}) == 2
+    assert {row["merge_at"] for row in timed_events} == {time_b, time_c}
+    assert all(row["canonical_id"] == allocated[key1] for row in timed_events)
+    # A valid event ID and alias do not authorize an unrelated group, or a
+    # timestamp before the authoritative recording start.
+    separate, _, _ = _group_update(twice, {key2: ["d" * 64]}, observed_at=time_c)
+    for fields in (
+        {"equivalence_key": key2},
+        {"equivalence_key": "e" * 64},
+        {"merge_at": "2026-11-28T08:59:59Z", "observed_at": "2026-11-28T08:59:59Z"},
+    ):
+        invalid = _state(separate)
+        invalid["alias_events"][timed_events[0]["event_id"]].update(fields)
+        try:
+            read_alias_events(json.dumps(invalid).encode())
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("An inconsistent alias event must be rejected")
+    try:
+        _group_update(twice, {key1: ["d" * 64]}, observed_at="2026-11-28T09:00:00Z")
+    except ProjectError:
+        pass
+    else:
+        raise AssertionError("A new alias event cannot predate recording start")
+    # Compare instants, not timestamp spelling or timezone offsets.
+    equal_instant = _state(separate)
+    stamp = "2026-11-28T05:00:00-05:00"
+    equal_instant["alias_events"][timed_events[0]["event_id"]].update(
+        {"merge_at": stamp, "observed_at": stamp}
+    )
+    assert read_alias_events(json.dumps(equal_instant).encode())["alias_history_complete"]
+    assert read_alias_events(legacy)["alias_history_complete"] is False
+    assert read_alias_events(legacy)["events"] == []
+    legacy_new, _, _ = _group_update(legacy, {key1: [raw, digest_b]}, observed_at=time_b)
+    assert not read_alias_events(legacy_new)["alias_history_complete"]
+    assert len(read_alias_events(legacy_new)["events"]) == 1
+    collision, _, _ = _group_update(twice, {key2: [digest_b]}, observed_at=time_c)
+    assert not read_alias_events(collision)["alias_history_complete"]
+    assert len(_state(collision)["alias_events"]) == 2  # historical record retained
+    assert read_alias_events(collision)["ambiguous_alias_event_count"] >= 1
+
+    # Three equivalent observations retain reversible aliases even with a subset.
+    paraphrase3 = "Verify whether every X is finite."
+    digests = [
+        research_sessions._obligation_identity(
+            wording, project_id=project_id, strategy_id=strategy_id, assumptions=["X > 0"]
+        )
+        for wording in (question, paraphrase, paraphrase3)
+    ]
+    grouped, selected, aliases = _group_update(None, {key1: digests})
+    assert all(aliases[digest] == selected[key1] for digest in digests)
+    _, subset, aliases = _group_update(grouped, {key1: digests[1:]})
+    assert subset == selected and set(digests) <= aliases.keys()
+
+    supplied = {
+        dependent: {"status": "blocked", "depends_on": [prerequisite]},
+        prerequisite: {"status": "unresolved"},
+    }
+    for ordered in (
+        [review(prerequisite, "addressed"), review(dependent, "addressed")],
+        [review(dependent, "addressed"), review(prerequisite, "addressed")],
+    ):
+        try:
+            validate_review_dependencies(supplied, ordered)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError(
+                "A simultaneous unverified prerequisite must not close a dependent"
+            )
+    supplied[prerequisite]["status"] = "addressed"
+    validate_review_dependencies(supplied, [review(dependent, "addressed")])
+    for ordered in (
+        [review(prerequisite, "retracted"), review(dependent, "addressed")],
+        [review(dependent, "addressed"), review(prerequisite, "retracted")],
+    ):
+        try:
+            validate_review_dependencies(supplied, ordered)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("A retracted prerequisite cannot support closure")
+    supplied[prerequisite]["justification_status"] = "accepted_exact_wire"
+    validate_review_dependencies(supplied, [review(dependent, "addressed")], require_supported=True)
+    for unavailable in (
+        {dependent: supplied[dependent]},
+        {**supplied, prerequisite: {"status": "addressed"}},
+    ):
+        try:
+            validate_review_dependencies(
+                unavailable, [review(dependent, "addressed")], require_supported=True
+            )
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Omitted or unsupported prerequisite must not close a dependent")
+
+    source = {
+        "id": "external:fixture",
+        "status": "unavailable",
+        "reason": "timeout",
+        "content_sha256": "a" * 64,
+    }
+    attempts = [
+        {"session_id": "first", "number": 1, "status": "finished", "source": source},
+        {"session_id": "first", "number": 2, "status": "finished", "source": source},
+        {
+            "session_id": "second",
+            "number": 1,
+            "status": "finished",
+            "source": {**source, "content_sha256": "b" * 64},
+        },
+        {
+            "session_id": "second",
+            "number": 2,
+            "status": "finished",
+            "source": {**source, "reason": "denied"},
+        },
+    ]
+    blockers = acquisition_blockers(attempts)
+    assert len(blockers) == 3 and len(blockers[0]["attempts"]) == 2
+    assert all(row["status"] == "blocked" for row in blockers)
+    recovered = acquisition_blockers(
+        [
+            *attempts,
+            {
+                "session_id": "second",
+                "number": 3,
+                "status": "finished",
+                "source": {**source, "status": "retrieved"},
+            },
+            {
+                "session_id": "second",
+                "number": 4,
+                "status": "pending",
+                "source": {"id": source["id"], "status": "unavailable", "reason": "pending"},
+            },
+        ]
+    )
+    assert len(recovered) == 4
+    assert recovered[2]["status"] == "recovered"
+    assert recovered[1]["access_recovery"] == "different_version_available"
+    assert recovered[-1]["status"] == "unknown"
+    assert recovered[-1]["attempts"][0]["number"] == 4
+
+    # Only explicit immutable source/version/cause references can group access
+    # notes beyond literal text. Distinct versions or causes remain distinct.
+    source_id = "external:" + "c" * 64
+    access_note = f"Retrieve missing source {source_id} version {'a' * 64} cause {'b' * 64}"
+    same_access = access_note.replace("Retrieve", "Obtain")
+    access_rows, _, _ = research_sessions._obligation_ledger(
+        [
+            artifact("access1", [access_note]),
+            artifact("access2", [same_access, same_access.replace("b" * 64, "d" * 64)]),
+        ],
+        unbounded_for_admission=True,
+    )
+    assert len(access_rows) == 2
+    assert access_rows[0]["acquisition_reference"]["source_id"] == source_id
+    assert access_rows[0]["source_artifact_count"] == 2
+
+    # Offline consumers must use the frozen identity map rather than infer
+    # compact aliases from current filesystem state.
+    frozen = read_file(view.path, "research-sessions/obligation-ids.json")
+    offline = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth], identity_state=frozen
+    )
+    assert offline == rows
+    assert offline["disposition_history_complete"]
+    absent = research_sessions.obligation_ledger_view([first, second, third, fourth])
+    assert not absent["disposition_history_complete"]
+    assert absent["unmapped_dispositions"]
+
+    reopened = artifact("fifth", [distinct], "2026-01-05T00:00:00Z")
+    later = research_sessions.obligation_ledger_view(
+        [first, second, third, fourth, reopened], identity_state=frozen
+    )
+    later_by_id = {row["obligation_id"]: row for row in later["obligations"]}
+    assert later_by_id[prerequisite]["status"] == "unresolved"
+    events = later_by_id[prerequisite]["disposition_history"]
+    assert events[-1]["event_type"] == "reopened"
+    assert events[-1]["previous_status"] == "addressed"
+    assert events[-1]["observed_at"] == "2026-01-05T00:00:00Z"
+    observations = later_by_id[dependent]["alias_observations"]
+    assert observations[0]["observed_at"] == "2026-01-02T00:00:00Z"
+    assert observations[0]["merge_at"] is None
+    assert read_file(view.path, "research-sessions/obligation-ids.json") == frozen
+
+    # A complete recorded request and matching accepted Skeptic step support
+    # a closure, while a forged/unsupplied basis or corrupted audit cannot.
+    from sigma.research_evidence_catalog import build_catalog
+
+    sid = str(uuid4())
+    proof = {
+        **first,
+        "session_id": sid,
+        "reasoning_steps": [{"argument": "An explicit complete supporting argument."}],
+    }
+    close_review = review(prerequisite, "addressed")
+    closed = artifact(
+        "accepted-close",
+        [],
+        "2026-01-04T00:00:00Z",
+        session_id=sid,
+        strategy_cycle=4,
+        obligation_lifecycle_version=1,
+        skeptic_output={"obligation_reviews": [close_review]},
+    )
+    wire_context = {
+        "strategy_id": strategy_id,
+        "scheduler_version": 2,
+        "prior_artifacts": [proof],
+        "obligation_ledger": [{"obligation_id": prerequisite, "status": "unresolved"}],
+        "context_manifest": {},
+    }
+    wire_context["evidence_catalog"] = build_catalog(wire_context)
+    research_sessions._refresh_context_manifest_bytes(wire_context)
+    audit = research_sessions._role_input_audit(
+        {
+            "model": "gpt-6-sol",
+            "reasoning_effort": "medium",
+            "mode": "chatgpt",
+            "obligation_lifecycle_version": 1,
+        },
+        "skeptic",
+        wire_context,
+        None,
+    )
+    audit["status"] = "provider_response_received"
+    step = {
+        "role": "skeptic",
+        "status": "completed",
+        "strategy_id": strategy_id,
+        "session_id": sid,
+        "cycle": 4,
+        "output": {"obligation_reviews": [close_review]},
+        "provider_input_audit": audit,
+    }
+    accepted = research_sessions.obligation_ledger_view(
+        [closed, second, proof], identity_state=frozen, accepted_steps=[step]
+    )
+    accepted_by_id = {row["obligation_id"]: row for row in accepted["obligations"]}
+    assert accepted["counts"]["addressed"] == 1, accepted
+    assert accepted_by_id[prerequisite]["justification_status"] == "accepted_exact_wire"
+    assert accepted["chronology_unknown_count"] == 0
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, second, closed], identity_state=frozen, accepted_steps=[step]
+        )
+        == accepted
+    )
+    bad_step = deepcopy(step)
+    bad_step["provider_input_audit"]["request_body_sha256"] = "0" * 64
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, closed], identity_state=frozen, accepted_steps=[bad_step]
+        )["counts"]["addressed"]
+        == 0
+    )
+    forged = deepcopy(closed)
+    forged["skeptic_output"]["obligation_reviews"][0]["basis_artifact_ids"] = ["absent"]
+    assert (
+        research_sessions.obligation_ledger_view(
+            [proof, forged], identity_state=frozen, accepted_steps=[step]
+        )["counts"]["addressed"]
+        == 0
+    )
+    revoked = {**proof, "retracted_by_artifact_ids": ["later"]}
+    assert (
+        research_sessions.obligation_ledger_view(
+            [revoked, closed], identity_state=frozen, accepted_steps=[step]
+        )["counts"]["addressed"]
+        == 0
+    )
+    later_offset = artifact(
+        "offset-reopen", [distinct], "2026-01-04T00:30:00-05:00", session_id=sid
+    )
+    result = research_sessions.obligation_ledger_view(
+        [later_offset, closed, proof], identity_state=frozen, accepted_steps=[step]
+    )
+    assert result["counts"]["addressed"] == 0
+
+    # Carry a supported prerequisite through the actual saved-session index.
+    # A later session can review its dependent without re-proving that basis.
+    dependent_observation = artifact(
+        "dependency",
+        [],
+        "2026-01-04T01:00:00Z",
+        session_id=sid,
+        obligation_dispositions=[
+            review(
+                dependent,
+                "blocked",
+                depends_on=[prerequisite],
+                dependency_rationale="Requires the earlier bound.",
+            )
+        ],
+    )
+    research_sessions._save(
+        view.path,
+        {
+            "id": sid,
+            "project_id": project_id,
+            "project_path": view.path,
+            "strategy_id": strategy_id,
+            "status": "ended",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-04T01:00:00Z",
+            "artifacts": [proof, closed, dependent_observation],
+            "steps": [step],
+        },
+    )
+    snapshot, _, _, _, _, _ = research_sessions._prior_session_obligations_index(
+        view.path, str(uuid4()), [strategy_id]
+    )
+    by_snapshot = {row["obligation_id"]: row for row in snapshot}
+    assert by_snapshot[prerequisite]["justification_status"] == "accepted_exact_wire"
+    assert by_snapshot[dependent]["depends_on"] == [prerequisite]
+    validate_review_dependencies(
+        by_snapshot, [review(dependent, "addressed")], require_supported=True
+    )
+
+    # Test the actual atomic JSON bundle in a separate clean namespace.
+    # The existing collision fixture deliberately lacks complete coverage.
+    with TemporaryDirectory() as temp:
+        event_project = initialize_project(
+            Path(temp) / "events.json",
+            "Alias timing",
+            "Verify finite X.",
+            research_mode="mathematical",
+        )
+        member = "research-sessions/obligation-ids.json"
+        event_scope = {**scope, "project_id": event_project.project.id}
+        original = {**first, **event_scope, "open_obligations": [question]}
+        equivalent = {**second, **event_scope, "open_obligations": [paraphrase]}
+        event_digest = research_sessions._obligation_identity(
+            question,
+            project_id=event_project.project.id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        alias_digest = research_sessions._obligation_identity(
+            paraphrase,
+            project_id=event_project.project.id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        before_time = datetime.now(UTC)
+        assigned_groups, _ = assign_project_obligation_groups(
+            event_project.path, {key1: [event_digest, alias_digest]}
+        )
+        after_time = datetime.now(UTC)
+        committed = read_file(event_project.path, member)
+        recorded = read_alias_events(committed)
+        assert recorded["alias_history_complete"]
+        assert len(recorded["events"]) == 1
+        event = recorded["events"][0]
+        assert event["canonical_id"] == assigned_groups[key1]
+        assert event["alias_id"] == alias_digest
+        assert event["kind"] == "canonical_alias_recorded"
+        assert event["merge_at"] == event["observed_at"]
+        assert before_time <= datetime.fromisoformat(event["merge_at"]) <= after_time
+        passive_events = research_sessions.obligation_ledger_view(
+            [original, equivalent], identity_path=event_project.path
+        )
+        offline_events = research_sessions.obligation_ledger_view(
+            [original, equivalent], identity_state=committed
+        )
+        assert passive_events == offline_events
+        assert passive_events["alias_history_complete"]
+        event_rows = [
+            alias
+            for row in passive_events["obligations"]
+            for alias in row.get("alias_observations", [])
+            if alias["kind"] == "canonical_alias_recorded"
+        ]
+        assert event_rows == [event]
+        assign_project_obligation_groups(event_project.path, {key1: [alias_digest, event_digest]})
+        assert read_file(event_project.path, member) == committed
+
+        # Copy/rebase preserves historical event IDs/time and introduces no
+        # event for copied namespace aliases or repeated dispatch/resume.
+        copied_original = {**original, "project_id": copied_id}
+        copied_equivalent = {**equivalent, "project_id": copied_id}
+        copied_events = rebase_obligation_ids(
+            committed,
+            [
+                (
+                    {"project_id": event_project.project.id, "artifacts": [original, equivalent]},
+                    {"project_id": copied_id, "artifacts": [copied_original, copied_equivalent]},
+                )
+            ],
+        )
+        assert read_alias_events(copied_events) == recorded
+        copied_alias = research_sessions._obligation_identity(
+            paraphrase,
+            project_id=copied_id,
+            strategy_id=strategy_id,
+            assumptions=["X > 0"],
+        )
+        same_copy, _, _ = _group_update(
+            copied_events, {key1: [new_digest, copied_alias]}, observed_at=time_c
+        )
+        assert read_alias_events(same_copy) == recorded
+
+        # Copy with a new strategy ID rebinds the group while retaining
+        # original event ID/digest/time, and cannot manufacture another event.
+        new_strategy = str(uuid4())
+        moved_original = {**copied_original, "strategy_id": new_strategy}
+        moved_equivalent = {**copied_equivalent, "strategy_id": new_strategy}
+        moved = rebase_obligation_ids(
+            committed,
+            [
+                (
+                    {"project_id": event_project.project.id, "artifacts": [original, equivalent]},
+                    {"project_id": copied_id, "artifacts": [moved_original, moved_equivalent]},
+                )
+            ],
+        )
+        moved_key = group_digest(question, strategy_id=new_strategy, assumptions=["X > 0"])
+        assert moved_key != key1
+        moved_event = read_alias_events(moved)["events"][0]
+        assert moved_event == {
+            **event,
+            "equivalence_key": moved_key,
+            "original_equivalence_key": key1,
+        }
+        moved_projection = research_sessions.obligation_ledger_view(
+            [moved_original, moved_equivalent], identity_state=moved
+        )
+        assert moved_projection["alias_history_complete"]
+        assert [
+            row
+            for obligation in moved_projection["obligations"]
+            for row in obligation.get("alias_observations", [])
+            if row["kind"] == "canonical_alias_recorded"
+        ] == [moved_event]
+
+    records = [
+        {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z"},
+        {"created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"},
+    ]
+    window = observed_window(records, 0)
+    assert window["window_start"] == "2026-01-01T00:00:00+00:00"
+    assert window["window_end"] == "2026-01-05T00:00:00+00:00"
+    assert observed_window(records, 1)["window_start"] is None
+    assert observed_window([*records, {}], 0)["status"] == "unavailable"
+    assert observed_window([], 0)["status"] == "unavailable"
+
+
 if __name__ == "__main__":
     from research_sessions_split_runner import run
 

@@ -455,6 +455,16 @@ def exercise(ui_url: str, root: Path, public_pdf: bytes) -> None:
             "async () => (await (await fetch('/api/projects/recent')).json()).projects"
         )
         assert any(entry["path"] == sandbox_path for entry in private), private
+        guest_knowledge = page.evaluate(
+            """async path => {
+              const result = await fetch('/api/projects/persistent-research-knowledge?' +
+                  new URLSearchParams({path}));
+              return {status: result.status, body: await result.json()};
+            }""",
+            sandbox_path,
+        )
+        assert guest_knowledge["status"] == 200, guest_knowledge
+        assert "obligations" in guest_knowledge["body"]
 
         # Another anonymous cookie cannot see, open or export the first visitor's work.
         other_context = browser.new_context(viewport={"width": 1280, "height": 850})
@@ -472,14 +482,21 @@ def exercise(ui_url: str, root: Path, public_pdf: bytes) -> None:
               });
               const exportResult = await fetch(
                 '/api/projects/download?' + new URLSearchParams({path}));
+              const sessions = await fetch(
+                '/api/projects/research-sessions?' + new URLSearchParams({path}));
+              const knowledge = await fetch(
+                '/api/projects/persistent-research-knowledge?' + new URLSearchParams({path}));
               return {list: (await list.json()).projects,
-                      open: open.status, export: exportResult.status};
+                      open: open.status, export: exportResult.status,
+                      sessions: sessions.status, knowledge: knowledge.status};
             }""",
             sandbox_path,
         )
         assert guest_b["list"] == [], guest_b
         assert guest_b["open"] == 404, guest_b
         assert guest_b["export"] == 404, guest_b
+        assert guest_b["sessions"] in (403, 404), guest_b
+        assert guest_b["knowledge"] == 404, guest_b
         other_context.close()
 
         # Create a second project without navigating so this tab has its

@@ -1,9 +1,11 @@
 import { Component, createContext, createElement, forwardRef, lazy, Suspense, type Dispatch, type SetStateAction, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type Ref, type ReactNode, type SyntheticEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import SessionLogPage from './SessionLogPage';
+import ResearchEconomics from './ResearchEconomics';
 import LeanExplorerPage from './LeanExplorerPage';
 import { adoptLatestWindowSignIn, windowAuthUrl } from './window-auth';
 import SessionLogButton from './SessionLogButton';
+import ResearchDiagnostics from './ResearchDiagnostics';
 import SessionSettingsDialog, { defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
 import { sessionValidationDetail } from './session-validation-diagnostics';
 import DialogDismissButton from './DialogDismissButton';
@@ -41,6 +43,7 @@ import GlobalSettingsDialog from './GlobalSettingsDialog';
 import SigmaSelect from './SigmaSelect';
 import GlobalModelPill from './GlobalModelPill';
 import ProjectDescriptionEditor, { type ProjectDescriptionDraft, type ProjectDescriptionEditorHandle } from './ProjectDescriptionEditor';
+import PersistentResearchKnowledge from './PersistentResearchKnowledge';
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 
 // A failure while presenting historical research must never unmount the app.
@@ -165,7 +168,7 @@ type PortfolioCombination = { strategy_ids: string[]; basis_artifact_ids: string
 type PortfolioRelation = { source_strategy_id: string; source_artifact_id: string; target_strategy_id: string; target_artifact_id: string; relation: string; rationale: string };
 type PortfolioDecision = { status?: string; strategy_actions?: PortfolioStrategyAction[]; combination_candidates?: PortfolioCombination[]; conflict_candidates?: PortfolioRelation[]; overlap_warnings?: PortfolioRelation[]; limitations?: string[] };
 type OutcomeMetric = { label: string; value: string; detail?: string };
-type ResearchOutcomeMetrics = { operational: OutcomeMetric[]; research_quality: OutcomeMetric[]; sources: { session_id: string | null; step_ids: string[]; artifact_ids: string[]; execution_ids: string[]; strategy_ids: string[] } };
+type ResearchOutcomeMetrics = { economics?: unknown; operational: OutcomeMetric[]; research_quality: OutcomeMetric[]; sources: { session_id: string | null; step_ids: string[]; artifact_ids: string[]; execution_ids: string[]; strategy_ids: string[] } };
 type OutcomeArgumentStep = { number: number; title: string; argument: string; epistemic_status: string; basis_artifact_ids: string[]; research_artifact_id?: string; review?: { disposition: string; rationale: string; objection?: string; basis_artifact_ids: string[] } };
 type StrategyFinding = { strategy_id: string; strategy_title: string; status: string; execution_status?: string; failure_reason?: string; claim: string; research_artifact_id: string; research_artifact_ids?: string[]; reasoning_steps: OutcomeArgumentStep[]; skeptic_response: string; objections: string[]; open_obligations: string[] };
 type ResearchMethodReference = { id: string; tier: 'general' | 'discipline' | 'branch'; title: string; url: string; notes: string; branch?: string };
@@ -1222,6 +1225,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       {conversionProgress && <p className="outcome-markdown-progress" role="status">{conversionProgress}</p>}
       {conversionError && <p className="outcome-conclusion-format-error" role="alert">{conversionError}</p>}
       {showComputationProvenance && provenancePrelude}
+      <ResearchDiagnostics session={session} path={path} guest={guest}/>
       {!advancedOutcomeDetails && <div className="outcome-simple">
         <div className="outcome-summary-text"><div className="outcome-summary-title"><span className="outcome-summary-kicker">{resultLabel}</span></div>
           {simpleOutcomeMarkdown ? <div className="outcome-markdown"><Suspense fallback={<p>{simpleResult}</p>}><RenderedMarkdown body={simpleResult}/></Suspense></div> : <p>{simpleResult}</p>}
@@ -1294,6 +1298,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
           <summary><DisclosureChevron expanded={false}/>Metrics</summary>
           <div className="outcome-subsection-content">
             {session.outcome.metrics ? <div className="outcome-metrics-groups">{renderMetricGroup('Operational', session.outcome.metrics.operational)}{renderMetricGroup('Research quality', session.outcome.metrics.research_quality)}</div> : <p className="outcome-unavailable">Metrics are not available for this historical session.</p>}
+            <ResearchEconomics value={session.outcome.metrics?.economics}/>
           </div>
         </details>
           <details className="outcome-subsection">
@@ -1668,6 +1673,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => window.removeEventListener('sigma-project-section-opened', opened);
   }, [path]);
   const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set());
+  // Inspecting a saved original is a local view action, not a global preference change.
+  const [evidenceReveal, setEvidenceReveal] = useState<(Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id'> & { path: string }) | null>(null);
+  const completedEvidenceReveal = useRef<typeof evidenceReveal>(null);
   useEffect(() => {
     const dialog = missingTypeDialog.current;
     if (!dialog) return;
@@ -2146,27 +2154,44 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     }));
   }
 
-  function revealEvidence(source: EvidencePointer) {
+  function revealEvidence(source: Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id' | 'available'>) {
     if (source.project_id !== projectId || !source.available) return;
+    const owner = sessions.find(item => item.id === source.session_id);
+    if (!owner?.artifacts.some(item => item.id === source.artifact_id)) {
+      setAnnouncement('The saved original is unavailable in this session.');
+      return;
+    }
+    setEvidenceReveal({ ...source, path });
     revealSession(source.session_id);
+  }
+
+  useEffect(() => {
+    const source = evidenceReveal;
+    if (!source || completedEvidenceReveal.current === source || source.path !== path
+        || source.project_id !== projectId || !expandedSessionIds.has(source.session_id)) return;
+    // Wait for the local advanced view and owning session to render. Never
+    // select a substitute artifact or persist a display preference.
+    let cancelled = false;
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cancelled) return;
       const row = document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(source.session_id)}"]`);
       const evidence = row?.querySelector<HTMLDetailsElement>('.outcome-evidence-subsection');
-      if (evidence) evidence.open = true;
       const artifact = document.getElementById(`research-artifact-${source.session_id}-${source.artifact_id}`);
-      if (artifact) {
-        const disclosure = artifact.querySelector<HTMLDetailsElement>('details');
-        if (disclosure) disclosure.open = true;
-        artifact.tabIndex = -1;
-        artifact.focus({ preventScroll: true });
-        artifact.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
-      } else if (row) {
-        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        setAnnouncement('The owning session is open; inspect its evidence.');
+      if (!evidence || !artifact || !row?.contains(artifact)) {
+        setAnnouncement('The owning session is open; the saved original could not be displayed.');
+        return;
       }
+      evidence.open = true;
+      const disclosure = artifact.querySelector<HTMLDetailsElement>('details');
+      if (disclosure) disclosure.open = true;
+      artifact.tabIndex = -1;
+      artifact.focus({ preventScroll: true });
+      artifact.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      completedEvidenceReveal.current = source;
+      setAnnouncement(`Opened evidence from Session ${source.session_number}.`);
     }));
-  }
+    return () => { cancelled = true; };
+  }, [evidenceReveal, path, projectId, expandedSessionIds, sessions]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2322,8 +2347,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     if (!revealId) return;
     initialRevealSessionId.current = null;
     if (activeSession?.id === revealId) onRevealNewSession();
-    // Return navigation lands on the Session header, not its (potentially tall) Outcome.
-    revealSession(revealId, true, false, true);
+    // Only session-level Q/A citations request Outcome focus. Ordinary
+    // Session returns keep header alignment; artifact links keep their own target.
+    const params = new URLSearchParams(window.location.search);
+    const focusOutcome = params.get('reveal_outcome') === '1' && !params.has('reveal_artifact');
+    revealSession(revealId, true, focusOutcome, true);
   }, [activeSession?.id, onRevealNewSession, sessions.length]);
 
   const stoppingSessionId = pendingSessionAction?.action === 'stop' || pendingSessionAction?.action === 'pause'
@@ -2379,6 +2407,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
+    <ResearchDisplayBoundary key={`knowledge:${projectId}`} label="Persistent research knowledge">
+      <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
+        revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
+        onEvidence={revealEvidence}/>
+    </ResearchDisplayBoundary>
     <div className="session-table">
       {(sessions.length || admittingSession) ? <ol className="session-list" aria-label="Research sessions">
         {admittingSession && <li className="session-row session-admission-pending" aria-label="Session starting" role="status" aria-live="polite">
@@ -2485,7 +2518,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                 {!pendingAction && strategyLiveStatusLines(item).length > 5 && <small className="session-progress-inline">and {strategyLiveStatusLines(item).length - 5} others</small>}
               </div>
             </div>
-            {sessionExpanded ? <ResearchDisplayBoundary label={`Session ${item.session_number}`}><ResearchSessionContents path={path} session={{ ...item, current_action: currentAction }} expanded={sessionExpanded} guest={guest} advancedOutcomeDetails={advancedOutcomeDetails} busy={busy || !canControl} onEnableAdvancedOutcome={onEnableAdvancedOutcome} onViewStrategy={onViewStrategy} onViewPriorSession={revealSession} onForkFromFindings={onForkFromFindings} onInterventionSaved={interventionSaved}/></ResearchDisplayBoundary> : <div id={`session-content-${item.id}`} hidden/>}
+            {sessionExpanded ? <ResearchDisplayBoundary label={`Session ${item.session_number}`}><ResearchSessionContents path={path} session={{ ...item, current_action: currentAction }} expanded={sessionExpanded} guest={guest} advancedOutcomeDetails={advancedOutcomeDetails || (evidenceReveal?.path === path && evidenceReveal.project_id === projectId && evidenceReveal.session_id === item.id)} busy={busy || !canControl} onEnableAdvancedOutcome={onEnableAdvancedOutcome} onViewStrategy={onViewStrategy} onViewPriorSession={revealSession} onForkFromFindings={onForkFromFindings} onInterventionSaved={interventionSaved}/></ResearchDisplayBoundary> : <div id={`session-content-${item.id}`} hidden/>}
           </li></SessionRenderBoundary>;
         })}
       </ol> : !confirmStart && <p className="sessions-empty">No sessions yet. Use <span className="sr-only">Play</span><svg className="sessions-empty-play-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg> in Strategies to start one.</p>}

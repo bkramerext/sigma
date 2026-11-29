@@ -10,6 +10,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sigma.research_context_access import (
+    history_relevance,
+    prune_dispatch_note_pool,
+    prune_dispatch_source_pool,
+    relevance_terms,
+    remember_dispatch_sources,
+)
 from sigma.research_evidence_catalog import (
     POINTER,
     Catalog,
@@ -208,7 +215,7 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
         status = item.get("status") if isinstance(item, dict) else None
         # Keep material retractions alongside unresolved obligations; an
         # old unresolved note must not displace a newer negative finding.
-        tier = 0 if status in {"unresolved", "retracted"} else 1
+        tier = 0 if active_obligation_status(status) or status == "retracted" else 1
         return tier, -index
 
     priority = sorted(range(len(ledger)), key=priority_for)
@@ -282,6 +289,19 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
     }
 
 
+def active_obligation_status(status: Any) -> bool:
+    # GREEN owns lifecycle semantics. The older standalone branch has only
+    # unresolved; new states become active when its additive module is present.
+    if status == "unresolved":
+        return True
+    from importlib import import_module
+    from importlib.util import find_spec
+
+    if find_spec("sigma.obligation_lifecycle") is None:
+        return False
+    return status in import_module("sigma.obligation_lifecycle").OPEN_STATES
+
+
 def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     """Compact repeated and older context before the hard dispatch byte guard.
 
@@ -292,6 +312,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     """
     # v2 ledgers grow across rounds even when the total packet initially fits.
     # Bound them proactively rather than waiting for the 256 KB failure edge.
+    if "current_peer_access" in context:
+        remember_dispatch_sources(context)
     _bound_v2_obligation_ledger(context, limit=limit)
     if _bytes(context) <= limit:
         return True
@@ -315,6 +337,8 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
     # late-round Investigator/Skeptic turns.
     if _bytes(context) > limit and methods and not compiled_methods:
         selected = context.pop("methodology_source_material")
+        if "current_peer_access" in context:
+            prune_dispatch_source_pool(context)
         context["methodology_source_status"] = "omitted_due_to_context_limit"
         manifest["methodology_sources_not_supplied"] = {
             "count": len(selected) if isinstance(selected, list) else 0,
@@ -333,69 +357,104 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
 
     compacted: dict[str, int] = {}
     pointers: dict[str, list[str]] = {}
-    for field, id_field in (
+    history_fields = (
         ("prior_artifacts", "id"),
         ("prior_session_findings", "id"),
         ("other_strategy_evidence", "artifact_id"),
-    ):
+    )
+    material_ids = {
+        source_id
+        for group in manifest.get("sources", [])
+        if isinstance(group, dict)
+        and group.get("category") == "current_session_material_evidence"
+        and group.get("status") == "selected"
+        for source_id in group.get("source_ids", [])
+        if isinstance(source_id, str)
+    }
+    ranked: list[tuple[tuple[int, ...], str, str, int]] = []
+    modern = "current_peer_access" in context
+    if modern:
+        terms = relevance_terms(
+            str(context.get("question", "")) + " " + str(context.get("strategy", ""))
+        )
+    else:
+        terms = set()
+    for field_rank, (field, id_field) in enumerate(history_fields):
         entries = context.get(field)
         if not isinstance(entries, list):
             continue
-        # Compact optional extracts before material evidence, then older
-        # entries before newer ones within each priority class.
-        material_ids = (
-            {
-                source_id
-                for group in manifest.get("sources", [])
-                if isinstance(group, dict)
-                and group.get("category") == "current_session_material_evidence"
-                and group.get("status") == "selected"
-                for source_id in group.get("source_ids", [])
-                if isinstance(source_id, str)
-            }
-            if field == "prior_artifacts"
-            else set()
-        )
-
-        # Bind per-field locals before the sort key: no loop-variable capture.
-        rows: list[Any] = entries
-        field_name = id_field
-        material: set[str] = material_ids
-
-        def is_material(
-            index: int, *, items: list[Any] = rows, key: str = field_name, ids: set[str] = material
-        ) -> bool:
-            item = items[index]
-            return isinstance(item, dict) and item.get(key) in ids
-
-        def has_current_peer_argument(index: int, *, items: list[Any] = rows) -> bool:
-            row = items[index]
-            return isinstance(row, dict) and row.get("current_peer_argument") is True
-
-        indices = sorted(
-            range(len(rows)), key=lambda i: (is_material(i), has_current_peer_argument(i), i)
-        )
-        for index in indices:
-            entry = entries[index]
-            if _bytes(context) <= limit:
-                break
-            if not isinstance(entry, dict) or not isinstance(entry.get(id_field), str):
+        for index, row in enumerate(entries):
+            if not isinstance(row, dict) or not isinstance(row.get(id_field), str):
                 continue
-            marker = {
-                id_field: entry[id_field],
-                "evidence_availability": "pointer_only_original_not_supplied",
-                "note": "Saved original retained; not included or verified in this agent request.",
-            }
-            if field == "prior_artifacts":
-                for key in ("strategy_id", "session_id", "sequence"):
-                    if key in entry:
-                        marker[key] = entry[key]
-                marker["extract_truncated_fields"] = ["budget_compacted_original_not_supplied"]
-            if _bytes(marker) >= _bytes(entry):
-                continue
-            entries[index] = marker
+            material = field == "prior_artifacts" and row[id_field] in material_ids
+            current_peer = row.get("current_peer_argument") is True
+            requested = row.get("retrieval_requested") is True
+            critical = row.get("coordinator_decision") in {
+                "stop_decisive_counterexample",
+                "stop_retracted_claim",
+            } or bool(row.get("retracted_by_artifact_ids"))
+            if modern:
+                # All history competes in one budget. Keep explicit requests
+                # and counterevidence/material before routine relevant history;
+                # the immediate full peer and mandatory premise stay outside it.
+                priority = (
+                    int(requested or material or critical),
+                    int(current_peer),
+                    history_relevance(terms, row),
+                    index,
+                    field_rank,
+                )
+            else:
+                priority = (
+                    field_rank,
+                    int(requested),
+                    int(material),
+                    int(current_peer),
+                    index,
+                )
+            ranked.append((priority, field, id_field, index))
+    if modern:
+        for index, row in enumerate(context.get("retrieved_source_passages", [])):
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                # Explicitly requested trusted passages compete with historical
+                # evidence rather than being discarded before routine history.
+                ranked.append(((1, 0, 0, index, 3), "retrieved_source_passages", "id", index))
+    for _, field, id_field, index in sorted(ranked):
+        if _bytes(context) <= limit:
+            break
+        entry = context[field][index]
+        if field == "retrieved_source_passages":
+            context[field][index] = None
+            for result in context.get("context_retrieval_results", []):
+                if result.get("status") == "available" and entry[id_field] in result.get(
+                    "passage_ids", []
+                ):
+                    result["status"] = "omitted_dispatch_budget"
             compacted[field] = compacted.get(field, 0) + 1
             pointers.setdefault(field, []).append(entry[id_field])
+            continue
+        marker = {
+            id_field: entry[id_field],
+            "evidence_availability": "pointer_only_original_not_supplied",
+            "note": "Saved original retained; not included or verified in this agent request.",
+        }
+        if field == "prior_artifacts":
+            for key in ("strategy_id", "session_id", "sequence"):
+                if key in entry:
+                    marker[key] = entry[key]
+            marker["extract_truncated_fields"] = ["budget_compacted_original_not_supplied"]
+        if _bytes(marker) >= _bytes(entry):
+            continue
+        context[field][index] = marker
+        compacted[field] = compacted.get(field, 0) + 1
+        pointers.setdefault(field, []).append(entry[id_field])
+
+    if modern and isinstance(context.get("retrieved_source_passages"), list):
+        context["retrieved_source_passages"] = [
+            row for row in context["retrieved_source_passages"] if row is not None
+        ]
+    if modern:
+        prune_dispatch_note_pool(context)
 
     # A pointer is discoverable history, not a supplied source suitable as
     # evidence for an argument, cross-strategy link or obligation closure.
@@ -476,10 +535,10 @@ def compact_dispatch_context(context: dict[str, Any], *, limit: int) -> bool:
                 if isinstance(entry, dict) and isinstance(entry.get(id_field), str):
                     pointers.setdefault(field, []).append(entry[id_field])
 
-    # Even one valid Investigator can emit 24 long reasoning steps, exceeding
-    # the 256 KB packet limit before any historical context is added. Prefer
-    # a visibly incomplete current-turn extract to stopping all research.
-    if _bytes(context) > limit:
+    # Production role contexts identify the full peer output explicitly.
+    # Never compact it at the routine target. The hard wire guard refuses an
+    # oversized packet before dispatch. Preserve standalone legacy behavior.
+    if _bytes(context) > limit and "current_peer_access" not in context:
         _compact_inflight_investigator(context)
 
     if compacted:
@@ -682,7 +741,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         if isinstance(refs, list):
             obligation["source_refs"] = visible_refs(refs)
         obligation.pop("evidence_review_status", None)
-        if obligation.get("status") == "unresolved" and not (
+        if active_obligation_status(obligation.get("status")) and not (
             obligation.get("supplied_source_artifact_ids")
             or obligation.get("source_step_ids")
             or obligation.get("basis_artifact_ids")
@@ -690,7 +749,7 @@ def finalize_dispatch_evidence(context: dict[str, Any], *, limit: int) -> None:
         ):
             obligation["source_artifact_availability"] = POINTER
             obligation["evidence_review_status"] = "no_supplied_basis; investigate or defer"
-        elif obligation.get("status") == "unresolved" and not (
+        elif active_obligation_status(obligation.get("status")) and not (
             adequate_arguments.intersection(obligation.get("supplied_source_artifact_ids", []))
             or adequate_arguments.intersection(obligation.get("basis_artifact_ids", []))
             or catalog["current_investigator"]["closure_argument"]

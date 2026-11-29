@@ -1,0 +1,898 @@
+"""Deterministic dispatch-only context access; no network or provider work."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from copy import deepcopy
+from importlib import import_module
+from importlib.util import find_spec
+from typing import Any
+
+MAX_HISTORY_REQUESTS = 4
+MAX_HISTORY_RESULT_BYTES = 48_000
+MAX_HISTORY_TOTAL_BYTES = 96_000
+
+_STOP_WORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "have",
+        "what",
+        "which",
+        "when",
+        "where",
+        "into",
+        "about",
+        "should",
+        "would",
+        "could",
+        "current",
+        "research",
+        "question",
+        "strategy",
+        "investigate",
+        "find",
+    }
+)
+
+
+def relevance_terms(value: str) -> set[str]:
+    return set(re.findall(r"[^\W_]{3,}", value[:16_000].casefold())) - _STOP_WORDS
+
+
+def history_relevance(terms: set[str], artifact: dict[str, Any]) -> int:
+    """Exact lexical overlap; not semantic equivalence or proof quality."""
+    if not terms:
+        return 0
+    notes = [
+        str(artifact.get(key, ""))[:8_000]
+        for key in ("claim_or_question", "method", "assumptions", "objections", "open_obligations")
+    ]
+    return len(terms & relevance_terms(" ".join(notes)))
+
+
+def _latest_artifact(record: dict[str, Any]) -> dict[str, Any] | None:
+    return next(
+        (
+            row
+            for row in reversed(record.get("artifacts", []))
+            if isinstance(row, dict)
+            and row.get("strategy_id", record.get("strategy_id")) == record.get("strategy_id")
+        ),
+        None,
+    )
+
+
+def _partial(row: dict[str, Any]) -> bool:
+    return bool(
+        row.get("extract_truncated_fields")
+        or row.get("extract_complete") is False
+        or row.get("reasoning_steps_omitted")
+        or str(row.get("evidence_availability", "")).endswith("original_not_supplied")
+        or row.get("investigator_output_extract_complete") is False
+    )
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def attach_current_peer(
+    context: dict[str, Any], record: dict[str, Any], role: str, cycle: int
+) -> None:
+    """Supply the complete saved peer output, never a lossy history summary."""
+    peer = "investigator" if role == "skeptic" else "skeptic"
+    access: dict[str, Any] = {"role": peer, "status": "not_yet_available"}
+    if role == "skeptic":
+        output = context.get("investigator_output")
+        if isinstance(output, dict) and output and output.get("claim") and output.get("method"):
+            access = {
+                "role": peer,
+                "status": "complete_saved_output_supplied",
+                "field": "investigator_output",
+                "step_id": context.get("investigator_step_id"),
+            }
+            if _partial(output) or context.get("investigator_output_extract_complete") is False:
+                access["status"] = "partial_saved_output_supplied"
+        else:
+            access["status"] = "saved_peer_output_unavailable"
+    else:
+        latest = _latest_artifact(record)
+        if latest is not None:
+            output = latest.get("skeptic_output")
+            if isinstance(output, dict) and output.get("response"):
+                context["previous_skeptic_output"] = deepcopy(output)
+                access = {
+                    "role": peer,
+                    "status": "complete_saved_output_supplied",
+                    "field": "previous_skeptic_output",
+                    "artifact_id": latest.get("id"),
+                }
+                if _partial(output):
+                    access["status"] = "partial_saved_output_supplied"
+            else:
+                access["status"] = "saved_peer_output_unavailable"
+        elif cycle > 1:
+            access["status"] = "saved_peer_output_unavailable"
+    context["current_peer_access"] = access
+    context["context_manifest"]["current_peer_access"] = dict(access)
+
+
+def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
+    """Deduplicate exact derived lists; retain original attribution and live peer output."""
+    removed = 0
+    for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+        for row in context.get(field, []):
+            if (
+                not isinstance(row, dict)
+                or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
+            ):
+                continue
+            for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                values = row.get(key)
+                if (
+                    key in row.get("extract_truncated_fields", [])
+                    or not isinstance(values, list)
+                    or not all(isinstance(value, str) for value in values)
+                ):
+                    continue
+                unique = list(dict.fromkeys(values))
+                removed += len(values) - len(unique)
+                row[key] = unique
+    if removed:
+        context["context_manifest"]["exact_duplicate_history_notes_removed"] = removed
+
+    # Drop only byte-identical duplicate rows, never two IDs or two versions
+    # with identical-looking text. The frozen originals and attribution remain.
+    duplicate_rows = 0
+    for field in (
+        "uploaded_project_evidence",
+        "methodology_source_material",
+        "retrieved_source_passages",
+    ):
+        rows = context.get(field)
+        if not isinstance(rows, list):
+            continue
+        seen: set[str] = set()
+        kept = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                kept.append(row)
+                continue
+            exact = json.dumps(row, ensure_ascii=False, sort_keys=True)
+            if exact in seen:
+                duplicate_rows += 1
+            else:
+                seen.add(exact)
+                kept.append(row)
+        context[field] = kept
+    if duplicate_rows:
+        context["context_manifest"]["exact_duplicate_source_rows_removed"] = duplicate_rows
+
+
+def pool_dispatch_notes(context: dict[str, Any]) -> None:
+    """Pool repeated exact derived notes; never alter full arguments or source records."""
+    previous = context.pop("dispatch_note_text_pool", {})
+    if isinstance(previous, dict):
+        for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+            for row in context.get(field, []):
+                if not isinstance(row, dict):
+                    continue
+                for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                    values = row.get(key)
+                    if not isinstance(values, list):
+                        continue
+                    for index, value in enumerate(values):
+                        if (
+                            isinstance(value, dict)
+                            and set(value) == {"$sigma_text"}
+                            and isinstance(value["$sigma_text"], str)
+                            and isinstance(original := previous.get(value["$sigma_text"]), str)
+                        ):
+                            values[index] = original
+    occurrences: dict[str, list[tuple[list[Any], int]]] = {}
+    for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+        for row in context.get(field, []):
+            if (
+                not isinstance(row, dict)
+                or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
+                or row.get("evidence_availability") == "pointer_only_original_not_supplied"
+                or not any(
+                    isinstance(row.get(key), str) and row[key].strip()
+                    for key in ("claim_or_question", "method")
+                )
+            ):
+                continue
+            for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                values = row.get(key)
+                if isinstance(values, list) and key not in row.get("extract_truncated_fields", []):
+                    for index, value in enumerate(values):
+                        if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
+                            occurrences.setdefault(value, []).append((values, index))
+    pool = {}
+    for value, positions in occurrences.items():
+        if len(positions) < 2:
+            continue
+        identifier = f"N{len(pool) + 1}"
+        reference = {"$sigma_text": identifier}
+        old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(positions)
+        new_bytes = len(json.dumps(reference).encode()) * len(positions) + len(
+            json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
+        )
+        if old_bytes <= new_bytes:
+            continue
+        pool[identifier] = value
+        for values, index in positions:
+            values[index] = dict(reference)
+    if pool:
+        context["dispatch_note_text_pool"] = pool
+    if pool or previous:
+        context["context_manifest"]["exact_shared_note_texts"] = len(pool)
+
+
+def prune_dispatch_note_pool(context: dict[str, Any]) -> None:
+    """Remove text no longer referenced after budget compaction."""
+    pool = context.get("dispatch_note_text_pool")
+    if not isinstance(pool, dict):
+        return
+    used = {
+        value["$sigma_text"]
+        for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence")
+        for row in context.get(field, [])
+        if isinstance(row, dict)
+        for key in ("assumptions", "definitions", "objections", "open_obligations")
+        for values in [row.get(key)]
+        if isinstance(values, list)
+        for value in values
+        if isinstance(value, dict) and isinstance(value.get("$sigma_text"), str)
+    }
+    retained = {key: value for key, value in pool.items() if key in used}
+    if retained:
+        context["dispatch_note_text_pool"] = retained
+    else:
+        context.pop("dispatch_note_text_pool", None)
+    context["context_manifest"]["exact_shared_note_texts"] = len(retained)
+
+
+def _source_text_slots(
+    context: dict[str, Any], *, include_passages: bool = True
+) -> list[tuple[dict[str, Any], str]]:
+    """Dispatch representations only, never protected peer or requested original rows."""
+    slots: list[tuple[dict[str, Any], str]] = []
+    for row in context.get("uploaded_project_evidence", []):
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            slots.append((row, "excerpt"))
+    for row in context.get("methodology_source_material", []):
+        retrieval = row.get("retrieval") if isinstance(row, dict) else None
+        if isinstance(retrieval, dict) and retrieval.get("status") == "retrieved":
+            slots.append((retrieval, "excerpt"))
+    if include_passages:
+        for row in context.get("retrieved_source_passages", []):
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                slots.extend(((row, "text"), (row, "context")))
+    return slots
+
+
+def pool_dispatch_source_excerpts(
+    context: dict[str, Any], *, record: dict[str, Any] | None = None
+) -> None:
+    """Reuse exact text, independently preserving every trusted passage permission."""
+    # Finalization can occur more than once as the portfolio is assembled.
+    # Expand our own prior representation before considering the final set.
+    for field in (
+        "uploaded_project_evidence",
+        "methodology_source_material",
+        "retrieved_source_passages",
+    ):
+        if isinstance(context.get(field), list):
+            context[field] = deepcopy(context[field])
+    all_slots = _source_text_slots(context)
+    for row, key in all_slots:
+        value = row.get(key)
+        if isinstance(value, dict):
+            resolved = resolve_dispatch_source_excerpt(context, value)
+            if resolved is not None:
+                row[key] = resolved
+    previous = context.pop("dispatch_source_text_pool", None)
+    quality = None
+    permitted: set[str] = set()
+    if (
+        record is not None
+        and context.get("retrieved_source_passages")
+        and find_spec("sigma.research_source_quality") is not None
+    ):
+        quality = import_module("sigma.research_source_quality")
+        permitted = quality.passage_permissions(context, record=record)
+
+    def pool_texts(
+        *, include_passages: bool
+    ) -> tuple[dict[str, str], list[tuple[dict[str, Any], str, str]]]:
+        occurrences: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        for row, key in _source_text_slots(context, include_passages=include_passages):
+            if key != "excerpt" and row.get("id") not in permitted:
+                continue
+            value = row.get(key)
+            if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
+                occurrences.setdefault(value, []).append((row, key))
+        pool: dict[str, str] = {}
+        changed: list[tuple[dict[str, Any], str, str]] = []
+        for value, slots in occurrences.items():
+            if len(slots) < 2:
+                continue
+            identifier = f"E{len(pool) + 1}"
+            reference = {"$sigma_source_text": identifier}
+            old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(slots)
+            new_bytes = len(json.dumps(reference).encode()) * len(slots) + len(
+                json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
+            )
+            if old_bytes <= new_bytes:
+                continue
+            pool[identifier] = value
+            for row, key in slots:
+                row[key] = dict(reference)
+                changed.append((row, key, value))
+        if pool:
+            context["dispatch_source_text_pool"] = pool
+        return pool, changed
+
+    pool, changed = pool_texts(include_passages=bool(permitted))
+    # The independent trusted validator, not an alias or a local hash,
+    # is the authority. An older validator or a mismatch keeps literals.
+    if (
+        quality is not None
+        and any(key != "excerpt" for _, key, _ in changed)
+        and quality.passage_permissions(context, record=record) != permitted
+    ):
+        for row, key, original in changed:
+            row[key] = original
+        context.pop("dispatch_source_text_pool", None)
+        pool, _ = pool_texts(include_passages=False)
+    if pool or previous:
+        context["context_manifest"]["exact_shared_source_texts"] = len(pool)
+
+
+def resolve_dispatch_source_excerpt(context: Mapping[str, Any], value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"$sigma_source_text"}
+        or not isinstance(value["$sigma_source_text"], str)
+    ):
+        return None
+    pool = context.get("dispatch_source_text_pool")
+    text = pool.get(value["$sigma_source_text"]) if isinstance(pool, dict) else None
+    return text if isinstance(text, str) else None
+
+
+def prune_dispatch_source_pool(context: dict[str, Any]) -> None:
+    pool = context.get("dispatch_source_text_pool")
+    if not isinstance(pool, dict):
+        return
+    used = {
+        value["$sigma_source_text"]
+        for slot, key in _source_text_slots(context)
+        for value in [slot.get(key)]
+        if isinstance(value, dict) and isinstance(value.get("$sigma_source_text"), str)
+    }
+    retained = {key: value for key, value in pool.items() if key in used}
+    if retained:
+        context["dispatch_source_text_pool"] = retained
+    else:
+        context.pop("dispatch_source_text_pool", None)
+    context["context_manifest"]["exact_shared_source_texts"] = len(retained)
+
+
+# Out-of-band audit inventories contain identities and reasons only, never prose.
+_DISPATCH_SOURCE_FIELDS = {
+    "prior_artifacts": "id",
+    "prior_session_findings": "id",
+    "other_strategy_evidence": "artifact_id",
+    "methodology_source_material": "id",
+    "uploaded_project_evidence": "id",
+    "retrieved_source_passages": "id",
+    "prior_session_failures": "attempt_id",
+    "project_strategy_snapshot": "id",
+}
+_MAX_AUDIT_SOURCE_IDS = 4096
+
+
+def _audit_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) is not None
+
+
+def remember_dispatch_sources(context: dict[str, Any]) -> None:
+    """Retain pre-compaction identities outside the provider-facing dictionary."""
+    metadata = getattr(context, "omission_metadata", None)
+    if not isinstance(metadata, dict):
+        return
+    inventory = metadata.setdefault("dispatch_source_candidates", {})
+    for field, key in _DISPATCH_SOURCE_FIELDS.items():
+        rows = context.get(field)
+        if not isinstance(rows, list):
+            continue
+        old = inventory.setdefault(
+            field, {"ids": [], "initial_pointer_ids": [], "unidentified_or_over_limit": 0}
+        )
+        identifiers = list(old["ids"])
+        seen = set(identifiers)
+        initial_pointers = list(old["initial_pointer_ids"])
+        unavailable = 0
+        for row in rows:
+            identifier = row.get(key) if isinstance(row, dict) else None
+            if not _audit_id(identifier):
+                unavailable += 1
+            elif identifier not in seen:
+                if len(identifiers) >= _MAX_AUDIT_SOURCE_IDS:
+                    unavailable += 1
+                else:
+                    identifiers.append(identifier)
+                    seen.add(identifier)
+                    if row.get("evidence_availability") == "pointer_only_original_not_supplied":
+                        initial_pointers.append(identifier)
+        old["ids"] = identifiers
+        old["initial_pointer_ids"] = initial_pointers
+        old["unidentified_or_over_limit"] = max(old["unidentified_or_over_limit"], unavailable)
+
+
+def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
+    """Report actual final representation and the reasons established by the allocator."""
+    metadata = getattr(context, "omission_metadata", {})
+    candidates = metadata.get("dispatch_source_candidates", {})
+    catalog = context.get("evidence_catalog", {})
+    categories = {
+        "prior_artifacts": "own",
+        "prior_session_findings": "prior",
+        "other_strategy_evidence": "peer",
+    }
+    complete: dict[str, Any] = {}
+    for field, key in _DISPATCH_SOURCE_FIELDS.items():
+        before = candidates.get(field, {})
+        rows = {
+            row[key]: row
+            for row in context.get(field, [])
+            if isinstance(row, dict) and _audit_id(row.get(key))
+        }
+        before_ids = set(before.get("ids", []))
+        initial_pointers = set(before.get("initial_pointer_ids", []))
+        identifiers = list(dict.fromkeys([*before.get("ids", []), *rows]))
+        category = categories.get(field)
+        initial = getattr(context, "candidates", {}).get(category, []) if category else []
+        identifiers = list(dict.fromkeys([*identifiers, *(i for i in initial if _audit_id(i))]))
+        entries = {}
+        for identifier in identifiers[:_MAX_AUDIT_SOURCE_IDS]:
+            row = rows.get(identifier)
+            source = catalog.get(category, {}).get(identifier) if category else None
+            if isinstance(source, dict):
+                status = "conflicted" if source.get("conflicted") else source["availability"]
+                reason = (
+                    "dispatch_budget_pointer"
+                    if status == "pointer_only"
+                    and identifier in before_ids
+                    and identifier not in initial_pointers
+                    else "actual_catalog_representation"
+                )
+            elif row is not None:
+                status = "supplied"
+                reason = "actual_final_wire_row"
+            else:
+                status = "omitted"
+                reason = (
+                    "not_selected_by_bounded_policy"
+                    if identifier not in before_ids
+                    else "removed_during_dispatch_finalization"
+                )
+                if field == "retrieved_source_passages":
+                    outcomes = [
+                        result.get("status")
+                        for result in context.get("context_retrieval_results", [])
+                        if identifier in result.get("passage_ids", [])
+                    ]
+                    if len(set(outcomes)) == 1 and outcomes[0] in {
+                        "omitted_dispatch_budget",
+                        "omitted_or_invalid_passage",
+                        "source_changed_since_previous_attempt",
+                    }:
+                        reason = outcomes[0]
+            entries[identifier] = {"status": status, "reason": reason}
+        if entries or before:
+            complete[field] = {
+                "entries": entries,
+                "unidentified_or_over_limit": before.get("unidentified_or_over_limit", 0)
+                + max(0, len(identifiers) - _MAX_AUDIT_SOURCE_IDS),
+            }
+    return complete
+
+
+def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
+    """Resolve requests only for the immediate destination slot, including retries."""
+    outputs: list[tuple[str, int, Any]] = []
+    if role == "skeptic":
+        outputs.append(("investigator", cycle, record.get("pending_investigation")))
+    else:
+        latest = _latest_artifact(record)
+        if latest is not None and latest.get("strategy_cycle", latest.get("sequence")) == cycle - 1:
+            outputs.extend(
+                (name, cycle - 1, latest.get(f"{name}_output"))
+                for name in ("skeptic", "investigator")
+            )
+    result: list[dict[str, Any]] = []
+    for name, origin_cycle, output in outputs:
+        if not isinstance(output, dict):
+            continue
+        requests = output.get("context_requests")
+        if not isinstance(requests, list):
+            continue
+        for index, request in enumerate(requests[:2]):
+            if not isinstance(request, dict):
+                continue
+            kind, target = request.get("kind"), request.get("target")
+            if (
+                kind
+                not in (
+                    "historical_artifact",
+                    "historical_query",
+                    "external_evidence",
+                    "peer_artifact",
+                )
+                or not isinstance(target, str)
+                or not 1 <= len(target) <= 256
+                or not target.strip()
+            ):
+                continue
+            identity = [
+                record.get("id"),
+                record.get("strategy_id"),
+                origin_cycle,
+                name,
+                index,
+                kind,
+                target,
+            ]
+            entry = {
+                "request_id": _digest(identity),
+                "requested_by": name,
+                "origin_cycle": origin_cycle,
+                "destination_role": role,
+                "destination_cycle": cycle,
+                "kind": kind,
+                "target": target,
+            }
+            if entry not in result:
+                result.append(entry)
+    return result
+
+
+_HISTORY_FIELDS = (
+    "id",
+    "strategy_id",
+    "session_id",
+    "sequence",
+    "strategy_cycle",
+    "claim_or_question",
+    "method",
+    "assumptions",
+    "evidence_status",
+    "objections",
+    "open_obligations",
+    "investigator_output",
+    "skeptic_output",
+    "reasoning_steps",
+    "objective_review",
+    "scientific_objective_review",
+    "coordinator_decision",
+    "retracted_by_artifact_ids",
+    "evidence_availability",
+    "extract_complete",
+    "extract_truncated_fields",
+    "reasoning_steps_omitted",
+    "investigator_output_extract_complete",
+    "source_session_id",
+)
+
+
+def select_requested_history(
+    requests: list[dict[str, Any]],
+    candidates: list[tuple[str, dict[str, Any]]],
+    *,
+    unavailable_history: bool,
+) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, Any]]]:
+    """Resolve bounded requests against authorized rows supplied by the orchestrator."""
+    by_id: dict[str, tuple[str, dict[str, Any]]] = {}
+    ambiguous: set[str] = set()
+    for category, row in candidates:
+        identifier = row.get("id")
+        if not isinstance(identifier, str):
+            continue
+        previous = by_id.get(identifier)
+        if previous is not None and previous != (category, row):
+            ambiguous.add(identifier)
+        else:
+            by_id[identifier] = (category, row)
+
+    selected: dict[str, tuple[str, dict[str, Any]]] = {}
+    results: list[dict[str, Any]] = []
+    remaining = MAX_HISTORY_TOTAL_BYTES
+    for index, request in enumerate(requests):
+        result = dict(request)
+        kind, target = request["kind"], request["target"]
+        if index >= MAX_HISTORY_REQUESTS:
+            result["status"] = "omitted_request_budget"
+        elif kind == "external_evidence":
+            result["status"] = "external_service_unavailable"
+        elif kind == "peer_artifact":
+            result["status"] = "peer_lineage_not_checked"
+        else:
+            identifier = target
+            if kind == "historical_query":
+                terms = relevance_terms(target)
+                ranked = sorted(
+                    (
+                        (history_relevance(terms, row), identifier)
+                        for identifier, (_, row) in by_id.items()
+                        if identifier not in ambiguous
+                    ),
+                    key=lambda item: (-item[0], item[1]),
+                )
+                identifier = ranked[0][1] if ranked and ranked[0][0] > 0 else ""
+            if identifier in ambiguous:
+                result["status"] = "ambiguous_saved_identity"
+            elif identifier not in by_id:
+                result["status"] = (
+                    "history_unavailable" if unavailable_history else "not_found_or_inaccessible"
+                )
+            else:
+                category, row = by_id[identifier]
+                result["artifact_id"] = identifier
+                result["category"] = category
+                if _partial(row) or any(
+                    isinstance(row.get(field), dict) and _partial(row[field])
+                    for field in ("investigator_output", "skeptic_output")
+                ):
+                    result["status"] = "saved_original_not_available"
+                    results.append(result)
+                    continue
+                projected = {key: row[key] for key in _HISTORY_FIELDS if key in row}
+                projected["retrieval_requested"] = True
+                result["source_digest"] = _digest(projected)
+                size = len(json.dumps(projected, ensure_ascii=False).encode("utf-8"))
+                if identifier in selected:
+                    result["status"] = "selected_for_dispatch"
+                elif size > min(MAX_HISTORY_RESULT_BYTES, remaining):
+                    result["status"] = "omitted_result_budget"
+                else:
+                    selected[identifier] = (category, deepcopy(projected))
+                    remaining -= size
+                    result["status"] = "selected_for_dispatch"
+        results.append(result)
+    return list(selected.values()), results
+
+
+def reconcile_retrieval_results(
+    context: dict[str, Any], *, record: dict[str, Any] | None = None
+) -> None:
+    """A retrieval never expands permissions or promotes a partial original."""
+    from sigma.research_evidence_catalog import build_catalog
+
+    catalog = context.get("evidence_catalog")
+    if not isinstance(catalog, dict):
+        catalog = build_catalog(context)
+    permissions: set[str] = set()
+    if context.get("retrieved_source_passages"):
+        from importlib import import_module
+        from importlib.util import find_spec
+
+        if find_spec("sigma.research_source_quality") is not None:
+            permissions = import_module("sigma.research_source_quality").passage_permissions(
+                context, record=record
+            )
+        context["retrieved_source_passages"] = [
+            row for row in context["retrieved_source_passages"] if row.get("id") in permissions
+        ]
+        prune_dispatch_source_pool(context)
+    for result in context.get("context_retrieval_results", []):
+        if result.get("status") == "available" and result.get("passage_ids"):
+            if not set(result["passage_ids"]) <= permissions:
+                result["status"] = "omitted_or_invalid_passage"
+            continue
+        if result.get("status") != "selected_for_dispatch":
+            continue
+        category = result.get("category")
+        field, key = {
+            "own": ("prior_artifacts", "id"),
+            "prior": ("prior_session_findings", "id"),
+            "peer": ("other_strategy_evidence", "artifact_id"),
+        }.get(category, ("prior_session_findings", "id"))
+        available = any(
+            row.get(key) == result.get("artifact_id")
+            and row.get("retrieval_requested") is True
+            and not _partial(row)
+            for row in context.get(field, [])
+            if isinstance(row, dict)
+        )
+        source = catalog.get(result.get("category"), {}).get(result.get("artifact_id"), {})
+        if not available:
+            result["status"] = "omitted_dispatch_budget"
+        elif source.get("conflicted"):
+            result["status"] = "conflicting_source_identity"
+        elif source.get("availability") not in {"complete", "extract"} or (
+            category == "peer" and source.get("availability") != "complete"
+        ):
+            result["status"] = "saved_original_not_available"
+
+
+def finalize_access_manifest(context: dict[str, Any]) -> None:
+    """Expose actual final representation separately from initial selection diagnostics."""
+    if "current_peer_access" not in context:
+        return
+    catalog = context["evidence_catalog"]
+    access = context["current_peer_access"]
+    if access["role"] == "investigator":
+        source = catalog["current_investigator"]
+        access["step_citable"] = source.get("step_id") is not None
+        if (
+            source["availability"] != "complete"
+            and access["status"] == "complete_saved_output_supplied"
+        ):
+            access["status"] = (
+                "partial_saved_output_supplied"
+                if source["availability"] == "extract"
+                else "saved_peer_output_unavailable"
+            )
+    else:
+        source = catalog["own"].get(access.get("artifact_id"), {})
+        access["artifact_citable"] = source.get("availability") in {
+            "complete",
+            "extract",
+        } and not source.get("conflicted")
+    manifest = context["context_manifest"]
+    manifest["current_peer_access"] = dict(access)
+    manifest["selection_diagnostics_scope"] = (
+        "sources and initial omission counts describe initial selection; "
+        "final_evidence_selection and evidence_catalog describe the actual wire"
+    )
+    summary: dict[str, Any] = {}
+    for category in ("own", "prior", "peer", "continuation"):
+        rows = catalog[category]
+        groups: dict[str, list[str]] = {}
+        for identifier, source in rows.items():
+            label = "conflicted" if source["conflicted"] else source["availability"]
+            groups.setdefault(label, []).append(identifier)
+        candidates = getattr(context, "candidates", {}).get(category, [])
+        omitted = [identifier for identifier in candidates if identifier not in rows]
+        if omitted:
+            groups["omitted"] = omitted
+        summary[category] = {
+            label: {
+                "count": len(ids),
+                "ids": ids[:4],
+                "unlisted_count": max(0, len(ids) - 4),
+            }
+            for label, ids in groups.items()
+        }
+    manifest["final_evidence_selection"] = summary
+
+
+def complete_peer_projection(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Only a complete, unretracted saved pair can be requested as a whole argument."""
+    from sigma.research_evidence_catalog import complete_argument
+
+    investigation = row.get("investigator_output")
+    skeptic = row.get("skeptic_output")
+    if (
+        not isinstance(investigation, dict)
+        or not isinstance(skeptic, dict)
+        or not skeptic.get("response")
+        or _partial(row)
+        or _partial(investigation)
+        or _partial(skeptic)
+        or row.get("retracted_by_artifact_ids")
+        or not complete_argument(row)
+        or not isinstance(investigation.get("claim"), str)
+        or not investigation["claim"].strip()
+        or not isinstance(investigation.get("method"), str)
+        or not investigation["method"].strip()
+        or not isinstance(investigation.get("reasoning_steps"), list)
+        or not investigation["reasoning_steps"]
+    ):
+        return None
+    original = {key: deepcopy(row[key]) for key in _HISTORY_FIELDS if key in row}
+    return {
+        **original,
+        "artifact_id": row["id"],
+        "source_session_id": row["session_id"],
+        "retrieval_requested": True,
+        "approval_status": "peer_work_not_researcher_approved_transfer",
+        "evidence_availability": "complete_saved_peer_argument",
+    }
+
+
+def peer_retrieval_lineage(
+    record: dict[str, Any], strategy_id: str, rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Server-side lineage inventory for peer IDs, never provider-created scope."""
+    allowed = {
+        item.get("strategy_id")
+        for item in record.get("strategy_runs", [])
+        if isinstance(item, dict)
+    } - {strategy_id}
+    result: dict[str, Any] = {}
+    conflicts: set[str] = set()
+    for row in rows:
+        identifier = row.get("id")
+        if (
+            not isinstance(identifier, str)
+            or row.get("strategy_id") not in allowed
+            or row.get("session_id") != record.get("id")
+            or row.get("project_id") != record.get("project_id")
+        ):
+            continue
+        if identifier in result:
+            conflicts.add(identifier)
+            continue
+        projection = complete_peer_projection(row)
+        result[identifier] = {
+            "session_id": row["session_id"],
+            "strategy_id": row["strategy_id"],
+            "project_id": row["project_id"],
+            "digest": _digest(projection) if projection is not None else None,
+        }
+    return {key: value for key, value in result.items() if key not in conflicts}
+
+
+def requested_peer_argument(
+    result: dict[str, Any],
+    origin_lineage: dict[str, Any],
+    current_lineage: dict[str, Any],
+    artifacts: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Restore only the exact authorized version previously known to the requesting role."""
+    identifier = result["target"]
+    original = origin_lineage.get(identifier)
+    current = current_lineage.get(identifier)
+    if not original:
+        result["status"] = "peer_scope_denied"
+    elif not current:
+        result["status"] = "peer_missing_or_inaccessible"
+    elif not current.get("digest"):
+        result["status"] = "peer_retracted_or_incomplete"
+    elif original != current:
+        result["status"] = "peer_source_changed"
+    else:
+        matches = [row for row in artifacts if row.get("id") == identifier]
+        if len(matches) != 1:
+            result["status"] = "ambiguous_saved_identity"
+            return None
+        projection = complete_peer_projection(matches[0])
+        if projection is None:
+            result["status"] = "peer_retracted_or_incomplete"
+        elif (
+            len(json.dumps(projection, ensure_ascii=False).encode("utf-8"))
+            > MAX_HISTORY_RESULT_BYTES
+        ):
+            result["status"] = "omitted_result_budget"
+        else:
+            result.update(
+                {
+                    "status": "selected_for_dispatch",
+                    "category": "peer",
+                    "artifact_id": identifier,
+                    "source_digest": current["digest"],
+                    "source_session_id": current["session_id"],
+                    "source_strategy_id": current["strategy_id"],
+                }
+            )
+            return projection
+    return None

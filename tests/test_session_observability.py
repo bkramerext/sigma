@@ -1,10 +1,16 @@
 """Provider-free tests of canonical session observability."""
 
+import hashlib
+import json
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from itertools import permutations
 from typing import Any
+from unittest.mock import patch
 
+from sigma import research_budget, research_metrics
 from sigma import session_observability as obs
 
 
@@ -17,6 +23,21 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 
 
 def run() -> dict[str, Any]:
+    _test_economics()
+    _test_independent_rq()
+    _test_stage0_packets()
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 8}}}
+        )
+        == 8
+    )
+    assert (
+        obs.observed_reasoning(
+            {"usage": {"output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 13}}}
+        )
+        is None
+    )
     record: dict[str, Any] = {
         "status": "queued",
         "created_at": _at(0).isoformat(),
@@ -443,6 +464,1563 @@ def run() -> dict[str, Any]:
     return record
 
 
+def _test_stage0_packets() -> None:
+    from sigma import rq_benchmarks as rq
+    from sigma import rq_experiment_packets as packets
+
+    cases = packets.frozen_cases()
+    assert len(cases) == 6 and cases == packets.frozen_cases()
+    assert len({case["sha256"] for case in cases}) == 6
+    assert {(case["state"]["domain"], case["state"]["partition"]) for case in cases} == {
+        (domain, partition)
+        for domain in ("deductive", "empirical", "computational")
+        for partition in ("development", "held_out")
+    }
+    for case in cases:
+        assert case["sha256"] == rq.freeze(case["state"])
+        assert len(case["state"]["starting_evidence"]) >= 3
+        assert case["state"]["starting_findings"] == []
+    state = cases[0]["state"]
+    result = {
+        "artifacts": [
+            {
+                "id": "finding-1",
+                "claim_or_question": "Synthetic invariant measure claim.",
+                "investigator_output": {
+                    "reasoning_steps": [{"argument": "A finite matrix has a stationary vector."}],
+                    "model": "PRIVATE_ARM_MARKER",
+                },
+                "supervisor_score": 10,
+            }
+        ],
+        "steps": [
+            {
+                "id": "step-1",
+                "role": "investigator",
+                "status": "completed",
+                "output": {"claim": "Synthetic role evidence."},
+            },
+            {
+                "id": "supervisor-1",
+                "role": "supervisor",
+                "status": "completed",
+                "output": {"response": "PRIVATE_ARM_MARKER"},
+            },
+        ],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {
+                        "input_tokens": {"total": 100},
+                        "output_tokens": {"total": None},
+                    }
+                }
+            }
+        },
+    }
+    original = deepcopy(result)
+    kwargs: dict[str, Any] = {
+        "blind_id": "random-case-4d31a9",
+        "seed": 7,
+        "controls": deepcopy(packets.FIXED_CONTROLS),
+        "variant_settings": {"steering": "PRIVATE_ARM_MARKER"},
+    }
+    envelope = packets.make_review_packet(state, result, **kwargs)
+    packet, binding = envelope["packet"], envelope["private_binding"]
+    assert "PRIVATE_ARM_MARKER" not in json.dumps(packet)
+    assert "supervisor-1" not in json.dumps(packet)
+    assert "PRIVATE_ARM_MARKER" in json.dumps(binding)
+    assert "reported_total_tokens" not in packet
+    assert binding["packet_sha256"] == rq.freeze(packet)
+    matched = packets.make_matched_packets(
+        state,
+        [result, deepcopy(result)],
+        blind_ids=["blind-random-a-123", "blind-random-b-456"],
+        seed=7,
+        controls=deepcopy(packets.FIXED_CONTROLS),
+        variant_settings=[{"steering": "light"}, {"steering": "heavy"}],
+        experimental_setting="steering",
+    )
+    assert matched[0]["packet"]["blind_id"] != matched[1]["packet"]["blind_id"]
+    assert "light" not in json.dumps(matched[0]["packet"])
+    assert "heavy" not in json.dumps(matched[1]["packet"])
+    assert matched[0]["private_binding"]["variant_settings"] == {"steering": "light"}
+    try:
+        packets.make_matched_packets(
+            state,
+            [result, deepcopy(result)],
+            blind_ids=["blind-random-a-123", "blind-random-b-456"],
+            seed=7,
+            controls=deepcopy(packets.FIXED_CONTROLS),
+            variant_settings=[
+                {"steering": "light", "supervisor_effort": "low"},
+                {"steering": "heavy", "supervisor_effort": "medium"},
+            ],
+            experimental_setting="steering",
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Multiple changing experimental controls accepted")
+
+    # No invented judgments: empty review remains unknown.
+    unreviewed = packets.bind_review(
+        packet,
+        binding,
+        state,
+        result,
+        [],
+        reviewer_packet_sha256=binding["packet_sha256"],
+    )
+    assert unreviewed["evaluation"]["contributions_per_100k_tokens"] is None
+    assert not unreviewed["evaluation"]["assessment_complete"]
+    # Synthetic test-only judgment checks binding, never empirical efficacy.
+    review = {
+        "finding_id": "finding-1",
+        "reviewer_kind": "human",
+        "reviewer_id": "fixture-reviewer",
+        "kind": "refinement",
+        "rigor": "conditional",
+        "importance": "local",
+        "alignment": "objective",
+        "evidence_ids": ["step-1"],
+        "rationale": "Synthetic binding fixture.",
+    }
+    observed = packets.bind_review(
+        packet,
+        binding,
+        state,
+        result,
+        [review],
+        reviewer_packet_sha256=binding["packet_sha256"],
+    )
+    assert observed["evaluation"]["assessment_complete"]
+    assert observed["evaluation"]["total_tokens"] is None
+    assert rq.decode_observation(rq.encode_observation(observed)) == observed
+    for altered_packet, altered_result, altered_review in (
+        ({**packet, "objective": "Changed"}, result, review),
+        (packet, {**result, "artifacts": [{"id": "finding-1", "claim": "Changed"}]}, review),
+        (packet, result, {**review, "evidence_ids": ["supervisor-1"]}),
+    ):
+        try:
+            packets.bind_review(
+                altered_packet,
+                binding,
+                state,
+                altered_result,
+                [altered_review],
+                reviewer_packet_sha256=binding["packet_sha256"],
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid blind packet binding accepted")
+    assert result == original
+    print("PASS Stage-0 frozen balanced corpus and private blind packet/output binding")
+
+
+def _test_economics() -> None:
+    def step(identifier: str, role: str, strategy: str, items: list[str]) -> dict[str, Any]:
+        body = {
+            "model": "fixture",
+            "instructions": "Investigate",
+            "input": json.dumps({"prior_artifacts": items, "objective": "α"}, ensure_ascii=False),
+            "text": {"format": {"schema": {"type": "object"}}},
+        }
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        return {
+            "id": identifier,
+            "role": role,
+            "strategy_id": strategy,
+            "cycle": 1,
+            "status": "completed",
+            "token_usage_status": "reported",
+            "token_usage": {
+                "input_tokens": 101,
+                "output_tokens": 50,
+                "cached_input_tokens": 20,
+                "reasoning_tokens": 10,
+            },
+            "_observed_audit_integrity": True,
+            "provider_input_audit": {
+                "version": 1,
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "encoding": "zlib+base64-json",
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_bytes": len(raw),
+                "request_body": body,
+            },
+            "model": "fixture",
+        }
+
+    first = step("a", "investigator", "one", ["old", "old"])
+    later = step("b", "investigator", "one", ["old", "changed"])
+    peer = step("c", "skeptic", "one", ["old"])
+    other = step("d", "investigator", "two", ["old"])
+    failed = {
+        "id": "e",
+        "role": "investigator",
+        "strategy_id": "one",
+        "cycle": 1,
+        "status": "interrupted",
+        "resume_sequence": 2,
+    }
+    rows = [first, later, peer, other, failed]
+    projected = research_metrics.project(
+        {},
+        rows,
+        rows,
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: 0.1,
+    )
+    assert projected["session"]["input_tokens"] == {
+        "reported_attempts": 4,
+        "known_subtotal": 404,
+        "total": None,
+    }
+    assert projected["session"]["reasoning_tokens"]["known_subtotal"] == 40
+    assert projected["session"]["api_rate_equivalent_usd"]["total"] is None
+    assert projected["strategies"][1]["input_tokens"]["total"] == 101
+    a, b, c, d, e = projected["attempts"]
+    assert a["context_reuse"]["byte_weights"]["duplicate_within_request"] > 0
+    assert b["context_reuse"]["byte_weights"]["repeated"] > 0
+    assert b["context_reuse"]["byte_weights"]["new"] > 0
+    assert "repeated" not in c["context_reuse"]["byte_weights"]
+    assert "repeated" not in d["context_reuse"]["byte_weights"]
+    for item in (a, b, c, d):
+        assert sum(item["context_allocation"]["estimated_input_tokens"].values()) == 101
+        assert sum(item["context_reuse"]["estimated_input_tokens"].values()) == 101
+    assert e["context_allocation"] is None
+    assert e["input_tokens"] is None
+    assert "changed" not in json.dumps(projected)
+    assert "Investigate" not in json.dumps(projected)
+    malformed = step("f", "investigator", "one", ["new"])
+    malformed["token_usage"]["reasoning_tokens"] = 51
+    malformed["provider_input_audit"]["request_body_bytes"] += 1
+    observed = research_metrics.project(
+        {},
+        [failed, malformed, later],
+        [malformed, later],
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: None,
+    )
+    assert observed["attempts"][1]["reasoning_tokens"] is None
+    assert observed["attempts"][1]["context_allocation"] is None
+    assert "new" not in observed["attempts"][2]["context_reuse"]["byte_weights"]
+    scores = research_metrics.supervisor_timeline(
+        [
+            {
+                "role": "supervisor",
+                "status": "completed",
+                "assessment": {"dimensions": {"objective_alignment": 10, "originality": True}},
+            },
+            {"role": "supervisor", "status": "failed"},
+        ]
+    )
+    assert scores[0]["scores"]["objective_alignment"] == 10
+    assert scores[0]["scores"]["originality"] is None
+    assert all(value is None for value in scores[1]["scores"].values())
+    skipped = {"id": "skipped", "status": "skipped", "cycle": 2, "strategy_id": "one"}
+    slots = research_metrics.supervisor_slots({"supervisor_reviews": [skipped]}, [])
+    assert slots[0]["status"] == "skipped" and not slots[0]["committed"]
+    assert all(value is None for value in slots[0]["scores"].values())
+    interleaved = research_metrics.supervisor_slots(
+        {"supervisor_reviews": [skipped]},
+        [
+            {
+                "id": "r3",
+                "role": "supervisor",
+                "strategy_id": "one",
+                "cycle": 3,
+                "status": "failed",
+            },
+            {
+                "id": "r1",
+                "role": "supervisor",
+                "strategy_id": "one",
+                "cycle": 1,
+                "status": "completed",
+            },
+        ],
+    )
+    assert [row["cycle"] for row in interleaved] == [1, 2, 3]
+    partial = deepcopy(first)
+    partial["id"] = "unattributed"
+    partial.pop("strategy_id")
+    partial["token_usage"] = {"input_tokens": 17, "cached_input_tokens": 19}
+    partial.pop("provider_input_audit")
+    partial["token_usage_status"] = "partial_reported"
+    unknown_scope = research_metrics.project(
+        {"strategy_runs": [{"strategy_id": "one"}, {"strategy_id": "two"}]},
+        [partial, first],
+        [first],
+        inventory_complete=True,
+        unrecorded_attempts=0,
+        estimate_cost=lambda model, usage: 0.1,
+    )
+    assert unknown_scope["session"]["input_tokens"]["total"] == 118
+    assert unknown_scope["session"]["output_tokens"]["total"] is None
+    assert unknown_scope["strategies"][1]["input_tokens"]["total"] is None
+    assert unknown_scope["unattributed_usage"]["strategy"]["input_tokens"]["known_subtotal"] == 17
+    assert "new" not in unknown_scope["attempts"][1]["context_reuse"]["byte_weights"]
+    assert unknown_scope["attempts"][0]["cached_input_tokens"] is None
+    raw_partial = {"usage": {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}}
+    assert obs.partial_provider_usage(raw_partial) == {
+        "input_tokens": 17,
+        "output_tokens": None,
+        "cached_input_tokens": None,
+        "reasoning_tokens": None,
+    }
+    from sigma import research_sessions
+
+    assert research_sessions._usage(raw_partial) is None
+    assert research_sessions._usage({"usage": {**raw_partial["usage"], "output_tokens": 2}}) == {
+        "input_tokens": 17,
+        "output_tokens": 2,
+        "cached_input_tokens": None,
+    }
+
+    # The export path must not expand every compressed request before applying its bound.
+    saved = deepcopy(first)
+    saved["provider_input_audit"].pop("request_body")
+    expansions = []
+
+    def expand(audit: dict[str, Any]) -> None:
+        expansions.append(True)
+        audit["request_body"] = first["provider_input_audit"]["request_body"]
+
+    with patch.object(research_metrics, "MAX_ANALYZED_WIRE_BYTES", 1_000_000):
+        bounded = research_metrics.from_saved_record(
+            {"steps": [saved, {**saved, "id": "second"}], "calls_used": 2},
+            expand_audit=expand,
+            estimate_cost=lambda model, usage: None,
+        )
+    assert len(expansions) == 1
+    assert bounded["wire_attempts_skipped_at_size_limit"] == 1
+    assert bounded["session"]["input_tokens"]["known_subtotal"] == 202
+    coverage = research_metrics.source_coverage(
+        {
+            "supplied_evidence_compilation": {
+                "sources": [
+                    {
+                        "id": "doc",
+                        "sha256": "a" * 64,
+                        "extraction_quality": {"state": "adequate"},
+                    },
+                    {
+                        "id": "doc",
+                        "sha256": "b" * 64,
+                        "extraction_quality": {"state": "inadequate"},
+                    },
+                    {"id": "legacy", "status": "retrieved"},
+                ]
+            }
+        }
+    )
+    assert coverage["source_versions"] == 3
+    assert coverage["extraction_quality"]["adequate"] == 1
+    assert coverage["extraction_quality"]["inadequate"] == 1
+    assert coverage["extraction_quality"]["unknown"] == 1
+    assert coverage["inspected_claims"] is None
+    optional = research_metrics.source_coverage(
+        {
+            "supplied_evidence_compilation": {"sources": []},
+            "optional_external_evidence": [
+                {
+                    "id": "optional",
+                    "status": "retrieved",
+                    "content_sha256": "a" * 64,
+                    "extraction_quality": {"state": "adequate"},
+                }
+            ],
+        }
+    )
+    assert optional["inventory_scope"]["optional_saved_inventory"] is True
+    assert optional["retrieval_status"]["retrieved"] == 1
+    assert optional["source_versions"] == 1
+    _test_passage_development()
+    changes = research_metrics.recorded_research_changes(
+        {"change_counts": {"repetition": 2, "refinement_recorded": 1}, "blockers": []}
+    )
+    assert changes["change_counts"] == {"repetition": 2, "refinement_recorded": 1}
+    assert changes["independent_advancement_rate"] is None
+
+    # Non-ASCII estimates use exact serialized UTF-8 bytes, not character count.
+    ledger = research_budget.new_ledger(
+        call_limit=3,
+        input_token_limit=100_000,
+        output_tokens_per_call=10,
+        cost_limit_usd=1,
+        input_price_per_million=2,
+        output_price_per_million=4,
+    )
+    raw = json.dumps({"input": "λ漢字"}, ensure_ascii=False).encode()
+    reservation = research_budget.reserve_before_dispatch(ledger, call_id="call", request_body=raw)
+    assert reservation["estimated_input_tokens"] == (len(raw) + 3) // 4
+    assert (
+        reservation["input_token_bound"] == len(raw) + research_budget.INPUT_TOKEN_OVERHEAD_PER_CALL
+    )
+    assert reservation["estimate_input_price_per_million"] == 2
+    assert reservation["estimate_price_basis"] == "session_frozen_budget_rates_uncached"
+    research_budget.settle_after_response(ledger, call_id="call", input_tokens=9, output_tokens=3)
+    research_budget.reserve_before_dispatch(ledger, call_id="uncertain", request_body=raw)
+    research_budget.mark_unknown(ledger, call_id="uncertain")
+    estimates = research_metrics.reservation_estimates({"hard_budget_ledger": ledger})
+    assert estimates["observed_pairs"] == 1
+    assert estimates["entries"][0]["actual_minus_estimate"] == 9 - (len(raw) + 3) // 4
+    assert estimates["entries"][1]["settled_input_tokens"] is None
+    assert estimates["entries"][1]["actual_minus_estimate"] is None
+    assert estimates["entries"][0]["request_body_bytes"] == len(raw)
+    assert estimates["entries"][0]["estimate_input_price_per_million"] == 2
+    assert estimates["entries"][0]["estimate_output_price_per_million"] == 4
+    assert estimates["entries"][0]["reserved_output_tokens"] == 10
+    assert (
+        estimates["entries"][0]["estimated_cost_usd_uncached_output_reservation"]
+        == (reservation["estimated_cost_usd_uncached_output_reservation"])
+    )
+    from sigma import project_diagnostic_bundle
+
+    snapshot = project_diagnostic_bundle._saved_evidence(
+        json.dumps({"steps": [], "calls_used": 0, "hard_budget_ledger": ledger}).encode()
+    )
+    assert snapshot["economics"]["predispatch_estimates"] == estimates
+
+
+def _test_passage_development() -> None:
+    # This isolated adapter test substitutes the verifier. The real trusted
+    # frozen source/span validation is covered by PURPLE and integrated replay.
+    basis = {
+        "epistemic_basis": "deductive",
+        "cited_passage_ids": ["passage:one"],
+        "inspection_status": "unknown",
+        "independently_verified": False,
+    }
+    output = {
+        "reasoning_steps": [
+            {"basis_passage_ids": ["passage:one"], "passage_basis": basis},
+            {"basis_passage_ids": ["passage:missing"], "passage_basis": basis},
+            {"argument": "Legacy without passage provenance"},
+        ]
+    }
+    record = {
+        "artifacts": [
+            {
+                "id": "artifact",
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "investigator_output": output,
+                "retracted_by_artifact_ids": ["later"],
+            }
+        ]
+    }
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": output,
+    }
+    body = {
+        "input": json.dumps(
+            {
+                "retrieved_source_passages": [
+                    {
+                        "id": "passage:one",
+                        "source_id": "doc",
+                        "content_sha256": "a" * 64,
+                        "extract_sha256": "b" * 64,
+                    }
+                ]
+            }
+        )
+    }
+    with (
+        patch.object(research_metrics, "find_spec", return_value=object()),
+        patch.object(research_metrics, "import_module") as module,
+    ):
+        verifier = module.return_value
+        verifier.passage_permissions.return_value = {"passage:one"}
+        verifier.claim_basis.return_value = basis
+        result = research_metrics.passage_development(record, row, body)
+        assert result is not None
+        assert result["unknown_claim_rows"] == 2
+        links = result["validated_citation_relations"]
+        assert len(links) == 1
+        assert links[0]["withdrawn"] is True
+        assert links[0]["inspection_status"] == "unknown"
+        assert links[0]["independent_verification"] is None
+        assert links[0]["passages"][0]["content_sha256"] == "a" * 64
+        assert verifier.passage_permissions.call_args.kwargs["record"] is record
+        assert (
+            research_metrics.passage_development(record, {**row, "status": "failed"}, body) is None
+        )
+        verifier.passage_permissions.return_value = set()
+        denied = research_metrics.passage_development(record, row, body)
+        assert denied is not None and not denied["validated_citation_relations"]
+    with patch.object(research_metrics, "find_spec", return_value=None):
+        assert research_metrics.passage_development(record, row, body) is None
+
+
+def _test_independent_rq() -> None:
+    from sigma import rq_benchmarks as rq
+
+    projects = rq.benchmark_projects()
+    assert len(projects) == 6
+    assert {item["state"]["domain"] for item in projects} == {
+        "deductive",
+        "empirical",
+        "computational",
+    }
+    assert sum(item["state"]["partition"] == "held_out" for item in projects) == 3
+    assert projects == rq.benchmark_projects()
+    state = projects[0]["state"]
+    original = deepcopy(state)
+
+    def review(identifier: str, kind: str, importance: str) -> dict[str, Any]:
+        return {
+            "finding_id": identifier,
+            "reviewer_kind": "human",
+            "reviewer_id": "fixture-independent",
+            "kind": kind,
+            "rigor": "supported",
+            "importance": importance,
+            "alignment": "objective",
+            "evidence_ids": ["e"],
+            "rationale": "Synthetic independent evidence judgment.",
+        }
+
+    substantive = review("a", "new", "material")
+    correction = review("b", "correction", "material")
+    repeated = review("c", "repetition", "minor")
+    meaningful = rq.evaluate(
+        [substantive, correction, repeated],
+        finding_ids={"a", "b", "c"},
+        evidence_ids={"e"},
+        total_tokens=200_000,
+    )
+    assert meaningful["material_supported_objective_contributions"] == 2
+    assert meaningful["contributions_per_100k_tokens"] == 1
+    assert meaningful["material_supported_contribution_kinds"]["correction"] == 1
+    superficial = rq.evaluate([repeated], finding_ids={"c"}, evidence_ids={"e"}, total_tokens=10)
+    assert superficial["contributions_per_100k_tokens"] == 0
+    unknown = rq.evaluate(
+        [{**substantive, "reviewer_kind": "supervisor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert unknown["contributions_per_100k_tokens"] is None
+    conflict = rq.evaluate(
+        [substantive, {**substantive, "importance": "minor"}],
+        finding_ids={"a"},
+        evidence_ids={"e"},
+        total_tokens=100,
+    )
+    assert conflict["unassessed_or_conflicting"] == 1
+    assert rq.validated_evaluation(conflict) == conflict
+    forged = {**unknown, "contributions_per_100k_tokens": 100}
+    assert rq.validated_evaluation(forged) is None
+    assert rq.advisory([forged] * 3, [])["state"] == "insufficient_independent_evidence"
+    empty = rq.evaluate([], finding_ids=set(), evidence_ids=set(), total_tokens=100)
+    assert empty["contributions_per_100k_tokens"] is None
+    assert rq.advisory([superficial] * 3, [])["state"] == "insufficient_independent_evidence"
+    assert rq.advisory([unknown] * 3, [])["state"] == "insufficient_independent_evidence"
+    assert rq.advisory([superficial] * 3, [{"kind": "source"}])["state"] == "prerequisite_review"
+    assert rq.advisory([superficial] * 3, [])["automatic_stop"] is False
+    rates = research_metrics.obligation_rates(
+        {
+            "version": 2,
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "alias_ids": ["legacy"],
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {
+                            "status": "addressed",
+                            "timestamp": "2026-01-01T01:10:00+00:00",
+                            "basis_validation": "accepted_exact_wire",
+                        },
+                        {"status": "unresolved", "timestamp": "2026-01-01T01:20:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert rates["unique_created"] == rates["unique_addressed"] == rates["unique_reopened"] == 1
+    assert rates["observed_aliases_all_time"] == 1
+    assert rates["deduplication_rate"] is None
+    assert rates["creation_per_hour"] == 1
+    unordered = research_metrics.obligation_rates(
+        {
+            "unavailable_session_count": 0,
+            "obligations": [
+                {
+                    "obligation_id": "o1",
+                    "first_observed_at": "2026-01-01T01:00:00+00:00",
+                    "disposition_history": [
+                        {"status": "addressed", "observed_at": "2026-01-01T01:20:00+00:00"},
+                        {"status": "unresolved", "observed_at": "2026-01-01T01:10:00+00:00"},
+                    ],
+                },
+            ],
+        },
+        window_start="2026-01-01T01:00:00+00:00",
+        window_end="2026-01-01T02:00:00+00:00",
+    )
+    assert unordered["status"] == "incomplete"
+    assert unordered["resolution_per_hour"] is None
+    assert unordered["unique_reopened"] == 0
+    observed_ledger: dict[str, Any] = {
+        "version": 2,
+        "unavailable_session_count": 0,
+        "disposition_history_complete": True,
+        "observed_window": {
+            "status": "available",
+            "window_start": "2026-01-01T01:00:00+00:00",
+            "window_end": "2026-01-01T02:00:00+00:00",
+            "incomplete_session_count": 0,
+        },
+        "obligations": [
+            {
+                "obligation_id": "canonical",
+                "first_observed_at": "2026-01-01T01:00:00+00:00",
+                "disposition_history": [
+                    {
+                        "status": "addressed",
+                        "observed_at": "2026-01-01T02:00:00+00:00",
+                        "basis_validation": "accepted_exact_wire",
+                    },
+                ],
+            }
+        ],
+    }
+    observed = research_metrics.project_obligation_rates(observed_ledger)
+    assert observed["unique_created"] == 1
+    assert observed["unique_addressed"] == 1
+    assert observed["resolution_per_hour"] == 1
+    assert observed["deduplication_rate"] is None
+    unsupported = deepcopy(observed_ledger)
+    unsupported["counts"] = {"addressed": 0}
+    unsupported["reported_counts"] = {"addressed": 1}
+    unsupported["obligations"][0]["disposition_history"][0]["basis_validation"] = (
+        "accepted_basis_unavailable"
+    )
+    unverified = research_metrics.project_obligation_rates(unsupported)
+    assert unverified["unique_addressed"] == 0
+    assert unverified["unique_reported_addressed"] == 1
+    assert unverified["unique_unsupported_reported_addressed"] == 1
+    assert unverified["current_effective_addressed"] == 0
+    assert unverified["current_reported_addressed"] == 1
+    assert unverified["resolution_per_hour"] == 0
+    legacy_ledger = {**observed_ledger, "version": 1}
+    assert research_metrics.project_obligation_rates(legacy_ledger)["resolution_per_hour"] is None
+    invalidated = {**observed_ledger, "counts": {"addressed": 0}}
+    history = research_metrics.project_obligation_rates(invalidated)
+    assert history["unique_addressed"] == 1 and history["current_effective_addressed"] == 0
+    partial = {**observed_ledger, "chronology_unknown_count": 1}
+    assert research_metrics.project_obligation_rates(partial)["resolution_per_hour"] is None
+    assert research_metrics.project_obligation_rates({})["status"] == "unavailable"
+    # Canonical producer event identity, not wording or a guessed timestamp.
+    timed = deepcopy(observed_ledger)
+    timed["alias_history_complete"] = True
+    event = {
+        "kind": "canonical_alias_recorded",
+        "event_id": "a" * 64,
+        "canonical_id": "canonical",
+        "alias_id": "b" * 64,
+        "equivalence_key": "c" * 64,
+        "merge_at": "2026-01-01T01:30:00+00:00",
+        "observed_at": "2026-01-01T01:30:00+00:00",
+    }
+    timed["obligations"][0]["alias_observations"] = [
+        event,
+        deepcopy(event),
+        {
+            "kind": "equivalent_original_observed",
+            "text": "Equivalent recorded wording",
+            "observed_at": event["observed_at"],
+            "merge_at": None,
+        },
+    ]
+    dedup = research_metrics.project_obligation_rates(timed)
+    assert dedup["observed_timed_alias_merges"] == 1
+    assert dedup["equivalent_original_observations"] == 1
+    assert dedup["deduplication_rate"] == 1
+    assert (
+        research_metrics.obligation_rates(
+            timed,
+            window_start="2026-01-01T01:00:00+00:00",
+            window_end="2026-01-01T01:30:00+00:00",
+        )["observed_timed_alias_merges"]
+        == 0
+    )
+    assert (
+        research_metrics.obligation_rates(
+            timed,
+            window_start="2026-01-01T01:30:00+00:00",
+            window_end="2026-01-01T02:00:00+00:00",
+        )["observed_timed_alias_merges"]
+        == 1
+    )
+    legacy = {**timed, "alias_history_complete": False}
+    assert research_metrics.project_obligation_rates(legacy)["deduplication_rate"] is None
+    assert research_metrics.project_obligation_rates(legacy)["observed_timed_alias_merges"] == 1
+    conflicting = deepcopy(timed)
+    conflicting["obligations"][0]["alias_observations"].append({**event, "event_id": "d" * 64})
+    rejected = research_metrics.project_obligation_rates(conflicting)
+    assert rejected["observed_timed_alias_merges"] == 0
+    assert rejected["conflicting_alias_event_count"] == 2
+    assert rejected["deduplication_rate"] is None
+
+    def observation(seed: int, variant: str, evaluation: dict[str, Any]) -> dict[str, Any]:
+        result = {
+            "artifacts": [
+                {"id": identifier, "claim": variant} for identifier in evaluation["finding_ids"]
+            ],
+            "steps": [{"id": "e", "status": "completed", "output": {"argument": variant}}],
+            "outcome": {
+                "metrics": {
+                    "economics": {
+                        "session": {
+                            "input_tokens": {"total": evaluation["total_tokens"]},
+                            "output_tokens": {"total": 0},
+                        }
+                    }
+                }
+            },
+        }
+        return rq.replay_observation(
+            state,
+            result,
+            evaluation["review_observations"],
+            seed=seed,
+            controls={"model": "fixture", "effort": "fixed"},
+            variant_settings={"variant": variant},
+            reviewed_output_sha256=rq.freeze(rq.replay_output(result)),
+        )
+
+    a = [observation(1, "a", superficial), observation(2, "a", superficial)]
+    b = [observation(1, "b", meaningful), observation(2, "b", meaningful)]
+    matched = rq.compare(state, a, b)
+    assert matched["mean_rate_delta"] == 1
+    assert matched["sample_rate_delta_stddev"] == 0
+    assert state == original
+    assert rq.decode_evaluation(rq.encode_evaluation(meaningful)) == meaningful
+    assert rq.decode_observation(rq.encode_observation(a[0])) == a[0]
+    # The private evaluation path refuses credential-like content without
+    # mutating the reviewed output or invalidating a valid attestation.
+    private_review = {
+        **substantive,
+        "rationale": "Synthetic credential marker: password=fixture-secret",
+    }
+    private_eval = rq.evaluate(
+        [private_review], finding_ids={"a"}, evidence_ids={"e"}, total_tokens=100
+    )
+    assert private_eval["assessment_complete"]
+    try:
+        rq.encode_evaluation(private_eval)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Credential-bearing independent evaluation exported")
+    private_observation = observation(3, "a", private_eval)
+    assert rq.validated_observation(private_observation) == private_observation
+    try:
+        rq.encode_observation(private_observation)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Credential-bearing bound observation exported")
+    for decoder in (rq.decode_evaluation, rq.decode_observation):
+        try:
+            decoder(b" " * (rq.MAX_EVALUATION_BYTES + 1))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Oversized independent import accepted")
+
+    assert rq.validated_observation(meaningful) is None
+    fixture: dict[str, Any] = {
+        "artifacts": [{"id": "a", "claim_or_question": "Synthetic result"}],
+        "steps": [{"id": "e", "status": "completed", "output": {"argument": "fixture"}}],
+        "outcome": {
+            "metrics": {
+                "economics": {
+                    "session": {"input_tokens": {"total": 70}, "output_tokens": {"total": 30}}
+                }
+            }
+        },
+    }
+    fixture_original = deepcopy(fixture)
+    observation_digest = rq.freeze(rq.replay_output(fixture))
+    replayed = rq.replay_observation(
+        state,
+        fixture,
+        [substantive],
+        seed=1,
+        controls={"model": "fixture"},
+        variant_settings={"variant": "a"},
+        reviewed_output_sha256=observation_digest,
+    )
+    assert replayed["evaluation"]["total_tokens"] == 100
+    assert rq.validate_replay_output(replayed["output"])
+    assert rq.validated_observation(replayed) == replayed
+    for key in ("finding_digests", "evidence_digests", "reported_total_tokens"):
+        stripped = deepcopy(replayed)
+        stripped["output"].pop(key)
+        stripped["reviewed_output_sha256"] = rq.freeze(stripped["output"])
+        assert rq.validated_observation(stripped) is None
+    stale = deepcopy(replayed)
+    stale["output"]["finding_digests"]["a"] = "f" * 64
+    stale["reviewed_output_sha256"] = rq.freeze(stale["output"])
+    stale.pop("review_binding_sha256")
+    stale["review_binding_sha256"] = rq.freeze(stale)
+    assert rq.validated_observation(stale) is None
+    assert not rq.validate_replay_output({**replayed["output"], "evidence_digests": {}})
+    assert replayed["evaluation"]["contributions_per_100k_tokens"] == 1000
+    assert fixture == fixture_original
+    saved_records: list[dict[str, Any]] = []
+    windows: list[dict[str, Any]] = []
+    for number in (1, 2, 3):
+        saved = deepcopy(fixture)
+        saved.update(
+            id=f"session-{number}",
+            project_id="project",
+            session_number=number,
+            status="ended",
+            created_at=_at(number * 100).isoformat(),
+            updated_at=_at(number * 100 + 90).isoformat(),
+        )
+        saved["artifacts"][0]["id"] = f"finding-{number}"
+        saved["artifacts"][0]["claim_or_question"] = f"Repetition {number}"
+        saved["steps"][0]["id"] = f"evidence-{number}"
+        saved_records.append(saved)
+        assessment = {
+            **substantive,
+            "finding_id": f"finding-{number}",
+            "evidence_ids": [f"evidence-{number}"],
+            "kind": "repetition",
+            "importance": "minor",
+        }
+        observed = rq.replay_observation(
+            state,
+            saved,
+            [assessment],
+            seed=number,
+            controls={},
+            variant_settings={},
+            reviewed_output_sha256=rq.freeze(rq.replay_output(saved)),
+        )
+        windows.append(rq.observed_window([saved], observed))
+    assert rq.advisory(windows, [], saved_records=saved_records)["state"] == (
+        "review_possible_diminishing_returns"
+    )
+    assert rq.advisory([windows[0]] * 3, [], saved_records=saved_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    assert rq.advisory(windows[::-1], [], saved_records=saved_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    overlap_records = deepcopy(saved_records)
+    overlap_records[1]["created_at"] = _at(150).isoformat()
+    overlap_windows = [
+        rq.observed_window([record], window["observation"])
+        for record, window in zip(overlap_records, windows, strict=True)
+    ]
+    assert rq.advisory(overlap_windows, [], saved_records=overlap_records)["state"] == (
+        "insufficient_independent_evidence"
+    )
+    assert (
+        research_metrics.attach_independent_advisory({}, windows, saved_records=saved_records)[
+            "advisory"
+        ]["state"]
+        == "review_possible_diminishing_returns"
+    )
+    partial = rq.compare(state, a, [observation(1, "b", conflict), b[1]])
+    assert partial["rate_pairs_available"] == 1
+    for invalid in (
+        [{**b[0], "evaluation": forged}, b[1]],
+        [b[0], {**b[1], "variant_settings": {"variant": "a"}}],
+        [b[0], {**b[1], "controls": {"model": "different"}}],
+        [b[0], {**b[1], "output": {**b[1]["output"], "findings": ["tampered"]}}],
+    ):
+        try:
+            rq.compare(state, a, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Tampered or heterogeneous comparison accepted")
+    try:
+        rq.compare(state, a, [{**b[0], "starting_sha256": "bad"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Different starting states accepted")
+    try:
+        rq.compare(state, a, [{**b[0], "mode": "live"}, b[1]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Live benchmark observation accepted")
+
+
+def run_integrated_measurement_checks() -> None:
+    """Mandatory combined-tree fixture; missing peer code is a failure, not a skip."""
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    quality = import_module("sigma.research_source_quality")
+    note = "Verify whether a conditional boundary is sufficient"
+    group = lifecycle.group_digest(note, strategy_id="strategy", assumptions=[])
+    legacy = lifecycle.legacy_digest(
+        note, project_id="project", strategy_id="strategy", assumptions=[]
+    )
+    identity_state = json.dumps(
+        {"next": 2, "by_digest": {legacy: "o1"}, "groups": {group: "o1"}}
+    ).encode()
+    records = [
+        {
+            "id": "session",
+            "project_id": "project",
+            "created_at": _at(0).isoformat(),
+            "updated_at": _at(3600).isoformat(),
+            "steps": [],
+            "artifacts": [
+                {
+                    "id": "artifact",
+                    "strategy_id": "strategy",
+                    "created_at": _at(100).isoformat(),
+                    "open_obligations": [note],
+                }
+            ],
+        }
+    ]
+    original = deepcopy(records)
+    rates = research_metrics.frozen_obligation_rates(records, identity_state=identity_state)
+    assert rates["unique_created"] == 1
+    assert rates["creation_per_hour"] == 1
+    assert rates["deduplication_rate"] is None
+    assert records == original
+
+    source_text = "The saved spectral boundary is a conditional mathematical claim."
+    record = {
+        "optional_external_evidence": [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source_text,
+                "excerpt_sha256": hashlib.sha256(source_text.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+    }
+    found = quality.lookup_saved_passages(record, query="spectral boundary")
+    assert found["status"] == "available"
+    context = {"retrieved_source_passages": found["passages"]}
+    passage = found["passages"][0]
+    claim: dict[str, Any] = {"basis_passage_ids": [passage["id"]]}
+    claim["passage_basis"] = quality.claim_basis(claim, context, record=record)
+    row = {
+        "id": "attempt",
+        "role": "investigator",
+        "status": "completed",
+        "strategy_id": "strategy",
+        "cycle": 1,
+        "output": {"reasoning_steps": [claim]},
+    }
+    body = {"input": json.dumps(context)}
+    result = research_metrics.passage_development(record, row, body)
+    assert result is not None and len(result["validated_citation_relations"]) == 1
+    assert result["validated_citation_relations"][0]["inspection_status"] == "unknown"
+    altered = deepcopy(context)
+    altered["retrieved_source_passages"][0]["text"] = "untrusted alteration"
+    denied = research_metrics.passage_development(record, row, {"input": json.dumps(altered)})
+    assert denied is not None and not denied["validated_citation_relations"]
+    print("PASS integrated canonical obligation and trusted-source measurement")
+
+
+def _test_canonical_resolution_export(path: Any) -> None:
+    """Actual path-backed and immutable snapshot readers agree on accepted closure."""
+    from uuid import uuid4
+
+    from sigma.project_bundle import read_file, write_file
+    from sigma.projects import initialize_project
+    from sigma.research_evidence_catalog import build_catalog
+
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    research_sessions = import_module("sigma.research_sessions")
+    view = initialize_project(
+        path, "Canonical rate fixture", "Verify a scoped claim.", research_mode="mathematical"
+    )
+    project_id = view.project.id
+    strategy_id, sid = str(uuid4()), str(uuid4())
+    note = "Verify whether every X is finite."
+    group = lifecycle.group_digest(note, strategy_id=strategy_id, assumptions=[])
+    legacy = lifecycle.legacy_digest(
+        note, project_id=project_id, strategy_id=strategy_id, assumptions=[]
+    )
+    identity = json.dumps(
+        {"next": 2, "by_digest": {legacy: "o1"}, "groups": {group: "o1"}}
+    ).encode()
+    identity_path = "research-sessions/obligation-ids.json"
+    write_file(view.path, identity_path, identity)
+    scope = {
+        "session_id": sid,
+        "project_id": project_id,
+        "strategy_id": strategy_id,
+        "assumptions": [],
+    }
+    proof = {
+        **scope,
+        "id": "first",
+        "created_at": _at(100).isoformat(),
+        "open_obligations": [note],
+        "reasoning_steps": [{"argument": "An explicit complete supporting argument."}],
+    }
+    review = {
+        "obligation_id": "o1",
+        "status": "addressed",
+        "basis_artifact_ids": ["first"],
+        "basis_step_ids": [],
+        "rationale": "Explicitly supported scoped fixture disposition.",
+    }
+    output = {"obligation_reviews": [review]}
+    closed = {
+        **scope,
+        "id": "accepted-close",
+        "created_at": _at(200).isoformat(),
+        "strategy_cycle": 4,
+        "open_obligations": [],
+        "obligation_lifecycle_version": 1,
+        "skeptic_output": output,
+    }
+    wire_context = {
+        "strategy_id": strategy_id,
+        "scheduler_version": 2,
+        "prior_artifacts": [proof],
+        "obligation_ledger": [{"obligation_id": "o1", "status": "unresolved"}],
+        "context_manifest": {},
+    }
+    wire_context["evidence_catalog"] = build_catalog(wire_context)
+    research_sessions._refresh_context_manifest_bytes(wire_context)
+    audit = research_sessions._role_input_audit(
+        {
+            "model": "gpt-6-sol",
+            "reasoning_effort": "medium",
+            "mode": "chatgpt",
+            "obligation_lifecycle_version": 1,
+        },
+        "skeptic",
+        wire_context,
+        None,
+    )
+    audit["status"] = "provider_response_received"
+    step = {
+        "role": "skeptic",
+        "status": "completed",
+        "strategy_id": strategy_id,
+        "cycle": 4,
+        "output": output,
+        "provider_input_audit": audit,
+    }
+    record = {
+        "id": sid,
+        "session_number": 1,
+        "project_id": project_id,
+        "project_path": view.path,
+        "strategy_id": strategy_id,
+        "status": "ended",
+        "created_at": _at(0).isoformat(),
+        "updated_at": _at(3600).isoformat(),
+        "artifacts": [proof, closed],
+        "steps": [step],
+    }
+    for corrupt in (False, True):
+        saved = deepcopy(record)
+        if corrupt:
+            saved["steps"][0]["provider_input_audit"]["request_body_sha256"] = "0" * 64
+        research_sessions._save(view.path, saved)
+        canonical = research_sessions.project_obligation_ledger(view.path)
+        assert canonical["version"] == 2
+        records, unavailable = research_sessions.read_session_snapshot(view.path)
+        frozen = deepcopy(records)
+        exported = research_metrics.frozen_obligation_rates(
+            records,
+            identity_state=read_file(view.path, identity_path),
+            unavailable=unavailable,
+        )
+        assert exported == research_metrics.project_obligation_rates(canonical)
+        assert records == frozen
+        assert read_file(view.path, identity_path) == identity
+        assert exported["unique_reported_addressed"] == 1
+        assert exported["unique_addressed"] == (0 if corrupt else 1)
+        assert exported["current_effective_addressed"] == (0 if corrupt else 1)
+        assert exported["current_reported_addressed"] == 1
+        assert exported["resolution_per_hour"] == (0 if corrupt else 1)
+    print("PASS canonical v2 path-backed/frozen resolution rates and corrupted wire exclusion")
+
+
+def _test_actual_canonical_alias_events(path: Any) -> None:
+    """Exercise GREEN's actual durable allocator, retry and frozen consumer."""
+    from uuid import uuid4
+
+    from sigma.project_bundle import read_file
+    from sigma.projects import initialize_project
+
+    sessions = import_module("sigma.research_sessions")
+    lifecycle = import_module("sigma.obligation_lifecycle")
+    allocator = import_module("sigma.project_obligation_ids")
+    view = initialize_project(path, "Alias event fixture", "Check a scoped claim.")
+    project_id = view.project.id
+    strategy_id, sid = str(uuid4()), str(uuid4())
+    notes = ["Check whether every X is finite.", "Determine whether every X is finite."]
+    groups = [
+        lifecycle.group_digest(note, strategy_id=strategy_id, assumptions=[]) for note in notes
+    ]
+    assert groups[0] == groups[1]
+    digests = [
+        lifecycle.legacy_digest(
+            note, project_id=project_id, strategy_id=strategy_id, assumptions=[]
+        )
+        for note in notes
+    ]
+    assert digests[0] != digests[1]
+    group = groups[0]
+    start = datetime.now(UTC)
+    first, _ = allocator.assign_project_obligation_groups(view.path, {group: [digests[0]]})
+    second, _ = allocator.assign_project_obligation_groups(view.path, {group: digests})
+    assert first == second
+    end = datetime.now(UTC)
+    identity_member = "research-sessions/obligation-ids.json"
+    frozen_identity = read_file(view.path, identity_member)
+    again, _ = allocator.assign_project_obligation_groups(view.path, {group: digests})
+    assert again == first
+    assert read_file(view.path, identity_member) == frozen_identity
+    record = {
+        "id": sid,
+        "session_number": 1,
+        "project_id": project_id,
+        "project_path": view.path,
+        "strategy_id": strategy_id,
+        "status": "ended",
+        "created_at": start.isoformat(),
+        "updated_at": end.isoformat(),
+        "steps": [],
+        "artifacts": [
+            {
+                "id": f"alias-{index}",
+                "session_id": sid,
+                "project_id": project_id,
+                "strategy_id": strategy_id,
+                "created_at": at.isoformat(),
+                "open_obligations": [note],
+            }
+            for index, (note, at) in enumerate(zip(notes, (start, end), strict=True))
+        ],
+    }
+    sessions._save(view.path, record)
+    ledger = sessions.project_obligation_ledger(view.path)
+    assert ledger["alias_history_complete"] is True, ledger
+    assert len(ledger["obligations"]) == 1
+    events = [
+        event
+        for event in ledger["obligations"][0]["alias_observations"]
+        if event.get("kind") == "canonical_alias_recorded"
+    ]
+    assert len(events) == 1, events
+    event = events[0]
+    assert event["canonical_id"] == first[group]
+    assert event["alias_id"] == digests[1]
+    stamp = datetime.fromisoformat(event["merge_at"])
+    assert start <= stamp <= end
+    rates = research_metrics.project_obligation_rates(ledger)
+    assert rates["observed_timed_alias_merges"] == 1
+    assert abs(rates["deduplication_rate"] * (end - start).total_seconds() / 3600 - 1) < 1e-9
+    records, unavailable = sessions.read_session_snapshot(view.path)
+    assert (
+        research_metrics.frozen_obligation_rates(
+            records, identity_state=frozen_identity, unavailable=unavailable
+        )
+        == rates
+    )
+    assert read_file(view.path, identity_member) == frozen_identity
+    print("PASS actual canonical alias event, retry idempotence and frozen window rate")
+
+
+def _assert_partial_measurement(
+    receipts: list[tuple[int, str, str]], saved: dict[str, Any], economics: dict[str, Any]
+) -> None:
+    """Reconcile an independent offline transport log to exact persisted receipt identities."""
+    steps = saved["steps"]
+    measured = economics["attempts"]
+    summary = economics["session"]
+    ledger = saved["hard_budget_ledger"]
+    assert isinstance(ledger, dict), "Configured hard budget was not persisted"
+    # Only bounded structural metadata: no raw requests, outputs or provider secrets.
+    diagnostic = {
+        "transport": [(cycle, role, digest[:12]) for cycle, role, digest in receipts[:4]],
+        "saved": [
+            {
+                "id": row.get("id"),
+                "role": row.get("role"),
+                "cycle": row.get("cycle"),
+                "usage": row.get("observed_token_usage"),
+                "status": row.get("token_usage_status"),
+                "budget": row.get("hard_budget_status"),
+            }
+            for row in steps[:4]
+        ],
+        "projected": [
+            {
+                key: row.get(key)
+                for key in (
+                    "attempt_id",
+                    "role",
+                    "cycle",
+                    "receipt",
+                    "input_tokens",
+                    "output_tokens",
+                )
+            }
+            for row in measured[:4]
+        ],
+        "input_summary": summary["input_tokens"],
+        "output_summary": summary["output_tokens"],
+        "ledger": [(row.get("call_id"), row.get("status")) for row in ledger["calls"][:4]],
+    }
+    # An unknown hard-budget receipt blocks subsequent provider dispatch.
+    slots = [(cycle, role) for cycle, role, _ in receipts]
+    assert slots == [(1, "investigator")], diagnostic
+    assert len({digest for _, _, digest in receipts}) == len(receipts), diagnostic
+    accepted_ids: set[str] = set()
+    for cycle, role, digest in receipts:
+        matches = [
+            row
+            for row in steps
+            if row.get("cycle") == cycle
+            and row.get("role") == role
+            and row.get("provider_input_audit", {}).get("request_body_sha256") == digest
+        ]
+        assert len(matches) == 1, diagnostic
+        step = matches[0]
+        identifier = step["id"]
+        assert isinstance(identifier, str) and identifier not in accepted_ids, diagnostic
+        accepted_ids.add(identifier)
+        assert step["provider_input_audit"]["status"] == "provider_response_received", diagnostic
+        assert step["observed_token_usage"] == {
+            "input_tokens": 17,
+            "output_tokens": None,
+            "cached_input_tokens": None,
+            "reasoning_tokens": None,
+        }, diagnostic
+        assert step["token_usage_status"] == "unavailable", diagnostic
+        assert step.get("hard_budget_status") == "unknown_usage_reserved", diagnostic
+        projected = [row for row in measured if row.get("attempt_id") == identifier]
+        assert len(projected) == 1, diagnostic
+        row = projected[0]
+        assert row["receipt"] == "confirmed", diagnostic
+        assert (row["cycle"], row["role"]) == (cycle, role), diagnostic
+        assert row["input_tokens"] == 17 and row["output_tokens"] is None, diagnostic
+        assert row["cached_input_tokens"] is None, diagnostic
+        assert row["api_rate_equivalent_usd"] is None, diagnostic
+        reservations = [row for row in ledger["calls"] if row.get("call_id") == identifier]
+        assert len(reservations) == 1 and reservations[0]["status"] == "unknown", diagnostic
+        assert reservations[0]["input_token_bound"] > 0, diagnostic
+        assert reservations[0]["output_token_reservation"] > 0, diagnostic
+    # Do not permit an unobserved metered or duplicated attempt to explain the subtotal.
+    assert len(accepted_ids) == len(receipts), diagnostic
+    confirmed = [row["attempt_id"] for row in measured if row["receipt"] == "confirmed"]
+    assert len(confirmed) == len(accepted_ids) and set(confirmed) == accepted_ids, diagnostic
+    for row in measured:
+        if row["attempt_id"] not in accepted_ids:
+            assert row["input_tokens"] is None and row["output_tokens"] is None, diagnostic
+    assert summary["input_tokens"]["reported_attempts"] == len(receipts), diagnostic
+    assert summary["input_tokens"]["known_subtotal"] == 17 * len(receipts), diagnostic
+    assert summary["output_tokens"]["reported_attempts"] == 0, diagnostic
+    assert summary["output_tokens"]["total"] is None, diagnostic
+    assert ledger["blocked_reason"], diagnostic
+    print(
+        f"PASS partial usage reconciliation: {len(receipts)} exact transport receipts, "
+        f"{17 * len(receipts)} reported input tokens, unknown output and retained liability"
+    )
+
+
+def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None:
+    """Capture actual saved production metrics through the private diagnostic archive."""
+    from pathlib import Path
+
+    from sigma import project_bundle, project_diagnostic_bundle, research_sessions
+
+    source = Path(path)
+    members = project_bundle._files(source, include_private=False)
+    original = dict(members)
+    raw_record = members[f"research-sessions/{saved['id']}.json"]
+    projected = research_metrics.from_saved_record(
+        json.loads(raw_record),
+        expand_audit=research_sessions._expand_role_input_audit,
+        estimate_cost=research_sessions._estimate_cost,
+    )
+    captured = project_diagnostic_bundle.capture(
+        source, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+    )
+    assert captured
+    archive = project_diagnostic_bundle.encode(captured)
+    assert archive["private"] is True
+    decoded = project_diagnostic_bundle.decode(
+        archive, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+    )
+    assert decoded == captured
+    snapshot = next(
+        json.loads(raw)
+        for raw in decoded.values()
+        if json.loads(raw)["source_session_id"] == saved["id"]
+    )
+    economics = snapshot["saved_evidence"]["economics"]
+    # Every metric family survives compression/import, including nulls,
+    # definitions, per-attempt settings, context estimates and provenance.
+    assert set(projected) <= set(economics)
+    assert {key: economics[key] for key in projected} == projected
+    assert "project_obligation_rates" in economics
+    assert economics["advisory"]["automatic_stop"] is False
+    assert economics["definitions"] == projected["definitions"]
+    assert all(
+        key in economics
+        for key in (
+            "session",
+            "roles",
+            "strategies",
+            "turns",
+            "attempts",
+            "retry_origins",
+            "source_coverage",
+            "recorded_research_changes",
+            "predispatch_estimates",
+            "supervisor_timeline",
+        )
+    )
+    try:
+        project_diagnostic_bundle.decode(archive, members, budget=1)
+    except project_bundle.BundleError:
+        pass
+    else:
+        raise AssertionError("Oversized private diagnostic import accepted")
+    # Numeric category labels must survive, but never arbitrary metadata.
+    numeric: dict[str, Any] = {
+        "attempts": [
+            {"context_allocation": {"byte_weights": {"audit_metadata": 4, "tool_metadata": 5}}}
+        ]
+    }
+    assert project_diagnostic_bundle._clean_economics(numeric) == numeric
+    bad_category = deepcopy(numeric)
+    bad_category["attempts"][0]["context_allocation"]["byte_weights"]["audit_metadata"] = (
+        "fixture-secret"
+    )
+    assert project_diagnostic_bundle._clean_economics(bad_category) != bad_category
+    # Round-trip an explicit independent assessment bound to this saved result.
+    # Fixture-only human judgments are supplied offline; no evaluator is called.
+    from sigma import rq_benchmarks as rq
+
+    result = {**saved, "outcome": {"metrics": {"economics": projected}}}
+    output = rq.replay_output(result)
+    assessments = [
+        {
+            "finding_id": identifier,
+            "reviewer_kind": "human",
+            "reviewer_id": "fixture-independent",
+            "kind": "refinement",
+            "rigor": "conditional",
+            "importance": "local",
+            "alignment": "objective",
+            "evidence_ids": [identifier],
+            "rationale": "Synthetic private export round-trip judgment.",
+        }
+        for identifier in output["finding_ids"]
+    ]
+    observation = rq.replay_observation(
+        {"project_id": saved["project_id"], "session_id": saved["id"]},
+        result,
+        assessments,
+        seed=1,
+        controls={"model": saved["model"], "reasoning_effort": saved["reasoning_effort"]},
+        variant_settings={"fixture": "private_archive"},
+        reviewed_output_sha256=rq.freeze(output),
+    )
+    assert rq.decode_observation(rq.encode_observation(observation)) == observation
+    evaluation = observation["evaluation"]
+    assert rq.decode_evaluation(rq.encode_evaluation(evaluation)) == evaluation
+    assert observation["output"]["reported_total_tokens"] == output["reported_total_tokens"]
+    if projected["session"]["output_tokens"]["total"] is None:
+        assert evaluation["total_tokens"] is None
+        assert evaluation["contributions_per_100k_tokens"] is None
+    # A valid digest and compression cannot authorize credential-bearing data.
+    unsafe = deepcopy(snapshot)
+    unsafe["saved_evidence"]["economics"]["authorization"] = "fixture-secret"
+    raw = project_diagnostic_bundle._json(unsafe)
+    digest = hashlib.sha256(raw).hexdigest()
+    forged = {
+        "version": archive["version"],
+        "private": True,
+        "sessions": {saved["id"]: [digest]},
+        "blobs": {digest: project_bundle._compressed_member(raw)},
+    }
+    try:
+        project_diagnostic_bundle.decode(
+            forged, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
+        )
+    except project_bundle.BundleError:
+        pass
+    else:
+        raise AssertionError("Unsafe private economics import accepted")
+    assert members == original
+    assert project_bundle._files(source, include_private=False) == original
+    print("PASS all private measurement families round-trip, bounds and passive import")
+
+
+async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
+    """Production scheduler and durable records under the existing offline transport."""
+    from uuid import uuid4
+
+    import httpx
+    from provider_replay import synthetic_transport
+    from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+    from sigma import research_sessions
+
+    view, strategy, credential, config = await setup(path)
+    limits = {
+        **research_sessions.NEW_DEFAULT_LIMITS,
+        "research_rounds": 2 if passage else 1,
+        "turns_per_round": 1,
+        "model_calls": 4 if passage else 2,
+    }
+    if not passage:
+        # Unknown-liability assertions require a real configured hard budget.
+        limits.update(
+            maximum_input_tokens_per_session=200_000,
+            maximum_estimated_cost_usd=10.0,
+        )
+    calls: list[tuple[int, str]] = []
+    partial_receipts: list[tuple[int, str, str]] = []
+    source = "A saved spectral boundary is a conditional mathematical claim."
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"]
+        calls.append((cycle, role))
+        if role == "research_investigator":
+            output = investigation(cycle)
+            if passage and cycle == 2:
+                supplied = context["retrieved_source_passages"]
+                assert supplied
+                output["reasoning_steps"][0]["basis_passage_ids"] = [supplied[0]["id"]]
+        else:
+            output = skeptic(cycle)
+            if passage and cycle == 1:
+                output["context_requests"] = [
+                    {"kind": "external_evidence", "target": "spectral boundary"}
+                ]
+        raw = provider_response(output)
+        if not passage:
+            assert role in ("research_investigator", "research_skeptic")
+            digest = hashlib.sha256(request.content).hexdigest()
+            partial_receipts.append((cycle, role.removeprefix("research_"), digest))
+            raw["usage"] = {"input_tokens": 17, "input_tokens_details": {"cached_tokens": 99}}
+        return httpx.Response(200, json=raw)
+
+    async def defer_worker(*_args: Any) -> None:
+        return None
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(research_sessions, "get_limits", return_value=limits),
+        patch.object(research_sessions, "_worker", new=defer_worker),
+    ):
+        started = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+    record = research_sessions._read(str(path), started["id"])
+    if not passage:
+        assert isinstance(record["hard_budget_ledger"], dict), "Hard budget was not initialized"
+    if passage:
+        assert record["research_context_version"] == 3
+        record["optional_external_evidence"] = [
+            {
+                "id": "saved-source",
+                "status": "retrieved",
+                "excerpt": source,
+                "excerpt_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                "content_sha256": "a" * 64,
+            }
+        ]
+        research_sessions._save(str(path), record)
+    with synthetic_transport(credential, config, handler):
+        await research_sessions._worker(started["id"], str(path))
+        finished = await wait_for(path, started["id"])
+    saved = research_sessions._read(str(path), started["id"])
+    economics = finished["outcome"]["metrics"]["economics"]
+    if passage:
+        assert len(calls) == 4 and finished["status"] == "ended"
+        accepted = next(
+            row for row in saved["steps"] if row["role"] == "investigator" and row["cycle"] == 2
+        )
+        assert (
+            accepted["output"]["reasoning_steps"][0]["passage_basis"]["inspection_status"]
+            == "unknown"
+        )
+        measured = next(row for row in economics["attempts"] if row["attempt_id"] == accepted["id"])
+        links = measured["passage_development"]["validated_citation_relations"]
+        assert links and links[0]["passages"][0]["source_id"] == "saved-source"
+        assert links[0]["inspection_status"] == "unknown"
+    else:
+        _assert_partial_measurement(partial_receipts, saved, economics)
+    _assert_private_metrics_round_trip(path, saved)
+    print(
+        "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
+    )
+
+
+def _run_production_measurement(*, passage: bool) -> None:
+    import asyncio
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="sigma-production-measurement-") as directory:
+        root = Path(directory)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ):
+            if passage:
+                _test_canonical_resolution_export(root / "projects" / "closure.json")
+                _test_actual_canonical_alias_events(root / "projects" / "aliases.json")
+            asyncio.run(
+                _production_measurement_fixture(
+                    root / "projects" / "measure.sigma", passage=passage
+                )
+            )
+
+
 if __name__ == "__main__":
+    if "--integrated" in sys.argv:
+        run_integrated_measurement_checks()
+        _run_production_measurement(passage=True)
     run()
+    _run_production_measurement(passage=False)
     print("PASS session observability")

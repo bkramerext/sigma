@@ -1,0 +1,156 @@
+import './research-economics.css';
+
+// The saved projection is the only source of values. Rendering never dispatches,
+// reconstructs totals, imputes missing scores, or changes a research decision.
+type Row = Record<string, unknown>;
+const object = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
+const rows = (value: unknown): Row[] => Array.isArray(value) ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
+const label = (value: unknown, fallback = 'Unavailable'): string => typeof value === 'string' && value.trim() ? value : fallback;
+const numeric = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const cycleLabel = (value: unknown) => numeric(value) && Number.isInteger(value) ? String(value) : 'Unavailable';
+const humanize = (value: unknown) => label(value).replaceAll('_', ' ');
+const fields = [
+  ['input_tokens', 'Input tokens'],
+  ['cached_input_tokens', 'Cached input (subset)'],
+  ['output_tokens', 'Output tokens'],
+  ['reasoning_tokens', 'Reasoning (subset)'],
+  ['api_rate_equivalent_usd', 'API-rate equivalent (USD)'],
+] as const;
+const dimensions = [
+  ['objective_alignment', 'Objective alignment'],
+  ['originality', 'Originality'],
+  ['substantive_advancement', 'Substantive advancement'],
+  ['evidence_validation', 'Evidence & validation'],
+  ['research_health', 'Research health'],
+] as const;
+
+function amount(value: unknown, cost: boolean): string {
+  if (!numeric(value)) return 'Unavailable';
+  if (!cost) return value.toLocaleString('en-US');
+  if (value > 0 && value < 0.001) return '<$0.001';
+  return value.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 3, maximumFractionDigits: 3 });
+}
+
+function Usage({ row }: { row: Row }) {
+  return <dl className="economics-values">
+    {fields.map(([key, title]) => {
+      const value = object(row[key]);
+      const cost = key === 'api_rate_equivalent_usd';
+      const complete = row.inventory_complete === true && numeric(value.total);
+      return <div key={key}><dt>{title}</dt><dd>
+        {complete ? amount(value.total, cost) : 'Unavailable'}
+        {!complete && numeric(value.known_subtotal) && <small>At least {amount(value.known_subtotal, cost)} recorded ({numeric(value.reported_attempts) ? value.reported_attempts : '?'} of {numeric(row.attempts) ? row.attempts : '?'} identified attempts)</small>}
+      </dd></div>;
+    })}
+    <div><dt>Attempt inventory</dt><dd>{numeric(row.attempts) ? row.attempts : 'Unavailable'} · {row.inventory_complete === true ? 'Complete' : 'Incomplete or unknown'}</dd></div>
+  </dl>;
+}
+
+function Scope({ name, row }: { name: string; row: Row }) {
+  return <details className="economics-scope"><summary>{name}</summary><Usage row={row}/></details>;
+}
+
+function score(row: Row, key: string): number | null {
+  const value = object(row.scores)[key];
+  return row.committed === true && numeric(value) && value <= 10 ? value : null;
+}
+
+function DimensionChart({ slots, dimension, title }: { slots: Row[]; dimension: string; title: string }) {
+  const x = (index: number) => 28 + (slots.length === 1 ? 132 : index * 264 / Math.max(1, slots.length - 1));
+  const y = (value: number) => 110 - value * 10;
+  const values = slots.map(row => score(row, dimension));
+  return <figure className="economics-chart">
+    <figcaption>{title}</figcaption>
+    <svg viewBox="0 0 304 136" role="img" aria-label={title + ' over recorded review slots, scale zero to ten'}>
+      {[0, 5, 10].map(value => <g key={value}><text x="3" y={y(value) + 4} fontSize="10" fill="currentColor">{value}</text><line x1="28" x2="292" y1={y(value)} y2={y(value)} stroke="currentColor" opacity=".22"/></g>)}
+      {values.map((value, index) => {
+        const previous = values[index - 1];
+        const from = slots[index - 1]?.cycle;
+        const to = slots[index].cycle;
+        // Preserve retry order, and do not bridge either an explicit missing
+        // review or an unobserved cycle in the saved timeline.
+        return value !== null && index > 0 && previous != null && numeric(from) && numeric(to) && to >= from && to - from <= 1
+          ? <line key={index} data-score-segment="true" x1={x(index - 1)} x2={x(index)} y1={y(previous)} y2={y(value)} stroke="currentColor" strokeWidth="1.6"/> : null;
+      })}
+      {values.map((value, index) => value === null
+        ? <text key={index} data-missing-score="true" x={x(index)} y="130" textAnchor="middle" fontSize="12" fill="currentColor">×</text>
+        : <circle key={index} cx={x(index)} cy={y(value)} r="3" fill="currentColor"/>)}
+    </svg>
+    <small>× = unavailable review; gaps are not interpolated. Exact values below.</small>
+  </figure>;
+}
+
+function Timeline({ value }: { value: unknown }) {
+  const groups = new Map<string | null, Row[]>();
+  for (const row of rows(value)) {
+    const id = typeof row.strategy_id === 'string' && row.strategy_id ? row.strategy_id : null;
+    const group = groups.get(id) ?? [];
+    group.push(row);
+    groups.set(id, group);
+  }
+  return <section aria-label="Supervisor longitudinal dimensions">
+    <h5>Supervisor dimensions over time</h5>
+    <p>Recorded process observations, not independent research quality. Fixed 0–10 scale; missing assessments are not zero.</p>
+    {!groups.size && <p>No recorded Supervisor assessments.</p>}
+    {[...groups.entries()].map(([id, slots], groupIndex) => <details key={groupIndex} className="economics-scope">
+      <summary>Supervisor timeline · Strategy {id ?? 'unattributed'}</summary>
+      <div className="economics-charts">{dimensions.map(([key, title]) => <DimensionChart key={key} slots={slots} dimension={key} title={title}/>)}</div>
+      <h6>Recorded review slots</h6>
+      {slots.map((slot, index) => <div className="economics-slot" key={index}>
+        <strong>Cycle {cycleLabel(slot.cycle)} · slot {index + 1} · {humanize(slot.status)}</strong>
+        <dl className="economics-values">
+          {dimensions.map(([key, title]) => <div key={key}><dt>{title}</dt><dd>{score(slot, key) ?? 'Unavailable'}</dd></div>)}
+          <div><dt>Latch</dt><dd>{slot.latch === true ? 'Recorded as latched' : slot.latch === false ? 'Recorded as not latched' : 'Not recorded'}</dd></div>
+        </dl>
+      </div>)}
+    </details>)}
+  </section>;
+}
+
+function Advisory({ value }: { value: unknown }) {
+  const row = object(value);
+  const state = row.state;
+  const explanation = state === 'review_possible_diminishing_returns' ? 'Review possible diminishing returns — independently assessed saved windows showed no material supported objective contribution.'
+    : state === 'mixed_or_observed_advancement' ? 'Mixed or observed advancement in independently assessed saved windows.'
+    : state === 'prerequisite_review' ? 'Review recorded prerequisites or blockers; this is not a stagnation finding.'
+    : 'Insufficient independent evidence to assess diminishing returns.';
+  const blockers = Array.isArray(row.blockers) ? rows(row.blockers) : rows(row.recorded_blockers);
+  const categories = object(row.provider_limit_categories);
+  return <section aria-label="Research advisory">
+    <h5>Research advisory</h5><p>{explanation}</p>
+    <p>Advisory only — no automatic stop. Difficult, worthwhile research can have long periods without a resolved result.</p>
+    <h6>Recorded blockers</h6>
+    {blockers.length ? <ul>{blockers.map((item, index) => <li key={index}>{humanize(item.kind)} · {humanize(item.code)}{typeof item.source_id === 'string' && <> · source {item.source_id}</>}</li>)}</ul>
+      : <p>{Array.isArray(row.blockers) || Array.isArray(row.recorded_blockers) ? 'No blockers recorded in this inventory.' : 'Blocker inventory unavailable.'}</p>}
+    <h6>Provider access and limits</h6>
+    {Object.entries(categories).filter(([, count]) => numeric(count)).length ? <ul>{Object.entries(categories).filter(([, count]) => numeric(count)).map(([key, count]) => <li key={key}>{humanize(key)}: {String(count)}</li>)}</ul> : <p>No provider-limit counts available.</p>}
+    <p>Provider access and recovery are not scientific closure.</p>
+  </section>;
+}
+
+export default function ResearchEconomics({ value }: { value: unknown }) {
+  const data = object(value);
+  if (data.version !== 1) return <p className="outcome-unavailable">Detailed token economics and longitudinal observations are unavailable for this session.</p>;
+  return <div className="research-economics" aria-label="Research measurement details">
+    <section aria-label="Token usage and API-rate equivalent">
+      <h5>Token usage and API-rate equivalent</h5>
+      <p>{label(object(data.definitions).price_basis, 'Historical pricing basis unavailable.')} Cached input is part of input; reasoning is part of output. Costs are estimates, not a provider bill or subscription allowance.</p>
+      <h6>Session totals</h6><Usage row={object(data.session)}/>
+      <h6>By role</h6>{rows(data.roles).map((row, index) => <Scope key={index} name={'Role · ' + humanize(row.role)} row={row}/>)}
+      <h6>By strategy and turn</h6>
+      {rows(data.strategies).map((row, index) => <Scope key={index} name={'Strategy · ' + label(row.strategy_id, 'unattributed')} row={row}/>)}
+      {rows(data.turns).map((row, index) => <Scope key={index} name={'Turn · ' + label(row.strategy_id, 'unattributed') + ' · cycle ' + cycleLabel(row.cycle) + ' · ' + humanize(row.role)} row={row}/>)}
+      <details className="economics-scope"><summary>Attempt receipts and recovery</summary>
+        {rows(data.attempts).map((row, index) => <div className="economics-slot" key={index}>
+          <strong>{humanize(row.role)} · {label(row.strategy_id, 'unattributed')} · cycle {cycleLabel(row.cycle)}</strong>
+          <p>{humanize(row.receipt)} receipt · {humanize(row.status)} · {humanize(row.attempt_status)} · usage {humanize(row.usage_status)}{typeof row.automatic_retry_of === 'string' && <> · retry of {row.automatic_retry_of}</>}{numeric(row.resume_sequence) && <> · resume sequence {row.resume_sequence}</>}</p>
+          <dl className="economics-values">{fields.map(([key, title]) => <div key={key}><dt>{title}</dt><dd>{amount(row[key], key === 'api_rate_equivalent_usd')}</dd></div>)}</dl>
+        </div>)}
+        <p>Unrecorded attempts: {numeric(data.unrecorded_attempts) ? data.unrecorded_attempts : 'Unavailable'} · Not dispatched: {numeric(data.not_dispatched_attempts) ? data.not_dispatched_attempts : 'Unavailable'}</p>
+      </details>
+      <details className="economics-scope"><summary>Unattributed usage</summary>{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}</details>
+    </section>
+    <Timeline value={data.supervisor_timeline}/>
+    <Advisory value={data.advisory}/>
+  </div>;
+}

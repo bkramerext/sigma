@@ -193,6 +193,7 @@ async def respond(
     research_objective: str = "",
     supervisor_latched: bool = False,
     session_supervision: bool = False,
+    process_guidance_codes: bool = False,
     external_session_billing: bool = False,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
@@ -213,6 +214,7 @@ async def respond(
     research_objective: str = "",
     supervisor_latched: bool = False,
     session_supervision: bool = False,
+    process_guidance_codes: bool = False,
     external_session_billing: bool = False,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
@@ -232,6 +234,7 @@ async def respond(
     research_objective: str = "",
     supervisor_latched: bool = False,
     session_supervision: bool = False,
+    process_guidance_codes: bool = False,
     external_session_billing: bool = False,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
@@ -256,6 +259,8 @@ async def respond(
         session_supervision or speaker == "supervisor" or not instructions_override.strip()
     ):
         raise ProjectError("Custom instructions are only allowed for ordinary agent turns.")
+    if process_guidance_codes and not session_supervision:
+        raise ProjectError("Process guidance codes require Session supervision.")
     if session_supervision and speaker != "supervisor":
         raise ProjectError("Independent Session supervision requires the supervisor role.")
     if external_session_billing and (not session_supervision or not return_raw_response):
@@ -302,6 +307,7 @@ async def respond(
         "reasoning": {"effort": reasoning_effort},
         "instructions": (
             session_supervisor.INSTRUCTIONS
+            + (session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if process_guidance_codes else "")
             if session_supervision
             else (instructions_override or INSTRUCTIONS[speaker])
         ),

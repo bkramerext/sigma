@@ -243,6 +243,7 @@ def _conflicts(first: dict[str, Any], second: dict[str, Any]) -> bool:
         "cycle",
         "attempt_status",
         "token_usage",
+        "observed_token_usage",
         "token_usage_status",
         "usage_status",
         "model",
@@ -263,6 +264,7 @@ def _conflicts(first: dict[str, Any], second: dict[str, Any]) -> bool:
         "resume_sequence",
         "execution_settings",
         "observed_cached_input_tokens",
+        "observed_reasoning_tokens",
         "observed_cache_metadata_status",
         "provider_response_observed",
         "_observed_audit_integrity",
@@ -568,6 +570,103 @@ def accepted_counts(
     }
 
 
+def partial_provider_usage(raw: Any) -> dict[str, int | None] | None:
+    """Capture independently valid provider counts; not a settlement authorization."""
+    usage = raw.get("usage") if isinstance(raw, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("input_tokens_details")
+    return _partial_usage(
+        {
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            "cached_input_tokens": details.get("cached_tokens")
+            if isinstance(details, dict)
+            else None,
+            "reasoning_tokens": observed_reasoning(raw),
+        }
+    )
+
+
+def _partial_usage(usage: dict[str, Any]) -> dict[str, int | None] | None:
+    inp, out = usage.get("input_tokens"), usage.get("output_tokens")
+    inp = inp if type(inp) is int and inp >= 0 else None
+    out = out if type(out) is int and out >= 0 else None
+    cached, reasoning = usage.get("cached_input_tokens"), usage.get("reasoning_tokens")
+    cached = cached if type(cached) is int and inp is not None and 0 <= cached <= inp else None
+    reasoning = (
+        reasoning if type(reasoning) is int and out is not None and 0 <= reasoning <= out else None
+    )
+    if inp is None and out is None:
+        return None
+    return {
+        "input_tokens": inp,
+        "output_tokens": out,
+        "cached_input_tokens": cached,
+        "reasoning_tokens": reasoning,
+    }
+
+
+def partial_reported_usage(
+    row: dict[str, Any], *, simulated: bool = False
+) -> dict[str, int | None] | None:
+    """Independently known fields from a saved provider response, not a billing total."""
+    if (
+        simulated
+        or row.get("simulated") is True
+        or row.get("mode") == "mock"
+        or row.get("attempt_status") in ("not_dispatched", "preparing", "reserved")
+        or row.get("observability_conflict")
+        or _identity_conflict(row)
+    ):
+        return None
+    explicit = row.get("observed_token_usage")
+    if isinstance(explicit, dict) and (
+        audit_receipt_basis(row) is not None
+        or row.get("provider_response_observed") is True
+        or row.get("provider_response_status") in ("completed", "incomplete")
+    ):
+        return _partial_usage(explicit)
+    status = row.get("token_usage_status")
+    if status in ("estimated", "unknown"):
+        return None
+    if (
+        status == "unavailable"
+        and audit_receipt_basis(row) is None
+        and (
+            row.get("provider_response_observed") is not True
+            and row.get("provider_response_status") not in ("completed", "incomplete")
+        )
+    ):
+        return None
+    if not (
+        row.get("status") in ("completed", "incomplete")
+        or row.get("attempt_status") == "settled"
+        or status in ("reported", "partial_reported")
+        or audit_receipt_basis(row) is not None
+        or row.get("provider_response_observed") is True
+        or row.get("provider_response_status") in ("completed", "incomplete")
+    ):
+        return None
+    usage = row.get("token_usage")
+    if not isinstance(usage, dict):
+        return None
+    if (
+        row.get("attempt_status") == "usage_estimated"
+        and status != "reported"
+        and audit_receipt_basis(row) is None
+        and row.get("provider_response_observed") is not True
+    ):
+        return None
+    values = dict(usage)
+    if row.get("role") == "supervisor":
+        if values.get("cached_input_tokens") is None:
+            values["cached_input_tokens"] = row.get("observed_cached_input_tokens")
+        if values.get("reasoning_tokens") is None:
+            values["reasoning_tokens"] = row.get("observed_reasoning_tokens")
+    return _partial_usage(values)
+
+
 def reported_usage(row: dict[str, Any], *, simulated: bool = False) -> dict[str, int | None] | None:
     if (
         simulated
@@ -713,6 +812,19 @@ def cache_metadata_status(row: dict[str, Any]) -> str:
         if type(cached) is int and type(inp) is int and 0 <= cached <= inp
         else "malformed"
     )
+
+
+def observed_reasoning(raw: Any) -> int | None:
+    """Responses API reasoning tokens are a subset of reported output."""
+    usage = raw.get("usage") if isinstance(raw, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("output_tokens_details")
+    value = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    output = usage.get("output_tokens")
+    if type(value) is int and type(output) is int and 0 <= value <= output:
+        return value
+    return None
 
 
 def observed_cache(raw: Any) -> dict[str, Any]:

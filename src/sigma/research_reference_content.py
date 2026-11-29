@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
+from sigma import research_source_quality
+
 _MAX_URL_LENGTH = 2048
 _MAX_RESPONSE_BYTES = 192_000
 _MAX_EXCERPT_CHARS = 3200
@@ -25,15 +27,16 @@ _SKIPPED_TAGS = {"script", "style", "noscript", "svg", "nav", "header", "footer"
 
 
 class _ReadableHTML(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, include_noscript: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._skipped_tags = _SKIPPED_TAGS - {"noscript"} if include_noscript else _SKIPPED_TAGS
         self._skip = 0
         self._main = 0
         self._body: list[str] = []
         self._primary: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _SKIPPED_TAGS:
+        if tag in self._skipped_tags:
             self._skip += 1
         if tag in {"main", "article"}:
             self._main += 1
@@ -41,7 +44,7 @@ class _ReadableHTML(HTMLParser):
             self.handle_data("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _SKIPPED_TAGS:
+        if tag in self._skipped_tags:
             self._skip = max(0, self._skip - 1)
         if tag in {"main", "article"}:
             self._main = max(0, self._main - 1)
@@ -152,6 +155,8 @@ def freeze_reference_content(url: str) -> dict[str, object]:
         "excerpt_sha256": None,
         "excerpt": None,
         "reason": None,
+        "retrieval_status": "unavailable",
+        "extraction_quality": research_source_quality.assess_extraction(None),
     }
     current = url
     try:
@@ -164,15 +169,24 @@ def freeze_reference_content(url: str) -> dict[str, object]:
                 continue
             if status != 200:
                 raise ValueError(f"http_{status}")
+            result.update(
+                retrieval_status="retrieved",
+                retrieved_at=datetime.now(UTC).isoformat(),
+                content_sha256=hashlib.sha256(payload).hexdigest(),
+            )
             document = payload.decode("utf-8", errors="replace")
+            shape = None
             if "text/html" in content_type:
                 parser = _ReadableHTML()
                 parser.feed(document)
                 text = parser.text()
+                shape = research_source_quality.html_shape(document)
             else:
                 text = " ".join(document.split())
-            if len(text) < 80:
-                raise ValueError("insufficient_readable_content")
+            quality = research_source_quality.assess_extraction(text, shape=shape)
+            result["extraction_quality"] = quality
+            if quality["state"] == "inadequate":
+                raise ValueError(quality["reason"])
             excerpt = text[:_MAX_EXCERPT_CHARS]
             if current != url:
                 result["requested_url"] = url
