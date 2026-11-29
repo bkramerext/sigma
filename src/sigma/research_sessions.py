@@ -54,8 +54,10 @@ from sigma.plan_stream import ChatGPTProviderRejection, completed, failure
 from sigma.project_obligation_ids import (
     assign_project_obligation_groups,
     assign_project_obligation_ids,
+    read_alias_events,
     read_obligation_groups,
     read_project_obligation_groups,
+    read_project_obligation_state,
 )
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
@@ -4461,11 +4463,17 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + _research_mode_guidance(context)
         + " "
         + AMBIENT_RESEARCH_RUBRIC
-        + " Methodology reference URLs alone are uninspected pointers; only explicitly frozen retrieved excerpts in context are inspected source text. Never claim access beyond those exact excerpts. "
+        + (
+            ""
+            if "current_peer_access" in context
+            else " Methodology reference URLs alone are uninspected pointers; only explicitly frozen retrieved excerpts in context are inspected source text. Never claim access beyond those exact excerpts. "
+        )
         + " Keep responses compact: do not duplicate open obligations or lengthy source text; "
         "retain the essential derivation and uncertainty, and fill every required JSON field. "
         + (
-            " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_artifact_ids may cite context_artifact_ids, prior_session_artifact_ids, or non-pointer other_strategy_evidence actually included in this request; identify peer evidence as unverified peer work, never as verified local proof. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
+            " For reasoning_steps, reasoning_assessments and obligation_reviews, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included, non-pointer other_strategy_evidence; omit absent IDs and identify peer evidence as unverified peer work, never as verified local proof. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. Review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
+            if context.get("scheduler_version") == 2 and "current_peer_access" in context
+            else " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, review only obligation_ids actually present in obligation_ledger; omitted obligation IDs are audit pointers, not reviewable obligations. basis_artifact_ids may cite context_artifact_ids, prior_session_artifact_ids, or non-pointer other_strategy_evidence actually included in this request; identify peer evidence as unverified peer work, never as verified local proof. basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
             if context.get("scheduler_version") == 2
             else " In reasoning_steps and reasoning_assessments, basis_artifact_ids may contain only IDs supplied in context_artifact_ids, prior_session_artifact_ids or fully included other_strategy_evidence; omit absent or pointer-only IDs. For computational_citations, use only exact execution IDs, evidence types and artifact filenames present in supplied execution records; if a file or inspection is missing, do not cite it or assert it validated a result. For obligation_reviews, basis_artifact_ids must be drawn only from context_artifact_ids or prior_session_artifact_ids, and basis_step_ids may cite only the provided current investigator_step_id. Do not invent missing evidence links. Use empty arrays and explicit uncertainty when no eligible basis exists. "
         )
@@ -4485,7 +4493,11 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + (
             " The current_peer_access field identifies the full saved peer output when "
             "available; absence is not agreement. Distinguish differences in supplied "
-            "information from substantive disagreement. Optional context_requests "
+            "information from substantive disagreement. peer_input_access summarizes "
+            "a saved, integrity-checked peer request where available, not what the peer "
+            "actually inspected. Compare its counts with current typed access facts; "
+            "do not infer agreement or a reason for disagreement from counts alone. "
+            "Optional context_requests "
             "may ask for a historical_artifact by exact ID, a historical_query, "
             "external_evidence, or peer_artifact by exact previously supplied peer ID. "
             "For another saved source extract chunk, external_evidence may name "
@@ -4512,10 +4524,10 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             else ""
         )
         + (
-            " A source excerpt represented by {$sigma_source_text: En} resolves "
-            "through dispatch_source_text_pool. Its own row retains source identity, "
-            "version, extraction limits and provenance; exact text reuse is not "
-            "a claim that two sources are independent or verified."
+            " A source excerpt or trusted passage text/context represented by "
+            "{$sigma_source_text: En} resolves through dispatch_source_text_pool. "
+            "Each row retains its own identity, version, span, extraction limits and provenance. "
+            "Text reuse neither transfers citation permission nor establishes independent verification."
             if context.get("dispatch_source_text_pool")
             else ""
         )
@@ -10818,6 +10830,107 @@ def _context_byte_breakdown(
     )
 
 
+def _saved_peer_input_access(record: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Compare independently saved access facts, never decide why peers disagree."""
+    access = context["current_peer_access"]
+    role = access.get("role")
+    cycle = context.get("cycle")
+    strategy = context.get("strategy")
+    strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
+    result: dict[str, Any] = {"status": "saved_peer_input_unavailable", "inspection": "unknown"}
+    if role not in ("investigator", "skeptic") or type(cycle) is not int:
+        return result
+    peer_cycle = cycle if role == "investigator" else cycle - 1
+    if peer_cycle < 1:
+        result["status"] = "no_prior_peer_input"
+        return result
+    matches = [
+        row
+        for row in record.get("steps", [])
+        if isinstance(row, dict)
+        and row.get("role") == role
+        and row.get("cycle") == peer_cycle
+        and row.get("strategy_id") == strategy_id
+        and row.get("status") == "completed"
+        and (role != "investigator" or row.get("id") == access.get("step_id"))
+    ]
+    if len(matches) != 1:
+        return result
+    audit = matches[0].get("provider_input_audit")
+    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
+        return result
+    decoded = dict(audit)
+    _expand_role_input_audit(decoded)
+    body = decoded.get("request_body")
+    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(body, dict):
+        return result
+    raw = body.get("input")
+    if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
+        raw = raw[0].get("content")
+    if not isinstance(raw, str):
+        return result
+    try:
+        supplied = json.loads(raw)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(supplied, dict) or supplied.get("cycle") != peer_cycle:
+        return result
+    peer_strategy = supplied.get("strategy")
+    if not isinstance(peer_strategy, dict) or peer_strategy.get("id") != strategy_id:
+        return result
+    manifest = supplied.get("context_manifest")
+    final = manifest.get("final_evidence_selection") if isinstance(manifest, dict) else None
+    if not isinstance(final, dict):
+        return result
+    counts: dict[str, Any] = {}
+    for category in ("own", "prior", "peer", "continuation"):
+        group = final.get(category)
+        if not isinstance(group, dict):
+            continue
+        counts[category] = {
+            status: value["count"]
+            for status in ("complete", "extract", "pointer_only", "omitted", "conflicted")
+            if isinstance(value := group.get(status), dict)
+            and type(value.get("count")) is int
+            and 0 <= value["count"] <= 100_000
+        }
+    retrieval_counts: dict[str, int] = {}
+    rows = supplied.get("context_retrieval_results", [])
+    if not isinstance(rows, list):
+        return result
+    for row in rows[:8]:
+        status = row.get("status") if isinstance(row, dict) else None
+        label = (
+            status
+            if status
+            in (
+                "selected_for_dispatch",
+                "available",
+                "omitted_dispatch_budget",
+                "omitted_result_budget",
+                "omitted_request_budget",
+                "not_found_or_inaccessible",
+                "history_unavailable",
+                "missing",
+                "omitted",
+                "unavailable",
+                "denied",
+                "source_changed_since_previous_attempt",
+                "external_service_unavailable",
+            )
+            else "other_or_unknown"
+        )
+        retrieval_counts[label] = retrieval_counts.get(label, 0) + 1
+    return {
+        "status": "saved_exact_peer_input",
+        "peer_role": role,
+        "peer_cycle": peer_cycle,
+        "selection_counts": counts,
+        "retrieval_status_counts": retrieval_counts,
+        "inspection": "unknown",
+    }
+
+
 def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> None:
     """One dispatch boundary for evidence selection and exact wire accounting."""
     context.pop("research_ethos", None)
@@ -10829,7 +10942,8 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     if "current_peer_access" in context:
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
-        pool_dispatch_source_excerpts(context)
+        pool_dispatch_source_excerpts(context, record=record)
+        context["peer_input_access"] = _saved_peer_input_access(record, context)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)
@@ -11670,6 +11784,8 @@ def _obligation_ledger(
                 groups, assigned = assign_project_obligation_groups(identity_path, required)
         ambiguous_legacy_ids = set(getattr(assigned, "ambiguous_ids", set()))
         assigned_aliases.update(getattr(assigned, "group_aliases", {}))
+        if lifecycle_diagnostics is not None:
+            lifecycle_diagnostics["ambiguous_alias_ids"] = sorted(ambiguous_legacy_ids)
 
     # Prior-session obligations are frozen at session creation and seed the
     # current ledger. A later current-session note can explicitly reopen one.
@@ -11999,6 +12115,12 @@ def obligation_ledger_view(
 ) -> dict[str, Any]:
     """Passive saved history, with an optional immutable path-free identity snapshot."""
     diagnostics: dict[str, Any] = {}
+    if identity_path is not None:
+        if identity_state is not None:
+            raise ProjectError("Obligation identity snapshot must be used independently")
+        identity_state = read_project_obligation_state(identity_path)
+        if identity_state is not None:
+            identity_path = None
     ordered, missing = obligation_lifecycle.ordered_artifacts(artifacts)
     ledger, _, _ = _obligation_ledger(
         ordered,
@@ -12029,6 +12151,29 @@ def obligation_ledger_view(
     projection["disposition_history_complete"] = not projection["unmapped_dispositions"]
     projection["chronology_unknown_count"] = missing
     projection["chronology_status"] = "partial" if missing else "comparable_saved_times"
+    event_view = read_alias_events(identity_state)
+    by_id = {row["obligation_id"]: row for row in projection["obligations"]}
+    ambiguous_ids = set(diagnostics.get("ambiguous_alias_ids", []))
+    unmapped = 0
+    ambiguous_count = event_view["ambiguous_alias_event_count"]
+    for event in event_view["events"]:
+        identifier = event["canonical_id"]
+        if identifier in ambiguous_ids:
+            ambiguous_count += 1
+        elif identifier not in by_id:
+            # An allocated pending observation may not have a saved artifact yet.
+            # Do not pretend the projected historical inventory is complete.
+            unmapped += 1
+        else:
+            by_id[identifier].setdefault("alias_observations", []).append(event)
+    projection["alias_history_complete"] = (
+        event_view["alias_history_complete"] and not ambiguous_count and not unmapped
+    )
+    projection["alias_history_recording_started_at"] = event_view[
+        "alias_history_recording_started_at"
+    ]
+    projection["ambiguous_alias_event_count"] = ambiguous_count
+    projection["unmapped_alias_event_count"] = unmapped
     return projection
 
 
