@@ -239,9 +239,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             provenance = advanced.locator("summary").filter(has_text="Provenance").first
             check_hint(page, provenance, "Provenance", "Where saved findings")
             provenance.click()
-            configuration = advanced.locator("summary").filter(
-                has_text="Session and configuration"
-            )
+            configuration = advanced.locator("summary").filter(has_text="Session and configuration")
             expect(configuration.locator("..")).not_to_have_attribute("open", "")
             configuration.click()
             check_hint(

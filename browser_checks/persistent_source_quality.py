@@ -194,7 +194,8 @@ from sigma.api import app
                     assert disclosure.evaluate(
                         """el => el.closest('.session-outcome') &&
                         el.previousElementSibling?.classList.contains('outcome-source-material') &&
-                        el.nextElementSibling?.classList.contains('research-diagnostics')"""
+                        (!el.parentElement.querySelector('.research-diagnostics') ||
+                         el.nextElementSibling?.classList.contains('research-diagnostics'))"""
                     )
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary = disclosure.locator(":scope > summary")

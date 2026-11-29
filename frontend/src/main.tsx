@@ -2376,8 +2376,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   }, [busy, admittingSession, confirmStart, eligible.length, effectiveDurationMinutes, limits, onControlsChange, stop, play, playLabel, projectAtCapacity, readError, runningSession, sessions, sponsoredSession, pendingStrategyIds.length, settingsDialog, pendingStartSettings, startSummary]);
 
   const orderedSessions = [...sessions].sort((left, right) => right.session_number - left.session_number);
-  // One project-wide ledger, presented in the latest expanded session's Outcome.
-  const ledgerOwnerId = orderedSessions.find(item => expandedSessionIds.has(item.id))?.id;
+  // Keep the project-wide ledger in the first still-expanded session. Opening
+  // another session to inspect an artifact must not remount the ledger.
+  const ledgerOwnerId = [...expandedSessionIds].find(id => orderedSessions.some(item => item.id === id));
 
   useEffect(() => {
     const revealId = initialRevealSessionId.current;

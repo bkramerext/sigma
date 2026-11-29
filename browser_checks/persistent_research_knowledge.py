@@ -416,9 +416,7 @@ from sigma.api import app
                     prerequisite = obligations.locator(".knowledge-rows > li").filter(
                         has_text="Check whether every fixture X is finite."
                     )
-                    expect(prerequisite.locator(":scope > details")).to_have_attribute(
-                        "open", ""
-                    )
+                    expect(prerequisite.locator(":scope > details")).to_have_attribute("open", "")
                     expect(prerequisite.locator(".knowledge-subsection[open]")).to_have_count(0)
                     observations = prerequisite.locator("summary").filter(
                         has_text="Original observations ·"
