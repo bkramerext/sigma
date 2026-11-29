@@ -1,3 +1,4 @@
+import { getHoverText } from './sessionHoverText';
 import { useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import DialogDismissButton from './DialogDismissButton';
@@ -101,20 +102,20 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
         </label>
         <div className="session-settings-turn-row">
           <label className="session-settings-field session-settings-turn-limit" htmlFor="session-settings-turns">
-            <span>Turns</span>
+            <span tabIndex={0} data-tooltip={getHoverText('turnLimit')}>Turns</span>
             <input id="session-settings-turns" type="number" min={minAllowedTurns} max={1200} step={1}
               disabled={draft.unlimited_turns} value={turns}
               onChange={event => updateTurns(event.target.value)}
               onBlur={() => setTurns(String(draft.turn_limit))}/>
           </label>
-          <label className="session-settings-check session-settings-unlimited">
+          <label className="session-settings-check session-settings-unlimited" data-tooltip={getHoverText('unlimitedTurns')}>
             <input type="checkbox" checked={draft.unlimited_turns}
               onChange={event => setDraft(current => ({ ...current, unlimited_turns: event.target.checked }))}/>
             Unlimited
           </label>
         </div>
         <div className="session-settings-field session-settings-supervisor">
-          <label htmlFor="session-settings-supervisor">Steering level</label>
+          <label htmlFor="session-settings-supervisor" tabIndex={0} data-tooltip={getHoverText('steeringLevel')}>Steering level</label>
           <SigmaSelect id="session-settings-supervisor" ariaLabel="Steering level"
             value={draft.supervisor_mode}
             options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'heavy', label: 'Heavy' }]}
@@ -122,7 +123,7 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
           <small className="session-settings-supervisor-help">The Supervisor always observes. None offers no nudges; Light gently prompts clarity; Heavy watches more actively for drift and repetition. Neither directs the research.</small>
         </div>
         <label className="session-settings-check session-settings-brainstorm">
-          <span><input type="checkbox" checked={draft.brainstorm_mode}
+          <span data-tooltip={getHoverText('brainstormMode')}><input type="checkbox" checked={draft.brainstorm_mode}
             onChange={event => setDraft(current => ({ ...current, brainstorm_mode: event.target.checked }))}/>
             Brainstorm mode</span>
           <small>Two investigators instead of an investigator/skeptic pair.</small>
