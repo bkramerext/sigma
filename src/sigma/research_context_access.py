@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from copy import deepcopy
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 MAX_HISTORY_REQUESTS = 4
@@ -130,7 +133,11 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
     removed = 0
     for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
         for row in context.get(field, []):
-            if not isinstance(row, dict) or row.get("retrieval_requested"):
+            if (
+                not isinstance(row, dict)
+                or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
+            ):
                 continue
             for key in ("assumptions", "definitions", "objections", "open_obligations"):
                 values = row.get(key)
@@ -176,14 +183,31 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
 
 def pool_dispatch_notes(context: dict[str, Any]) -> None:
     """Pool repeated exact derived notes; never alter full arguments or source records."""
-    if context.get("dispatch_note_text_pool"):
-        return
+    previous = context.pop("dispatch_note_text_pool", {})
+    if isinstance(previous, dict):
+        for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+            for row in context.get(field, []):
+                if not isinstance(row, dict):
+                    continue
+                for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                    values = row.get(key)
+                    if not isinstance(values, list):
+                        continue
+                    for index, value in enumerate(values):
+                        if (
+                            isinstance(value, dict)
+                            and set(value) == {"$sigma_text"}
+                            and isinstance(value["$sigma_text"], str)
+                            and isinstance(original := previous.get(value["$sigma_text"]), str)
+                        ):
+                            values[index] = original
     occurrences: dict[str, list[tuple[list[Any], int]]] = {}
     for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
         for row in context.get(field, []):
             if (
                 not isinstance(row, dict)
                 or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
                 or row.get("evidence_availability") == "pointer_only_original_not_supplied"
                 or not any(
                     isinstance(row.get(key), str) and row[key].strip()
@@ -214,6 +238,7 @@ def pool_dispatch_notes(context: dict[str, Any]) -> None:
             values[index] = dict(reference)
     if pool:
         context["dispatch_note_text_pool"] = pool
+    if pool or previous:
         context["context_manifest"]["exact_shared_note_texts"] = len(pool)
 
 
@@ -241,49 +266,104 @@ def prune_dispatch_note_pool(context: dict[str, Any]) -> None:
     context["context_manifest"]["exact_shared_note_texts"] = len(retained)
 
 
-def _source_excerpt_slots(context: dict[str, Any]) -> list[dict[str, Any]]:
-    """Only non-passage excerpt representations; trusted passage rows stay exact."""
-    slots: list[dict[str, Any]] = []
+def _source_text_slots(
+    context: dict[str, Any], *, include_passages: bool = True
+) -> list[tuple[dict[str, Any], str]]:
+    """Dispatch representations only, never protected peer or requested original rows."""
+    slots: list[tuple[dict[str, Any], str]] = []
     for row in context.get("uploaded_project_evidence", []):
         if isinstance(row, dict) and isinstance(row.get("id"), str):
-            slots.append(row)
+            slots.append((row, "excerpt"))
     for row in context.get("methodology_source_material", []):
         retrieval = row.get("retrieval") if isinstance(row, dict) else None
         if isinstance(retrieval, dict) and retrieval.get("status") == "retrieved":
-            slots.append(retrieval)
+            slots.append((retrieval, "excerpt"))
+    if include_passages:
+        for row in context.get("retrieved_source_passages", []):
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                slots.extend(((row, "text"), (row, "context")))
     return slots
 
 
-def pool_dispatch_source_excerpts(context: dict[str, Any]) -> None:
-    """Reuse byte-identical excerpts while retaining every row's attribution/version."""
-    if context.get("dispatch_source_text_pool"):
-        return
-    occurrences: dict[str, list[dict[str, Any]]] = {}
-    for slot in _source_excerpt_slots(context):
-        value = slot.get("excerpt")
-        if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
-            occurrences.setdefault(value, []).append(slot)
-    pool = {}
-    for value, slots in occurrences.items():
-        if len(slots) < 2:
-            continue
-        identifier = f"E{len(pool) + 1}"
-        reference = {"$sigma_source_text": identifier}
-        old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(slots)
-        new_bytes = len(json.dumps(reference).encode()) * len(slots) + len(
-            json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
-        )
-        if old_bytes <= new_bytes:
-            continue
-        pool[identifier] = value
-        for slot in slots:
-            slot["excerpt"] = dict(reference)
-    if pool:
-        context["dispatch_source_text_pool"] = pool
+def pool_dispatch_source_excerpts(
+    context: dict[str, Any], *, record: dict[str, Any] | None = None
+) -> None:
+    """Reuse exact text, independently preserving every trusted passage permission."""
+    # Finalization can occur more than once as the portfolio is assembled.
+    # Expand our own prior representation before considering the final set.
+    for field in (
+        "uploaded_project_evidence",
+        "methodology_source_material",
+        "retrieved_source_passages",
+    ):
+        if isinstance(context.get(field), list):
+            context[field] = deepcopy(context[field])
+    all_slots = _source_text_slots(context)
+    for row, key in all_slots:
+        value = row.get(key)
+        if isinstance(value, dict):
+            resolved = resolve_dispatch_source_excerpt(context, value)
+            if resolved is not None:
+                row[key] = resolved
+    previous = context.pop("dispatch_source_text_pool", None)
+    quality = None
+    permitted: set[str] = set()
+    if (
+        record is not None
+        and context.get("retrieved_source_passages")
+        and find_spec("sigma.research_source_quality") is not None
+    ):
+        quality = import_module("sigma.research_source_quality")
+        permitted = quality.passage_permissions(context, record=record)
+
+    def pool_texts(
+        *, include_passages: bool
+    ) -> tuple[dict[str, str], list[tuple[dict[str, Any], str, str]]]:
+        occurrences: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        for row, key in _source_text_slots(context, include_passages=include_passages):
+            if key != "excerpt" and row.get("id") not in permitted:
+                continue
+            value = row.get(key)
+            if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
+                occurrences.setdefault(value, []).append((row, key))
+        pool: dict[str, str] = {}
+        changed: list[tuple[dict[str, Any], str, str]] = []
+        for value, slots in occurrences.items():
+            if len(slots) < 2:
+                continue
+            identifier = f"E{len(pool) + 1}"
+            reference = {"$sigma_source_text": identifier}
+            old_bytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8")) * len(slots)
+            new_bytes = len(json.dumps(reference).encode()) * len(slots) + len(
+                json.dumps({identifier: value}, ensure_ascii=False).encode("utf-8")
+            )
+            if old_bytes <= new_bytes:
+                continue
+            pool[identifier] = value
+            for row, key in slots:
+                row[key] = dict(reference)
+                changed.append((row, key, value))
+        if pool:
+            context["dispatch_source_text_pool"] = pool
+        return pool, changed
+
+    pool, changed = pool_texts(include_passages=bool(permitted))
+    # The independent trusted validator, not an alias or a local hash,
+    # is the authority. An older validator or a mismatch keeps literals.
+    if (
+        quality is not None
+        and any(key != "excerpt" for _, key, _ in changed)
+        and quality.passage_permissions(context, record=record) != permitted
+    ):
+        for row, key, original in changed:
+            row[key] = original
+        context.pop("dispatch_source_text_pool", None)
+        pool, _ = pool_texts(include_passages=False)
+    if pool or previous:
         context["context_manifest"]["exact_shared_source_texts"] = len(pool)
 
 
-def resolve_dispatch_source_excerpt(context: dict[str, Any], value: Any) -> str | None:
+def resolve_dispatch_source_excerpt(context: Mapping[str, Any], value: Any) -> str | None:
     if isinstance(value, str):
         return value
     if (
@@ -303,8 +383,8 @@ def prune_dispatch_source_pool(context: dict[str, Any]) -> None:
         return
     used = {
         value["$sigma_source_text"]
-        for slot in _source_excerpt_slots(context)
-        for value in [slot.get("excerpt")]
+        for slot, key in _source_text_slots(context)
+        for value in [slot.get(key)]
         if isinstance(value, dict) and isinstance(value.get("$sigma_source_text"), str)
     }
     retained = {key: value for key, value in pool.items() if key in used}
@@ -621,6 +701,7 @@ def reconcile_retrieval_results(
         context["retrieved_source_passages"] = [
             row for row in context["retrieved_source_passages"] if row.get("id") in permissions
         ]
+        prune_dispatch_source_pool(context)
     for result in context.get("context_retrieval_results", []):
         if result.get("status") == "available" and result.get("passage_ids"):
             if not set(result["passage_ids"]) <= permissions:

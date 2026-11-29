@@ -1,9 +1,16 @@
 """Provider-free Wave 2 context allocation contracts."""
 
 import asyncio
+import hashlib
+import hmac
+import json
+import os
+import sys
 from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +20,7 @@ from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    pool_dispatch_notes,
     reconcile_retrieval_results,
     resolve_dispatch_source_excerpt,
     role_retrieval_requests,
@@ -424,6 +432,11 @@ def run() -> None:
         context_version=3,
     )
     _test_peer_restoration(live)
+    _test_final_note_pool()
+    if find_spec("sigma.research_source_quality") is not None:
+        _test_trusted_passage_pool(live)
+    asyncio.run(_test_personal_gateway_wire(live))
+    _run_paired_acceptance()
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
 
@@ -597,3 +610,531 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
             assert len(outcomes) == 1
             assert outcomes[0]["status"] == "unavailable"
             assert outcomes[0]["reason"] == "trusted_authority_unavailable"
+
+
+def _test_final_note_pool() -> None:
+    """New portfolio rows join the pool without rewriting any saved original."""
+    text = "Define a boundary with an explicit ordered domain and excluded endpoint. " * 3
+    original = {
+        "id": "old",
+        "claim_or_question": "First derivation",
+        "assumptions": [text],
+        "definitions": [text, text + " Distinct endpoint."],
+    }
+    context: dict[str, Any] = {"context_manifest": {}, "prior_artifacts": [deepcopy(original)]}
+    pool_dispatch_notes(context)
+    context["other_strategy_evidence"] = [
+        {"artifact_id": "peer", "claim_or_question": "Second derivation", "definitions": [text]}
+    ]
+    pool_dispatch_notes(context)
+    assert list(context["dispatch_note_text_pool"].values()) == [text]
+    alias = context["prior_artifacts"][0]["assumptions"][0]
+    assert context["other_strategy_evidence"][0]["definitions"] == [alias]
+    assert context["prior_artifacts"][0]["definitions"] == [alias, text + " Distinct endpoint."]
+    assert original["assumptions"] == [text]
+
+
+def _test_trusted_passage_pool(live: dict[str, Any]) -> None:
+    """Actual trusted sources with equal bytes, distinct IDs and distinct source versions."""
+    quality = import_module("sigma.research_source_quality")
+    record = deepcopy(live)
+    text = "Define the spectral interval with an explicit endpoint and a fixed orientation. " * 4
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    record["optional_external_evidence"] = [
+        {
+            "id": identifier,
+            "status": "retrieved",
+            "excerpt": text,
+            "excerpt_sha256": digest,
+            "content_sha256": version,
+        }
+        for identifier, version in (("source-one", "a" * 64), ("source-two", "b" * 64))
+    ]
+    record["uploaded_project_evidence"] = [
+        {"id": "near", "excerpt": text + " Distinct orientation.", "sha256": "c" * 64}
+    ]
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+        {
+            "kind": "external_evidence",
+            "target": f"source-extract:{row['id']}:{row['content_sha256']}:{digest}:0",
+        }
+        for row in record["optional_external_evidence"]
+    ]
+    before = deepcopy(record)
+    context = sessions._agent_context(record, "investigator", 20)
+    passages = context["retrieved_source_passages"]
+    assert len(passages) == 2
+    assert {row["source_id"] for row in passages} == {"source-one", "source-two"}
+    assert {row["content_sha256"] for row in passages} == {"a" * 64, "b" * 64}
+    ids = {row["id"] for row in passages}
+    assert len(ids) == 2 and quality.passage_permissions(context, record=record) == ids
+    alias = passages[0]["text"]
+    assert isinstance(alias, dict) and set(alias) == {"$sigma_source_text"}
+    assert all(row["text"] == row["context"] == alias for row in passages)
+    assert resolve_dispatch_source_excerpt(context, alias) == text
+    assert context["uploaded_project_evidence"][0]["excerpt"] == text + " Distinct orientation."
+    assert context["previous_skeptic_output"] == before["artifacts"][-1]["skeptic_output"]
+    assert record == before
+    audit = sessions._role_input_audit(record, "investigator", context, None)
+    sessions._expand_role_input_audit(audit)
+    wire = json.loads(audit["request_body"]["input"])
+    assert quality.passage_permissions(wire, record=record) == ids
+    for identifier in ids:
+        basis = quality.claim_basis({"basis_passage_ids": [identifier]}, wire, record=record)
+        assert basis["cited_passage_ids"] == [identifier]
+        assert basis["independently_verified"] is False
+    tampered = deepcopy(wire)
+    tampered["dispatch_source_text_pool"][alias["$sigma_source_text"]] = text + " changed"
+    assert not quality.passage_permissions(tampered, record=record)
+    dangling = deepcopy(wire)
+    dangling.pop("dispatch_source_text_pool")
+    assert not quality.passage_permissions(dangling, record=record)
+    assert not quality.passage_permissions(wire)
+    print("PASS trusted final-wire passage aliases retain independent source/version permission")
+
+
+async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
+    """Actual backend RPC and worker HTTP endpoint with strictly fake upstream."""
+    from provider_replay import deny_network
+
+    from sigma import cloud_auth, personal_inference
+
+    record = deepcopy(live)
+    record["mode"] = "chatgpt"
+    record["problem"] = 'Distinguish λ, 漢字 and "quoted" \\ mathematical boundaries.'
+    record["artifacts"][-1]["skeptic_output"]["response"] = 'λ漢字"\\' * 2500
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = []
+    baseline = sessions._agent_context(record, "investigator", 20)
+    baseline_audit = sessions._role_input_audit(record, "investigator", baseline, None)
+    bound = baseline_audit["request_body_bytes"] - 2000
+    with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", bound):
+        context = sessions._agent_context(record, "investigator", 20)
+        audit = sessions._role_input_audit(record, "investigator", context, None)
+        payload = sessions._role_request_payload(record, "investigator", context)
+    assert context["previous_skeptic_output"] == baseline["previous_skeptic_output"]
+    assert payload["text"]["format"]["strict"] is True
+    assert audit["request_body_bytes"] <= bound
+    assert audit["request_body_byte_limit"] == bound
+    assert httpx.__version__ == "0.28.1"
+    assert len(payload["text"]["format"]["schema"]["properties"]) > 5
+
+    root = Path(__file__).resolve().parents[1] / "auth-poc"
+    binding, workspace, seed = "a" * 64, "b" * 32, "c" * 64
+    principal = cloud_auth.Principal("synthetic-subject", "fixture@example.test", "member")
+    env = {
+        "SIGMA_AUTH_POC_LAB": "1",
+        "SIGMA_PERSONAL_SHARED_VAULT": "1",
+        "SIGMA_PERSONAL_SHARED_MODE": "1",
+        "SIGMA_AUTH_POC_RPC_SEED": seed,
+    }
+    with patch.dict(os.environ, env), patch.object(sys, "path", [str(root), *sys.path]):
+        gateway = import_module("model_gateway")
+    actual_bodies: list[bytes] = []
+    rpc_bodies: list[bytes] = []
+    real_client = httpx.AsyncClient
+
+    class RecordingRPC(httpx.ASGITransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/response":
+                rpc_bodies.append(await request.aread())
+            return await super().handle_async_request(request)
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["content-type"] == "application/json"
+        assert request.headers["authorization"] == "Bearer synthetic-private-token"
+        raw = await request.aread()
+        actual_bodies.append(raw)
+        assert len(raw) == audit["request_body_bytes"]
+        assert hashlib.sha256(raw).hexdigest() == audit["request_body_sha256"]
+        assert json.loads(raw) == payload
+        assert "漢字".encode() in raw
+        return httpx.Response(200, content=b"data: [DONE]\\n\\n")
+
+    def client_factory(**kwargs: Any) -> httpx.AsyncClient:
+        if "transport" not in kwargs:
+            kwargs["transport"] = httpx.MockTransport(upstream)
+        return real_client(**kwargs)
+
+    account = {
+        "status": "verified",
+        "binding": binding,
+        "models": [record["model"]],
+        "account_label": "Fixture account",
+    }
+    raw_response = {"status": "completed", "model": record["model"], "output": []}
+    with (
+        deny_network(),
+        patch.dict(os.environ, env),
+        patch.object(personal_inference, "_current_principal", return_value=principal),
+        patch.object(personal_inference, "_socket", new=AsyncMock(return_value="unused.sock")),
+        patch.object(personal_inference.personal_browser, "_principal", return_value=principal),
+        patch.object(
+            personal_inference.personal_browser, "sign_in_preview_enabled", return_value=True
+        ),
+        patch.object(
+            personal_inference.personal_browser,
+            "_workspace_id",
+            new=AsyncMock(return_value=workspace),
+        ),
+        patch.object(
+            gateway,
+            "_verified_account",
+            new=AsyncMock(return_value=(account, "synthetic-private-token")),
+        ),
+        patch.object(gateway.plan_stream, "completed", new=AsyncMock(return_value=raw_response)),
+        patch.object(
+            httpx, "AsyncHTTPTransport", side_effect=lambda **_: RecordingRPC(app=gateway.app)
+        ),
+        patch.object(httpx, "AsyncClient", side_effect=client_factory),
+    ):
+        result = await personal_inference.respond(
+            payload, expected_binding=binding, request_id="d" * 32
+        )
+        assert result == raw_response
+        assert len(rpc_bodies) == len(actual_bodies) == 1
+        assert len(rpc_bodies[0]) > len(actual_bodies[0])
+        assert json.loads(rpc_bodies[0])["payload"] == payload
+        assert len(rpc_bodies[0]) <= gateway.MAX_RPC_BYTES
+        # The client rejects oversized RPC envelopes before posting them.
+        oversized = {**payload, "input": "x" * (gateway.MAX_RPC_BYTES + 1)}
+        try:
+            await personal_inference.respond(
+                oversized, expected_binding=binding, request_id="e" * 32
+            )
+        except personal_inference.PersonalInferenceUnavailable:
+            pass
+        else:
+            raise AssertionError("Oversized Personal RPC was sent")
+        assert len(rpc_bodies) == len(actual_bodies) == 1
+        # Independently verify the real worker's streaming request-size gate.
+        key = hmac.digest(bytes.fromhex(seed), workspace.encode(), "sha256").hex()
+        async with real_client(
+            transport=httpx.ASGITransport(app=gateway.app), base_url="http://private-worker"
+        ) as client:
+            rejected = await client.post(
+                "/v1/response",
+                content=b"x" * (gateway.MAX_RPC_BYTES + 1),
+                headers={"X-Sigma-Workspace": workspace, "X-Sigma-Worker-Key": key},
+            )
+        assert rejected.status_code == 413 and len(actual_bodies) == 1
+        with patch.object(sessions, "MAX_AGENT_DISPATCH_HEADROOM_BYTES", 1000):
+            try:
+                sessions._role_request_payload(record, "investigator", context)
+            except sessions.ResearchContextLimitError:
+                pass
+            else:
+                raise AssertionError("Final provider wire guard was bypassed")
+        assert len(actual_bodies) == 1
+    print("PASS real Personal HTTP RPC and worker upstream exact UTF-8 audit/size gates")
+
+
+async def _paired_acceptance(path: Path) -> None:
+    """Actual paired scheduler: substantial arguments, independent dispute and retrieval/resume."""
+    from uuid import uuid4
+
+    from provider_replay import ReplayMismatch, synthetic_transport
+    from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+    view, strategy, credential, config = await setup(path)
+    sessions.save_limits(
+        str(path),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 3,
+            "model_calls": 8,
+        },
+    )
+    # Exact arithmetic examples are distinct, meaningful checks, not padding.
+    # Saved pair projections repeat reviewed reasoning and summary in multiple
+    # fields. Leave room for that representation under the separate retrieval cap
+    # while still exercising substantial (>6 kB) accepted outputs in both roles.
+    argument = "For positive integers, n(n+1) is positive and even. "
+    argument += " ".join(
+        f"For n={n}, the factors are {n} and {n + 1}; their product {n * (n + 1)} "
+        f"equals twice {n * (n + 1) // 2}, a positive integer. This verifies the bounded case."
+        for n in range(1, 53)
+    )
+    review = "The universal nonnegative-domain claim fails at n=0: 0 times 1 is 0. "
+    review += " ".join(
+        f"At n={n}, the exact product {n * (n + 1)} is even since it equals "
+        f"2 times {n * (n + 1) // 2}; this finite check does not remove the zero endpoint."
+        for n in range(1, 56)
+    )
+    summary = "The positive-domain consequence is distinct from its false extension to zero. "
+    summary += " ".join(
+        f"For n={n}, the product {n * (n + 1)} is positive and even; "
+        "the check supports only the explicitly tested positive-domain example."
+        for n in range(1, 36)
+    )
+    assert 6000 < len(argument) <= 12_000
+    assert 6000 < len(review) <= 12_000
+    assert 4000 < len(summary) <= 12_000
+    first_artifact = ""
+    seen: list[tuple[int, str, str]] = []
+    contexts: dict[tuple[int, str], dict[str, Any]] = {}
+    pause_boundary = asyncio.Event()
+    resume_boundary = asyncio.Event()
+    real_call = sessions._portfolio_role_call
+
+    async def ordered_call(
+        session_id: str,
+        saved_path: str,
+        strategy_id: str,
+        role: str,
+        cycle: int,
+        semaphore: asyncio.Semaphore,
+        state_lock: asyncio.Lock,
+    ) -> Any:
+        if role == "investigator" and cycle == 3 and not resume_boundary.is_set():
+            pause_boundary.set()
+            await resume_boundary.wait()
+        return await real_call(
+            session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock
+        )
+
+    def retrieval(context: dict[str, Any], origin: str) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in context.get("context_retrieval_results", [])
+            if row["requested_by"] == origin
+        ]
+
+    async def fixture_response(request: httpx.Request) -> httpx.Response:
+        nonlocal first_artifact
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        assert context["evidence_catalog"] == sessions.build_catalog(context)
+        assert payload["max_output_tokens"] == sessions.MODEL_OUTPUT_LIMITS[payload["model"]]
+        seen.append((cycle, role, hashlib.sha256(request.content).hexdigest()))
+        if len(seen) == 1:
+            assert (cycle, role) == (1, "investigator")
+            return httpx.Response(
+                200,
+                json={
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "usage": {"input_tokens": 120, "output_tokens": 4000},
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '{"claim":"UNACCEPTED CLIPPED FIXTURE',
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        contexts[cycle, role] = deepcopy(context)
+        if role == "investigator":
+            output = investigation(cycle)
+            if cycle == 1:
+                assert context["retry_after_clipped_response"] is True
+                output["claim"] = "Positive product boundary: n(n+1)>0 for every nonnegative n."
+                output["reasoning_steps"][0]["argument"] = argument
+                output["method"] = "Positive product boundary: derive the local arithmetic."
+            elif cycle == 2:
+                assert context["previous_skeptic_output"]["response"] == review
+                results = retrieval(context, "skeptic")
+                statuses = [row["status"] for row in results]
+                expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
+                assert statuses == expected, statuses
+                first_artifact = results[0]["artifact_id"]
+                original = next(
+                    row for row in context["prior_artifacts"] if row["id"] == first_artifact
+                )
+                assert original["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+                assert original["skeptic_output"]["response"] == review
+                oversized = {**original, "method": "x" * 48_001}
+                denied_rows, denied_results = select_requested_history(
+                    [{"kind": "historical_artifact", "target": first_artifact}],
+                    [("own", oversized)],
+                    unavailable_history=False,
+                )
+                assert not denied_rows
+                assert denied_results[0]["status"] == "omitted_result_budget"
+                output["claim"] = (
+                    "A conditional result requires an unavailable independent premise."
+                )
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact},
+                    {"kind": "historical_artifact", "target": "unavailable-fixture-artifact"},
+                ]
+            else:
+                assert cycle == 3 and first_artifact
+                assert context["previous_skeptic_output"]["response"] == (
+                    "The independent premise is unavailable; this is not a counterexample."
+                )
+                results = retrieval(context, "skeptic")
+                assert results[0]["artifact_id"] == first_artifact
+                assert results[0]["status"] == "selected_for_dispatch"
+        else:
+            assert role == "skeptic"
+            output = skeptic(cycle)
+            assert context["current_peer_access"]["status"] == "complete_saved_output_supplied"
+            assert context["peer_input_access"]["status"] == "saved_exact_peer_input"
+            assert context["peer_input_access"]["inspection"] == "unknown"
+            if cycle == 1:
+                assert context["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+                assert context["peer_input_access"]["retrieval_status_counts"] == {}
+                output["response"] = review
+                output["argument_summary"] = summary
+                output["reasoning_assessments"][0].update(
+                    disposition="challenged",
+                    rationale="The explicit zero endpoint refutes the universal extension.",
+                    objection="n=0 has product 0, not a positive product.",
+                )
+                output["objections"] = ["The claimed nonnegative domain includes zero."]
+                output["verification_status"] = "incomplete"
+                output["context_requests"] = [
+                    {"kind": "historical_query", "target": "positive product boundary"},
+                    {"kind": "historical_artifact", "target": "unavailable-fixture-artifact"},
+                ]
+            elif cycle == 2:
+                results = retrieval(context, "investigator")
+                statuses = [row["status"] for row in results]
+                expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
+                assert statuses == expected, statuses
+                assert results[0]["artifact_id"] == first_artifact
+                assert context["peer_input_access"]["retrieval_status_counts"] == {
+                    "selected_for_dispatch": 1,
+                    "not_found_or_inaccessible": 1,
+                }
+                output["response"] = (
+                    "The independent premise is unavailable; this is not a counterexample."
+                )
+                output["reasoning_assessments"][0].update(
+                    disposition="unresolved",
+                    rationale="The requested premise was not supplied; do not infer its negation.",
+                    objection="An independent supporting premise is not available.",
+                )
+                output["objections"] = ["The independent premise remains unverified."]
+                output["verification_status"] = "incomplete"
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact}
+                ]
+        raw = provider_response(output)
+        if cycle == 1:
+            raw["usage"]["output_tokens"] = 3500
+        return httpx.Response(200, json=raw)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        # The scheduler legitimately catches provider errors; make a failed
+        # fixture assertion sticky and identify its exact location rather
+        # than reporting a misleading pause-barrier timeout.
+        try:
+            return await fixture_response(request)
+        except (AssertionError, KeyError, StopIteration, TypeError) as exc:
+            import traceback
+
+            raise ReplayMismatch(
+                f"Paired acceptance receipt {len(seen)}: {traceback.format_exc()}"
+            ) from exc
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(sessions, "_portfolio_role_call", side_effect=ordered_call),
+    ):
+        # The legacy paired settings derive their provider-call ceiling from
+        # the three pairs (six calls), ignoring a larger model_calls value.
+        # Use the actual flat Session Settings admission contract, with a
+        # bounded allowance for recovery and no Supervisor calls.
+        started = await sessions.start_session(
+            str(path),
+            strategy.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+        )
+        session_id = started["id"]
+        admitted = sessions._read(str(path), session_id)
+        assert admitted["cycle_limit"] == 3 and admitted["call_limit"] >= 7
+        # Fail at the actual terminal reason, not 30 seconds later when a
+        # branch has already ended or rejected an output.
+        for _ in range(3000):
+            if pause_boundary.is_set():
+                break
+            saved = sessions._read(str(path), session_id)
+            if saved["status"] in {"ended", "failed", "stopped", "paused", "completed"}:
+                branches = [
+                    (row.get("status"), row.get("reason")) for row in saved.get("strategy_runs", [])
+                ]
+                steps = [
+                    (row.get("cycle"), row.get("role"), row.get("status"), row.get("error"))
+                    for row in saved.get("steps", [])
+                ]
+                raise AssertionError(
+                    f"Paired fixture ended before barrier: {saved['message']}; "
+                    f"branches={branches}; steps={steps}; receipts={len(seen)}"
+                )
+            await asyncio.sleep(0.01)
+        assert pause_boundary.is_set(), "Paired scheduler did not reach persisted pause boundary"
+        before = sessions._read(str(path), session_id)
+        assert before["research_context_version"] == 3
+        assert len(before["artifacts"]) == 2 and len(seen) == 5
+        assert before["artifacts"][0]["id"] == first_artifact
+        await sessions.control_session(str(path), session_id, "pause")
+        paused = await wait_for(path, session_id)
+        assert paused["status"] == "paused" and len(seen) == 5
+        resume_boundary.set()
+        await sessions.control_session(str(path), session_id, "resume")
+        finished = await wait_for(path, session_id)
+    assert finished["status"] == "ended", finished["message"]
+    final = sessions._read(str(path), session_id)
+    assert len(final["artifacts"]) == 3
+    assert not final["supervisor_reviews"]
+    assert final["calls_used"] == 7 <= final["call_limit"]
+    assert final["artifacts"][:2] == before["artifacts"]
+    assert [(cycle, role) for cycle, role, _ in seen] == [
+        (1, "investigator"),
+        (1, "investigator"),
+        (1, "skeptic"),
+        (2, "investigator"),
+        (2, "skeptic"),
+        (3, "investigator"),
+        (3, "skeptic"),
+    ]
+    assert [row["provider_input_audit"]["request_body_sha256"] for row in final["steps"]] == [
+        digest for _, _, digest in seen
+    ]
+    assert final["steps"][0]["status"] == "incomplete"
+    assert "UNACCEPTED CLIPPED FIXTURE" in final["steps"][0]["partial_output"]
+    assert "UNACCEPTED CLIPPED FIXTURE" not in json.dumps(final["artifacts"])
+    first = final["artifacts"][0]
+    assert first["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+    assert first["skeptic_output"]["response"] == review
+    assert first["skeptic_output"]["argument_summary"] == summary
+    assert first["skeptic_output"]["reasoning_assessments"][0]["disposition"] == "challenged"
+    second = final["artifacts"][1]
+    assert second["skeptic_output"]["reasoning_assessments"][0]["disposition"] == "unresolved"
+    assert "context_requests" in final["steps"][2]["potential_truncation_fields"]
+    assert contexts[3, "investigator"]["peer_input_access"]["status"] == "saved_exact_peer_input"
+    assert first["id"] != second["id"]
+    print(
+        "PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping"
+    )
+
+
+def _run_paired_acceptance() -> None:
+    with TemporaryDirectory(prefix="sigma-blue-paired-acceptance-") as directory:
+        root = Path(directory)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ):
+            asyncio.run(_paired_acceptance(root / "projects" / "paired.sigma"))

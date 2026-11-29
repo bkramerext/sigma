@@ -40,6 +40,13 @@ MAX_RPC_BYTES = 1_000_000
 app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
 
+def _provider_body(payload: dict[str, Any]) -> bytes:
+    """Use the same compact UTF-8 bytes for the size check and upstream body."""
+    return json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
 class ModelRequest(BaseModel):
     """Strict bound request: no provider URL, bearer token, or arbitrary headers."""
 
@@ -59,7 +66,7 @@ class ModelRequest(BaseModel):
             or body.get("stream") is not True
             or body.keys() - {"model", "store", "stream", "input", "instructions", "reasoning", "text"}
             or "input" not in body
-            or len(json.dumps(body, separators=(",", ":")).encode("utf-8")) > MAX_RPC_BYTES
+            or len(_provider_body(body)) > MAX_RPC_BYTES
         ):
             raise ValueError("Unsafe model request")
         return self
@@ -243,8 +250,12 @@ async def response(request: Request) -> dict[str, Any]:
                 client.stream(
                     "POST",
                     "https://api.openai.com/v1/responses",
-                    headers={"Authorization": "Bearer " + token, "Accept": "text/event-stream"},
-                    json=body.payload,
+                    headers={
+                        "Authorization": "Bearer " + token,
+                        "Accept": "text/event-stream",
+                        "Content-Type": "application/json",
+                    },
+                    content=_provider_body(body.payload),
                 ) as upstream,
             ):
                 if upstream.status_code != 200:
