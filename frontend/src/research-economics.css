@@ -4,8 +4,8 @@
 .research-economics h5 { font-weight: 650; }
 .research-economics p { margin: .35rem 0 .65rem; }
 .economics-scope, .economics-group { min-width: 0; margin: .35rem 0; }
-.economics-scope summary { cursor: pointer; overflow-wrap: anywhere; }
-.economics-scope summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.economics-scope > summary { cursor: pointer; overflow-wrap: anywhere; }
+.economics-scope > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .economics-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .4rem .8rem; margin: .5rem 0; }
 .economics-values > div { min-width: 0; border-bottom: 1px solid #8885; padding-bottom: .3rem; }
 .economics-values dt { font-size: .88em; }

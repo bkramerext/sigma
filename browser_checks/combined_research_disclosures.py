@@ -261,6 +261,8 @@ def main():
                             expect(displayed).to_contain_text(
                                 f"At least {metric['known_subtotal']:,} recorded"
                             )
+                usage.get_by_text("By role", exact=True).click()
+                usage.get_by_text("By strategy and turn", exact=True).click()
                 for group, prefix in (
                     ("roles", "Role"),
                     ("strategies", "Strategy"),
@@ -278,6 +280,7 @@ def main():
                         )
                         expect(scope).to_be_visible()
                         open_disclosure(scope)
+                metrics.get_by_text("Supervisor dimensions over time", exact=True).click()
                 timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
                 if economics["supervisor_timeline"]:
                     scope = timeline.locator("details.economics-scope").first

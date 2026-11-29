@@ -93,7 +93,9 @@ def install_economics_fixture(page: Page, session_id: str) -> None:
 
 def check_economics(page: Page, session_id: str) -> None:
     row = page.locator(f'li[data-session-id="{session_id}"]')
-    summary = row.get_by_text("Metrics", exact=True)
+    summary = row.locator("summary").filter(has_text="Metrics").filter(
+        has=page.get_by_text("Metrics", exact=True)
+    )
     writes: list[str] = []
 
     def record_write(request):
@@ -108,7 +110,20 @@ def check_economics(page: Page, session_id: str) -> None:
         expect(panel).to_be_visible()
         expect(panel).to_contain_text("At least 5 recorded (1 of 2 identified attempts)")
         expect(panel).to_contain_text("At least $0.002 recorded")
+        operational = row.locator(".outcome-metric-group").first
+        quality = row.locator(".outcome-metric-group").last
+        expect(operational).not_to_have_attribute("open", "")
+        expect(quality).not_to_have_attribute("open", "")
+        operational.locator(":scope > summary").click()
+        expect(operational).to_have_attribute("open", "")
+        expect(quality).not_to_have_attribute("open", "")
+        metric_label = operational.get_by_text("Backend build", exact=True)
+        metric_label.hover()
+        expect(page.get_by_role("tooltip")).to_contain_text("software commit")
+        operational.locator(":scope > summary").click()
+        expect(panel.locator(".economics-group[open]")).to_have_count(0)
         panel.get_by_text("By role", exact=True).click()
+        expect(panel.locator(".economics-group[open]")).to_have_count(1)
         role = panel.locator("summary").filter(has_text="Role · investigator")
         role.focus()
         role.press("Enter")
@@ -117,7 +132,7 @@ def check_economics(page: Page, session_id: str) -> None:
         expect(role.locator("..").get_by_text("0", exact=True).first).to_be_visible()
         panel.get_by_text("By strategy and turn", exact=True).click()
         panel.get_by_text("Strategy · alpha", exact=True).click()
-        turn = panel.get_by_text("Turn · alpha · cycle 2 · skeptic", exact=True)
+        turn = panel.locator("summary").filter(has_text="Turn · alpha · cycle 2 · skeptic")
         turn.click()
         expect(turn.locator("..")).to_contain_text("Unavailable")
         panel.get_by_text("Attempt receipts and recovery", exact=True).click()
@@ -126,6 +141,8 @@ def check_economics(page: Page, session_id: str) -> None:
         panel.get_by_text("Supervisor timeline · Strategy alpha", exact=True).click()
         panel.get_by_text("Supervisor timeline · Strategy beta", exact=True).click()
         expect(panel.locator("svg[role=img]")).to_have_count(10)
+        for chart in panel.locator("svg[role=img]").all():
+            expect(chart).to_be_visible()
         expect(panel.locator("[data-missing-score]")).to_have_count(5)
         expect(panel.locator("[data-score-segment]")).to_have_count(5)
         for slots in panel.get_by_text("Recorded review slots", exact=True).all():
@@ -135,8 +152,13 @@ def check_economics(page: Page, session_id: str) -> None:
         input_label = panel.get_by_text("Input tokens", exact=True).first
         input_label.hover()
         expect(page.get_by_role("tooltip")).to_contain_text("Reported tokens sent")
+        page.mouse.move(0, 0)
+        expect(page.get_by_role("tooltip")).not_to_be_visible()
+        page.keyboard.press("Tab")
         input_label.focus()
         expect(input_label).to_be_focused()
+        assert input_label.evaluate("el => el.matches(':focus-visible')")
+        expect(page.get_by_role("tooltip")).to_contain_text("Reported tokens sent")
         expect(panel).to_contain_text("Review possible diminishing returns")
         expect(panel).to_contain_text("missing basis")
         expect(panel).to_contain_text("Advisory only — no automatic stop")

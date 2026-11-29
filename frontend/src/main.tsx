@@ -6,7 +6,8 @@ import LeanExplorerPage from './LeanExplorerPage';
 import { adoptLatestWindowSignIn, windowAuthUrl } from './window-auth';
 import SessionLogButton from './SessionLogButton';
 import ResearchDiagnostics from './ResearchDiagnostics';
-import { DiagnosticSummary } from './DiagnosticDisclosure';
+import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
+import { metricHoverId } from './diagnosticHoverText';
 import SessionSettingsDialog, { defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
 import { sessionValidationDetail } from './session-validation-diagnostics';
 import DialogDismissButton from './DialogDismissButton';
@@ -1181,7 +1182,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const outcomeFormatToggle = markdownButton('all research sections', (['conclusion', 'reasoning', 'citations', 'assessments'] as OutcomeMarkdownSection[]).every(section => activeSections.has(section)), toggleAllMarkdown);
   const renderMetricGroup = (title: string, items: OutcomeMetric[] | undefined) => <details className="outcome-subsection outcome-metric-group">
     <DiagnosticSummary id={title === 'Operational' ? 'operational' : 'quality'}>{title}</DiagnosticSummary><div className="outcome-subsection-content">
-    {items?.length ? <dl>{items.map((item, index) => <div className="outcome-label-value" key={`${item.label}:${index}`}><dt>{item.label}</dt><dd><span>{item.value}</span>{item.detail && <small>{item.detail}</small>}</dd></div>)}</dl> : <p className="outcome-unavailable">No {title.toLowerCase()} metrics are available for this session.</p>}
+    {items?.length ? <dl>{items.map((item, index) => <div className="outcome-label-value" key={`${item.label}:${index}`}><dt>{(() => { const id = metricHoverId(item.label); return id ? <DiagnosticLabel id={id}>{item.label}</DiagnosticLabel> : item.detail ? <span tabIndex={0} data-tooltip={item.detail}>{item.label}</span> : item.label; })()}</dt><dd><span>{item.value}</span>{item.detail && <small>{item.detail}</small>}</dd></div>)}</dl> : <p className="outcome-unavailable">No {title.toLowerCase()} metrics are available for this session.</p>}
   </div></details>;
   const researchReferences = (
       <details className="outcome-subsection outcome-source-material">
@@ -1296,7 +1297,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         </details>}
         <section className="outcome-other-details" aria-label="Other Outcome details"><h4>Other Outcome details</h4>
         <details className="outcome-subsection">
-          <summary><DisclosureChevron expanded={false}/>Metrics</summary>
+          <DiagnosticSummary id="metrics">Metrics</DiagnosticSummary>
           <div className="outcome-subsection-content">
             {session.outcome.metrics ? <div className="outcome-metrics-groups">{renderMetricGroup('Operational', session.outcome.metrics.operational)}{renderMetricGroup('Research quality', session.outcome.metrics.research_quality)}</div> : <p className="outcome-unavailable">Metrics are not available for this historical session.</p>}
             <ResearchEconomics value={session.outcome.metrics?.economics}/>

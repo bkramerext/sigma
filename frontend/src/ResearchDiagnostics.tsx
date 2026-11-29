@@ -1,5 +1,6 @@
 import './research-diagnostics.css';
 import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
+import { diagnosticStatusId, getDiagnosticHoverText } from './diagnosticHoverText';
 
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -78,10 +79,10 @@ function observedAt(value: unknown) {
 }
 function Blocker({ item }: { item: Row }) {
   const counts = row(item.counts);
-  return <li>{label(item.role, roleLabels, 'Participant')}: <DiagnosticLabel id="blocker">{label(item.kind, blockerLabels, 'Unclassified access limitation')}</DiagnosticLabel>
-    {item.kind === 'final_context_access_gap' && <> · {label(item.category, { own: 'Own', prior: 'Prior', continuation: 'Continuation', peer: 'Peer' }, 'Source')} · {label(item.status, { omitted: 'Omitted', pointer_only: 'Pointer only', conflicted: 'Conflicted' })}</>}
-    {number(item.count) !== null && <> · {count(item.count)} observations</>}
-    {item.kind === 'final_retrieval_gap' && <ul>{Object.entries(retrievalLabels).filter(([key]) => (number(counts[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id="retrieval">{name}</DiagnosticLabel>: {count(counts[key])}</li>)}</ul>}
+  return <li>{label(item.role, roleLabels, 'Participant')}: <DiagnosticLabel id={diagnosticStatusId("blocker", item.kind)}>{label(item.kind, blockerLabels, 'Unclassified access limitation')}</DiagnosticLabel>
+    {item.kind === 'final_context_access_gap' && <> · <DiagnosticLabel id="contextCategory">{label(item.category, { own: 'Own', prior: 'Prior', continuation: 'Continuation', peer: 'Peer' }, 'Source')}</DiagnosticLabel> · <DiagnosticLabel id="contextStatus">{label(item.status, { omitted: 'Omitted', pointer_only: 'Pointer only', conflicted: 'Conflicted' })}</DiagnosticLabel></>}
+    {number(item.count) !== null && <> · <DiagnosticLabel id="observationCount">{count(item.count)} observations</DiagnosticLabel></>}
+    {item.kind === 'final_retrieval_gap' && <ul>{Object.entries(retrievalLabels).filter(([key]) => (number(counts[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id={diagnosticStatusId("retrieval", key)}>{name}</DiagnosticLabel>: {count(counts[key])}</li>)}</ul>}
   </li>;
 }
 export default function ResearchDiagnostics({ session, path, guest }: { session: unknown; path: string; guest: boolean }) {
@@ -141,21 +142,21 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
           const access = row(row(review.input_observation).participant_access);
           const receiptLabels = { accepted_response_not_acknowledgment: 'Receipt observed (not acknowledgment)', uncertain: 'Receipt uncertain', none_in_saved_request: 'None in saved request' };
           return <div key={index}><strong>Review {reviews.length - recent.length + index + 1}</strong> · {assessment.action === 'continue' ? 'No intervention' : guidance && ['nudge', 'redirect'].includes(String(assessment.action)) ? guidance : 'Guidance unavailable or not a safe process template'}
-            <p><DiagnosticLabel id="receiptGuidance">Prior guidance receipt</DiagnosticLabel>: Investigator — {label(row(access.investigator).guidance_receipt, receiptLabels)}; Skeptic — {label(row(access.skeptic).guidance_receipt, receiptLabels)}.</p>
-            {review.recurrence_status === 'exact_observed_recurrence_suppressed' && <p>Repeated guidance suppressed; causal effect not established.</p>}
+            <p><DiagnosticLabel id="receiptGuidance">Prior guidance receipt</DiagnosticLabel>: Investigator — <DiagnosticLabel id="guidanceDelivery">{label(row(access.investigator).guidance_receipt, receiptLabels)}</DiagnosticLabel>; Skeptic — <DiagnosticLabel id="guidanceDelivery">{label(row(access.skeptic).guidance_receipt, receiptLabels)}</DiagnosticLabel>.</p>
+            {review.recurrence_status === 'exact_observed_recurrence_suppressed' && <p><DiagnosticLabel id="guidanceRecurrence">Repeated guidance suppressed</DiagnosticLabel>; causal effect not established.</p>}
           </div>;
         })}
       </section></details>
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="funding">Provider and funding</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Provider and funding">
         {stoppedByUser ? <p>Stopped by user; previous dispatch liability may remain.</p> : saved.provider_usage_limited === true ? <p>Provider usage exhausted. Review existing stop guidance before Resume.</p> : null}
-        <ul>{Object.entries(providerLabels).filter(([key]) => (number(categories[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id="providerLimit">{name}</DiagnosticLabel>: {count(categories[key])}</li>)}</ul>
+        <ul>{Object.entries(providerLabels).filter(([key]) => (number(categories[key]) ?? 0) > 0).map(([key, name]) => <li key={key}><DiagnosticLabel id={diagnosticStatusId("provider", key)}>{name}</DiagnosticLabel>: {count(categories[key])}</li>)}</ul>
         {!problemAttempts.length && <p>No problem attempts in the available inventory; missing history may be unknown.</p>}
-        {problemAttempts.length > 0 && <ul>{problemAttempts.slice(-8).map((attempt, index) => <li key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · <DiagnosticLabel id="attempt">{label(attempt.status, attemptLabels)}</DiagnosticLabel> · <DiagnosticLabel id="attempt">{label(attempt.attempt_status, attemptLabels)}</DiagnosticLabel>{number(attempt.cycle) !== null && <> · Pair {count(attempt.cycle)}</>}</li>)}</ul>}
+        {problemAttempts.length > 0 && <ul>{problemAttempts.slice(-8).map((attempt, index) => <li key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · <DiagnosticLabel id={diagnosticStatusId("attempt", attempt.status)}>{label(attempt.status, attemptLabels)}</DiagnosticLabel> · <DiagnosticLabel id={diagnosticStatusId("attempt", attempt.attempt_status)}>{label(attempt.attempt_status, attemptLabels)}</DiagnosticLabel>{number(attempt.cycle) !== null && <> · Pair {count(attempt.cycle)}</>}</li>)}</ul>}
         {problemAttempts.length > 8 && <p>{problemAttempts.length - 8} earlier problem attempts not shown.</p>}
-        <p><DiagnosticLabel id="input_tokens">Input tokens</DiagnosticLabel>: {tokenSummary('input_tokens')}. <DiagnosticLabel id="output_tokens">Output tokens</DiagnosticLabel>: {tokenSummary('output_tokens')}.</p>
+        <p><DiagnosticLabel id="input_tokens">Input tokens</DiagnosticLabel>: <DiagnosticLabel id={number(row(usage.input_tokens).total) === null ? "subtotal" : "input_tokens"}>{tokenSummary('input_tokens')}</DiagnosticLabel>. <DiagnosticLabel id="output_tokens">Output tokens</DiagnosticLabel>: <DiagnosticLabel id={number(row(usage.output_tokens).total) === null ? "subtotal" : "output_tokens"}>{tokenSummary('output_tokens')}</DiagnosticLabel>.</p>
         <p><DiagnosticLabel id="api_rate_equivalent_usd">Recorded API-rate equivalent</DiagnosticLabel>: {money(row(usage.api_rate_equivalent_usd).total)} (not actual charges). <DiagnosticLabel id="reservedTokens">Reserved tokens</DiagnosticLabel>: {count(resources.reserved_tokens)}. <DiagnosticLabel id="reservedCost">Reserved cost</DiagnosticLabel>: {money(resources.reserved_cost_usd)}.</p>
-        <p><DiagnosticLabel id="inventory">Ledger inventory</DiagnosticLabel>: {resources.ledger_inventory_complete === true ? 'Complete' : 'Unknown or incomplete'}.</p>
-        <ul>{['unknown', 'unknown_supervisor_abandoned', 'unknown_compiler_abandoned', 'reserved'].filter(key => (number(liability[key]) ?? 0) > 0).map(key => <li key={key}>{label(key, attemptLabels)}: {count(liability[key])} · retained bound {money(heldCost[key])}</li>)}</ul>
+        <p><DiagnosticLabel id="ledgerStatus">Ledger inventory</DiagnosticLabel>: <DiagnosticLabel id="ledgerStatus">{resources.ledger_inventory_complete === true ? 'Complete' : 'Unknown or incomplete'}</DiagnosticLabel>.</p>
+        <ul>{['unknown', 'unknown_supervisor_abandoned', 'unknown_compiler_abandoned', 'reserved'].filter(key => (number(liability[key]) ?? 0) > 0).map(key => <li key={key}><DiagnosticLabel id={diagnosticStatusId("attempt", key)}>{label(key, attemptLabels)}</DiagnosticLabel>: {count(liability[key])} · <DiagnosticLabel id="retainedBound">retained bound</DiagnosticLabel> {money(heldCost[key])}</li>)}</ul>
         <p>Unknown usage is not zero. Opening this disclosure never retries a request. Existing Resume safeguards remain in effect.</p>
       </section></details>
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="capability">Execution capability</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Execution capability">
@@ -166,7 +167,7 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
         })}
         <p>Availability is historical, not a current runtime probe. No recorded executions does not mean a runtime is unavailable.</p>
       </section></details>
-      <p className="research-diagnostics-log"><a className="text-view-link" href={`/session?${new URLSearchParams({ session_log: saved.id, path })}`}>Inspect authorized saved diagnostics in the Session log</a>.</p>
+      <p className="research-diagnostics-log"><a className="text-view-link" data-tooltip={getDiagnosticHoverText("diagnosticsLog")} href={`/session?${new URLSearchParams({ session_log: saved.id, path })}`}>Inspect authorized saved diagnostics in the Session log</a>.</p>
     </div>
   </details>;
 }

@@ -10,3 +10,5 @@
 .research-diagnostics > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
 .research-diagnostics summary > span, .research-economics summary > span, .outcome-metric-group summary > span { min-width: 0; overflow-wrap: anywhere; }
+
+.research-diagnostics details > summary .disclosure-chevron, .research-diagnostics > summary .disclosure-chevron, .research-economics details > summary .disclosure-chevron, .outcome-metric-group > summary .disclosure-chevron { flex-shrink: 0; }
