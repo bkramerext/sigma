@@ -185,6 +185,15 @@ def main():
                 expect(outcome.locator(".outcome-subsections")).to_be_visible()
                 # Allow the existing legacy read/migration path to complete
                 # before observing the read-only disclosure interaction.
+                response = page.request.get(
+                    ui_url + "/api/projects/research-sessions?" + urlencode({"path": str(project_path)})
+                )
+                assert response.ok, response.status
+                saved_view = next(
+                    item for item in response.json()["sessions"] if item["id"] == session["id"]
+                )
+                economics = saved_view["outcome"]["metrics"]["economics"]
+                assert economics["version"] == 1
                 baseline = session_file.read_bytes()
                 knowledge = page.get_by_test_id("project-knowledge-disclosure")
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
@@ -198,8 +207,36 @@ def main():
                 expect(knowledge).to_contain_text("Source quality")
                 expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
                 expect(diagnostics).to_contain_text("Recorded observations")
-                expect(metrics).to_contain_text(
-                    re.compile("Token usage and API-rate equivalent|Detailed token economics")
+                expect(metrics.locator(".research-economics")).to_be_visible()
+                usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
+                totals = usage.locator(":scope > dl.economics-values")
+                for key, label in (("input_tokens", "Input tokens"), ("output_tokens", "Output tokens")):
+                    metric = economics["session"][key]
+                    displayed = totals.locator(":scope > div").filter(
+                        has=page.get_by_text(label, exact=True)
+                    ).locator("dd")
+                    if economics["session"]["inventory_complete"] and metric["total"] is not None:
+                        expect(displayed).to_contain_text(f'{metric["total"]:,}')
+                    else:
+                        expect(displayed).to_contain_text("Unavailable")
+                        if metric["known_subtotal"] is not None:
+                            expect(displayed).to_contain_text(f'At least {metric["known_subtotal"]:,} recorded')
+                for group, prefix in (("roles", "Role"), ("strategies", "Strategy"), ("turns", "Turn")):
+                    if economics[group]:
+                        scope = usage.locator("details.economics-scope").filter(
+                            has=page.locator("summary").filter(has_text=re.compile(r"^" + prefix + " ·"))
+                        ).first
+                        expect(scope).to_be_visible()
+                        open_disclosure(scope)
+                timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
+                if economics["supervisor_timeline"]:
+                    scope = timeline.locator("details.economics-scope").first
+                    open_disclosure(scope)
+                    expect(scope.locator("figure.economics-chart")).to_have_count(5)
+                else:
+                    expect(timeline).to_contain_text("No recorded Supervisor assessments.")
+                expect(metrics.get_by_role("region", name="Research advisory")).to_contain_text(
+                    "Advisory only — no automatic stop"
                 )
                 for width in (1440, 390, 320):
                     page.set_viewport_size({"width": width, "height": 900})
