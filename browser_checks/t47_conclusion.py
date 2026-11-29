@@ -12,6 +12,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+from research_economics import check_economics, install_economics_fixture
 
 REPO = Path(__file__).resolve().parents[1]
 SCREENSHOT_DIR = Path(os.environ.get("SIGMA_OUTCOME_SCREENSHOT_DIR", "/tmp"))
@@ -248,6 +249,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
 
             page.route("**/api/projects/proposals/config**", mock_conversion_settings)
             page.route("**/api/projects/text/convert", queue_text_conversion)
+            install_economics_fixture(page, session["id"])
             page.goto(f"{ui_url}/project?path={quote(str(project_path), safe='')}")
             # Schema-v13 project descriptions render Markdown directly. The
             # legacy project-level plain/Markdown conversion controls were
@@ -384,6 +386,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 }"""
             )
             assert enabled is True
+            check_economics(page, session["id"])
             for session in sessions:
                 row = page.locator(f'li[data-session-id="{session["id"]}"]')
                 expect(row).to_be_visible(timeout=15000)
@@ -762,6 +765,132 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(saved_row.locator(".outcome-provenance-list")).to_have_count(0)
             disclosure.click()
             expect(saved_row.get_by_role("region", name="Research outcome")).to_be_visible()
+
+            # Real Chromium projection of typed private diagnostics. Inject only
+            # read-model fields into the actual authenticated Session response.
+            diag_page = browser.new_page(viewport={"width": 390, "height": 844})
+            diagnostic_requests = []
+            diag_page.on(
+                "request",
+                lambda request: (
+                    diagnostic_requests.append(request.url) if request.method != "GET" else None
+                ),
+            )
+
+            foreign_diagnostics = False
+
+            def typed_diagnostics(route):
+                original = route.fetch()
+                payload = original.json()
+                for item in payload.get("sessions", []):
+                    if item["id"] != inspected["id"]:
+                        continue
+                    item["supervisor_reviews"] = [
+                        {
+                            "cycle": 1,
+                            "assessment": {
+                                "action": "nudge",
+                                "guidance": "What has changed in your own reasoning?",
+                            },
+                            "original_process_proposal": {"guidance": "SECRET_RAW_TARGET"},
+                            "input_observation": {
+                                "researcher_access_blockers": [
+                                    {
+                                        "role": "investigator",
+                                        "kind": "mandatory_source_omitted",
+                                    },
+                                    {
+                                        "role": "skeptic",
+                                        "kind": "final_retrieval_gap",
+                                        "counts": {"not_found_or_inaccessible": 1},
+                                        "target": "SECRET_RAW_TARGET",
+                                    },
+                                ],
+                                "participant_access": {
+                                    "investigator": {
+                                        "guidance_receipt": "accepted_response_not_acknowledgment"
+                                    },
+                                },
+                            },
+                        }
+                    ]
+                    item["provider_usage_limited"] = True
+                    metrics = item["outcome"]["metrics"]
+                    metrics["sources"]["session_id"] = (
+                        "foreign-session" if foreign_diagnostics else item["id"]
+                    )
+                    metrics["resources"] = {
+                        "provider_limit_categories": {"subscription_usage_exhausted": 1},
+                        "ledger_inventory_complete": True,
+                        "ledger_call_counts": {"unknown": 1},
+                        "ledger_cost_bound_usd_by_status": {"unknown": 0.12},
+                        "reserved_tokens": 900,
+                        "reserved_cost_usd": 0.12,
+                        "tool_capabilities": {
+                            "python": {"available": False, "observed_at": "2026-01-01T00:00:00Z"},
+                        },
+                    }
+                    metrics["economics"] = {
+                        "session": {
+                            "input_tokens": {"known_subtotal": 17, "total": None},
+                            "output_tokens": {"known_subtotal": None, "total": None},
+                        },
+                        "attempts": [
+                            {"role": "supervisor", "status": "failed", "attempt_status": "unknown"},
+                            {"role": "compiler", "status": "failed"},
+                        ],
+                    }
+                route.fulfill(
+                    status=original.status,
+                    content_type="application/json",
+                    body=json.dumps(payload),
+                )
+
+            diag_page.route("**/api/projects/research-sessions?*", typed_diagnostics)
+            diag_page.goto(f"{ui_url}/project?path={quote(str(project_path), safe='')}")
+            diag_row = diag_page.locator(f'li[data-session-id="{inspected["id"]}"]')
+            expect(diag_row).to_be_visible(timeout=15000)
+            diag_toggle = diag_row.locator("button.session-row-disclosure")
+            if diag_toggle.get_attribute("aria-expanded") != "true":
+                diag_toggle.click()
+            diag = diag_row.locator(".research-diagnostics")
+            expect(diag).to_be_visible()
+            diag.locator("summary").focus()
+            diag_page.keyboard.press("Enter")
+            expect(diag).to_have_attribute("open", "")
+            expect(diag.get_by_role("region", name="Evidence and access")).to_contain_text(
+                "Mandatory source omitted"
+            )
+            expect(diag.get_by_role("region", name="Evidence and access")).to_contain_text(
+                "Not found or inaccessible"
+            )
+            expect(diag.get_by_role("region", name="Agent process guidance")).to_contain_text(
+                "What has changed in your own reasoning?"
+            )
+            expect(diag.get_by_role("region", name="Provider and funding")).to_contain_text(
+                "17 known subtotal; total unknown"
+            )
+            expect(diag).to_contain_text("Subscription usage exhausted")
+            expect(diag).to_contain_text("Supervisor · Failed")
+            expect(diag).to_contain_text("Compiler · Failed")
+            expect(diag).to_contain_text("retained bound $0.12")
+            expect(diag).to_contain_text("Python: Unavailable at saved observation")
+            expect(diag).to_contain_text("SageMath: Availability unknown")
+            expect(diag).not_to_contain_text("SECRET_RAW_TARGET")
+            for width in (390, 1440):
+                diag_page.set_viewport_size({"width": width, "height": 844})
+                assert diag.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            assert not any("/research-sessions/" in url for url in diagnostic_requests)
+            foreign_diagnostics = True
+            diag_page.reload()
+            expect(diag_row).to_be_visible(timeout=15000)
+            if diag_toggle.get_attribute("aria-expanded") != "true":
+                diag_toggle.click()
+            expect(diag).to_have_count(0)
+            diag_page.close()
+            print(
+                "PASS bounded researcher diagnostics, separate guidance, funding and capabilities"
+            )
 
             # One malformed historical Outcome must leave the project shell
             # and saved session controls accessible, not blank the app.
