@@ -712,9 +712,13 @@ with sync_playwright() as playwright:
 
     def untrusted_outcome_markdown(route):
         response = route.fetch()
-        body = response.text() + "\n\n" + "\n\n".join(
-            f"[Untrusted outcome {index}]({url})"
-            for index, url in enumerate(invalid_outcome_urls)
+        body = (
+            response.text()
+            + "\n\n"
+            + "\n\n".join(
+                f"[Untrusted outcome {index}]({url})"
+                for index, url in enumerate(invalid_outcome_urls)
+            )
         )
         route.fulfill(response=response, body=body)
 
