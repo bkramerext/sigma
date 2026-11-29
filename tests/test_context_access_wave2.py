@@ -224,9 +224,7 @@ def run() -> None:
         assert "Address every supplied intervention" not in lean["instructions"]
         supplied = {
             **base_context,
-            "approved_continuation": {
-                "sources": [{"artifact_id": "a", "artifact": {"id": "a"}}]
-            },
+            "approved_continuation": {"sources": [{"artifact_id": "a", "artifact": {"id": "a"}}]},
             "human_guidance": [{"intervention_id": "h"}],
             "prior_session_failure_attempt_ids": ["f"],
         }
