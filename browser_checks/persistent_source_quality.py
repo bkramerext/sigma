@@ -189,7 +189,9 @@ from sigma.api import app
                     disclosure = page.get_by_test_id("project-knowledge-disclosure")
                     # The ledger must be in a loaded session Outcome, not a transient empty-state.
                     expect(
-                        page.locator(".session-outcome").get_by_test_id("project-knowledge-disclosure")
+                        page.locator(".session-outcome").get_by_test_id(
+                            "project-knowledge-disclosure"
+                        )
                     ).to_be_visible()
                     expect(disclosure).to_have_count(1)
                     expect(disclosure.locator(":scope > summary")).to_have_attribute(
