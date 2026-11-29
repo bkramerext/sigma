@@ -10745,9 +10745,7 @@ def _compact_role_context(record: dict[str, Any], context: dict[str, Any]) -> No
     """Use reviewed hard-limit headroom for explicit requests, not routine history."""
     ceiling = _agent_dispatch_guard_bytes(record)
     preserve = "current_peer_access" in context and ceiling > MAX_AGENT_CONTEXT_BYTES
-    compact_dispatch_context(
-        context, limit=MAX_AGENT_CONTEXT_BYTES, preserve_requested=preserve
-    )
+    compact_dispatch_context(context, limit=MAX_AGENT_CONTEXT_BYTES, preserve_requested=preserve)
     if preserve and _json_bytes(context) > ceiling:
         compact_dispatch_context(context, limit=ceiling)
 

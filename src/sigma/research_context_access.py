@@ -664,9 +664,23 @@ def _bounded_history_projection(
             has_text = has_text or added
     investigation = projected.get("investigator_output")
     for name, original, fields in (
-        ("investigator_output", investigation, ("claim", "method", "evidence_status", "assumptions")),
-        ("skeptic_output", skeptic, ("response", "argument_summary", "verification_status",
-                                      "negative_rationale", "negative_target", "objections")),
+        (
+            "investigator_output",
+            investigation,
+            ("claim", "method", "evidence_status", "assumptions"),
+        ),
+        (
+            "skeptic_output",
+            skeptic,
+            (
+                "response",
+                "argument_summary",
+                "verification_status",
+                "negative_rationale",
+                "negative_target",
+                "objections",
+            ),
+        ),
     ):
         if not isinstance(original, dict):
             continue
@@ -784,7 +798,7 @@ def select_requested_history(
                     # the first two oversized results exhaust the entire allowance.
                     pending = sum(
                         item["kind"] in {"historical_artifact", "historical_query"}
-                        for item in requests[index : MAX_HISTORY_REQUESTS]
+                        for item in requests[index:MAX_HISTORY_REQUESTS]
                     )
                     cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, pending))
                     if _history_bytes(projected) > cap:
