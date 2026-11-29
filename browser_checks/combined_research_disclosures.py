@@ -307,6 +307,87 @@ def main():
                 expect(knowledge).to_have_attribute("open", "")
                 expect(metrics).to_have_attribute("open", "")
                 open_disclosure(diagnostics)
+                # Idle title collapse must reset hidden native and controlled
+                # descendants, not merely hide their enclosing pane.
+                page.set_viewport_size({"width": 1440, "height": 900})
+                workspace = page.locator("#workspace-content")
+                title = page.get_by_role("button", name="Toggle all project sections")
+                headings = [
+                    workspace.locator(f"#{name} .workspace-section-disclosure")
+                    for name in (
+                        "project-pane-heading",
+                        "pool-heading",
+                        "sessions-heading",
+                        "papers-heading",
+                    )
+                ]
+                for heading in headings:
+                    if heading.get_attribute("aria-expanded") == "false":
+                        heading.click()
+                    expect(heading).to_have_attribute("aria-expanded", "true")
+                understanding = workspace.locator("details.current-understanding")
+                open_disclosure(understanding)
+                for _ in range(2):
+                    title.click()
+                    for heading in headings:
+                        expect(heading).to_have_attribute("aria-expanded", "false")
+                    expect(workspace.locator("details[open]")).to_have_count(0)
+                    # A second title click retains the existing Project-only
+                    # reveal; descendants must not be restored from storage.
+                    title.click()
+                    expect(headings[0]).to_have_attribute("aria-expanded", "true")
+                    for heading in headings[1:]:
+                        expect(heading).to_have_attribute("aria-expanded", "false")
+                    project_fields = workspace.locator(
+                        "#project-pane-content .sigma-subsection-toggle"
+                    )
+                    assert project_fields.count() >= 4
+                    expect(
+                        workspace.locator(
+                            "#project-pane-content .sigma-subsection-toggle[aria-expanded='true']"
+                        )
+                    ).to_have_count(0)
+                    project_fields.first.click()
+                    expect(project_fields.first).to_have_attribute("aria-expanded", "true")
+                    headings[1].click()
+                    strategy = workspace.locator(
+                        ".strategy-row [aria-controls^='strategy-content-']"
+                    ).first
+                    expect(strategy).to_have_attribute("aria-expanded", "false")
+                    strategy.click()
+                    expect(strategy).to_have_attribute("aria-expanded", "true")
+                    headings[2].click()
+                    expect(header).to_have_attribute("aria-expanded", "false")
+                    expect(understanding).not_to_have_attribute("open", "")
+                    expect(knowledge).not_to_have_attribute("open", "")
+                    open_disclosure(understanding)
+                    open_disclosure(knowledge, ready=knowledge.locator(":scope > summary"))
+                    # On the final integrated layout all new groups must be
+                    # independently reset. On the pre-peer layout this same
+                    # regression still exercises the existing native children.
+                    for group_id in (
+                        "knowledge-obligations-disclosure",
+                        "knowledge-source-disclosure",
+                    ):
+                        group = knowledge.get_by_test_id(group_id)
+                        if group.count():
+                            expect(group).not_to_have_attribute("open", "")
+                            open_disclosure(group)
+                            child = group.locator("details").first
+                            if child.count():
+                                open_disclosure(child)
+                    header.click()
+                    expect(header).to_have_attribute("aria-expanded", "true")
+                    expect(outcome.locator("details[open]")).to_have_count(0)
+                    open_disclosure(outcome.locator(".outcome-conclusion"))
+                    open_disclosure(diagnostics)
+                    open_disclosure(metrics)
+                    headings[3].click()
+                    expect(
+                        workspace.locator(
+                            "#papers-pane-content .saved-paper-expand[aria-expanded='true']"
+                        )
+                    ).to_have_count(0)
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

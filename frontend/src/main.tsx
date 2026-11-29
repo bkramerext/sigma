@@ -1,6 +1,7 @@
 import { Component, createContext, createElement, forwardRef, lazy, Suspense, type Dispatch, type SetStateAction, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type Ref, type ReactNode, type SyntheticEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import SessionLogPage from './SessionLogPage';
+import { ProjectDisclosureResetContext, useProjectDisclosureReset, useProjectDisclosureResetGeneration, closeNativeProjectDisclosures } from './project-disclosure-reset';
 import ResearchEconomics from './ResearchEconomics';
 import LeanExplorerPage from './LeanExplorerPage';
 import { adoptLatestWindowSignIn, windowAuthUrl } from './window-auth';
@@ -995,7 +996,9 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const renderSession = useMemo(() =>
     formattedOutcomeSession(session, activeSections, convertedBlocks, conversionSettingsKey),
     [session, activeSections, convertedBlocks, conversionSettingsKey]);
-  const [activityExpanded, setActivityExpanded] = useState(session.status === 'queued' || session.status === 'running');
+  const collapseGeneration = useProjectDisclosureResetGeneration();
+  const [activityExpanded, setActivityExpanded] = useState(collapseGeneration === 0 && (session.status === 'queued' || session.status === 'running'));
+  useProjectDisclosureReset(() => setActivityExpanded(false));
   const [interventionKind, setInterventionKind] = useState<ResearchIntervention['kind']>('priority');
   const [interventionText, setInterventionText] = useState('');
   const [interventionStrategy, setInterventionStrategy] = useState('*');
@@ -1003,7 +1006,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const [interventionBusy, setInterventionBusy] = useState(false);
   const [interventionError, setInterventionError] = useState('');
   useEffect(() => {
-    setActivityExpanded(session.status === 'queued' || session.status === 'running');
+    setActivityExpanded(collapseGeneration === 0 && (session.status === 'queued' || session.status === 'running'));
   }, [session.status]);
   useEffect(() => () => {
     conversionQueue.current = [];
@@ -1243,7 +1246,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       </div>}
       {!advancedOutcomeDetails && researchReferences}
       {advancedOutcomeDetails && <div className="outcome-subsections outcome-advanced">
-        <details className="outcome-subsection outcome-conclusion" open>
+        <details className="outcome-subsection outcome-conclusion" open={collapseGeneration === 0}>
           <summary><DisclosureChevron expanded={false}/>Conclusion</summary>
           <div className="outcome-subsection-content outcome-conclusion-content">
             {!session.outcome.conclusion && <span className="outcome-summary-kicker">{resultLabel}</span>}
@@ -1378,7 +1381,12 @@ function MarkdownGlyph() {
 }
 
 function CurrentUnderstandingView({ state, path, projectId, nextOrdinal, onInferred, onEvidence, onSession, guest }: { state: CurrentUnderstanding; path: string; projectId: string; nextOrdinal: number; guest: boolean; onInferred: (view: ProjectView, strategyId: string) => void; onEvidence: (source: EvidencePointer) => void; onSession: (id: string) => void }) {
-  const [expanded, setExpanded] = useState(() => window.localStorage.getItem(`sigma.currentUnderstanding:${projectId}`) !== 'false');
+  const collapseGeneration = useProjectDisclosureResetGeneration();
+  const [expanded, setExpanded] = useState(() => collapseGeneration === 0 && window.localStorage.getItem(`sigma.currentUnderstanding:${projectId}`) !== 'false');
+  useProjectDisclosureReset(() => {
+    setExpanded(false);
+    window.localStorage.setItem(`sigma.currentUnderstanding:${projectId}`, 'false');
+  });
   const [suggestionBusy, setSuggestionBusy] = useState(false);
   const [suggestionError, setSuggestionError] = useState('');
   const [suggestionStatus, setSuggestionStatus] = useState('');
@@ -1676,6 +1684,16 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   // Inspecting a saved original is a local view action, not a global preference change.
   const [evidenceReveal, setEvidenceReveal] = useState<(Pick<EvidencePointer, 'project_id' | 'session_id' | 'session_number' | 'artifact_id'> & { path: string }) | null>(null);
   const completedEvidenceReveal = useRef<typeof evidenceReveal>(null);
+  const collapseGeneration = useProjectDisclosureResetGeneration();
+  const titleResetOccurred = useRef(collapseGeneration > 0);
+  useProjectDisclosureReset(() => {
+    titleResetOccurred.current = true;
+    initialRevealSessionId.current = null;
+    setExpanded(false);
+    setExpandedSessionIds(new Set());
+    setEvidenceReveal(null);
+    window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'false');
+  });
   useEffect(() => {
     const dialog = missingTypeDialog.current;
     if (!dialog) return;
@@ -1799,16 +1817,16 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         ?? nextSessions.find(item => item.status === 'queued');
       onInitialActivity(active?.status === 'running' || active?.status === 'queued' ? active.status : null);
       const requestedReveal = new URLSearchParams(window.location.search).get('reveal_session');
-      initialRevealSessionId.current = requestedReveal && nextSessions.some(item => item.id === requestedReveal)
+      initialRevealSessionId.current = !titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)
         ? requestedReveal : null;
-      if (requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
+      if (!titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
         setExpanded(true); window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'true');
         setExpandedSessionIds(new Set([requestedReveal]));
       }
     }
     sessionsLoaded.current = true;
     selectedSessionId.current = chosen?.id ?? '';
-    if (firstLoad && chosen) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
+    if (firstLoad && chosen && !titleResetOccurred.current) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
     if (chosen) {
       const transition = `${chosen.id}:${chosen.status}:${chosen.current_action}`;
       if (chosen.status === 'failed' && lastAnnouncement.current.startsWith(`${chosen.id}:`) && /:(queued|running):/.test(lastAnnouncement.current)) {
@@ -2194,6 +2212,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   }, [evidenceReveal, path, projectId, expandedSessionIds, sessions]);
 
   useEffect(() => {
+    if (collapseGeneration > 0) return;
     const params = new URLSearchParams(window.location.search);
     if (params.get('reveal_understanding') === '1') {
       requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2222,7 +2241,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       artifact.classList.add('citation-highlight'); window.setTimeout(() => artifact.classList.remove('citation-highlight'), 2400);
     }));
     }));
-  }, [advancedOutcomeDetails, expandedSessionIds, onEnableAdvancedOutcome, sessions]);
+  }, [advancedOutcomeDetails, expandedSessionIds, onEnableAdvancedOutcome, sessions, collapseGeneration]);
 
   async function removeSession(target: ResearchSession) {
     if (deletingSessionIds.current.has(target.id)) return;
@@ -3452,6 +3471,15 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   // expand it while the first background metadata/preflight refresh is in flight.
   // An older refresh must never clear a newer paper selection or preview.
   const expandedPaperIdRef = useRef('');
+  const collapseGeneration = useProjectDisclosureResetGeneration();
+  useProjectDisclosureReset(() => {
+    setExpanded(false);
+    setDraftPaperExpanded(false);
+    setExpandedOtherPaperRunIds(new Set());
+    setExpandedPaperId('');
+    setIncludeOptionsOpen(false);
+    window.localStorage.setItem(`sigma.papersPane:${path}`, 'false');
+  });
   function setExpandedPaperId(id: string) {
     expandedPaperIdRef.current = id;
     setExpandedPaperIdState(id);
@@ -3906,7 +3934,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const paperDeepLinkHandled = useRef(false);
   const [focusedPaperScrollId, setFocusedPaperScrollId] = useState('');
   useEffect(() => {
-    if (loading || paperDeepLinkHandled.current) return;
+    if (loading || paperDeepLinkHandled.current || collapseGeneration > 0) return;
     const params = new URLSearchParams(window.location.search);
     const requested = params.get('reveal_paper');
     const requestedRun = params.get('reveal_paper_run');
@@ -3945,7 +3973,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             .find(item => item.dataset.paperId === requested);
       (element ?? document.getElementById('papers-heading'))?.scrollIntoView({ block: 'center' });
     }));
-  }, [loading, papers, paperRuns, path, onSectionOpened]);
+  }, [loading, papers, paperRuns, path, onSectionOpened, collapseGeneration]);
   useEffect(() => {
     if (!focusedPaperScrollId || !expanded || loading
       || expandedPaperId !== focusedPaperScrollId
@@ -9175,6 +9203,8 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
   const [view, setView] = useState<ProjectView | null>(initialView ?? null);
   const [sessionPageState, setSessionPageState] = useState<import("./SessionLogPage").SessionState | null>(null);
   const [transcriptResetSignal, setTranscriptResetSignal] = useState(0);
+  const [projectDisclosureGeneration, setProjectDisclosureGeneration] = useState(0);
+  const titleCollapseInProgress = useRef(false);
   useEffect(() => { if (view) onViewChange(view); }, [view, onViewChange]);
   const [advancedOutcomeGlobal, setAdvancedOutcomeGlobal] = useState(false);
   const [guestAdvancedOutcome, setGuestAdvancedOutcome] = useState(false);
@@ -9693,11 +9723,24 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
     }
   }, [view?.project.id, path]);
   function cancel() { setEditing(false); exitMode('new-strategy'); requestAnimationFrame(() => newButton.current?.focus()); }
-  function toggleSectionsFromTitle() {
+  async function toggleSectionsFromTitle() {
+    if (titleCollapseInProgress.current) return;
+    const root = document.getElementById('workspace-content');
+    if (!root) return;
     const sections = ['project-pane-heading', 'pool-heading', 'sessions-heading', 'papers-heading'];
-    const allCollapsed = sections.every(id => document.querySelector(`#${id} .workspace-section-disclosure`)?.getAttribute('aria-expanded') === 'false');
+    const allCollapsed = sections.every(id => root.querySelector(`#${id} .workspace-section-disclosure`)?.getAttribute('aria-expanded') === 'false');
     if (!allCollapsed) {
-      window.dispatchEvent(new CustomEvent('sigma-project-section-opened', { detail: 'all' }));
+      titleCollapseInProgress.current = true;
+      try {
+        // Preserve the existing authored-field save boundary. A failed save
+        // must not hide its editor or recursively close the pending fields.
+        if (!(await collapseProjectPane()) || !(await collapseStrategiesPane())) return;
+        setCollapsedStrategies(new Set(view?.project.strategies.map(strategy => strategy.id) ?? []));
+        closeNativeProjectDisclosures(root);
+        setProjectDisclosureGeneration(generation => generation + 1);
+      } finally {
+        titleCollapseInProgress.current = false;
+      }
       return;
     }
     sectionOpen('project');
@@ -9859,7 +9902,7 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
 
     </div>
   </div>;
-  return <WorkspaceFrame {...frame} projectTitle={project.title} projectType={project.investigation_type} projectView={view!} onProjectUpdated={setView}
+  return <ProjectDisclosureResetContext.Provider value={projectDisclosureGeneration}><WorkspaceFrame {...frame} projectTitle={project.title} projectType={project.investigation_type} projectView={view!} onProjectUpdated={setView}
     sessionPage={!!sessionPageId} homeHref={sessionPageId ? projectUrl(path) : '/'}
     sessionTitle={sessionPageState ? `Session ${sessionPageState.number}${sessionPageState.session_settings?.name ? ' · ' + sessionPageState.session_settings.name : ''}` : 'Session'}
     sessionActions={sessionPageId ? <span id="session-page-controls" className="session-page-header-actions"/> : undefined}
@@ -10026,7 +10069,7 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
       <p className="hint">Opening and inspecting a project leave its history unchanged.</p>
     </details>}
     {sessionPageId && <SessionLogPage key={sessionPageId} resetSignal={transcriptResetSignal} onSessionChange={setSessionPageState}/>}
-  </WorkspaceFrame>;
+  </WorkspaceFrame></ProjectDisclosureResetContext.Provider>;
 }
 
 function ResearchQABrowserPage({ qaId, path }: { qaId: string; path: string }) {
