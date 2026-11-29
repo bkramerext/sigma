@@ -2322,8 +2322,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     if (!revealId) return;
     initialRevealSessionId.current = null;
     if (activeSession?.id === revealId) onRevealNewSession();
-    // Return navigation lands on the Session header, not its (potentially tall) Outcome.
-    revealSession(revealId, true, false, true);
+    // Only session-level Q/A citations request Outcome focus. Ordinary
+    // Session returns keep header alignment; artifact links keep their own target.
+    const params = new URLSearchParams(window.location.search);
+    const focusOutcome = params.get('reveal_outcome') === '1' && !params.has('reveal_artifact');
+    revealSession(revealId, true, focusOutcome, true);
   }, [activeSession?.id, onRevealNewSession, sessions.length]);
 
   const stoppingSessionId = pendingSessionAction?.action === 'stop' || pendingSessionAction?.action === 'pause'
