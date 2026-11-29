@@ -344,7 +344,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                         <strong>{name}</strong>
                       </span>
                     : <button type="button" className="chat-disclosure-button" aria-expanded={expanded}
-                        data-tooltip={entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.correlationUnknown || entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : getHoverText('transcriptAccepted')}
+                        data-tooltip={`${expanded ? 'Collapse' : 'Expand'} entry. ${entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.role === 'human' ? getHoverText('transcriptHuman') : entry.historyNotice || entry.correlationUnknown ? getHoverText('transcriptUnknown') : entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : getHoverText('transcriptAccepted')}`}
                         aria-controls={'transcript-entry-' + entry.id}
                         onClick={() => setExpandedEntries(current => ({ ...current, [entry.id]: !expanded }))}>
                         <svg aria-hidden="true" className={'disclosure-chevron' + (expanded ? ' is-expanded' : '')} viewBox="0 0 12 12">

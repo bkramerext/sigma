@@ -50,11 +50,19 @@ def check_hint(page, target, visible_text, explanation):
     width = page.viewport_size["width"]
     assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1, bounds
     page.mouse.move(0, 0)
-    page.keyboard.press("Tab")
-    target.focus()
-    expect(target).to_be_focused()
-    expect(tooltip).to_contain_text(explanation)
     target.evaluate("element => element.blur()")
+    expect(tooltip).to_have_count(0)
+    # Use actual sequential keyboard navigation, not programmatic target.focus().
+    for _ in range(500):
+        page.keyboard.press("Tab")
+        if target.evaluate("element => document.activeElement === element"):
+            break
+    expect(target).to_be_focused()
+    assert target.evaluate("element => element.matches(':focus-visible')")
+    expect(tooltip).to_contain_text(explanation)
+    expect(target).to_have_attribute("aria-describedby", "sigma-ui-tooltip")
+    target.evaluate("element => element.blur()")
+    expect(tooltip).to_have_count(0)
     expect(target).to_have_text(visible_text)
 
 
@@ -67,6 +75,8 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
     for artifact in session["artifacts"]:
         artifact.setdefault("objective_review", {})["status"] = "partial"
         artifact["objective_review"]["verification_status"] = "incomplete"
+    session["status"] = "paused"
+    session["message"] = "Paused by user."
     session["project_path"] = str(project_path)
     sessions_path = project_path / "research-sessions"
     sessions_path.mkdir(parents=True)
@@ -93,8 +103,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
     ui_url = f"http://127.0.0.1:{ui_port}"
     api = subprocess.Popen(
         [
-            "uv", "run", "python", "-m", "uvicorn", "sigma.server:create_app",
-            "--factory", "--host", "127.0.0.1", "--port", str(api_port),
+            "uv",
+            "run",
+            "python",
+            "-m",
+            "uvicorn",
+            "sigma.server:create_app",
+            "--factory",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(api_port),
         ],
         cwd=REPO,
         env=env,
@@ -104,8 +123,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
     env["SIGMA_API_TARGET"] = api_url
     ui = subprocess.Popen(
         [
-            "npm", "--prefix", "frontend", "run", "dev", "--",
-            "--host", "127.0.0.1", "--port", str(ui_port), "--strictPort",
+            "npm",
+            "--prefix",
+            "frontend",
+            "run",
+            "dev",
+            "--",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ui_port),
+            "--strictPort",
         ],
         cwd=REPO,
         env=env,
@@ -143,49 +171,84 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             check_hint(page, header, "Current understanding", "not independent verification")
             if understanding.get_attribute("open") is None:
                 header.click()
-            qualifier = understanding.locator("p.hint").filter(
-                has_text="partial reported · Incomplete"
-            ).first
+            qualifier = (
+                understanding.locator("p.hint")
+                .filter(has_text="partial reported · Incomplete")
+                .first
+            )
             expect(qualifier).to_have_text("partial reported · Incomplete")
             check_hint(
-                page, qualifier.get_by_text("partial reported", exact=True),
-                "partial reported", "not a complete solution",
+                page,
+                qualifier.get_by_text("partial reported", exact=True),
+                "partial reported",
+                "not a complete solution",
             )
             check_hint(
-                page, qualifier.get_by_text("Incomplete", exact=True),
-                "Incomplete", "evidence or checks are still missing",
+                page,
+                qualifier.get_by_text("Incomplete", exact=True),
+                "Incomplete",
+                "evidence or checks are still missing",
             )
             disclosure = row.locator(".session-row-disclosure")
             if disclosure.get_attribute("aria-expanded") != "true":
                 disclosure.click()
             outcome = row.locator(".session-outcome")
             check_hint(
-                page, outcome.locator(".outcome-confidence strong").first,
-                "Verification:", "not independent proof",
+                page,
+                outcome.locator(".outcome-confidence strong").first,
+                "Verification:",
+                "not independent proof",
             )
             standards = outcome.locator(".outcome-source-material > summary")
             check_hint(page, standards, "Research Standards", "not independent evidence")
             was_open = standards.evaluate("element => element.parentElement.open")
             standards.press("Enter")
             assert standards.evaluate("element => element.parentElement.open") != was_open
+            hint = outcome.locator(".advanced-outcome-hint")
+            if hint.is_visible():
+                hint.get_by_role("button", name="Advanced Outcome").click()
+            advanced = outcome.locator(".outcome-advanced")
+            expect(advanced).to_be_visible()
+            provenance = advanced.locator("summary").filter(has_text="Provenance").first
+            check_hint(page, provenance, "Provenance", "Where saved findings")
+            provenance.click()
+            check_hint(
+                page,
+                advanced.get_by_text("Model and thinking", exact=True),
+                "Model and thinking",
+                "not a receipt from the provider",
+            )
+            provenance.click()
             row.locator(".session-settings-action").click()
             dialog = page.get_by_role("dialog", name="Session Settings")
             expect(dialog).to_be_visible()
-            check_hint(page, dialog.get_by_text("Turns", exact=True), "Turns", "Maximum research turns")
             check_hint(
-                page, dialog.get_by_text("Steering level", exact=True).first,
-                "Steering level", "does not direct the research",
+                page, dialog.get_by_text("Turns", exact=True), "Turns", "Maximum research turns"
+            )
+            check_hint(
+                page,
+                dialog.get_by_text("Steering level", exact=True).first,
+                "Steering level",
+                "does not direct the research",
             )
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
             page.set_viewport_size({"width": 390, "height": 844})
             check_hint(
-                page, qualifier.get_by_text("Incomplete", exact=True),
-                "Incomplete", "evidence or checks are still missing",
+                page,
+                qualifier.get_by_text("Incomplete", exact=True),
+                "Incomplete",
+                "evidence or checks are still missing",
             )
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            row.locator(".session-log-open-link").click()
+            transcript = page.locator(".session-transcript-turn-heading > span").first
+            expect(transcript).to_be_visible(timeout=20000)
+            check_hint(page, transcript, transcript.inner_text(), "grouping by research turn")
             assert not provider_requests, provider_requests
             assert not errors, errors
+            print("Session label hover/focus acceptance passed (desktop, mobile, transcript).")
             browser.close()
     finally:
         for process in (ui, api):

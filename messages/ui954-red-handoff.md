@@ -39,3 +39,7 @@
 - No paid provider calls, no deployment, no self-merge. Existing action handlers and saved research data unchanged.
 
 Next: register standalone browser check with PURPLE; inspect exact-head CI and incoming GREEN review; review PURPLE at exact head when available; reconcile domain audit matrices and report gaps.
+
+## First CI correction batch
+
+7fcd38fe: five workflows passed (Frontend build, Project Types browser, Storage & Migration, SIGMA verification, Browser verification); Ruff lint passed, Ruff format alone failed for new test. Existing browser workflow had not registered the new test. Coordinator authorized RED registration directly on #957; independent step added to group 1 with same dependency guards, all existing steps retained. Fixed reported formatting; now actual sequential Tab focus must independently show tooltip after pointer leave and hide; advanced provenance and transcript check included. Historical superseded/refuted finding and human/unknown transcript labels clarified. Local pinned Ruff / application execution unavailable; next exact-head CI must demonstrate results. No merge.

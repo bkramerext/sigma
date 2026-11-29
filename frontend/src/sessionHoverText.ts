@@ -100,6 +100,10 @@ const hoverText = {
   "findingRefutation": "A counterexample or refutation was reported for this local approach, not necessarily for the project objective.",
   "findingRetraction": "The saved review reported withdrawing the earlier claim.",
   "findingUnassessed": "The saved finding does not have an assessment establishing its contribution.",
+  "findingSuperseded": "A later saved finding explicitly replaced this earlier one; replacement is not proof.",
+  "findingRefuted": "The saved review reports refuting this earlier finding; independent checking is not established.",
+  "transcriptHuman": "Human feedback retained in the session history; a saved message is not proof of agent uptake.",
+  "transcriptUnknown": "A transcript record with uncertain or incomplete event history; it is not necessarily accepted research output.",
   "findingVerificationIncomplete": "The saved review records incomplete verification; important evidence or checks are still missing.",
   "findingVerification": "The verification declaration in the saved review, not an independent proof check by SIGMA. Missing or unknown means no reliable verification record.",
   "questionDisposition": "The recorded status of this question or proof task. A reported resolution is not independent proof, and unreconciled history is not necessarily open.",
@@ -139,6 +143,8 @@ export function findingStatusHoverText(status: string): string {
     case 'candidate_reported': return getHoverText('findingCandidate');
     case 'local_refutation_reported': return getHoverText('findingRefutation');
     case 'objective_retraction_reported': return getHoverText('findingRetraction');
+    case 'superseded_reported': return getHoverText('findingSuperseded');
+    case 'refuted_reported': return getHoverText('findingRefuted');
     default: return getHoverText('findingUnassessed');
   }
 }
