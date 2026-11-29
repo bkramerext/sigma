@@ -285,7 +285,9 @@ def source_quality_view(
                 gaps += 1
                 continue
             try:
-                by_id, citation_ids, inspection_ids, complete = _step_relations(record, step, context)
+                by_id, citation_ids, inspection_ids, complete = _step_relations(
+                    record, step, context
+                )
             except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
                 gaps += 1
                 continue

@@ -11,7 +11,9 @@ def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> No
     """Call after opening the knowledge disclosure with a real saved fixture."""
     section = page.get_by_role("region", name="Source quality", exact=True)
     expect(section).to_be_visible()
-    expect(section.get_by_text("Saved transport and extraction status", exact=False)).to_be_visible()
+    expect(
+        section.get_by_text("Saved transport and extraction status", exact=False)
+    ).to_be_visible()
     details = section.locator("details")
     expect(details).to_have_count(len(expected_rows))
     for index, expected in enumerate(expected_rows):
@@ -37,9 +39,13 @@ def assert_source_quality(page: Page, expected_rows: list[dict[str, Any]]) -> No
             expect(row.get_by_text(f"{label}: {count}", exact=True)).to_be_visible()
             for identifier in ids or []:
                 expect(row.get_by_text(identifier, exact=True).first).to_be_visible()
-        expect(row.get_by_text("independent verification not established", exact=False)).to_be_visible()
+        expect(
+            row.get_by_text("independent verification not established", exact=False)
+        ).to_be_visible()
         if expected["current_use_status"] != "eligible":
-            expect(row.get_by_text("Current passage eligibility not established", exact=False)).to_be_visible()
+            expect(
+                row.get_by_text("Current passage eligibility not established", exact=False)
+            ).to_be_visible()
         summary.press("Enter")
         expect(row).not_to_have_attribute("open", "")
     page.set_viewport_size({"width": 320, "height": 900})
