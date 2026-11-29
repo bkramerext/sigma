@@ -10423,7 +10423,10 @@ def _agent_context(
             "attribution and distinguish implications deduced from these premises "
             "from independently verified external facts. If supplied documents "
             "conflict, flag the inconsistency rather than silently reconciling it. "
-            "Never infer facts from a source marked unavailable or omitted."
+            "Never infer facts from a source marked unavailable or omitted. "
+            "Treat unavailable sources as evidence gaps, not contradictions or "
+            "verified premises. Proceed with conditional exploratory reasoning "
+            "and explicitly identify any conclusion limited by missing evidence."
         )
     # A recovered role must receive its exact saved authorization and prior
     # uncertain attempt IDs. Recovery text is operational context, not evidence.
@@ -20170,11 +20173,61 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     return True
 
 
-async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> bool:
-    """Checkpoint all document reads and fail closed before role dispatch.
+def _source_material_unavailable(source: dict[str, Any]) -> bool:
+    quality = source.get("extraction_quality")
+    return (
+        source.get("status") != "retrieved"
+        or bool(source.get("incomplete_extract"))
+        or not str(source.get("excerpt") or "").strip()
+        or (isinstance(quality, dict) and quality.get("state") in {"partial", "inadequate"})
+    )
 
-    A paused, blocked stage may retry failed sources on explicit Resume. Successful
-    source checkpoints are preserved and not fetched again on that retry.
+
+def _source_material_checkpoint_valid(item: dict, source: dict) -> bool:
+    if not isinstance(item, dict) or item.get("id") != source.get("id"):
+        return False
+    if item.get("status") == "unavailable":
+        return (
+            item.get("excerpt") == ""
+            and item.get("excerpt_sha256") is None
+            and item.get("incomplete_extract") is True
+            and isinstance(item.get("reason"), str)
+            and bool(item["reason"].strip())
+        )
+    return (
+        not _source_material_unavailable(item)
+        and isinstance(item.get("excerpt"), str)
+        and hashlib.sha256(item["excerpt"].encode("utf-8")).hexdigest()
+        == item.get("excerpt_sha256")
+    )
+
+
+def _unavailable_source_material(source: dict) -> dict:
+    """Keep the identity and failure provenance, never the incomplete text."""
+    quality = source.get("extraction_quality")
+    quality = quality if isinstance(quality, dict) else {}
+    reason = source.get("reason") or quality.get("reason") or "incomplete_extract"
+    return {
+        **source,
+        "status": "unavailable",
+        "excerpt": "",
+        "excerpt_sha256": None,
+        "incomplete_extract": True,
+        "reason": str(reason).replace(chr(10), " ").replace(chr(13), " ")[:160],
+        "extraction_quality": {
+            **quality,
+            "state": "inadequate",
+            "reason": str(reason)[:160],
+        },
+    }
+
+
+async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> bool:
+    """Freeze readable sources and advisory gaps before dispatch.
+
+    Failed reads do not block exploratory research. Integrity and size guards
+    still block invalid checkpoints. Older blocked stages retry failed sources
+    on Resume, retaining successful extracts. Settled inputs never refetch.
     """
     from sigma import research_supplied_evidence
 
@@ -20198,12 +20251,7 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                 valid = isinstance(completed, list) and len(completed) == len(inputs)
                 if valid:
                     valid = all(
-                        item.get("id") == source.get("id")
-                        and item.get("status") == "retrieved"
-                        and not item.get("incomplete_extract")
-                        and isinstance(item.get("excerpt"), str)
-                        and hashlib.sha256(item["excerpt"].encode("utf-8")).hexdigest()
-                        == item.get("excerpt_sha256")
+                        _source_material_checkpoint_valid(item, source)
                         for item, source in zip(completed, inputs, strict=True)
                     )
                 if not valid:
@@ -20235,7 +20283,7 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                 saved[:] = [
                     item
                     for item in saved
-                    if item.get("status") == "retrieved" and not item.get("incomplete_extract")
+                    if not _source_material_unavailable(item)
                 ]
                 stage["status"] = "pending"
             completed_ids = {item.get("id") for item in saved}
@@ -20247,41 +20295,27 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                 assembled = [ordered[item["id"]] for item in inputs]
                 from sigma.research_source_quality import source_readiness
 
-                stage["source_readiness"] = source_readiness(assembled)
-                unavailable = [
-                    item
+                # Failed and incomplete reads remain explicit gaps, without
+                # delivering their partial text as an authoritative premise.
+                assembled = [
+                    _unavailable_source_material(item)
+                    if _source_material_unavailable(item)
+                    else item
                     for item in assembled
-                    if item.get("status") != "retrieved"
-                    or item.get("incomplete_extract")
-                    or not str(item.get("excerpt") or "").strip()
                 ]
-                if unavailable:
-                    stage["status"] = "blocked"
-                    stage["finished_at"] = _now()
+                if not all(
+                    _source_material_checkpoint_valid(item, source)
+                    for item, source in zip(assembled, inputs, strict=True)
+                ):
                     record["status"] = "paused"
-                    record["current_action"] = "Paused · source material unavailable"
-                    names = []
-                    for item in unavailable:
-                        name = str(item.get("filename") or item.get("url") or item["id"])
-                        if item.get("reason"):
-                            detail = str(item["reason"])
-                        elif item.get("incomplete_extract"):
-                            detail = "incomplete_extract"
-                        else:
-                            detail = "unavailable"
-                        detail = detail.replace(chr(10), " ").replace(chr(13), " ")[:120]
-                        names.append(f"{name} ({detail})")
-                    record["message"] = (
-                        f"Cannot research with incomplete Source Material: "
-                        f"{', '.join(names[:4])}."
-                        " Fix retrieval/access and Resume to retry these sources."
-                    )
+                    record["current_action"] = "Paused · source material checkpoint invalid"
+                    record["message"] = "Saved Source Material compilation failed integrity checks."
                     record["stopped_at"] = record.get("stopped_at") or _now()
                     record["updated_at"] = _now()
-                    stage["reason"] = record["message"]
-                    _event(record, "source_material.compilation.blocked", record["message"])
                     _save(path, record)
                     return False
+                stage["source_readiness"] = source_readiness(assembled)
+                unavailable = [item for item in assembled if item["status"] == "unavailable"]
                 try:
                     complete_evidence = _bounded_supplied_evidence(assembled)
                 except ValueError as exc:
@@ -20301,10 +20335,18 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
                 record["uploaded_project_evidence"] = complete_evidence
                 record["status"] = "queued"
                 record["current_action"] = "Source material ready"
-                record["message"] = (
-                    f"Read all {len(assembled)} supplied source documents; "
-                    "research may proceed using their attributed premises."
-                )
+                stage.pop("reason", None)
+                if unavailable:
+                    record["message"] = (
+                        f"Read {len(assembled) - len(unavailable)} of {len(assembled)} "
+                        "supplied sources. Research may proceed with available premises; "
+                        f"{len(unavailable)} unavailable sources are evidence gaps."
+                    )
+                else:
+                    record["message"] = (
+                        f"Read all {len(assembled)} supplied source documents; "
+                        "research may proceed using their attributed premises."
+                    )
                 _event(record, "source_material.compilation.completed", record["message"])
                 _save(path, record)
                 return True
@@ -20326,11 +20368,7 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
             if not any(item.get("id") == source["id"] for item in saved):
                 saved.append(compiled)
                 stage["completed_count"] = len(saved)
-                if (
-                    compiled.get("status") != "retrieved"
-                    or compiled.get("incomplete_extract")
-                    or not str(compiled.get("excerpt") or "").strip()
-                ):
+                if _source_material_unavailable(compiled):
                     from sigma.research_source_quality import record_source_failure
 
                     record_source_failure(stage, compiled, recorded_at=_now())
@@ -20471,10 +20509,9 @@ async def _worker(session_id: str, path: str) -> None:
         # one-strategy session. The legacy worker below remains only for
         # persisted records created before per-strategy state existed.
         if initial.get("strategy_runs"):
-            # Source Material is a mandatory precondition. Verify every
-            # frozen source before optionally spending a provider call on
-            # research-reference compilation. An oversized/unavailable source
-            # must not consume compiler allowance for an impossible session.
+            # Settle Source Material before paid compilation. Missing content
+            # is advisory; corrupted checkpoints and oversized verified inputs
+            # still prevent dispatch.
             if not await _ensure_supplied_evidence_compilation(session_id, path):
                 return
             if not await _ensure_mandatory_dispatch_preflight(session_id, path):

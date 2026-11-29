@@ -1,4 +1,4 @@
-"""Mocked session barrier for unavailable authoritative Source Material."""
+"""Mocked session admission with advisory Source Material gaps and hard limits."""
 
 from __future__ import annotations
 
@@ -17,13 +17,34 @@ from research_sessions_part1 import setup, wait_for
 from sigma import project_evidence, research_sessions, research_supplied_evidence
 
 
-async def check_barrier() -> None:
+async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
     with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "source-barrier.sigma"
+        path = Path(temporary) / "source-advisory.sigma"
         view, strategy, credential, config = await setup(path)
         project_evidence.add_link(str(path), "https://example.org/unavailable.txt")
-        portfolio = AsyncMock()
+        if mixed:
+            project_evidence.add_link(str(path), "https://example.org/available.txt")
+            project_evidence.add_link(str(path), "https://example.org/partial.txt")
+        ready = asyncio.Event()
         reference_compiler = AsyncMock(return_value=True)
+
+        async def portfolio(_session_id: str, _path: str) -> None:
+            ready.set()
+
+        def compile_source(_path: str, source: dict, _session_id: str) -> dict:
+            url = source["url"]
+            if url.endswith("/unavailable.txt"):
+                return {**source, "status": "unavailable", "reason": "http_403"}
+            partial = url.endswith("/partial.txt")
+            excerpt = "UNSAFE PARTIAL TEXT" if partial else "Verified complete premise"
+            return {
+                **source,
+                "status": "retrieved",
+                "excerpt": excerpt,
+                "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+                "incomplete_extract": partial,
+            }
+
         with (
             patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
             patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
@@ -32,28 +53,47 @@ async def check_barrier() -> None:
             ),
             patch.object(research_sessions, "_portfolio_worker", new=portfolio),
             patch.object(
-                research_supplied_evidence,
-                "_fetch_url",
-                side_effect=OSError("source_unavailable"),
-            ),
+                research_supplied_evidence, "compile_entry", side_effect=compile_source
+            ) as compile_call,
         ):
             started = await research_sessions.start_session(
                 str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
             )
-            paused = await wait_for(path, started["id"])
-        assert paused["status"] == "paused"
-        assert paused["supplied_evidence_compilation"]["status"] == "blocked"
-        assert paused["stopped_at"] is not None
-        assert "example.org/unavailable.txt" in paused["message"]
-        assert "source_unavailable" in paused["message"]
+            await asyncio.wait_for(ready.wait(), 15)
+            reference_compiler.assert_awaited_once()
+            assert compile_call.call_count == (3 if mixed else 1)
+            # A recovered worker uses the same settled inputs without new reads.
+            assert await research_sessions._ensure_supplied_evidence_compilation(
+                started["id"], str(path)
+            )
+            assert compile_call.call_count == (3 if mixed else 1)
+        saved = research_sessions._read(str(path), started["id"])
+        stage = saved["supplied_evidence_compilation"]
+        assert stage["status"] == "completed"
+        assert len(stage["failure_history"]) == (2 if mixed else 1)
         warnings = [
-            event for event in paused["events"] if event["kind"] == "source_material.source_failed"
+            event for event in saved["events"] if event["kind"] == "source_material.source_failed"
         ]
-        assert len(warnings) == 1
-        assert "example.org/unavailable.txt" in warnings[0]["message"]
-        assert "source_unavailable" in warnings[0]["message"]
-        portfolio.assert_not_called()
-        reference_compiler.assert_not_awaited()  # Never spend on a blocked source
+        assert len(warnings) == (2 if mixed else 1)
+        assert "http_403" in warnings[0]["message"]
+        branch = saved["strategy_runs"][0]
+        for role in ("investigator", "skeptic"):
+            context = research_sessions._portfolio_context(saved, branch, role, 1)
+            evidence = context["uploaded_project_evidence"]
+            gaps = [item for item in evidence if item["status"] == "unavailable"]
+            assert len(gaps) == (2 if mixed else 1)
+            assert all(item["excerpt"] == "" and item["excerpt_sha256"] is None for item in gaps)
+            assert "UNSAFE PARTIAL TEXT" not in str(evidence)
+            assert "evidence gaps" in context["supplied_evidence_policy"]
+            if mixed:
+                assert any(item["excerpt"] == "Verified complete premise" for item in evidence)
+        # Tampered settled data is not a mere acquisition failure.
+        stage["sources"][0]["excerpt"] = "Injected source text"
+        research_sessions._save(str(path), saved)
+        assert not await research_sessions._ensure_supplied_evidence_compilation(
+            started["id"], str(path)
+        )
+        assert "integrity checks" in research_sessions._read(str(path), started["id"])["message"]
 
 
 async def check_partial_resume() -> None:
@@ -80,6 +120,11 @@ async def check_partial_resume() -> None:
             ),
             patch.object(research_sessions, "_portfolio_worker", new=portfolio),
             patch.object(research_supplied_evidence, "_fetch_url", side_effect=fetch),
+            # Simulate a previously persisted blocked session without changing
+            # the new advisory-only policy for freshly retrieved sources.
+            patch.object(
+                research_sessions, "_bounded_supplied_evidence", side_effect=ValueError("old block")
+            ),
         ):
             started = await research_sessions.start_session(
                 str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
@@ -582,7 +627,8 @@ def check_robust_link_retrieval() -> None:
 if __name__ == "__main__":
     check_robust_link_retrieval()
     check_increased_complete_source_limit()
-    asyncio.run(check_barrier())
+    asyncio.run(check_unavailable_sources_are_advisory(mixed=False))
+    asyncio.run(check_unavailable_sources_are_advisory(mixed=True))
     asyncio.run(check_previously_blocked_192k_source_resumes())
     asyncio.run(check_partial_resume())
     asyncio.run(check_edited_source_selection_resume(remove=False))
@@ -590,5 +636,5 @@ if __name__ == "__main__":
     asyncio.run(check_remove_last_source_resume())
     asyncio.run(check_role_dispatch_freezes_sources())
     print(
-        "PASS Source Material barrier, corrected-selection Resume, and immutable dispatched premises"
+        "PASS advisory Source Material, corrected-selection Resume, and immutable dispatched premises"
     )
