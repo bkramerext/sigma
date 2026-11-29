@@ -12,6 +12,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+from research_economics import check_economics, install_economics_fixture
 
 REPO = Path(__file__).resolve().parents[1]
 SCREENSHOT_DIR = Path(os.environ.get("SIGMA_OUTCOME_SCREENSHOT_DIR", "/tmp"))
@@ -248,6 +249,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
 
             page.route("**/api/projects/proposals/config**", mock_conversion_settings)
             page.route("**/api/projects/text/convert", queue_text_conversion)
+            install_economics_fixture(page, session["id"])
             page.goto(f"{ui_url}/project?path={quote(str(project_path), safe='')}")
             # Schema-v13 project descriptions render Markdown directly. The
             # legacy project-level plain/Markdown conversion controls were
@@ -384,6 +386,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 }"""
             )
             assert enabled is True
+            check_economics(page, session["id"])
             for session in sessions:
                 row = page.locator(f'li[data-session-id="{session["id"]}"]')
                 expect(row).to_be_visible(timeout=15000)
