@@ -1247,9 +1247,9 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         </div>
         {qualificationItems.length > 0 && <div className="outcome-qualifications"><strong tabIndex={0} data-tooltip={getHoverText('qualifications')}>Qualifications and unresolved questions</strong><ul>{simpleQualifications.map((item, index) => <li key={index}>{item}</li>)}</ul>{qualificationItems.length > simpleQualifications.length && <small>{qualificationItems.length - simpleQualifications.length} more saved qualification{qualificationItems.length - simpleQualifications.length === 1 ? '' : 's'} in Advanced Outcome.</small>}</div>}
       </div>}
-      {!advancedOutcomeDetails && <>{researchReferences}{researchLedger}<ResearchDiagnostics session={session} path={path} guest={guest}/></>}
-      {advancedOutcomeDetails && <div className="outcome-subsections outcome-advanced">
-        <details className="outcome-subsection outcome-conclusion" open={collapseGeneration === 0}>
+      {/* Keep the shared ledger mounted when an original-evidence reveal enables Advanced Outcome. */}
+      <div className={advancedOutcomeDetails ? "outcome-subsections outcome-advanced" : undefined}>
+        {advancedOutcomeDetails && <details className="outcome-subsection outcome-conclusion" open={collapseGeneration === 0}>
           <summary data-tooltip={getHoverText('conclusionSection')}><DisclosureChevron expanded={false}/>Conclusion</summary>
           <div className="outcome-subsection-content outcome-conclusion-content">
             {!session.outcome.conclusion && <span className="outcome-summary-kicker" tabIndex={0} data-tooltip={getHoverText('summaryKicker')}>{resultLabel}</span>}
@@ -1261,10 +1261,11 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             <p className="outcome-confidence"><strong tabIndex={0} data-tooltip={getHoverText('verification')}>Verification:</strong> <span tabIndex={0} data-tooltip={getHoverText(review?.verification_status === 'incomplete' ? 'statusIncomplete' : 'verification')}>{verificationLabel}</span>{session.outcome.provisional ? <> · <span tabIndex={0} data-tooltip={getHoverText('provisional')}>provisional assessment</span></> : ''}</p>
             {(session.outcome.caveats?.length || review?.open_obligations?.length || review?.unresolved_objections?.length) ? <div className="outcome-qualifications"><strong tabIndex={0} data-tooltip={getHoverText('qualifications')}>Qualifications and unresolved questions</strong>{!!session.outcome.caveats?.length && <ul>{session.outcome.caveats.map((item, index) => <li key={`caveat-${index}`}>{item}</li>)}</ul>}{!!review?.open_obligations?.length && <ul>{review.open_obligations.map((item, index) => <li key={`obligation-${index}`}>{item}</li>)}</ul>}{!!review?.unresolved_objections?.length && <ul>{review.unresolved_objections.map((item, index) => <li key={`objection-${index}`}>{item}</li>)}</ul>}</div> : null}
           </div>
-        </details>
+        </details>}
         {researchReferences}
         {researchLedger}
         <ResearchDiagnostics session={session} path={path} guest={guest}/>
+        {advancedOutcomeDetails && <>
         {approvedPackets.length > 0 && <details className="outcome-subsection continuation-evidence">
           <summary data-tooltip={getHoverText('approvedInheritedEvidence')}><DisclosureChevron expanded={false}/>Researcher-approved inherited evidence · {approvedSourceIds.size} source{approvedSourceIds.size === 1 ? '' : 's'}</summary>
           <div className="outcome-subsection-content">
@@ -1375,7 +1376,8 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         </div>
       </details>}
         </details>
-      </div>}
+        </>}
+      </div>
     </section>
   </div>;
 }
@@ -2445,7 +2447,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
-    {!orderedSessions.length && <ResearchDisplayBoundary label="Research ledger">
+    {sessionsLoaded.current && !orderedSessions.length && <ResearchDisplayBoundary label="Research ledger">
       <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
         revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
         onEvidence={revealEvidence}/>

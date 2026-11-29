@@ -141,9 +141,11 @@ def check_economics(page: Page, session_id: str) -> None:
         turn.click()
         expect(turn.locator("..")).to_contain_text("Unavailable")
         panel.get_by_text("Attempt receipts and recovery", exact=True).click()
-        receipts = panel.locator("details.economics-scope").filter(
-            has=page.get_by_text("Attempt receipts and recovery", exact=True)
-        ).locator("details.economics-slot")
+        receipts = (
+            panel.locator("details.economics-scope")
+            .filter(has=page.get_by_text("Attempt receipts and recovery", exact=True))
+            .locator("details.economics-slot")
+        )
         expect(receipts).to_have_count(len(fixture_economics()["attempts"]))
         expect(panel.locator("details.economics-slot[open]")).to_have_count(0)
         expect(receipts.first.locator("dl")).not_to_be_visible()
