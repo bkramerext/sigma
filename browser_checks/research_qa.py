@@ -701,6 +701,25 @@ with sync_playwright() as playwright:
     assert stored[0]["markdown_answer"]
     assert len(conversion_requests) == 1, conversion_requests
 
+    # Inject only untrusted Markdown, leaving the independently returned
+    # server citation allowlist intact. Each modified URL must be rejected.
+    invalid_outcome_urls = [
+        citation_url.replace("reveal_outcome=1", "reveal_outcome=0"),
+        citation_url + "&reveal_outcome=1",
+        citation_url + "&reveal_artifact=" + cited_session,
+        citation_url.replace(cited_session, str(uuid4())),
+    ]
+
+    def untrusted_outcome_markdown(route):
+        response = route.fetch()
+        body = response.text() + "\n\n" + "\n\n".join(
+            f"[Untrusted outcome {index}]({url})"
+            for index, url in enumerate(invalid_outcome_urls)
+        )
+        route.fulfill(response=response, body=body)
+
+    markdown_route = re.compile(r"/api/projects/research-qa/[^/]+/markdown\?")
+    context.route(markdown_route, untrusted_outcome_markdown)
     with page.expect_popup() as popup:
         card.get_by_role("button", name="View answer in a new browser tab").click()
     browser_page = popup.value
@@ -718,6 +737,10 @@ with sync_playwright() as playwright:
         not forged_link.count() or forged_link.first.get_attribute("href") in {None, ""}
     )
     assert browser_page.evaluate("window.__sigmaInjected !== true")
+    for index in range(len(invalid_outcome_urls)):
+        invalid = browser_page.locator("main a").filter(has_text=f"Untrusted outcome {index}")
+        expect(invalid).to_have_count(1)
+        assert invalid.get_attribute("href") in {None, ""}
     expect(browser_page.get_by_text(question, exact=True)).to_be_visible()
     citation_links = browser_page.locator("main ul a")
     # Different questions select different subsets of frozen research. Test
@@ -787,6 +810,7 @@ with sync_playwright() as playwright:
         browser_page.go_back()
         browser_page.wait_for_function("new URL(location.href).searchParams.has('qa_browser')")
     browser_page.close()
+    context.unroute(markdown_route, untrusted_outcome_markdown)
 
     citation.click()
     page.wait_for_function("new URL(location.href).searchParams.has('reveal_session')")

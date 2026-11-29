@@ -277,7 +277,13 @@ export default function RenderedMarkdown({ body, citationProjectPath, citationUr
       const selected = targets.filter(key => params.has(key));
       const validTarget = selected.length === 1
         || (selected.length === 2 && selected.includes('reveal_session') && selected.includes('reveal_artifact'));
-      const allowed = new Set(['path', ...targets]);
+      // Outcome focus is an optional modifier, not another navigation target.
+      // It is valid only on a single session-level citation, never on an
+      // artifact or other destination. Exact server-issued URL matching
+      // below remains mandatory.
+      const allowed = new Set(['path', ...targets, 'reveal_outcome']);
+      const validOutcome = !params.has('reveal_outcome')
+        || (params.get('reveal_outcome') === '1' && selected.length === 1 && selected[0] === 'reveal_session');
       let hasUnexpectedParameter = false;
       const counts = new Map<string, number>();
       params.forEach((_value, key) => {
@@ -293,7 +299,7 @@ export default function RenderedMarkdown({ body, citationProjectPath, citationUr
             : params.get(selected[0] ?? '') === '1';
       if (parsed.origin !== window.location.origin || parsed.pathname !== '/project'
         || params.get('path') !== citationProjectPath || !validTarget
-        || hasUnexpectedParameter || !validTargetValues
+        || hasUnexpectedParameter || !validTargetValues || !validOutcome
         || [...counts.values()].some(count => count !== 1)) return '';
       const destination = `${parsed.pathname}${parsed.search}`;
       return allowedCitationUrls.has(destination) ? destination : '';
