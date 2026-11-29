@@ -32,3 +32,32 @@
   .knowledge-summary { display: block; }
   .knowledge-counts div { min-width: 3.75rem; }
 }
+
+/* Same native disclosure arrow and copper action treatment as Current understanding. */
+.workspace-page .persistent-research-knowledge .knowledge-disclosure-heading {
+  display: flex; align-items: baseline; gap: 10px; list-style: none;
+  min-width: 0; color: var(--sigma-copper-foreground); padding: 8px 0;
+}
+.knowledge-disclosure-heading::-webkit-details-marker { display: none; }
+.knowledge-disclosure-heading > .disclosure-chevron {
+  width: 12px; height: 12px; flex: 0 0 12px; align-self: flex-start;
+  margin-top: .35em; fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.persistent-research-knowledge details[open] > .knowledge-disclosure-heading > .disclosure-chevron,
+.persistent-research-knowledge[open] > .knowledge-disclosure-heading > .disclosure-chevron { transform: rotate(90deg); }
+.knowledge-disclosure-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.knowledge-subsection { border-top: 1px solid var(--line, #9995); }
+.knowledge-subsection > summary { font-weight: 600; }
+.knowledge-subsection > section { padding-inline-start: 22px; }
+.workspace-page .persistent-research-knowledge button.text-view-link {
+  padding: 2px 0; min-height: 32px; border: 0; background: transparent;
+  box-shadow: none; color: var(--workspace-copper); font: inherit;
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.workspace-page .persistent-research-knowledge button.text-view-link:hover { color: var(--sigma-copper-foreground); }
+.workspace-page .persistent-research-knowledge button.text-view-link:focus-visible { outline: 2px solid #edbc77; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .workspace-page .persistent-research-knowledge button.text-view-link { min-height: 44px; }
+  .knowledge-subsection > section { padding-inline-start: 10px; }
+}
