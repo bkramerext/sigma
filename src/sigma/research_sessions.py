@@ -10717,7 +10717,8 @@ def _saved_peer_input_access(record: dict[str, Any], context: dict[str, Any]) ->
         status = row.get("status") if isinstance(row, dict) else None
         label = (
             status
-            if status in (
+            if status
+            in (
                 "selected_for_dispatch",
                 "available",
                 "omitted_dispatch_budget",

@@ -133,7 +133,11 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
     removed = 0
     for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
         for row in context.get(field, []):
-            if not isinstance(row, dict) or row.get("retrieval_requested"):
+            if (
+                not isinstance(row, dict)
+                or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
+            ):
                 continue
             for key in ("assumptions", "definitions", "objections", "open_obligations"):
                 values = row.get(key)
@@ -344,14 +348,17 @@ def pool_dispatch_source_excerpts(
         return pool, changed
 
     pool, changed = pool_texts(include_passages=bool(permitted))
-    if quality is not None and any(key != "excerpt" for _, key, _ in changed):
-        # The independent trusted validator, not an alias or a local hash,
-        # is the authority. An older validator or a mismatch keeps literals.
-        if quality.passage_permissions(context, record=record) != permitted:
-            for row, key, original in changed:
-                row[key] = original
-            context.pop("dispatch_source_text_pool", None)
-            pool, _ = pool_texts(include_passages=False)
+    # The independent trusted validator, not an alias or a local hash,
+    # is the authority. An older validator or a mismatch keeps literals.
+    if (
+        quality is not None
+        and any(key != "excerpt" for _, key, _ in changed)
+        and quality.passage_permissions(context, record=record) != permitted
+    ):
+        for row, key, original in changed:
+            row[key] = original
+        context.pop("dispatch_source_text_pool", None)
+        pool, _ = pool_texts(include_passages=False)
     if pool or previous:
         context["context_manifest"]["exact_shared_source_texts"] = len(pool)
 

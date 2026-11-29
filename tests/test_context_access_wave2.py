@@ -612,7 +612,6 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
             assert outcomes[0]["reason"] == "trusted_authority_unavailable"
 
 
-
 def _test_final_note_pool() -> None:
     """New portfolio rows join the pool without rewriting any saved original."""
     text = "Define a boundary with an explicit ordered domain and excluded endpoint. " * 3
@@ -774,16 +773,19 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
             personal_inference.personal_browser, "sign_in_preview_enabled", return_value=True
         ),
         patch.object(
-            personal_inference.personal_browser, "_workspace_id",
+            personal_inference.personal_browser,
+            "_workspace_id",
             new=AsyncMock(return_value=workspace),
         ),
-        patch.object(gateway, "_verified_account", new=AsyncMock(
-            return_value=(account, "synthetic-private-token")
-        )),
+        patch.object(
+            gateway,
+            "_verified_account",
+            new=AsyncMock(return_value=(account, "synthetic-private-token")),
+        ),
         patch.object(gateway.plan_stream, "completed", new=AsyncMock(return_value=raw_response)),
-        patch.object(httpx, "AsyncHTTPTransport", side_effect=lambda **_: RecordingRPC(
-            app=gateway.app
-        )),
+        patch.object(
+            httpx, "AsyncHTTPTransport", side_effect=lambda **_: RecordingRPC(app=gateway.app)
+        ),
         patch.object(httpx, "AsyncClient", side_effect=client_factory),
     ):
         result = await personal_inference.respond(
@@ -827,12 +829,11 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
     print("PASS real Personal HTTP RPC and worker upstream exact UTF-8 audit/size gates")
 
 
-
 async def _paired_acceptance(path: Path) -> None:
     """Actual paired scheduler: substantial arguments, independent dispute and retrieval/resume."""
     from uuid import uuid4
 
-    from provider_replay import synthetic_transport
+    from provider_replay import ReplayMismatch, synthetic_transport
     from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
     view, strategy, credential, config = await setup(path)
@@ -848,19 +849,19 @@ async def _paired_acceptance(path: Path) -> None:
     # Exact arithmetic examples are distinct, meaningful checks, not padding.
     argument = "For positive integers, n(n+1) is positive and even. "
     argument += " ".join(
-        f"For n={n}, the factors are {n} and {n+1}; their product {n*(n+1)} "
-        f"equals twice {n*(n+1)//2}, a positive integer. This verifies the bounded case."
+        f"For n={n}, the factors are {n} and {n + 1}; their product {n * (n + 1)} "
+        f"equals twice {n * (n + 1) // 2}, a positive integer. This verifies the bounded case."
         for n in range(1, 67)
     )
     review = "The universal nonnegative-domain claim fails at n=0: 0 times 1 is 0. "
     review += " ".join(
-        f"At n={n}, the exact product {n*(n+1)} is even since it equals "
-        f"2 times {n*(n+1)//2}; this finite check does not remove the zero endpoint."
+        f"At n={n}, the exact product {n * (n + 1)} is even since it equals "
+        f"2 times {n * (n + 1) // 2}; this finite check does not remove the zero endpoint."
         for n in range(1, 73)
     )
     summary = "The positive-domain consequence is distinct from its false extension to zero. "
     summary += " ".join(
-        f"For n={n}, the product {n*(n+1)} is positive and even; "
+        f"For n={n}, the product {n * (n + 1)} is positive and even; "
         "the check supports only the explicitly tested positive-domain example."
         for n in range(1, 48)
     )
@@ -892,11 +893,12 @@ async def _paired_acceptance(path: Path) -> None:
 
     def retrieval(context: dict[str, Any], origin: str) -> list[dict[str, Any]]:
         return [
-            row for row in context.get("context_retrieval_results", [])
+            row
+            for row in context.get("context_retrieval_results", [])
             if row["requested_by"] == origin
         ]
 
-    async def handler(request: httpx.Request) -> httpx.Response:
+    async def fixture_response(request: httpx.Request) -> httpx.Response:
         nonlocal first_artifact
         payload = json.loads(request.content)
         context = json.loads(payload["input"])
@@ -914,9 +916,15 @@ async def _paired_acceptance(path: Path) -> None:
                     "incomplete_details": {"reason": "max_output_tokens"},
                     "usage": {"input_tokens": 120, "output_tokens": 4000},
                     "output": [
-                        {"type": "message", "content": [
-                            {"type": "output_text", "text": '{"claim":"UNACCEPTED CLIPPED FIXTURE'}
-                        ]}
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '{"claim":"UNACCEPTED CLIPPED FIXTURE',
+                                }
+                            ],
+                        }
                     ],
                 },
             )
@@ -932,7 +940,8 @@ async def _paired_acceptance(path: Path) -> None:
                 assert context["previous_skeptic_output"]["response"] == review
                 results = retrieval(context, "skeptic")
                 assert [row["status"] for row in results] == [
-                    "selected_for_dispatch", "not_found_or_inaccessible"
+                    "selected_for_dispatch",
+                    "not_found_or_inaccessible",
                 ]
                 first_artifact = results[0]["artifact_id"]
                 original = next(
@@ -940,7 +949,9 @@ async def _paired_acceptance(path: Path) -> None:
                 )
                 assert original["investigator_output"]["reasoning_steps"][0]["argument"] == argument
                 assert original["skeptic_output"]["response"] == review
-                output["claim"] = "A conditional result requires an unavailable independent premise."
+                output["claim"] = (
+                    "A conditional result requires an unavailable independent premise."
+                )
                 output["context_requests"] = [
                     {"kind": "historical_artifact", "target": first_artifact},
                     {"kind": "historical_artifact", "target": "unavailable-fixture-artifact"},
@@ -978,7 +989,8 @@ async def _paired_acceptance(path: Path) -> None:
             elif cycle == 2:
                 results = retrieval(context, "investigator")
                 assert [row["status"] for row in results] == [
-                    "selected_for_dispatch", "not_found_or_inaccessible"
+                    "selected_for_dispatch",
+                    "not_found_or_inaccessible",
                 ]
                 assert results[0]["artifact_id"] == first_artifact
                 assert context["peer_input_access"]["retrieval_status_counts"] == {
@@ -1003,6 +1015,19 @@ async def _paired_acceptance(path: Path) -> None:
             raw["usage"]["output_tokens"] = 3500
         return httpx.Response(200, json=raw)
 
+    async def handler(request: httpx.Request) -> httpx.Response:
+        # The scheduler legitimately catches provider errors; make a failed
+        # fixture assertion sticky and identify its exact location rather
+        # than reporting a misleading pause-barrier timeout.
+        try:
+            return await fixture_response(request)
+        except (AssertionError, KeyError, StopIteration, TypeError) as exc:
+            import traceback
+
+            raise ReplayMismatch(
+                f"Paired acceptance receipt {len(seen)}: {traceback.format_exc()}"
+            ) from exc
+
     with (
         synthetic_transport(credential, config, handler),
         patch.object(sessions, "_portfolio_role_call", side_effect=ordered_call),
@@ -1011,7 +1036,27 @@ async def _paired_acceptance(path: Path) -> None:
             str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
         )
         session_id = started["id"]
-        await asyncio.wait_for(pause_boundary.wait(), timeout=30)
+        # Fail at the actual terminal reason, not 30 seconds later when a
+        # branch has already ended or rejected an output.
+        for _ in range(3000):
+            if pause_boundary.is_set():
+                break
+            saved = sessions._read(str(path), session_id)
+            if saved["status"] in {"ended", "failed", "stopped", "paused", "completed"}:
+                branches = [
+                    (row.get("status"), row.get("reason"))
+                    for row in saved.get("strategy_runs", [])
+                ]
+                steps = [
+                    (row.get("cycle"), row.get("role"), row.get("status"), row.get("error"))
+                    for row in saved.get("steps", [])
+                ]
+                raise AssertionError(
+                    f"Paired fixture ended before barrier: {saved['message']}; "
+                    f"branches={branches}; steps={steps}; receipts={len(seen)}"
+                )
+            await asyncio.sleep(0.01)
+        assert pause_boundary.is_set(), "Paired scheduler did not reach persisted pause boundary"
         before = sessions._read(str(path), session_id)
         assert before["research_context_version"] == 3
         assert len(before["artifacts"]) == 2 and len(seen) == 5
@@ -1051,7 +1096,9 @@ async def _paired_acceptance(path: Path) -> None:
     assert "context_requests" in final["steps"][2]["potential_truncation_fields"]
     assert contexts[3, "investigator"]["peer_input_access"]["status"] == "saved_exact_peer_input"
     assert first["id"] != second["id"]
-    print("PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping")
+    print(
+        "PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping"
+    )
 
 
 def _run_paired_acceptance() -> None:
