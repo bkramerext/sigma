@@ -268,9 +268,7 @@ def main():
                         && el.nextElementSibling?.classList.contains('research-diagnostics')"""
                 )
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
-                expect(diagnostics.locator(":scope > summary")).to_have_text(
-                    "Research Diagnostics"
-                )
+                expect(diagnostics.locator(":scope > summary")).to_have_text("Research Diagnostics")
                 expect(outcome.locator(".outcome-other-details")).to_have_count(0)
                 peers = outcome.locator(".outcome-advanced > details > summary")
                 labels = peers.all_text_contents()
@@ -320,7 +318,9 @@ def main():
                 expect(diagnostics).to_contain_text("Recorded observations")
                 expect(
                     diagnostics.get_by_text(
-                        re.compile(r"\d+ recent blocker observations · \d+ recorded problem attempts")
+                        re.compile(
+                            r"\d+ recent blocker observations · \d+ recorded problem attempts"
+                        )
                     )
                 ).to_be_visible()
                 expect(metrics.locator(".research-economics")).to_be_visible()
