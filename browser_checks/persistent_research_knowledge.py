@@ -50,6 +50,7 @@ def fixture(path: Path, *, empty: bool) -> tuple[str, Path | None]:
     archive = json.loads(ARCHIVE.read_text())
     project = archive["project"]
     project["id"] = str(uuid4())
+    project["schema_version"] = 9
     project["show_advanced_outcome_details"] = True
     path.mkdir()
     (path / "project.json").write_text(json.dumps(project))
@@ -199,8 +200,18 @@ from sigma.api import app
         with api_log.open("w") as api_output, ui_log.open("w") as ui_output:
             api = subprocess.Popen(
                 [
-                    "uv", "run", "python", "-m", "uvicorn", "offline_knowledge_api:app",
-                    "--app-dir", str(root), "--host", "127.0.0.1", "--port", str(api_port),
+                    "uv",
+                    "run",
+                    "python",
+                    "-m",
+                    "uvicorn",
+                    "offline_knowledge_api:app",
+                    "--app-dir",
+                    str(root),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(api_port),
                 ],
                 cwd=ROOT,
                 env=env,
@@ -209,8 +220,17 @@ from sigma.api import app
             )
             ui = subprocess.Popen(
                 [
-                    "npm", "--prefix", "frontend", "run", "dev", "--",
-                    "--host", "127.0.0.1", "--port", str(ui_port), "--strictPort",
+                    "npm",
+                    "--prefix",
+                    "frontend",
+                    "run",
+                    "dev",
+                    "--",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(ui_port),
+                    "--strictPort",
                 ],
                 cwd=ROOT,
                 env=env,
@@ -222,7 +242,7 @@ from sigma.api import app
                 ready(ui_url, ui, ui_log)
                 endpoint = "/api/projects/persistent-research-knowledge"
                 response = httpx.get(api_url + endpoint, params={"path": str(project)})
-                response.raise_for_status()
+                assert response.status_code == 200, response.text
                 data = response.json()
                 assert response.headers["cache-control"] == "no-store"
                 assert data["project_id"] == project_id
@@ -231,6 +251,44 @@ from sigma.api import app
                 assert ledger["reported_counts"]["addressed"] > ledger["counts"]["addressed"]
                 assert session.read_bytes() == original and identity.read_bytes() == identity_bytes
                 assert "provider_input_audit" not in response.text
+                # Malformed session metadata cannot hide a healthy sibling.
+                malformed = json.loads(original)
+                malformed["id"] = str(uuid4())
+                malformed.pop("session_number", None)
+                malformed["artifacts"] = []
+                malformed["steps"] = []
+                malformed_path = session.parent / (malformed["id"] + ".json")
+                try:
+                    malformed_path.write_text(json.dumps(malformed))
+                    partial = httpx.get(api_url + endpoint, params={"path": str(project)})
+                    assert partial.status_code == 200, partial.text
+                    partial_ledger = partial.json()["obligations"]
+                    assert partial_ledger["coverage_status"] == "partial"
+                    assert partial_ledger["counts"] == ledger["counts"]
+                    assert partial_ledger["unavailable_session_count"] > (
+                        ledger["unavailable_session_count"]
+                    )
+                finally:
+                    malformed_path.unlink(missing_ok=True)
+                # Duplicate IDs must not authorize evidence or enter the ledger.
+                corrupted = json.loads(original)
+                duplicate = dict(corrupted["artifacts"][0])
+                duplicate["open_obligations"] = ["Ambiguous duplicate must not become knowledge."]
+                corrupted["artifacts"].append(duplicate)
+                try:
+                    session.write_text(json.dumps(corrupted))
+                    partial = httpx.get(api_url + endpoint, params={"path": str(project)})
+                    assert partial.status_code == 200, partial.text
+                    partial_ledger = partial.json()["obligations"]
+                    assert partial_ledger["coverage_status"] == "partial"
+                    assert "Ambiguous duplicate must not become knowledge." not in partial.text
+                    assert all(
+                        ref.get("artifact_id") != duplicate["id"]
+                        for row in partial_ledger["rows"]
+                        for ref in row["source_refs"]
+                    )
+                finally:
+                    session.write_bytes(original)
                 empty_data = httpx.get(
                     api_url + endpoint, params={"path": str(empty_project)}
                 ).json()
@@ -246,13 +304,15 @@ from sigma.api import app
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.on(
                         "request",
-                        lambda request: provider_calls.append(request.url)
-                        if request.method == "POST"
-                        and any(
-                            token in request.url
-                            for token in ("generate", "/research-sessions/start", "/agentic")
-                        )
-                        else None,
+                        lambda request: (
+                            provider_calls.append(request.url)
+                            if request.method == "POST"
+                            and any(
+                                token in request.url
+                                for token in ("generate", "/research-sessions/start", "/agentic")
+                            )
+                            else None
+                        ),
                     )
                     fail_next = [True]
 
@@ -300,7 +360,9 @@ from sigma.api import app
                     expect(prerequisite.locator("details")).to_have_attribute("open", "")
                     expect(prerequisite).to_contain_text("Accepted basis unavailable")
                     expect(prerequisite).to_contain_text("Reported status: Addressed")
-                    expect(prerequisite).to_contain_text("Determine whether every fixture X is finite.")
+                    expect(prerequisite).to_contain_text(
+                        "Determine whether every fixture X is finite."
+                    )
                     # Verify the pointer through the existing real reveal path.
                     prerequisite.get_by_role(
                         "button", name="Inspect original in Session", exact=False
