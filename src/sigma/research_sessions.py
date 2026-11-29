@@ -4369,7 +4369,11 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + (
             " The current_peer_access field identifies the full saved peer output when "
             "available; absence is not agreement. Distinguish differences in supplied "
-            "information from substantive disagreement. Optional context_requests "
+            "information from substantive disagreement. peer_input_access summarizes "
+            "a saved, integrity-checked peer request where available, not what the peer "
+            "actually inspected. Compare its counts with current typed access facts; "
+            "do not infer agreement or a reason for disagreement from counts alone. "
+            "Optional context_requests "
             "may ask for a historical_artifact by exact ID, a historical_query, "
             "external_evidence, or peer_artifact by exact previously supplied peer ID. "
             "For another saved source extract chunk, external_evidence may name "
@@ -10641,6 +10645,106 @@ def _context_byte_breakdown(
     )
 
 
+def _saved_peer_input_access(record: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Compare independently saved access facts, never decide why peers disagree."""
+    access = context["current_peer_access"]
+    role = access.get("role")
+    cycle = context.get("cycle")
+    strategy = context.get("strategy")
+    strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
+    result: dict[str, Any] = {"status": "saved_peer_input_unavailable", "inspection": "unknown"}
+    if role not in ("investigator", "skeptic") or type(cycle) is not int:
+        return result
+    peer_cycle = cycle if role == "investigator" else cycle - 1
+    if peer_cycle < 1:
+        result["status"] = "no_prior_peer_input"
+        return result
+    matches = [
+        row
+        for row in record.get("steps", [])
+        if isinstance(row, dict)
+        and row.get("role") == role
+        and row.get("cycle") == peer_cycle
+        and row.get("strategy_id") == strategy_id
+        and row.get("status") == "completed"
+        and (role != "investigator" or row.get("id") == access.get("step_id"))
+    ]
+    if len(matches) != 1:
+        return result
+    audit = matches[0].get("provider_input_audit")
+    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
+        return result
+    decoded = dict(audit)
+    _expand_role_input_audit(decoded)
+    body = decoded.get("request_body")
+    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(body, dict):
+        return result
+    raw = body.get("input")
+    if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
+        raw = raw[0].get("content")
+    if not isinstance(raw, str):
+        return result
+    try:
+        supplied = json.loads(raw)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(supplied, dict) or supplied.get("cycle") != peer_cycle:
+        return result
+    peer_strategy = supplied.get("strategy")
+    if not isinstance(peer_strategy, dict) or peer_strategy.get("id") != strategy_id:
+        return result
+    manifest = supplied.get("context_manifest")
+    final = manifest.get("final_evidence_selection") if isinstance(manifest, dict) else None
+    if not isinstance(final, dict):
+        return result
+    counts: dict[str, Any] = {}
+    for category in ("own", "prior", "peer", "continuation"):
+        group = final.get(category)
+        if not isinstance(group, dict):
+            continue
+        counts[category] = {
+            status: value["count"]
+            for status in ("complete", "extract", "pointer_only", "omitted", "conflicted")
+            if isinstance(value := group.get(status), dict)
+            and type(value.get("count")) is int
+            and 0 <= value["count"] <= 100_000
+        }
+    retrieval_counts: dict[str, int] = {}
+    rows = supplied.get("context_retrieval_results", [])
+    if not isinstance(rows, list):
+        return result
+    for row in rows[:8]:
+        status = row.get("status") if isinstance(row, dict) else None
+        label = (
+            status
+            if status in (
+                "selected_for_dispatch",
+                "available",
+                "omitted_dispatch_budget",
+                "omitted_result_budget",
+                "omitted_request_budget",
+                "not_found_or_inaccessible",
+                "history_unavailable",
+                "missing",
+                "omitted",
+                "unavailable",
+                "denied",
+                "source_changed_since_previous_attempt",
+                "external_service_unavailable",
+            )
+            else "other_or_unknown"
+        )
+        retrieval_counts[label] = retrieval_counts.get(label, 0) + 1
+    return {
+        "status": "saved_exact_peer_input",
+        "peer_role": role,
+        "peer_cycle": peer_cycle,
+        "selection_counts": counts,
+        "retrieval_status_counts": retrieval_counts,
+        "inspection": "unknown",
+    }
+
+
 def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> None:
     """One dispatch boundary for evidence selection and exact wire accounting."""
     context.pop("research_ethos", None)
@@ -10653,6 +10757,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
         pool_dispatch_source_excerpts(context, record=record)
+        context["peer_input_access"] = _saved_peer_input_access(record, context)
     finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
     reconcile_retrieval_results(context, record=record)
     finalize_access_manifest(context)

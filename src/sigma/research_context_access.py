@@ -180,12 +180,30 @@ def deduplicate_dispatch_notes(context: dict[str, Any]) -> None:
 def pool_dispatch_notes(context: dict[str, Any]) -> None:
     """Pool repeated exact derived notes; never alter full arguments or source records."""
     previous = context.pop("dispatch_note_text_pool", {})
+    if isinstance(previous, dict):
+        for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
+            for row in context.get(field, []):
+                if not isinstance(row, dict):
+                    continue
+                for key in ("assumptions", "definitions", "objections", "open_obligations"):
+                    values = row.get(key)
+                    if not isinstance(values, list):
+                        continue
+                    for index, value in enumerate(values):
+                        if (
+                            isinstance(value, dict)
+                            and set(value) == {"$sigma_text"}
+                            and isinstance(value["$sigma_text"], str)
+                            and isinstance(original := previous.get(value["$sigma_text"]), str)
+                        ):
+                            values[index] = original
     occurrences: dict[str, list[tuple[list[Any], int]]] = {}
     for field in ("prior_artifacts", "prior_session_findings", "other_strategy_evidence"):
         for row in context.get(field, []):
             if (
                 not isinstance(row, dict)
                 or row.get("retrieval_requested")
+                or row.get("current_peer_argument")
                 or row.get("evidence_availability") == "pointer_only_original_not_supplied"
                 or not any(
                     isinstance(row.get(key), str) and row[key].strip()
@@ -197,14 +215,6 @@ def pool_dispatch_notes(context: dict[str, Any]) -> None:
                 values = row.get(key)
                 if isinstance(values, list) and key not in row.get("extract_truncated_fields", []):
                     for index, value in enumerate(values):
-                        if (
-                            isinstance(value, dict)
-                            and set(value) == {"$sigma_text"}
-                            and isinstance(value["$sigma_text"], str)
-                            and isinstance(previous, dict)
-                            and isinstance(original := previous.get(value["$sigma_text"]), str)
-                        ):
-                            value = values[index] = original
                         if isinstance(value, str) and len(value.encode("utf-8")) >= 100:
                             occurrences.setdefault(value, []).append((values, index))
     pool = {}
@@ -278,7 +288,9 @@ def pool_dispatch_source_excerpts(
     # Finalization can occur more than once as the portfolio is assembled.
     # Expand our own prior representation before considering the final set.
     for field in (
-        "uploaded_project_evidence", "methodology_source_material", "retrieved_source_passages"
+        "uploaded_project_evidence",
+        "methodology_source_material",
+        "retrieved_source_passages",
     ):
         if isinstance(context.get(field), list):
             context[field] = deepcopy(context[field])

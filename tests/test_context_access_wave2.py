@@ -10,6 +10,7 @@ from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -435,6 +436,7 @@ def run() -> None:
     if find_spec("sigma.research_source_quality") is not None:
         _test_trusted_passage_pool(live)
     asyncio.run(_test_personal_gateway_wire(live))
+    _run_paired_acceptance()
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
 
@@ -620,7 +622,7 @@ def _test_final_note_pool() -> None:
         "assumptions": [text],
         "definitions": [text, text + " Distinct endpoint."],
     }
-    context = {"context_manifest": {}, "prior_artifacts": [deepcopy(original)]}
+    context: dict[str, Any] = {"context_manifest": {}, "prior_artifacts": [deepcopy(original)]}
     pool_dispatch_notes(context)
     context["other_strategy_evidence"] = [
         {"artifact_id": "peer", "claim_or_question": "Second derivation", "definitions": [text]}
@@ -823,3 +825,248 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
                 raise AssertionError("Final provider wire guard was bypassed")
         assert len(actual_bodies) == 1
     print("PASS real Personal HTTP RPC and worker upstream exact UTF-8 audit/size gates")
+
+
+
+async def _paired_acceptance(path: Path) -> None:
+    """Actual paired scheduler: substantial arguments, independent dispute and retrieval/resume."""
+    from uuid import uuid4
+
+    from provider_replay import synthetic_transport
+    from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+    view, strategy, credential, config = await setup(path)
+    sessions.save_limits(
+        str(path),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 3,
+            "model_calls": 8,
+        },
+    )
+    # Exact arithmetic examples are distinct, meaningful checks, not padding.
+    argument = "For positive integers, n(n+1) is positive and even. "
+    argument += " ".join(
+        f"For n={n}, the factors are {n} and {n+1}; their product {n*(n+1)} "
+        f"equals twice {n*(n+1)//2}, a positive integer. This verifies the bounded case."
+        for n in range(1, 67)
+    )
+    review = "The universal nonnegative-domain claim fails at n=0: 0 times 1 is 0. "
+    review += " ".join(
+        f"At n={n}, the exact product {n*(n+1)} is even since it equals "
+        f"2 times {n*(n+1)//2}; this finite check does not remove the zero endpoint."
+        for n in range(1, 73)
+    )
+    summary = "The positive-domain consequence is distinct from its false extension to zero. "
+    summary += " ".join(
+        f"For n={n}, the product {n*(n+1)} is positive and even; "
+        "the check supports only the explicitly tested positive-domain example."
+        for n in range(1, 48)
+    )
+    assert 6000 < len(argument) <= 12_000
+    assert 6000 < len(review) <= 12_000
+    assert 4000 < len(summary) <= 12_000
+    first_artifact = ""
+    seen: list[tuple[int, str, str]] = []
+    contexts: dict[tuple[int, str], dict[str, Any]] = {}
+    pause_boundary = asyncio.Event()
+    resume_boundary = asyncio.Event()
+    real_call = sessions._portfolio_role_call
+
+    async def ordered_call(
+        session_id: str,
+        saved_path: str,
+        strategy_id: str,
+        role: str,
+        cycle: int,
+        semaphore: asyncio.Semaphore,
+        state_lock: asyncio.Lock,
+    ) -> Any:
+        if role == "investigator" and cycle == 3 and not resume_boundary.is_set():
+            pause_boundary.set()
+            await resume_boundary.wait()
+        return await real_call(
+            session_id, saved_path, strategy_id, role, cycle, semaphore, state_lock
+        )
+
+    def retrieval(context: dict[str, Any], origin: str) -> list[dict[str, Any]]:
+        return [
+            row for row in context.get("context_retrieval_results", [])
+            if row["requested_by"] == origin
+        ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal first_artifact
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        assert context["evidence_catalog"] == sessions.build_catalog(context)
+        assert payload["max_output_tokens"] == sessions.MODEL_OUTPUT_LIMITS[payload["model"]]
+        seen.append((cycle, role, hashlib.sha256(request.content).hexdigest()))
+        if len(seen) == 1:
+            assert (cycle, role) == (1, "investigator")
+            return httpx.Response(
+                200,
+                json={
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "usage": {"input_tokens": 120, "output_tokens": 4000},
+                    "output": [
+                        {"type": "message", "content": [
+                            {"type": "output_text", "text": '{"claim":"UNACCEPTED CLIPPED FIXTURE'}
+                        ]}
+                    ],
+                },
+            )
+        contexts[cycle, role] = deepcopy(context)
+        if role == "investigator":
+            output = investigation(cycle)
+            if cycle == 1:
+                assert context["retry_after_clipped_response"] is True
+                output["claim"] = "Positive product boundary: n(n+1)>0 for every nonnegative n."
+                output["reasoning_steps"][0]["argument"] = argument
+                output["method"] = "Positive product boundary: derive the local arithmetic."
+            elif cycle == 2:
+                assert context["previous_skeptic_output"]["response"] == review
+                results = retrieval(context, "skeptic")
+                assert [row["status"] for row in results] == [
+                    "selected_for_dispatch", "not_found_or_inaccessible"
+                ]
+                first_artifact = results[0]["artifact_id"]
+                original = next(
+                    row for row in context["prior_artifacts"] if row["id"] == first_artifact
+                )
+                assert original["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+                assert original["skeptic_output"]["response"] == review
+                output["claim"] = "A conditional result requires an unavailable independent premise."
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact},
+                    {"kind": "historical_artifact", "target": "unavailable-fixture-artifact"},
+                ]
+            else:
+                assert cycle == 3 and first_artifact
+                assert context["previous_skeptic_output"]["response"] == (
+                    "The independent premise is unavailable; this is not a counterexample."
+                )
+                results = retrieval(context, "skeptic")
+                assert results[0]["artifact_id"] == first_artifact
+                assert results[0]["status"] == "selected_for_dispatch"
+        else:
+            assert role == "skeptic"
+            output = skeptic(cycle)
+            assert context["current_peer_access"]["status"] == "complete_saved_output_supplied"
+            assert context["peer_input_access"]["status"] == "saved_exact_peer_input"
+            assert context["peer_input_access"]["inspection"] == "unknown"
+            if cycle == 1:
+                assert context["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+                assert context["peer_input_access"]["retrieval_status_counts"] == {}
+                output["response"] = review
+                output["argument_summary"] = summary
+                output["reasoning_assessments"][0].update(
+                    disposition="challenged",
+                    rationale="The explicit zero endpoint refutes the universal extension.",
+                    objection="n=0 has product 0, not a positive product.",
+                )
+                output["objections"] = ["The claimed nonnegative domain includes zero."]
+                output["verification_status"] = "incomplete"
+                output["context_requests"] = [
+                    {"kind": "historical_query", "target": "positive product boundary"},
+                    {"kind": "historical_artifact", "target": "unavailable-fixture-artifact"},
+                ]
+            elif cycle == 2:
+                results = retrieval(context, "investigator")
+                assert [row["status"] for row in results] == [
+                    "selected_for_dispatch", "not_found_or_inaccessible"
+                ]
+                assert results[0]["artifact_id"] == first_artifact
+                assert context["peer_input_access"]["retrieval_status_counts"] == {
+                    "selected_for_dispatch": 1,
+                    "not_found_or_inaccessible": 1,
+                }
+                output["response"] = (
+                    "The independent premise is unavailable; this is not a counterexample."
+                )
+                output["reasoning_assessments"][0].update(
+                    disposition="unresolved",
+                    rationale="The requested premise was not supplied; do not infer its negation.",
+                    objection="An independent supporting premise is not available.",
+                )
+                output["objections"] = ["The independent premise remains unverified."]
+                output["verification_status"] = "incomplete"
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact}
+                ]
+        raw = provider_response(output)
+        if cycle == 1:
+            raw["usage"]["output_tokens"] = 3500
+        return httpx.Response(200, json=raw)
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(sessions, "_portfolio_role_call", side_effect=ordered_call),
+    ):
+        started = await sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        session_id = started["id"]
+        await asyncio.wait_for(pause_boundary.wait(), timeout=30)
+        before = sessions._read(str(path), session_id)
+        assert before["research_context_version"] == 3
+        assert len(before["artifacts"]) == 2 and len(seen) == 5
+        assert before["artifacts"][0]["id"] == first_artifact
+        await sessions.control_session(str(path), session_id, "pause")
+        paused = await wait_for(path, session_id)
+        assert paused["status"] == "paused" and len(seen) == 5
+        resume_boundary.set()
+        await sessions.control_session(str(path), session_id, "resume")
+        finished = await wait_for(path, session_id)
+    assert finished["status"] == "ended", finished["message"]
+    final = sessions._read(str(path), session_id)
+    assert len(final["artifacts"]) == 3
+    assert final["artifacts"][:2] == before["artifacts"]
+    assert [(cycle, role) for cycle, role, _ in seen] == [
+        (1, "investigator"),
+        (1, "investigator"),
+        (1, "skeptic"),
+        (2, "investigator"),
+        (2, "skeptic"),
+        (3, "investigator"),
+        (3, "skeptic"),
+    ]
+    assert [row["provider_input_audit"]["request_body_sha256"] for row in final["steps"]] == [
+        digest for _, _, digest in seen
+    ]
+    assert final["steps"][0]["status"] == "incomplete"
+    assert "UNACCEPTED CLIPPED FIXTURE" in final["steps"][0]["partial_output"]
+    assert "UNACCEPTED CLIPPED FIXTURE" not in json.dumps(final["artifacts"])
+    first = final["artifacts"][0]
+    assert first["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+    assert first["skeptic_output"]["response"] == review
+    assert first["skeptic_output"]["argument_summary"] == summary
+    assert first["skeptic_output"]["reasoning_assessments"][0]["disposition"] == "challenged"
+    second = final["artifacts"][1]
+    assert second["skeptic_output"]["reasoning_assessments"][0]["disposition"] == "unresolved"
+    assert "context_requests" in final["steps"][2]["potential_truncation_fields"]
+    assert contexts[3, "investigator"]["peer_input_access"]["status"] == "saved_exact_peer_input"
+    assert first["id"] != second["id"]
+    print("PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping")
+
+
+def _run_paired_acceptance() -> None:
+    with TemporaryDirectory(prefix="sigma-blue-paired-acceptance-") as directory:
+        root = Path(directory)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ):
+            asyncio.run(_paired_acceptance(root / "projects" / "paired.sigma"))
