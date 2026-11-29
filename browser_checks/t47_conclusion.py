@@ -769,9 +769,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             diagnostic_requests = []
             diag_page.on(
                 "request",
-                lambda request: diagnostic_requests.append(request.url)
-                if request.method != "GET"
-                else None,
+                lambda request: (
+                    diagnostic_requests.append(request.url) if request.method != "GET" else None
+                ),
             )
 
             foreign_diagnostics = False
@@ -885,7 +885,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 diag_toggle.click()
             expect(diag).to_have_count(0)
             diag_page.close()
-            print("PASS bounded researcher diagnostics, separate guidance, funding and capabilities")
+            print(
+                "PASS bounded researcher diagnostics, separate guidance, funding and capabilities"
+            )
 
             # One malformed historical Outcome must leave the project shell
             # and saved session controls accessible, not blank the app.

@@ -1,4 +1,3 @@
-import SessionLogButton from './SessionLogButton';
 import './research-diagnostics.css';
 
 type Row = Record<string, unknown>;
@@ -99,11 +98,12 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
   const recent = reviews.slice(-8);
   const attempts = rows(economics.attempts);
   const compiler = row(row(outcome.source_material).compilation);
-  const problemAttempts = (attempts.length ? attempts : [
+  const fallbackAttempts: Row[] = [
     ...rows(saved.steps),
     ...reviews.map(review => ({ ...review, role: 'supervisor' })),
     ...rows(compiler.attempts).map(attempt => ({ ...attempt, role: 'compiler' })),
-  ]).filter(isProblem);
+  ];
+  const problemAttempts = (attempts.length ? attempts : fallbackAttempts).filter(isProblem);
   const categories = row(resources.provider_limit_categories);
   const liability = row(resources.ledger_call_counts);
   const heldCost = row(resources.ledger_cost_bound_usd_by_status);
@@ -115,7 +115,7 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
     if (number(metric.total) !== null) return count(metric.total);
     return number(metric.known_subtotal) !== null ? `${count(metric.known_subtotal)} known subtotal; total unknown` : 'Total unknown; no known subtotal';
   };
-  return <details className="outcome-subsection research-diagnostics">
+  return <details className="outcome-subsection research-diagnostics" data-testid="research-diagnostics-disclosure">
     <summary>Research Diagnostics · {blockerCount} recent blocker observations · {problemAttempts.length} recorded problem attempts</summary>
     <div className="outcome-subsection-content research-diagnostics-content">
       <p>Recorded observations, not live probes or research instructions. Missing historical data remains unknown.</p>
@@ -165,7 +165,7 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
         })}
         <p>Availability is historical, not a current runtime probe. No recorded executions does not mean a runtime is unavailable.</p>
       </section>
-      <p className="research-diagnostics-log">Inspect authorized saved details in the Session log <SessionLogButton sessionId={saved.id} sessionNumber={number(saved.session_number) ?? 0} path={path}/>.</p>
+      <p className="research-diagnostics-log"><a className="text-view-link" href={`/session?${new URLSearchParams({ session_log: saved.id, path })}`}>Inspect authorized saved diagnostics in the Session log</a>.</p>
     </div>
   </details>;
 }
