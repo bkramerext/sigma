@@ -163,6 +163,39 @@ def main():
                         prohibited.append((request.method, target.path))
                         route.abort()
                         return
+                    if request.method == "GET" and target.path == "/api/projects/papers":
+                        # Only the paper disclosure is a controlled fixture;
+                        # no paper generation or fabricated research evidence.
+                        route.fulfill(
+                            json={
+                                "papers": [
+                                    {
+                                        "paper_id": "collapse-fixture",
+                                        "paper_version": 1,
+                                        "title": "Disclosure fixture",
+                                        "download_basename": "disclosure-fixture",
+                                        "created_at": "2026-01-01T00:00:00Z",
+                                        "snapshot_sha256": "0" * 64,
+                                        "validation_warnings": [],
+                                        "pdf_available": False,
+                                        "generation": {
+                                            "mode": "chatgpt",
+                                            "model": "gpt-6",
+                                            "reasoning_effort": "high",
+                                            "call_limit": 1,
+                                        },
+                                    }
+                                ],
+                                "next_paper_number": 2,
+                                "runs": [],
+                            }
+                        )
+                        return
+                    if request.method == "GET" and target.path == (
+                        "/api/projects/papers/collapse-fixture"
+                    ):
+                        route.fulfill(status=404, json={"error": "Read-only disclosure fixture"})
+                        return
                     if request.url.startswith(ui_url + "/api/"):
                         # Match the isolated knowledge browser fixture: forward only
                         # local API requests with the already trusted dev origin.
@@ -272,6 +305,8 @@ def main():
                             expect(displayed).to_contain_text(
                                 f"At least {metric['known_subtotal']:,} recorded"
                             )
+                usage.get_by_text("By role", exact=True).click()
+                usage.get_by_text("By strategy and turn", exact=True).click()
                 for group, prefix in (
                     ("roles", "Role"),
                     ("strategies", "Strategy"),
@@ -289,6 +324,7 @@ def main():
                         )
                         expect(scope).to_be_visible()
                         open_disclosure(scope)
+                metrics.get_by_text("Supervisor dimensions over time", exact=True).click()
                 timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
                 if economics["supervisor_timeline"]:
                     scope = timeline.locator("details.economics-scope").first
@@ -318,6 +354,116 @@ def main():
                 expect(knowledge).to_have_attribute("open", "")
                 expect(metrics).to_have_attribute("open", "")
                 open_disclosure(diagnostics)
+                # Idle title collapse must reset hidden native and controlled
+                # descendants, not merely hide their enclosing pane.
+                page.set_viewport_size({"width": 1440, "height": 900})
+                workspace = page.locator("#workspace-content")
+                title = page.get_by_role("button", name="Toggle all project sections")
+                headings = [
+                    workspace.locator(f"#{name} .workspace-section-disclosure")
+                    for name in (
+                        "project-pane-heading",
+                        "pool-heading",
+                        "sessions-heading",
+                        "papers-heading",
+                    )
+                ]
+                for heading in headings:
+                    if heading.get_attribute("aria-expanded") == "false":
+                        heading.click()
+                    expect(heading).to_have_attribute("aria-expanded", "true")
+                understanding = workspace.locator("details.current-understanding")
+                open_disclosure(understanding)
+                for _ in range(2):
+                    title.click()
+                    for heading in headings:
+                        expect(heading).to_have_attribute("aria-expanded", "false")
+                    expect(workspace.locator("details[open]")).to_have_count(0)
+                    # A second title click retains the existing Project-only
+                    # reveal; descendants must not be restored from storage.
+                    title.click()
+                    expect(headings[0]).to_have_attribute("aria-expanded", "true")
+                    for heading in headings[1:]:
+                        expect(heading).to_have_attribute("aria-expanded", "false")
+                    project_fields = workspace.locator(
+                        "#project-pane-content .sigma-subsection-toggle"
+                    )
+                    assert project_fields.count() >= 4
+                    expect(
+                        workspace.locator(
+                            "#project-pane-content .sigma-subsection-toggle[aria-expanded='true']"
+                        )
+                    ).to_have_count(0)
+                    project_fields.first.click()
+                    expect(project_fields.first).to_have_attribute("aria-expanded", "true")
+                    headings[1].click()
+                    strategy = workspace.locator(
+                        ".strategy-row [aria-controls^='strategy-content-']"
+                    ).first
+                    expect(strategy).to_have_attribute("aria-expanded", "false")
+                    strategy.click()
+                    expect(strategy).to_have_attribute("aria-expanded", "true")
+                    headings[2].click()
+                    expect(header).to_have_attribute("aria-expanded", "false")
+                    expect(understanding).not_to_have_attribute("open", "")
+                    expect(knowledge).not_to_have_attribute("open", "")
+                    open_disclosure(understanding)
+                    open_disclosure(knowledge, ready=knowledge.locator(".knowledge-content"))
+                    expect(knowledge.get_by_text("Obligations", exact=True).first).to_be_visible()
+                    # On the final integrated layout all new groups must be
+                    # independently reset. On the pre-peer layout this same
+                    # regression still exercises the existing native children.
+                    for group_id in (
+                        "knowledge-obligations-disclosure",
+                        "knowledge-source-disclosure",
+                    ):
+                        group = knowledge.get_by_test_id(group_id)
+                        if group.count():
+                            expect(group).not_to_have_attribute("open", "")
+                            open_disclosure(group)
+                            child = group.locator("details").first
+                            if child.count():
+                                open_disclosure(child)
+                    header.click()
+                    expect(header).to_have_attribute("aria-expanded", "true")
+                    expect(outcome.locator("details[open]")).to_have_count(0)
+                    open_disclosure(outcome.locator(".outcome-conclusion"))
+                    open_disclosure(diagnostics)
+                    open_disclosure(metrics)
+                    # Expand each visible new diagnostic/measurement group and
+                    # its actual available nested records, then reset again.
+                    for parent, selector in (
+                        (diagnostics, "details.diagnostic-group"),
+                        (metrics, "details.economics-group"),
+                    ):
+                        groups = parent.locator(selector)
+                        for index in range(groups.count()):
+                            group = groups.nth(index)
+                            expect(group).not_to_have_attribute("open", "")
+                            open_disclosure(group)
+                    scopes = metrics.locator("details.economics-scope")
+                    for index in range(scopes.count()):
+                        scope = scopes.nth(index)
+                        if scope.is_visible():
+                            expect(scope).not_to_have_attribute("open", "")
+                            open_disclosure(scope)
+                    headings[3].click()
+                    expect(
+                        workspace.locator(
+                            "#papers-pane-content .saved-paper-expand[aria-expanded='true']"
+                        )
+                    ).to_have_count(0)
+                # A real rendered paper card is required, not a vacuous
+                # zero-count assertion. Its read-only listing is a controlled
+                # browser fixture; research/knowledge data still use real API.
+                paper = workspace.locator("[data-paper-id='collapse-fixture'] .saved-paper-expand")
+                expect(paper).to_have_count(1)
+                paper.click()
+                expect(paper).to_have_attribute("aria-expanded", "true")
+                title.click()
+                expect(headings[3]).to_have_attribute("aria-expanded", "false")
+                headings[3].click()
+                expect(paper).to_have_attribute("aria-expanded", "false")
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

@@ -1,9 +1,14 @@
-.research-diagnostics { margin-block: .65rem; min-width: 0; }
+.research-diagnostics { min-width: 0; }
 .research-diagnostics > summary { cursor: pointer; overflow-wrap: anywhere; }
 .research-diagnostics-content { min-width: 0; overflow-wrap: anywhere; }
-.research-diagnostics-content section { margin-block: .9rem; padding-block-start: .55rem; border-top: 1px solid var(--border, currentColor); }
+.research-diagnostics-content .diagnostic-group { min-width: 0; margin-block: .4rem; }
+.research-diagnostics-content section { min-width: 0; }
 .research-diagnostics-content h4 { margin-block: .3rem; }
 .research-diagnostics-content p { margin-block: .35rem; }
 .research-diagnostics-content ul { padding-inline-start: 1.25rem; }
 .research-diagnostics-log { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
 .research-diagnostics > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.research-diagnostics summary > span, .research-economics summary > span, .outcome-metric-group summary > span { min-width: 0; overflow-wrap: anywhere; }
+
+.research-diagnostics details > summary .disclosure-chevron, .research-diagnostics > summary .disclosure-chevron, .research-economics details > summary .disclosure-chevron, .outcome-metric-group > summary .disclosure-chevron { flex-shrink: 0; }

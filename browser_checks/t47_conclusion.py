@@ -386,6 +386,11 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 }"""
             )
             assert enabled is True
+            advanced_diagnostics = simple_outcome.locator(".research-diagnostics")
+            expect(advanced_diagnostics).to_be_visible()
+            assert advanced_diagnostics.evaluate(
+                "el => el.previousElementSibling?.classList.contains('outcome-source-material')"
+            )
             check_economics(page, session["id"])
             for session in sessions:
                 row = page.locator(f'li[data-session-id="{session["id"]}"]')
@@ -641,6 +646,11 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             page.reload()
             row = page.locator(f'li[data-session-id="{sessions[0]["id"]}"]')
             expect(row.locator(".outcome-simple")).to_be_visible()
+            simple_diagnostics = row.locator(".research-diagnostics")
+            expect(simple_diagnostics).to_be_visible()
+            assert simple_diagnostics.evaluate(
+                "el => el.previousElementSibling?.classList.contains('outcome-source-material')"
+            )
             expect(row.locator(".session-summary .stopped-session-guidance")).to_be_visible()
             expect(row.locator(".session-outcome .research-pause-guidance")).to_have_count(0)
             expect(row.locator(".advanced-outcome-hint")).to_contain_text(
@@ -855,9 +865,44 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 diag_toggle.click()
             diag = diag_row.locator(".research-diagnostics")
             expect(diag).to_be_visible()
-            diag.locator("summary").focus()
+            diag_summary = diag.locator(":scope > summary")
+            chevron = diag_summary.locator(".disclosure-chevron")
+            standard_chevron = diag_row.locator(
+                ".outcome-source-material > summary .disclosure-chevron"
+            )
+            expect(chevron).to_be_visible()
+            assert chevron.evaluate(
+                "el => el.getBoundingClientRect().width"
+            ) == standard_chevron.evaluate("el => el.getBoundingClientRect().width")
+            closed_transform = chevron.evaluate("el => getComputedStyle(el).transform")
+            diag_summary.focus()
             diag_page.keyboard.press("Enter")
             expect(diag).to_have_attribute("open", "")
+            assert diag.evaluate(
+                "el => el.previousElementSibling?.querySelector('summary')?.textContent.trim() === 'Research Standards'"
+            )
+            expect(chevron).not_to_have_css("transform", closed_transform)
+            groups = diag.locator(".diagnostic-group")
+            expect(groups).to_have_count(4)
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
+            first = groups.first.locator("summary")
+            first.click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(1)
+            first.click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(0)
+            for group in groups.all():
+                group.locator("summary").click()
+            expect(diag.locator(".diagnostic-group[open]")).to_have_count(4)
+            evidence_label = first.locator("[data-tooltip]")
+            evidence_label.hover()
+            expect(diag_page.get_by_role("tooltip")).to_contain_text("What evidence agents")
+            diag_page.mouse.move(0, 0)
+            expect(diag_page.get_by_role("tooltip")).not_to_be_visible()
+            first.focus()
+            first.press("Tab")
+            expect(evidence_label).to_be_focused()
+            assert evidence_label.evaluate("el => el.matches(':focus-visible')")
+            expect(diag_page.get_by_role("tooltip")).to_contain_text("What evidence agents")
             expect(diag.get_by_role("region", name="Evidence and access")).to_contain_text(
                 "Mandatory source omitted"
             )

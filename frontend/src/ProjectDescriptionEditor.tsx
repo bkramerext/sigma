@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent } from 'react';
+import { useProjectDisclosureReset, useProjectDisclosureResetGeneration } from './project-disclosure-reset';
 import RenderedMarkdown from './RenderedMarkdown';
 import './project-settings.css';
 import './project-description.css';
@@ -361,14 +362,21 @@ const ProjectDescriptionEditor = forwardRef<ProjectDescriptionEditorHandle, Proj
   });
   const [draft, setDraft] = useState(original);
   const [error, setError] = useState('');
+  const collapseGeneration = useProjectDisclosureResetGeneration();
+  const fieldKeys = ['problem', 'desired_outcomes', 'paper_requirements', 'supplied_evidence'];
   const [expandedFields, setExpandedFields] = useState<Record<string, boolean>>(() => {
-    const entries = ['problem', 'desired_outcomes', 'paper_requirements', 'supplied_evidence'];
+    const entries = fieldKeys;
     return Object.fromEntries(entries.map(key => {
       const previous = window.localStorage.getItem(`sigma.projectSubsection:${view.path}:${key}`);
-      return [key, previous === null ? true : previous === 'true'];
+      return [key, collapseGeneration === 0 && (previous === null ? true : previous === 'true')];
     }));
   });
   const [sourceRevealRequest, setSourceRevealRequest] = useState(0);
+  useProjectDisclosureReset(() => {
+    setExpandedFields(Object.fromEntries(fieldKeys.map(key => [key, false])));
+    setSourceRevealRequest(0);
+    for (const key of fieldKeys) window.localStorage.setItem(`sigma.projectSubsection:${view.path}:${key}`, 'false');
+  });
   useEffect(() => {
     const reveal = () => {
       // A guidance link always expands this subsection, never toggles it

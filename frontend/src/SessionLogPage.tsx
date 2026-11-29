@@ -1,3 +1,4 @@
+import { getHoverText } from './sessionHoverText';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './style.css';
 import RenderedMarkdown from './RenderedMarkdown';
@@ -305,7 +306,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
         aria-label="Conversation history">
         {shownGroups.map(group => <li key={group.key} className={"session-transcript-turn" + (group.entries.some(entry => entry.brainstormMode === true && (entry.role === "investigator" || entry.role === "skeptic")) ? " is-brainstorm-turn" : "")}>
           <h3 className="session-transcript-turn-heading">
-            <span>{group.label}{strategySuffix(group)}{group.latestTimestamp && <> · <time dateTime={group.latestTimestamp}>{formatTimestamp(group.latestTimestamp)}</time></>}</span>
+            <span tabIndex={0} data-tooltip={getHoverText('transcriptTurn')}>{group.label}{strategySuffix(group)}{group.latestTimestamp && <> · <time dateTime={group.latestTimestamp}>{formatTimestamp(group.latestTimestamp)}</time></>}</span>
             {group.key === activeTurnKey && <a
               className="research-running-indicator-frame session-transcript-current-turn"
               href={`/project?${new URLSearchParams({ path, reveal_session: sessionId })}`}
@@ -336,13 +337,14 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                 className={'session-transcript-entry chat-history-entry chat-history-' + entry.role}>
                 <div className="session-transcript-entry-heading">
                   {entry.pending
-                    ? <span className="chat-disclosure-button session-transcript-pending-heading">
+                    ? <span className="chat-disclosure-button session-transcript-pending-heading" tabIndex={0} data-tooltip={getHoverText('transcriptPending')}>
                         <svg aria-hidden="true" className="disclosure-chevron" viewBox="0 0 12 12">
                           <path d="m4 2 4 4-4 4"/>
                         </svg>
                         <strong>{name}</strong>
                       </span>
                     : <button type="button" className="chat-disclosure-button" aria-expanded={expanded}
+                        data-tooltip={`${expanded ? 'Collapse' : 'Expand'} entry. ${entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.role === 'human' ? getHoverText('transcriptHuman') : entry.historyNotice || entry.correlationUnknown ? getHoverText('transcriptUnknown') : entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : getHoverText('transcriptAccepted')}`}
                         aria-controls={'transcript-entry-' + entry.id}
                         onClick={() => setExpandedEntries(current => ({ ...current, [entry.id]: !expanded }))}>
                         <svg aria-hidden="true" className={'disclosure-chevron' + (expanded ? ' is-expanded' : '')} viewBox="0 0 12 12">
@@ -363,7 +365,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                   </button>}
                   {!entry.pending && <CopyTranscriptEntryButton title={name} text={entry.text}/>}
                 </div>
-                {supervisor?.scores && <small className="session-transcript-supervisor-scores">
+                {supervisor?.scores && <small className="session-transcript-supervisor-scores" tabIndex={0} data-tooltip={getHoverText('transcriptSupervisor')}>
                   Objective alignment {supervisor.scores.alignment}{supervisor.scores.originality !== undefined && <> · Originality {supervisor.scores.originality}</>} · Substantive advancement {supervisor.scores.advancement} · Evidence &amp; validation {supervisor.scores.evidence} · Research health {supervisor.scores.health}
                 </small>}
                 {!entry.pending && <div id={'transcript-entry-' + entry.id} hidden={!expanded}>
