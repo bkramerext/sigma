@@ -224,6 +224,7 @@ def make_review_packet(
         or type(seed) is not int
         or not isinstance(controls, dict)
         or not isinstance(variant_settings, dict)
+        or any(controls.get(key) != value for key, value in FIXED_CONTROLS.items())
         or not any(case["state"] == frozen for case in frozen_cases())
     ):
         raise ValueError("Invalid Stage-0 review envelope")
@@ -271,6 +272,50 @@ def make_review_packet(
     }
     _bounded(binding)
     return {"packet": packet, "private_binding": binding}
+
+
+def make_matched_packets(
+    frozen: dict[str, Any],
+    results: list[dict[str, Any]],
+    *,
+    blind_ids: list[str],
+    seed: int,
+    controls: dict[str, Any],
+    variant_settings: list[dict[str, Any]],
+    experimental_setting: str,
+) -> list[dict[str, Any]]:
+    """Two independently supplied saved results; never run or simulate an arm."""
+    if (
+        len(results) != 2
+        or len(blind_ids) != 2
+        or blind_ids[0] == blind_ids[1]
+        or len(variant_settings) != 2
+        or experimental_setting not in ("supervisor_model", "supervisor_effort", "steering")
+        or any(experimental_setting not in arm for arm in variant_settings)
+        or any(
+            {key: value for key, value in arm.items() if key != experimental_setting}
+            != {
+                key: value
+                for key, value in variant_settings[0].items()
+                if key != experimental_setting
+            }
+            for arm in variant_settings
+        )
+        or variant_settings[0][experimental_setting] == variant_settings[1][experimental_setting]
+        or results[0] is results[1]
+    ):
+        raise ValueError("Matched review packets require two isolated single-setting arms")
+    return [
+        make_review_packet(
+            frozen,
+            result,
+            blind_id=blind_id,
+            seed=seed,
+            controls=controls,
+            variant_settings=arm,
+        )
+        for result, blind_id, arm in zip(results, blind_ids, variant_settings, strict=True)
+    ]
 
 
 def bind_review(

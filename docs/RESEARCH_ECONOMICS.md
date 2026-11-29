@@ -244,3 +244,57 @@ RED’s companion offline experiment/cost plan is documented in
 branch. Display and analysis consume only recorded, independently bound
 measurements; no model/effort change, live trial or proposed cost cap is
 authorized by this measurement proposal.
+
+
+## Stage 0 research case and blind review preparation (no dispatch)
+
+`rq_experiment_packets.frozen_cases()` is a separate six-case corpus,
+not a silent change to the small original benchmark plumbing fixtures.
+The cases are curated before outcomes across the three domains, one
+development and one held-out each. Starting evidence is synthetic,
+self-contained and versioned; all six state documents have canonical
+digests. Their difficulty and adequacy for research evaluation require
+independent domain review before any real experiment. Held-out here means
+not used for tuning; it is not cryptographically secret from repository
+readers and must be replaced if used to tune the protocol.
+
+The Stage-0 adapter never runs a provider or an evaluator. RED owns the
+actual isolated scheduler/accepted-pair experiment runner, preflight
+budget guards and exact production request path. The state documents
+are reproducible specifications, not claims that a production checkpoint
+has already been created; actual project setup, frozen role policies,
+build, tool/source state, selected limits and exact pair provenance must
+be added to the experiment's private controls by RED. Fixed controls
+require identical Sol medium agents, two paired cycles, one strategy,
+no optional acquisition or execution tools and offline fixture connection.
+Private controls may additionally bind exact saved settings/build/limits.
+No live or paid execution is authorized.
+
+`make_matched_packets` accepts two caller-supplied isolated results from
+one frozen case, one seed, one shared control envelope, two opaque
+random labels supplied by the experiment administrator, and two arm
+settings varying exactly one authorized experimental setting. It does
+not assert that replay really occurred; independent runner evidence is
+required. Separate `packet` (scientific material only, no explicit
+Supervisor scores/model/effort/arm/cost/usage) and `private_binding`
+(controls, seed, variant, exact output and packet digest). The private
+mapping stays with the administrator. The adapter projects saved
+scientific fields, excludes unaccepted/administrative evidence, and
+rejects credential-like or oversized content. It cannot guarantee that
+scientific prose or identifiers reveal no indirect arm clues or that
+a projection is adequate for assessment. A human administrator must
+inspect and approve each packet for privacy, blinding and completeness
+before releasing it to competent independent reviewers. Do not publish
+raw research or private bindings.
+
+`bind_review` regenerates the exact projection and private binding,
+requires the reviewer's explicit packet digest, validates evidence IDs
+against the displayed material, then delegates to the existing
+`replay_observation` and bounded private codec. Missing judgments or
+incomplete usage yield unknown metrics. Keep each reviewer observation
+separate; disagreements require independent adjudication and preservation
+of both originals, never auto-select a favorable judgment or combine
+two identical ratings into fabricated independent evidence. Reviewer
+identity and offline execution are attestations, not authenticated by
+the digest. Test-only synthetic judgments exercise mechanics, never
+empirical RQ. No new UI, production default or budget policy changes.

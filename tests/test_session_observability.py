@@ -521,7 +521,7 @@ def _test_stage0_packets() -> None:
         },
     }
     original = deepcopy(result)
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "blind_id": "random-case-4d31a9",
         "seed": 7,
         "controls": deepcopy(packets.FIXED_CONTROLS),
@@ -534,6 +534,37 @@ def _test_stage0_packets() -> None:
     assert "PRIVATE_ARM_MARKER" in json.dumps(binding)
     assert "reported_total_tokens" not in packet
     assert binding["packet_sha256"] == rq.freeze(packet)
+    matched = packets.make_matched_packets(
+        state,
+        [result, deepcopy(result)],
+        blind_ids=["blind-random-a-123", "blind-random-b-456"],
+        seed=7,
+        controls=deepcopy(packets.FIXED_CONTROLS),
+        variant_settings=[{"steering": "light"}, {"steering": "heavy"}],
+        experimental_setting="steering",
+    )
+    assert matched[0]["packet"]["blind_id"] != matched[1]["packet"]["blind_id"]
+    assert "light" not in json.dumps(matched[0]["packet"])
+    assert "heavy" not in json.dumps(matched[1]["packet"])
+    assert matched[0]["private_binding"]["variant_settings"] == {"steering": "light"}
+    try:
+        packets.make_matched_packets(
+            state,
+            [result, deepcopy(result)],
+            blind_ids=["blind-random-a-123", "blind-random-b-456"],
+            seed=7,
+            controls=deepcopy(packets.FIXED_CONTROLS),
+            variant_settings=[
+                {"steering": "light", "supervisor_effort": "low"},
+                {"steering": "heavy", "supervisor_effort": "medium"},
+            ],
+            experimental_setting="steering",
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Multiple changing experimental controls accepted")
+
     # No invented judgments: empty review remains unknown.
     unreviewed = packets.bind_review(
         packet, binding, state, result, [],
