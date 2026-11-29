@@ -1348,6 +1348,21 @@ async def _production_authorized_acquisition(path: Path) -> None:
         {**pooled, "retrieved_source_passages": [aliases, {**aliases, "text": "tampered"}]},
         record=final,
     )
+    from sigma.research_source_projection import source_quality_view
+
+    source_view = source_quality_view([final])
+    source_rows = {
+        row["source_id"]: row for row in source_view["rows"] if row["origin"] == "optional"
+    }
+    assert len(source_rows) == 2
+    for target, identifier in passage_ids.items():
+        row = source_rows["external:" + hashlib.sha256(target.encode()).hexdigest()]
+        assert row["supplied_passage_ids"] == [identifier], row
+        assert row["cited_passage_ids"] == [identifier], row
+        assert row["claimed_inspected_passage_ids"] == [identifier], row
+        assert row["inspection_status"] == "model_reported"
+        assert row["independently_verified"] is False
+    print("PASS actual saved exact-source quality projection")
     print("PASS authorized external evidence through real paired scheduler and persisted resume")
 
 
@@ -1374,6 +1389,9 @@ if __name__ == "__main__":
 
     if "--integrated" in sys.argv:
         run_integrated_acquisition()
+    from test_source_quality_projection import test_source_quality_view
+
+    test_source_quality_view()
     test_supplied_landing_approved_alternatives()
     test_optional_role_supersession_blocks_link_follow()
     test_optional_authority_revocation_blocks_link_follow()
