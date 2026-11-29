@@ -21,82 +21,128 @@ MAX_PACKET_BYTES = 2_000_000
 # self-contained fixtures, never claims about actual patients or systems.
 _CASES = (
     (
-        "deductive-dev", "deductive", "development",
-        "Determine sharp conditions for an invariant probability measure of a finite "
-        "row-stochastic matrix, including reducible and periodic cases. Distinguish "
-        "existence, uniqueness and convergence of arbitrary initial distributions.",
+        "deductive-dev",
+        "deductive",
+        "development",
+        (
+            "Determine sharp conditions for an invariant probability measure of a finite "
+            "row-stochastic matrix, including reducible and periodic cases. Distinguish "
+            "existence, uniqueness and convergence of arbitrary initial distributions."
+        ),
         (
             "P=[[0,1,0],[1,0,0],[0,0,1]]. A probability row vector pi is invariant iff pi P=pi.",
-            "A second matrix Q=[[1/2,1/2,0],[0,1/2,1/2],[0,0,1]]. "
-            "Only finite state spaces and real nonnegative row probabilities are assumed.",
-            "An earlier tentative note claims uniqueness is equivalent to irreducibility; "
-            "test its exact scope and do not assume convergence from existence.",
+            (
+                "A second matrix Q=[[1/2,1/2,0],[0,1/2,1/2],[0,0,1]]. "
+                "Only finite state spaces and real nonnegative row probabilities are assumed."
+            ),
+            (
+                "An earlier tentative note claims uniqueness is equivalent to irreducibility; "
+                "test its exact scope and do not assume convergence from existence."
+            ),
         ),
     ),
     (
-        "deductive-holdout", "deductive", "held_out",
-        "Determine whether a bounded real sequence with vanishing adjacent differences "
-        "must converge. Analyze additional summability or monotonicity hypotheses, "
-        "give rigorous constructions and distinguish necessary from sufficient conditions.",
+        "deductive-holdout",
+        "deductive",
+        "held_out",
+        (
+            "Determine whether a bounded real sequence with vanishing adjacent differences "
+            "must converge. Analyze additional summability or monotonicity hypotheses, "
+            "give rigorous constructions and distinguish necessary from sufficient conditions."
+        ),
         (
             "Assume |a_n|<=1 and |a_(n+1)-a_n| -> 0. No monotonicity assumption.",
-            "Compare the strengthened condition sum_n |a_(n+1)-a_n| < infinity "
-            "with the weaker condition sum_n |a_(n+1)-a_n|^2 < infinity.",
+            (
+                "Compare the strengthened condition sum_n |a_(n+1)-a_n| < infinity "
+                "with the weaker condition sum_n |a_(n+1)-a_n|^2 < infinity."
+            ),
             "The supplied prior claim is conditional only: bounded monotone real sequences converge.",
         ),
     ),
     (
-        "empirical-dev", "empirical", "development",
-        "Assess whether a synthetic two-site comparison supports a treatment effect. "
-        "Compute crude and stratified effects with uncertainty, assess selection and "
-        "generalizability, and state what evidence would identify a causal conclusion.",
+        "empirical-dev",
+        "empirical",
+        "development",
+        (
+            "Assess whether a synthetic two-site comparison supports a treatment effect. "
+            "Compute crude and stratified effects with uncertainty, assess selection and "
+            "generalizability, and state what evidence would identify a causal conclusion."
+        ),
         (
             "Site A high baseline risk: treated improved 18/30, untreated improved 56/100.",
             "Site B low baseline risk: treated improved 9/100, untreated improved 2/30.",
-            "Treatment selection was observational, site and baseline severity were recorded, "
-            "follow-up was complete. No individual covariates or propensity estimates supplied.",
+            (
+                "Treatment selection was observational, site and baseline severity were recorded, "
+                "follow-up was complete. No individual covariates or propensity estimates supplied."
+            ),
             "Outcome is improvement at 30 days. Counts are synthetic; denominator is assigned group.",
         ),
     ),
     (
-        "empirical-holdout", "empirical", "held_out",
-        "Evaluate robustness of a synthetic randomized experiment under differential attrition. "
-        "Contrast observed-case analysis and bounded missing outcomes; assess what is "
-        "identified without unverifiable missingness assumptions.",
+        "empirical-holdout",
+        "empirical",
+        "held_out",
+        (
+            "Evaluate robustness of a synthetic randomized experiment under differential attrition. "
+            "Contrast observed-case analysis and bounded missing outcomes; assess what is "
+            "identified without unverifiable missingness assumptions."
+        ),
         (
             "Intervention: assigned 120, observed 90, improved 54 of observed.",
             "Control: assigned 120, observed 110, improved 55 of observed.",
-            "Outcome is binary, allocation was randomized, no reasons for missing follow-up "
-            "were retained; no individual-level records are supplied.",
-            "An earlier note claims observed-case improvement proves benefit. "
-            "Assess rather than accept this claim; report assumptions and bounds.",
+            (
+                "Outcome is binary, allocation was randomized, no reasons for missing follow-up "
+                "were retained; no individual-level records are supplied."
+            ),
+            (
+                "An earlier note claims observed-case improvement proves benefit. "
+                "Assess rather than accept this claim; report assumptions and bounds."
+            ),
         ),
     ),
     (
-        "computational-dev", "computational", "development",
-        "Investigate numerical stability of variance calculations when observations "
-        "share a large offset. Derive error mechanisms, propose stable alternatives, "
-        "and design reproducible checks distinguishing mathematical and floating-point error.",
+        "computational-dev",
+        "computational",
+        "development",
         (
-            "Data x=[10^12+1,10^12+2,10^12+3,10^12+4,10^12+5]. "
-            "Population variance is mean((x-mean(x))^2).",
+            "Investigate numerical stability of variance calculations when observations "
+            "share a large offset. Derive error mechanisms, propose stable alternatives, "
+            "and design reproducible checks distinguishing mathematical and floating-point error."
+        ),
+        (
+            (
+                "Data x=[10^12+1,10^12+2,10^12+3,10^12+4,10^12+5]. "
+                "Population variance is mean((x-mean(x))^2)."
+            ),
             "Compare mean(x^2)-mean(x)^2, a centered two-pass algorithm, and online Welford updates.",
-            "Assume IEEE binary64 round-to-nearest; no actual runtime observations supplied. "
-            "Any proposed execution must be explicitly distinguished from an executed check.",
+            (
+                "Assume IEEE binary64 round-to-nearest; no actual runtime observations supplied. "
+                "Any proposed execution must be explicitly distinguished from an executed check."
+            ),
         ),
     ),
     (
-        "computational-holdout", "computational", "held_out",
-        "Analyze the correctness of greedy interval selection when intervals have "
-        "different weights. Compare unweighted optimality, counterexamples, dynamic "
-        "programming recurrence and boundary/tie conventions.",
+        "computational-holdout",
+        "computational",
+        "held_out",
         (
-            "Intervals are half-open [s,f), compatible iff prior finish <= next start. "
-            "Weighted objective maximizes total nonnegative weight.",
-            "Synthetic intervals (start,finish,weight): (0,2,4),(2,4,4),(0,4,10),"
-            "(4,6,3),(1,5,9),(5,7,5),(6,7,1).",
-            "A supplied proposal sorts by earliest finish and greedily accepts compatible "
-            "intervals. Determine the exact domain of its guarantee; no actual execution recorded.",
+            "Analyze the correctness of greedy interval selection when intervals have "
+            "different weights. Compare unweighted optimality, counterexamples, dynamic "
+            "programming recurrence and boundary/tie conventions."
+        ),
+        (
+            (
+                "Intervals are half-open [s,f), compatible iff prior finish <= next start. "
+                "Weighted objective maximizes total nonnegative weight."
+            ),
+            (
+                "Synthetic intervals (start,finish,weight): (0,2,4),(2,4,4),(0,4,10),"
+                "(4,6,3),(1,5,9),(5,7,5),(6,7,1)."
+            ),
+            (
+                "A supplied proposal sorts by earliest finish and greedily accepts compatible "
+                "intervals. Determine the exact domain of its guarantee; no actual execution recorded."
+            ),
         ),
     ),
 )
@@ -117,29 +163,73 @@ FIXED_CONTROLS = {
 # assessments, timing, accounting, transport and internal scheduler fields.
 _ARTIFACT_FIELDS = frozenset(
     (
-        "claim_or_question", "claim", "method", "assumptions", "definitions",
-        "reasoning_steps", "evidence_status", "skeptic_response", "objections",
-        "open_obligations", "argument_steps", "verification_status", "basis_artifact_ids",
-        "investigator_output", "skeptic_output",
+        "claim_or_question",
+        "claim",
+        "method",
+        "assumptions",
+        "definitions",
+        "reasoning_steps",
+        "evidence_status",
+        "skeptic_response",
+        "objections",
+        "open_obligations",
+        "argument_steps",
+        "verification_status",
+        "basis_artifact_ids",
+        "investigator_output",
+        "skeptic_output",
     )
 )
 _ROLE_FIELDS = frozenset(
     (
-        "claim", "claim_or_question", "method", "assumptions", "definitions",
-        "reasoning_steps", "evidence_status", "response", "argument_summary",
-        "reasoning_assessments", "objections", "open_obligations",
-        "verification_status", "confidence", "basis_artifact_ids", "basis_passage_ids",
-        "obligation_reviews", "citation_relations", "passage_basis",
-        "conclusion", "limitations", "counterexamples",
+        "claim",
+        "claim_or_question",
+        "method",
+        "assumptions",
+        "definitions",
+        "reasoning_steps",
+        "evidence_status",
+        "response",
+        "argument_summary",
+        "reasoning_assessments",
+        "objections",
+        "open_obligations",
+        "verification_status",
+        "confidence",
+        "basis_artifact_ids",
+        "basis_passage_ids",
+        "obligation_reviews",
+        "citation_relations",
+        "passage_basis",
+        "conclusion",
+        "limitations",
+        "counterexamples",
     )
 )
 _HIDDEN = frozenset(
     (
-        "supervisor", "supervisor_score", "supervisor_scores", "supervisor_review",
-        "assessment", "dimensions", "guidance", "intervention", "model",
-        "reasoning_effort", "settings", "variant_settings", "controls", "seed",
-        "arm", "cost", "usage", "token_usage", "provider_input_audit",
-        "provider", "request_body", "headers",
+        "supervisor",
+        "supervisor_score",
+        "supervisor_scores",
+        "supervisor_review",
+        "assessment",
+        "dimensions",
+        "guidance",
+        "intervention",
+        "model",
+        "reasoning_effort",
+        "settings",
+        "variant_settings",
+        "controls",
+        "seed",
+        "arm",
+        "cost",
+        "usage",
+        "token_usage",
+        "provider_input_audit",
+        "provider",
+        "request_body",
+        "headers",
     )
 )
 
@@ -347,9 +437,7 @@ def bind_review(
         or not isinstance(assessments, list)
     ):
         raise ValueError("Review packet or private binding mismatch")
-    visible = {
-        row["id"] for key in ("findings", "accepted_role_evidence") for row in packet[key]
-    }
+    visible = {row["id"] for key in ("findings", "accepted_role_evidence") for row in packet[key]}
     finding_ids = {row["id"] for row in packet["findings"]}
     accepted = []
     for row in assessments:

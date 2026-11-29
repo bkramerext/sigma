@@ -471,9 +471,7 @@ def _test_stage0_packets() -> None:
     cases = packets.frozen_cases()
     assert len(cases) == 6 and cases == packets.frozen_cases()
     assert len({case["sha256"] for case in cases}) == 6
-    assert {
-        (case["state"]["domain"], case["state"]["partition"]) for case in cases
-    } == {
+    assert {(case["state"]["domain"], case["state"]["partition"]) for case in cases} == {
         (domain, partition)
         for domain in ("deductive", "empirical", "computational")
         for partition in ("development", "held_out")
@@ -567,20 +565,33 @@ def _test_stage0_packets() -> None:
 
     # No invented judgments: empty review remains unknown.
     unreviewed = packets.bind_review(
-        packet, binding, state, result, [],
+        packet,
+        binding,
+        state,
+        result,
+        [],
         reviewer_packet_sha256=binding["packet_sha256"],
     )
     assert unreviewed["evaluation"]["contributions_per_100k_tokens"] is None
     assert not unreviewed["evaluation"]["assessment_complete"]
     # Synthetic test-only judgment checks binding, never empirical efficacy.
     review = {
-        "finding_id": "finding-1", "reviewer_kind": "human",
-        "reviewer_id": "fixture-reviewer", "kind": "refinement",
-        "rigor": "conditional", "importance": "local", "alignment": "objective",
-        "evidence_ids": ["step-1"], "rationale": "Synthetic binding fixture.",
+        "finding_id": "finding-1",
+        "reviewer_kind": "human",
+        "reviewer_id": "fixture-reviewer",
+        "kind": "refinement",
+        "rigor": "conditional",
+        "importance": "local",
+        "alignment": "objective",
+        "evidence_ids": ["step-1"],
+        "rationale": "Synthetic binding fixture.",
     }
     observed = packets.bind_review(
-        packet, binding, state, result, [review],
+        packet,
+        binding,
+        state,
+        result,
+        [review],
         reviewer_packet_sha256=binding["packet_sha256"],
     )
     assert observed["evaluation"]["assessment_complete"]
@@ -593,7 +604,11 @@ def _test_stage0_packets() -> None:
     ):
         try:
             packets.bind_review(
-                altered_packet, binding, state, altered_result, [altered_review],
+                altered_packet,
+                binding,
+                state,
+                altered_result,
+                [altered_review],
                 reviewer_packet_sha256=binding["packet_sha256"],
             )
         except ValueError:
