@@ -11,9 +11,14 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import sys
 import zlib
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -38,8 +43,8 @@ def freeze(value: Any) -> str:
     ).hexdigest()
 
 
-# Synthetic research checkpoints; statements are fixture inputs, not certified
-# findings. Freeze this corpus before any results are observed.
+# Small direct-pair smoke fixtures, not the preregistered corpus. YELLOW owns
+# the canonical six research specifications used by --canonical.
 CASES = (
     (
         "deductive-dev",
@@ -129,7 +134,10 @@ def frozen_case(case: tuple[str, str, str, str, str]) -> dict[str, Any]:
 class OfflineCampaign:
     """In-memory simulated campaign; caps cannot authorize real expenditure."""
 
-    def __init__(self) -> None:
+    def __init__(self, checkpoints: list[dict[str, Any]] | None = None) -> None:
+        if checkpoints is None:
+            checkpoints = [frozen_case(case) for case in CASES]
+        self._checkpoints = deepcopy(checkpoints)
         self.calls = 0
         self.cost = 0.0
         self.stage_calls = dict.fromkeys(STAGES, 0)
@@ -148,7 +156,7 @@ class OfflineCampaign:
     ) -> dict[str, Any]:
         if self.stopped or stage not in STAGES or fault not in ("", "unknown", "unsafe"):
             raise ValueError("Offline campaign stopped or invalid stage")
-        if not 0 <= case_index < len(CASES) or replicate not in (0, 1):
+        if not 0 <= case_index < len(self._checkpoints) or replicate not in (0, 1):
             raise ValueError("Invalid preregistered case or replicate")
         key = (stage, case_index, replicate, variant)
         if any(row["key"] == key for row in self.rows):
@@ -159,10 +167,17 @@ class OfflineCampaign:
             self.stopped = True
             raise ValueError("Offline campaign ceiling reached")
 
-        frozen = frozen_case(CASES[case_index])
+        frozen = deepcopy(self._checkpoints[case_index])
+        strategy_id = frozen["steps"][0]["strategy_id"]
         starting_digest = freeze(frozen)
         fixed_digest = freeze(
-            {"role_model": SOL, "role_effort": "medium", "steering": "light", "policy": 2}
+            {
+                "role_model": SOL,
+                "role_effort": "medium",
+                "steering": "light",
+                "policy": 2,
+                "checkpoint_controls": frozen.get("checkpoint_controls"),
+            }
         )
         model = LUNA if stage == "model" and variant else SOL
         effort = "low" if stage == "effort" and variant else "medium"
@@ -204,9 +219,9 @@ class OfflineCampaign:
                 output_price_per_million=prices["output"],
             ),
         }
-        expected = research_sessions._supervisor_pair_input(frozen, "a", 1)
+        expected = research_sessions._supervisor_pair_input(frozen, strategy_id, 1)
         assert expected is not None
-        assert expected == research_sessions._supervisor_pair_input(record, "a", 1)
+        assert expected == research_sessions._supervisor_pair_input(record, strategy_id, 1)
         receipts: list[dict[str, Any]] = []
         assessment = {
             "assessment": "Synthetic observation; preserve independent examination.",
@@ -286,7 +301,7 @@ class OfflineCampaign:
             patch.object(research_sessions, "_save"),
         ):
             await research_sessions._portfolio_supervisor_call(
-                "offline", "offline", "a", 1, asyncio.Lock()
+                "offline", "offline", strategy_id, 1, asyncio.Lock()
             )
         assert freeze(frozen) == starting_digest
         assert record["steps"] == frozen["steps"]
@@ -336,8 +351,8 @@ class OfflineCampaign:
         return row
 
 
-async def dry_run() -> None:
-    campaign = OfflineCampaign()
+async def dry_run(checkpoints: list[dict[str, Any]] | None = None) -> None:
+    campaign = OfflineCampaign(checkpoints)
     for stage in STAGES:
         for case in range(len(CASES)):
             for replicate in (0, 1):
@@ -350,8 +365,9 @@ async def dry_run() -> None:
                 assert first["starting_state_sha256"] == second["starting_state_sha256"]
                 assert first["fixed_settings_sha256"] == second["fixed_settings_sha256"]
                 assert first["packet"] == second["packet"]
-                assert first["receipt"][0]["request_sha256"] != (
-                    second["receipt"][0]["request_sha256"]
+                assert (
+                    first["receipt"][0]["request_sha256"]
+                    != (second["receipt"][0]["request_sha256"])
                 )
                 assert first["attempt_status"] == second["attempt_status"] == "settled"
                 assert not campaign.stopped
@@ -382,5 +398,142 @@ async def dry_run() -> None:
     print("PASS offline Supervisor experiment: 48 matched arms, frozen role controls, hard stops")
 
 
+async def materialize_checkpoint(path: Path, case: dict[str, Any]) -> dict[str, Any]:
+    """Materialize a synthetic canonical case via the actual saved role path.
+
+    The mock answers exercise schema and persistence, not scientific quality.
+    No manually constructed accepted-step record or wire receipt is used.
+    """
+    from uuid import uuid4
+
+    from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
+
+    from sigma.projects import create_strategy, initialize_project
+
+    state = case["state"]
+    assert freeze(state) == case["sha256"]
+    evidence = "\n".join(row["text"] for row in state["starting_evidence"])
+    objective = state["objective"] + "\n\nFrozen synthetic evidence:\n" + evidence
+    view = initialize_project(path, state["id"], objective, research_mode="mathematical")
+    strategy = create_strategy(
+        path, "Frozen paired approach", state["strategies"][0]["approach"]
+    ).project.strategies[0]
+    credential = {
+        "identity": "stage0-role-fixture",
+        "mode": "api_key",
+        "token": "synthetic-role-fixture",
+        "status": "connected",
+    }
+    config = {"available": True, "model": SOL, "reasoning_effort": "medium"}
+    limits = {
+        **research_sessions.NEW_DEFAULT_LIMITS,
+        "research_rounds": 1,
+        "turns_per_round": 1,
+        "model_calls": 2,
+    }
+    receipts: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        role = payload["text"]["format"]["name"]
+        if (
+            request.method != "POST"
+            or str(request.url) != "https://api.openai.com/v1/responses"
+            or role in receipts
+            or payload["model"] != SOL
+            or payload["reasoning"]["effort"] != "medium"
+            or role not in ("research_investigator", "research_skeptic")
+        ):
+            raise ReplayMismatch("Unexpected canonical role fixture dispatch")
+        receipts[role] = hashlib.sha256(request.content).hexdigest()
+        # Existing known-valid synthetic schema fixtures. These are not
+        # answers to the corpus problem, and must never be reviewed as RQ.
+        output = investigation(1) if role == "research_investigator" else skeptic(1)
+        return httpx.Response(200, json=provider_response(output))
+
+    with (
+        synthetic_transport(credential, config, handler),
+        patch.object(research_sessions, "get_limits", return_value=limits),
+        patch.object(cloud_workspaces, "enabled", return_value=False),
+        patch.object(cloud_research, "billing_enabled", return_value=False),
+    ):
+        started = await research_sessions.start_session(
+            str(path),
+            strategy.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            session_settings={"supervisor_mode": "none", "turn_limit": 1},
+        )
+        await wait_for(path, started["id"])
+        saved = research_sessions._read(str(path), started["id"])
+    assert len(receipts) == 2 and len(saved["artifacts"]) == 1
+    steps = [
+        step
+        for step in saved["steps"]
+        if step["status"] == "completed" and step["role"] in ("investigator", "skeptic")
+    ]
+    assert len(steps) == 2
+    for step in steps:
+        audit = deepcopy(step["provider_input_audit"])
+        assert audit["request_body_sha256"] == receipts["research_" + step["role"]]
+        research_sessions._expand_role_input_audit(audit)
+        assert audit["status"] != "audit_unavailable_or_corrupt"
+        assert audit["request_body"]["model"] == SOL
+        assert audit["request_body"]["reasoning"]["effort"] == "medium"
+    assert saved["model"] == SOL and saved["reasoning_effort"] == "medium"
+    assert saved["agent_role_policy_version"] == 2
+    # Keep a private, immutable pair projection and bind the actual saved
+    # record separately. Do not carry project path or mutable account identity
+    # into the isolated Supervisor projection.
+    return {
+        "case_id": state["id"],
+        "domain": state["domain"],
+        "problem": saved["problem"],
+        "model": SOL,
+        "reasoning_effort": "medium",
+        "agent_role_policy_version": saved["agent_role_policy_version"],
+        "session_settings": {"supervisor_mode": "light"},
+        "steps": deepcopy(steps),
+        "research_ethos": deepcopy(saved["research_ethos"]),
+        "checkpoint_controls": {
+            "corpus_sha256": case["sha256"],
+            "saved_checkpoint_sha256": freeze(saved),
+            "role_receipts": receipts,
+            "build": research_sessions.build_commit(),
+            "policy": saved["agent_role_policy_version"],
+            "materialization_limits": limits,
+            "saved_session_settings": saved["session_settings"],
+            "observation_kind": "synthetic_production_checkpoint",
+        },
+    }
+
+
+async def canonical_dry_run() -> None:
+    # Mandatory when explicitly invoked in the new Stage-0 combined gate:
+    # missing YELLOW dependency must fail, never silently skip.
+    cases = import_module("sigma.rq_experiment_packets").frozen_cases()
+    assert len(cases) == 6
+    with TemporaryDirectory(prefix="sigma-stage0-canonical-") as directory:
+        root = Path(directory)
+        for name in ("state", "projects", "auth"):
+            (root / name).mkdir(mode=0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "0",
+            },
+        ):
+            checkpoints = [
+                await materialize_checkpoint(root / "projects" / f"{index}.json", case)
+                for index, case in enumerate(cases)
+            ]
+            await dry_run(checkpoints)
+    print("PASS six canonical synthetic production checkpoints and matched Supervisor screening")
+
+
 if __name__ == "__main__":
-    asyncio.run(dry_run())
+    asyncio.run(canonical_dry_run() if "--canonical" in sys.argv else dry_run())
