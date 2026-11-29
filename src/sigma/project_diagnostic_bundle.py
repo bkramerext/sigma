@@ -171,6 +171,39 @@ def _clean(value: Any, depth: int = 0) -> Any:
     return value
 
 
+def _clean_economics(value: dict[str, Any]) -> dict[str, Any]:
+    """Preserve only fixed numeric accounting categories suppressed by generic redaction.
+
+    The broad secret-key filter intentionally removes arbitrary metadata. Two
+    canonical category names are numeric measurements, not metadata payloads.
+    Restore those only at the exact allocation path and only nonnegative ints.
+    """
+    cleaned = _clean(value)
+    rows = value.get("attempts")
+    if not isinstance(rows, list):
+        return cleaned
+    clean_rows = cleaned.get("attempts")
+    if not isinstance(clean_rows, list):
+        return cleaned
+    for row, clean_row in zip(rows, clean_rows, strict=True):
+        if not isinstance(row, dict) or not isinstance(clean_row, dict):
+            continue
+        allocation = row.get("context_allocation")
+        clean_allocation = clean_row.get("context_allocation")
+        if not isinstance(allocation, dict) or not isinstance(clean_allocation, dict):
+            continue
+        for field in ("byte_weights", "estimated_input_tokens"):
+            original = allocation.get(field)
+            target = clean_allocation.get(field)
+            if not isinstance(original, dict) or not isinstance(target, dict):
+                continue
+            for category in ("audit_metadata", "tool_metadata"):
+                count = original.get(category)
+                if type(count) is int and count >= 0:
+                    target[category] = count
+    return cleaned
+
+
 # The provider envelope is not arbitrary metadata. Keep only the documented
 # non-header request body and response fields; scientific text/JSON nested
 # within those fields remains private and is not a general secret detector.
@@ -394,7 +427,7 @@ def _validate_snapshot(raw: bytes, digest: str) -> None:
             not isinstance(economics, dict)
             or economics.get("version") != 1
             or len(_json(economics)) > 2_000_000
-            or _clean(economics) != economics
+            or _clean_economics(economics) != economics
         ):
             raise BundleError("Invalid or unsafe diagnostic economics projection")
         for event in snapshot["events"]:
@@ -571,7 +604,7 @@ def _saved_evidence(raw: bytes, *, project_rates: dict[str, Any] | None = None) 
     if row_count > 512:
         economics = {"version": 1, "status": "unavailable_size_limit"}
     else:
-        economics = _clean(
+        economics = _clean_economics(
             research_metrics.from_saved_record(
                 record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
             )
