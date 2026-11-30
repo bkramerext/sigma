@@ -2312,7 +2312,6 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 slot = (step["strategy_id"], step["role"], step["cycle"])
                 self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[slot][1])
 
-
     async def test_new_attributable_peer_result_reopens_parked_pair(self):
         """A later accepted peer result, not a guessed ID or another summary, reopens."""
         with TemporaryDirectory() as directory:
@@ -2324,6 +2323,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.configure(path, cap=3)
             profile = profiles()["combined_deterministic_v2"]
             question = "Check the finite recurrence boundary with a new peer result."
+            peer_question = "Derive a distinct independent finite recurrence consequence."
             seen = {}
             selector = None
             target_id = None
@@ -2412,11 +2412,12 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     output["prior_opportunity_outcome"] = None
                     output["next_question"] = ""
                     if cycle == 1 or (lane == peer.id and cycle == 2):
-                        output["next_question"] = question
+                        next_question = peer_question if cycle == 2 else question
+                        output["next_question"] = next_question
                         output["next_opportunities"] = [
                             {
                                 "mode": "deepen",
-                                "question": question,
+                                "question": next_question,
                                 "reason": "Independent finite test of the recurrence boundary.",
                                 "expected_progress": "Check a distinct finite consequence.",
                                 "dependency_request_id": None,
@@ -2484,11 +2485,34 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 worker = asyncio.create_task(sessions._worker(session_id, str(path)))
                 sessions._tasks[session_id] = worker
                 await wait_for(path, session_id)
-                self.assertEqual(len(crash_images), 1)
+                observed = sessions._read(str(path), session_id)
+                self.assertEqual(
+                    len(crash_images),
+                    1,
+                    (
+                        observed["status"],
+                        observed.get("message"),
+                        list(seen),
+                        [
+                            (row.get("status"), row.get("reason"), row.get("adaptive_schedule"))
+                            for row in observed["strategy_runs"]
+                        ],
+                    ),
+                )
                 crash = crash_images[0]
                 self.assertEqual(len(seen), 10)
                 self.assertIsNotNone(blocked)
-                for variant in ("unrelated", "foreign", "retracted", "corrupt", "stopped"):
+                for variant in (
+                    "unchanged",
+                    "unrelated",
+                    "foreign",
+                    "retracted",
+                    "corrupt",
+                    "stale_target",
+                    "target_retracted",
+                    "duplicate_origin",
+                    "stopped",
+                ):
                     with self.subTest(variant=variant):
                         changed = json.loads(json.dumps(crash))
                         changed["strategy_runs"][0] = json.loads(json.dumps(blocked))
@@ -2497,7 +2521,9 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                             for row in changed["artifacts"]
                             if row["strategy_id"] == peer.id and row["strategy_cycle"] == 3
                         )
-                        if variant == "unrelated":
+                        if variant == "unchanged":
+                            changed["artifacts"].remove(candidate)
+                        elif variant == "unrelated":
                             candidate["skeptic_output"]["cross_strategy_relations"] = []
                         elif variant == "foreign":
                             candidate["project_id"] = str(uuid4())
@@ -2510,6 +2536,21 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                                 if row["id"] == candidate["iteration_checkpoint"]["skeptic_step_id"]
                             )
                             step["provider_input_audit"]["request_body_compressed"] = "invalid"
+                        elif variant in ("stale_target", "target_retracted", "duplicate_origin"):
+                            target = next(
+                                row for row in changed["artifacts"] if row["id"] == target_id
+                            )
+                            if variant == "stale_target":
+                                target["investigator_output"]["claim"] += " Changed."
+                            elif variant == "target_retracted":
+                                target["skeptic_output"]["objective_retracted"] = True
+                            else:
+                                origin = next(
+                                    row
+                                    for row in changed["steps"]
+                                    if row["id"] == target["iteration_checkpoint"]["skeptic_step_id"]
+                                )
+                                changed["steps"].append({**origin, "id": str(uuid4())})
                         else:
                             changed["status"] = "stopped"
                         sessions._reconsider_parked_strategies(changed)

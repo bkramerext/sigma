@@ -13717,6 +13717,47 @@ def _restore_requested_peers(
     """Require exact persisted origin-slot lineage and a matching current original."""
     lineage = peer_retrieval_lineage(record, strategy_id, peer_candidates)
 
+    def accepted_peer_wire(step: dict[str, Any]) -> dict[str, Any] | None:
+        audit = step.get("provider_input_audit")
+        if (
+            step.get("status") != "completed"
+            or not isinstance(audit, dict)
+            or audit.get("kind") != "exact_provider_request_body"
+            or audit.get("status") != "provider_response_received"
+        ):
+            return None
+        decoded = dict(audit)
+        decoded.pop("request_body", None)
+        _expand_role_input_audit(decoded)
+        body = decoded.get("request_body")
+        if not isinstance(body, dict):
+            return None
+        schema = body.get("text")
+        if not isinstance(schema, dict) or not isinstance(schema.get("format"), dict):
+            return None
+        if schema["format"].get("name") != f"research_{step.get('role')}":
+            return None
+        value = body.get("input")
+        if isinstance(value, list) and len(value) == 1:
+            message = value[0]
+            value = (
+                message.get("content")
+                if isinstance(message, dict) and message.get("role") == "user"
+                else None
+            )
+        try:
+            supplied = json.loads(value) if isinstance(value, str) else {}
+        except ValueError:
+            return None
+        if (
+            not isinstance(supplied, dict)
+            or not isinstance(supplied.get("strategy"), dict)
+            or supplied["strategy"].get("id") != step.get("strategy_id")
+            or supplied.get("cycle") != step.get("cycle")
+        ):
+            return None
+        return supplied
+
     def followup_identifier(
         result: dict[str, Any],
         origin: dict[str, Any] | None,
@@ -13738,6 +13779,16 @@ def _restore_requested_peers(
             not in origin["output"].get("context_requests", [])
         ):
             return None
+        origin_slots = [
+            step
+            for step in record.get("steps", [])
+            if step.get("strategy_id") == strategy_id
+            and step.get("role") == result["requested_by"]
+            and step.get("cycle") == result["origin_cycle"]
+            and step.get("status") == "completed"
+        ]
+        if len(origin_slots) != 1 or accepted_peer_wire(origin) is None:
+            return None
         artifacts = record["artifacts"]
         targets = [
             row
@@ -13756,17 +13807,24 @@ def _restore_requested_peers(
             sum(row.get("id") == target_id for row in artifacts) != 1
             or target.get("retracted_by_artifact_ids")
             or target.get("coordinator_decision") == "stop_retracted_claim"
+            or target.get("skeptic_output", {}).get("objective_retracted") is True
             or target.get("adaptive_schedule", {}).get("state") != "parked"
+            or origin.get("id")
+            != target.get("iteration_checkpoint", {}).get(f"{result['requested_by']}_step_id")
         ):
             return None
         # The source must be later than the blocked pair, have an accepted
         # Skeptic explicitly linking that exact pair, and have seen it on wire.
         for candidate in reversed(peer_candidates):
             identifier = candidate.get("id")
+            if not isinstance(identifier, str):
+                continue
             current = lineage.get(identifier, {})
             if (
                 not current.get("digest")
                 or current.get("strategy_id") != lineage[anchor]["strategy_id"]
+                or candidate.get("skeptic_output", {}).get("objective_retracted") is True
+                or candidate.get("coordinator_decision") == "stop_retracted_claim"
                 or type(candidate.get("sequence")) is not int
                 or candidate["sequence"] <= max(target["sequence"], anchor_row["sequence"])
                 or any(
@@ -13801,44 +13859,51 @@ def _restore_requested_peers(
                 continue
             step = steps[0]
             audit = step.get("provider_input_audit")
+            accepted = step.get("output")
             if (
-                step.get("status") != "completed"
-                or step.get("role") != "skeptic"
+                step.get("role") != "skeptic"
                 or step.get("strategy_id") != current["strategy_id"]
                 or step.get("cycle") != candidate.get("strategy_cycle")
-                or step.get("output") != output
+                or not isinstance(accepted, dict)
+                # Commit reconciliation may add obligation fields. The exact
+                # accepted attribution and withdrawal fields cannot change.
+                or any(
+                    accepted.get(field) != output.get(field)
+                    for field in (
+                        "cross_strategy_relations",
+                        "retracted_cross_strategy_source_artifact_ids",
+                        "objective_retracted",
+                    )
+                )
                 or not isinstance(audit, dict)
-                or audit.get("status") != "provider_response_received"
             ):
                 continue
-            decoded = dict(audit)
-            decoded.pop("request_body", None)
-            _expand_role_input_audit(decoded)
-            body = decoded.get("request_body")
-            if not isinstance(body, dict):
+            supplied = accepted_peer_wire(step)
+            if supplied is None:
                 continue
-            input_value = body.get("input")
-            if isinstance(input_value, list) and len(input_value) == 1:
-                input_value = (
-                    input_value[0].get("content") if isinstance(input_value[0], dict) else None
-                )
-            try:
-                supplied = json.loads(input_value) if isinstance(input_value, str) else {}
-            except ValueError:
-                continue
+            provenance = audit.get("evidence_provenance", {})
+            metadata = provenance.get("historical_omission_metadata", {})
+            previous_target = metadata.get("peer_retrieval_lineage", {}).get(target_id)
+            current_target = peer_retrieval_lineage(
+                record, current["strategy_id"], [target]
+            ).get(target_id)
             if (
-                isinstance(supplied, dict)
-                and isinstance(supplied.get("strategy"), dict)
-                and supplied["strategy"].get("id") == current["strategy_id"]
-                and supplied.get("cycle") == step["cycle"]
-                and any(
-                    row.get("artifact_id") == target_id
-                    and row.get("strategy_id") == strategy_id
-                    and row.get("source_session_id") == record["id"]
-                    and row.get("evidence_availability") != "pointer_only_original_not_supplied"
-                    for row in supplied.get("other_strategy_evidence", [])
-                    if isinstance(row, dict)
-                )
+                not isinstance(previous_target, dict)
+                or not isinstance(current_target, dict)
+                or not current_target.get("digest")
+                or previous_target != current_target
+            ):
+                continue
+            matches = [
+                row
+                for row in supplied.get("other_strategy_evidence", [])
+                if isinstance(row, dict) and row.get("artifact_id") == target_id
+            ]
+            if (
+                len(matches) == 1
+                and matches[0].get("strategy_id") == strategy_id
+                and matches[0].get("source_session_id") == record["id"]
+                and matches[0].get("evidence_availability") != "pointer_only_original_not_supplied"
             ):
                 return identifier
         return None
