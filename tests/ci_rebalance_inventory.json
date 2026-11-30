@@ -79,7 +79,7 @@
     },
     "Model availability browser acceptance": {
       "before": 2,
-      "after": 3
+      "after": 4
     },
     "Obligation recovery and public legal pages browser acceptance": {
       "before": 2,
@@ -354,6 +354,18 @@
       "before": 3,
       "after": 1,
       "seconds": 0.689
+    }
+  },
+  "normal_rebalance_1020": {
+    "tests/provider_replay.py": {
+      "before": 6,
+      "after": 3,
+      "seconds": 8.962
+    },
+    "tests/cloud_auth_part1.py": {
+      "before": 6,
+      "after": 4,
+      "seconds": 9.619
     }
   }
 }

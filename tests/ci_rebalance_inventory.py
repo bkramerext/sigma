@@ -132,6 +132,12 @@ def check_ci_rebalance_inventory() -> None:
     prefix = "            elif any(\n                filename in step\n                for filename in (\n"
     suffix = "                )\n            ):\n                owner = 1\n"
     tooling = _replace_once(tooling, prefix + filenames + suffix, "")
+    for filename, move in inventory["normal_rebalance_1020"].items():
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{filename}" in step:\n                owner = {move["after"]}\n',
+            "",
+        )
     for filename, move in inventory["normal_rebalance_round4"].items():
         owner = move["after"]
         previous = move["before"]

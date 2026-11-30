@@ -299,6 +299,10 @@ def run_tooling(command: str) -> int:
                 )
             ):
                 owner = 1
+            elif "tests/provider_replay.py" in step:
+                owner = 3
+            elif "tests/cloud_auth_part1.py" in step:
+                owner = 4
             elif "tests/cloud_research.py" in step:
                 owner = 5
             elif "tests/research_state.py" in step:
