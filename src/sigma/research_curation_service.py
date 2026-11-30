@@ -16,7 +16,7 @@ from sigma import cloud_research, cloud_workspaces
 from sigma.model_catalog import validate_pair
 from sigma.openai_connection import models
 from sigma.projects import ProjectError
-from sigma.research_budget import BudgetExceeded
+from sigma.research_budget import INPUT_TOKEN_OVERHEAD_PER_CALL, BudgetExceeded
 from sigma.research_curation_funding import (
     FundingHeadroom,
     check_headroom,
@@ -119,6 +119,39 @@ def _prepare(
     )
 
 
+def _own_saved_reservation(
+    record: dict[str, Any], attempt: dict[str, Any], encoded: bytes, cap: int
+) -> bool:
+    """Reconcile the unique persisted attempt and reservation before transport."""
+    identifier = attempt["request_id"]
+    rows = record.get("obligation_curation_attempts", [])
+    hard = record.get("hard_budget_ledger")
+    if not isinstance(rows, list) or not isinstance(hard, dict):
+        return False
+    attempts = [row for row in rows if isinstance(row, dict) and row.get("request_id") == identifier]
+    calls = hard.get("calls")
+    if not isinstance(calls, list):
+        return False
+    reservations = [
+        row for row in calls if isinstance(row, dict) and row.get("call_id") == identifier
+    ]
+    if len(attempts) != 1 or len(reservations) != 1:
+        return False
+    saved, reserved = attempts[0], reservations[0]
+    return (
+        saved == attempt
+        and saved.get("attempt_status") == "dispatched_unknown"
+        and saved.get("request_body_sha256") == sha256(encoded).hexdigest()
+        and saved.get("request_body_bytes") == len(encoded)
+        and saved.get("request_output_cap") == cap
+        and reserved.get("status") == "reserved"
+        and reserved.get("purpose") == "obligation_curation"
+        and reserved.get("request_body_bytes") == len(encoded)
+        and reserved.get("input_token_bound") == len(encoded) + INPUT_TOKEN_OVERHEAD_PER_CALL
+        and reserved.get("output_token_reservation") == cap
+    )
+
+
 async def service_optional_curation(
     path: str,
     session_id: str,
@@ -152,7 +185,8 @@ async def service_optional_curation(
     hosted = cloud_research.billing_enabled()
     try:
         arm_cap = bounded_arm_cap(initial)
-    except BudgetExceeded:
+        arm_marker = port.validated_arm(initial, path)
+    except (BudgetExceeded, ProjectError):
         await skip("bounded_arm_curation_enforcement_unavailable")
         return
     if arm_cap is not None and (hosted or cloud_workspaces.enabled()):
@@ -175,7 +209,7 @@ async def service_optional_curation(
         # A meaningful delta must exist before any model preflight.
         async with state_lock:
             record = port.read(path, session_id)
-            if bounded_arm_cap(record) != arm_cap:
+            if port.validated_arm(record, path) != arm_marker:
                 raise BudgetExceeded("Bounded arm admission changed")
             _, prepared = _prepare(record, strategy_id, cycle, port)
             if prepared["status"] != "prepared":
@@ -183,14 +217,8 @@ async def service_optional_curation(
                 port.save(path, record)
                 return
         credential = await asyncio.wait_for(port.auth(), timeout=20)
-        if arm_cap is not None:
-            if (
-                credential.get("mode") != "api_key"
-                or credential.get("transport", "direct") != "direct"
-                or credential.get("worker_binding") is not None
-            ):
-                await skip("bounded_arm_curation_transport_unavailable")
-                return
+        if arm_marker is not None:
+            port.check_arm_credential(arm_marker, credential)
         else:
             discovery = await asyncio.wait_for(models(context=credential), timeout=20)
             if not any(
@@ -235,8 +263,10 @@ async def service_optional_curation(
                 port.save(path, record)
                 return
             try:
-                if bounded_arm_cap(record) != arm_cap:
+                if port.validated_arm(record, path) != arm_marker:
                     raise BudgetExceeded("Bounded arm admission changed")
+                if arm_marker is not None:
+                    port.check_arm_credential(arm_marker, credential)
                 _, plan = _prepare(record, strategy_id, cycle, port)
                 if plan["status"] != "prepared":
                     _decision(record, strategy_id, cycle, plan["reason"])
@@ -357,7 +387,17 @@ async def service_optional_curation(
             # a failed worker request cannot fall back to sponsored transport.
             async with state_lock:
                 current = port.read(path, session_id)
-                if bounded_arm_cap(current) != arm_cap:
+                if arm_marker is not None:
+                    if actual_cap is None or not _own_saved_reservation(
+                        current, attempt, encoded, actual_cap
+                    ):
+                        transport_failure = "bounded_arm_reservation_changed"
+                        return
+                    if port.validated_arm(current, path) != arm_marker:
+                        transport_failure = "bounded_arm_admission_changed"
+                        return
+                    port.check_arm_credential(arm_marker, fresh)
+                elif port.validated_arm(current, path) is not None:
                     transport_failure = "bounded_arm_admission_changed"
                     return
                 if _current_slot(current, strategy_id, cycle) is None or port.stop_requested(
@@ -387,6 +427,23 @@ async def service_optional_curation(
         finally:
             async with state_lock:
                 latest = port.read(path, session_id)
+                if (
+                    arm_marker is not None
+                    and not transport_invoked
+                    and (
+                        actual_cap is None
+                        or not _own_saved_reservation(latest, attempt, encoded, actual_cap)
+                    )
+                ):
+                    # Do not release an ambiguous or altered reservation. Keep
+                    # all existing liabilities and fence new dispatch.
+                    ledger = latest.get("hard_budget_ledger")
+                    if isinstance(ledger, dict):
+                        ledger.setdefault("strict_integrity_error", "Bounded curation receipt changed")
+                        ledger["blocked_reason"] = ledger["strict_integrity_error"]
+                    _decision(latest, strategy_id, cycle, "bounded_arm_reservation_changed")
+                    port.save(path, latest)
+                    return
                 saved = next(
                     row
                     for row in latest["obligation_curation_attempts"]

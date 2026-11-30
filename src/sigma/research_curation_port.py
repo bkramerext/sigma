@@ -10,6 +10,7 @@ import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
+from copy import deepcopy
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -112,10 +113,42 @@ class CurationPort:
     estimate_cost: Callable[[str, Usage], float | None]
     reserve_cost: Callable[[Record, Record, str, bool], float | None]
     refresh_accounting: Callable[[Record], None]
+    validate_arm: Callable[[Record, str], Record] | None = None
+    validate_arm_credential: Callable[[Record, str, str], None] | None = None
 
     def __post_init__(self) -> None:
-        if any(not callable(getattr(self, field.name)) for field in fields(self)):
+        optional = {"validate_arm", "validate_arm_credential"}
+        if any(
+            not callable(getattr(self, field.name))
+            and not (field.name in optional and getattr(self, field.name) is None)
+            for field in fields(self)
+        ):
             raise TypeError("Curation port requires callable session capabilities")
+
+    def validated_arm(self, record: Record, path: str) -> Record | None:
+        if bounded_arm_cap(record) is None:
+            return None
+        if self.validate_arm is None or self.validate_arm_credential is None:
+            raise BudgetExceeded("Bounded arm validation capabilities unavailable")
+        marker = self.validate_arm(record, path)
+        if not isinstance(marker, dict) or marker != record.get("matched_arm_admission"):
+            raise BudgetExceeded("Bounded arm validation returned a different marker")
+        return deepcopy(marker)
+
+    def check_arm_credential(self, marker: Record, credential: Mapping[str, Any]) -> None:
+        token, identity = credential.get("token"), credential.get("identity")
+        if (
+            self.validate_arm_credential is None
+            or credential.get("mode") != "api_key"
+            or credential.get("transport", "direct") != "direct"
+            or credential.get("worker_binding") is not None
+            or not isinstance(token, str)
+            or not token
+            or not isinstance(identity, str)
+            or not identity
+        ):
+            raise BudgetExceeded("Bounded arm credential validation unavailable")
+        self.validate_arm_credential(marker, token, identity)
 
     def quote_wave(self, record: Record, branch: Record, *, estimated: bool) -> WaveQuote:
         """Project an exact next-role request without lending state to funding policy."""

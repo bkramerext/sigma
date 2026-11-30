@@ -236,7 +236,17 @@ class FundingPortabilityTests(unittest.TestCase):
 
 class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_service_enforces_exact_wire_and_recovers_unknown(self):
-        for scenario in ("valid", "timeout", "oversized", "missing_ledger", "foreign_model"):
+        for scenario in (
+            "valid",
+            "timeout",
+            "oversized",
+            "missing_ledger",
+            "foreign_model",
+            "missing_validator",
+            "changed_marker",
+            "changed_digest",
+            "missing_reservation",
+        ):
             with self.subTest(scenario=scenario):
                 await self._run_bounded_case(scenario)
 
@@ -342,10 +352,27 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
+        auth_calls = 0
+
+        async def auth():
+            nonlocal auth_calls
+            auth_calls += 1
+            if auth_calls == 2:
+                if scenario == "changed_marker":
+                    saved["matched_arm_admission"]["fixture_revision"] = "changed"
+                elif scenario == "changed_digest":
+                    saved["obligation_curation_attempts"][0]["request_body_sha256"] = "wrong"
+                elif scenario == "missing_reservation":
+                    saved["hard_budget_ledger"]["calls"].clear()
+            return credential
+
+        def fixture_validate_arm(value, path):
+            return deepcopy(value["matched_arm_admission"])
+
         port = CurationPort(
             read=read,
             save=save,
-            auth=AsyncMock(return_value=credential),
+            auth=auth,
             gate=gate,
             context=lambda *args: context,
             request_payload=lambda *args: {"max_output_tokens": 1024},
@@ -361,6 +388,8 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             estimate_cost=lambda *args: 0.001,
             reserve_cost=lambda *args: 0.02,
             refresh_accounting=Mock(),
+            validate_arm=None if scenario == "missing_validator" else fixture_validate_arm,
+            validate_arm_credential=Mock(),
         )
         with (
             patch.object(service.cloud_research, "billing_enabled", return_value=False),
@@ -388,6 +417,17 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 before = deepcopy(saved)
                 service.recover_interrupted_curation(saved, now=port.now)
                 self.assertEqual(saved, before)
+        elif scenario == "changed_marker":
+            self.assertEqual(requests, [])
+            self.assertEqual(
+                saved["obligation_curation_attempts"][0]["attempt_status"], "not_dispatched"
+            )
+            self.assertEqual(saved["hard_budget_ledger"]["calls"], [])
+        elif scenario in ("changed_digest", "missing_reservation"):
+            self.assertEqual(requests, [])
+            self.assertTrue(saved["hard_budget_ledger"]["strict_integrity_error"])
+            self.assertNotIn("delta", saved["obligation_curation_attempts"][0])
+            self.assertGreater(saved["tokens_reserved"], 0)
         else:
             self.assertEqual(requests, [])
             self.assertFalse(saved.get("obligation_curation_attempts"))
