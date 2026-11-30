@@ -153,3 +153,17 @@ Other proposed implications remain separate. An authorized targeted human
 intervention whose entire text is `Reactivate obligation ID` makes that
 open requirement and its dependencies visible for the next target dispatch.
 The accepted scientific ledger is unchanged.
+
+### Funding portability
+
+A project may move between authorized funding connections. Curation policy is
+frozen independently of funding: each new attempt records its original funding
+source, identity digest, provider mode, transport and resource reservation.
+The currently authorized connection is revalidated immediately before transport.
+A stopped Session may use the existing explicit provider-rebind operation;
+settled usage remains attributed to its original payer. Unknown sponsored
+liabilities follow the existing sponsored-retirement path, and uncertain
+unmetered local Personal calls keep their original history without transferring
+their token hold to new sponsor funding. Neither a new funding source nor
+a provider error replays an ambiguous historical auxiliary request. Existing
+hard-ledger and unresolved paid-liability guards still apply.

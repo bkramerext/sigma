@@ -176,7 +176,8 @@ def dispatch_projection(
     for row in ledger:
         identifier = row["obligation_id"]
         if identifier in active or identifier in protected or row.get("status") in {
-            "retracted", "unknown"
+            "retracted",
+            "unknown",
         }:
             selected.append(
                 {

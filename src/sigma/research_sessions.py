@@ -7131,8 +7131,13 @@ def _sponsored_attempts_to_preserve(record: dict[str, Any]) -> list[str]:
             "unknown",
         }:
             continue
-        if auxiliary.get("funding_provenance") == "sponsored_chatgpt_preserved":
+        if (
+            auxiliary.get("funding_retirement")
+            or auxiliary.get("funding_provenance") == "sponsored_chatgpt_preserved"
+        ):
             continue
+        if auxiliary.get("funding_provenance") != "sponsored_chatgpt":
+            raise ProjectError("Unsettled auxiliary attempt belongs to a different funding source.")
         amount = auxiliary.get("cost_reserve")
         identifier = auxiliary.get("request_id")
         if (
@@ -7237,7 +7242,15 @@ def _validate_provider_transport_change(
     if any(
         isinstance(item, dict)
         and item.get("attempt_status") in {"preparing", "dispatched_unknown", "unknown"}
+        and not item.get("funding_retirement")
         and item.get("funding_provenance") != "sponsored_chatgpt_preserved"
+        and not (
+            unmetered_chatgpt_rebind
+            and item.get("funding_provenance") == "personal_chatgpt"
+            and item.get("hosted") is False
+            and item.get("metered_cost") is False
+            and item.get("attempt_status") == "unknown"
+        )
         for item in record.get("obligation_curation_attempts", [])
     ) and not retire_sponsor:
         raise ProjectError("Cannot change provider transport with unresolved auxiliary usage.")
@@ -7313,7 +7326,7 @@ def _rebind_provider_transport(
                 old_step["attempt_status"] = "unknown"
         for auxiliary in record.get("obligation_curation_attempts", []):
             if isinstance(auxiliary, dict) and auxiliary.get("request_id") in pending_ids:
-                auxiliary["funding_provenance"] = "sponsored_chatgpt_preserved"
+                auxiliary["funding_retirement"] = "sponsored_chatgpt_preserved"
                 auxiliary["status"] = "fallback"
                 auxiliary["attempt_status"] = "unknown"
         compiler = record.get("reference_compilation")
@@ -7342,6 +7355,21 @@ def _rebind_provider_transport(
                 or old_step.get("attempt_status") == "unknown"
             ):
                 old_step.setdefault("funding_provenance", "personal_chatgpt_unmetered")
+        for auxiliary in record.get("obligation_curation_attempts", []):
+            if (
+                isinstance(auxiliary, dict)
+                and auxiliary.get("attempt_status") == "unknown"
+                and auxiliary.get("funding_provenance") == "personal_chatgpt"
+                and auxiliary.get("hosted") is False
+                and auxiliary.get("metered_cost") is False
+                and not auxiliary.get("funding_retirement")
+            ):
+                auxiliary["funding_retirement"] = "personal_chatgpt_unmetered"
+                held = int(auxiliary.get("token_reservation") or 0)
+                record["tokens_reserved"] = max(0, int(record.get("tokens_reserved") or 0) - held)
+                record["historical_personal_tokens_held"] = (
+                    int(record.get("historical_personal_tokens_held") or 0) + held
+                )
         old_compiler = record.get("reference_compilation")
         if isinstance(old_compiler, dict) and old_compiler.get("status") in {
             "running",

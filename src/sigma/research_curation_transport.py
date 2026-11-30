@@ -1,6 +1,7 @@
 """Transport selection and conservative liability for administrative inference.
 
-Never switch the research session's selected account or payer. Streaming
+Never switch the selected account or payer *within a provider attempt*. A
+stopped session may explicitly rebind for subsequent attempts. Streaming
 transports cannot enforce a requested max_output_tokens, so their reservation
 uses the reviewed full model ceiling. Transport performs no accounting itself;
 the caller must persist and reserve before invoking it.
@@ -104,7 +105,7 @@ async def dispatch(
         raise ProjectError("Invalid auxiliary streaming request")
     async with asyncio.timeout(timeout):
         personal = await model_dispatch.private_response_if_selected(
-            credential, payload, timeout_seconds=timeout, request_id=request_id
+            credential, payload, timeout_seconds=timeout, request_id=request_id[:32]
         )
         if personal is not None:
             if len(json.dumps(personal, ensure_ascii=False).encode()) > MAX_RESPONSE_BYTES:

@@ -30,10 +30,19 @@ from sigma.research_evidence_catalog import EvidenceContext
 def recover_interrupted_curation(record: dict[str, Any]) -> None:
     """Worker recovery never repeats a saved auxiliary request."""
     for attempt in record.get("obligation_curation_attempts", []):
-        if isinstance(attempt, dict) and attempt.get("attempt_status") in {
-            "preparing",
-            "dispatched_unknown",
-        }:
+        if not isinstance(attempt, dict):
+            continue
+        if attempt.get("attempt_status") == "preparing":
+            # The provider fence is written only after all reservations.
+            # A crash before that fence proves no provider transport began.
+            try:
+                if attempt.get("hosted"):
+                    cloud_research.mark_call_not_dispatched(record["id"], attempt["request_id"])
+                release_not_dispatched(record, attempt)
+                attempt["reason"] = "restart_before_dispatch"
+            except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
+                retain_unknown(record, attempt)
+        elif attempt.get("attempt_status") == "dispatched_unknown":
             retain_unknown(record, attempt)
 
 
@@ -211,6 +220,9 @@ async def service_optional_curation(
                     "hosted": hosted,
                     "metered_cost": record.get("cost_status") == "available",
                     "funding_provenance": record.get("funding_source"),
+                    "funding_identity_hash": record.get("identity_hash"),
+                    "transport": credential.get("transport", "direct"),
+                    "provider_mode": credential.get("mode"),
                 }
                 reserve_local(record, attempt, encoded, quote)
             except (
@@ -247,6 +259,7 @@ async def service_optional_curation(
 
         raw = None
         rejected = False
+        transport_invoked = False
         transport_failure = None
         try:
             fresh = await asyncio.wait_for(sessions.auth_context(), timeout=20)
@@ -258,6 +271,15 @@ async def service_optional_curation(
                 return
             # Personal RPC is selected only by the existing dispatch binding;
             # a failed worker request cannot fall back to sponsored transport.
+            async with state_lock:
+                current = sessions._read(path, session_id)
+                if (
+                    _current_slot(current, strategy_id, cycle) is None
+                    or sessions._stop_advisory_requested(current, path)
+                ):
+                    transport_failure = "slot_superseded_before_transport"
+                    return
+            transport_invoked = True
             raw, rejected = await dispatch(
                 fresh,
                 payload,
@@ -281,7 +303,15 @@ async def service_optional_curation(
                 saved["finished_at"] = sessions._now()
                 if transport_failure is not None:
                     saved["failure_type"] = transport_failure
-                if settle(latest, saved, usage=usage, rejected=rejected, prices=prices):
+                if not transport_invoked:
+                    try:
+                        if saved.get("hosted"):
+                            cloud_research.mark_call_not_dispatched(session_id, call_id)
+                        release_not_dispatched(latest, saved)
+                        saved["reason"] = "cancelled_before_transport"
+                    except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
+                        retain_unknown(latest, saved)
+                elif settle(latest, saved, usage=usage, rejected=rejected, prices=prices):
                     try:
                         if raw is None or raw.get("status") != "completed":
                             raise ValueError("Incomplete administrative response")

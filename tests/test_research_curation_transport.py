@@ -77,6 +77,33 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             worker.assert_awaited_once()
             direct.assert_not_called()
 
+    async def test_personal_transport_uses_worker_request_identity(self):
+        binding = {
+            "identity": "fixture",
+            "mode": "chatgpt",
+            "status": "connected",
+            "transport": "personal_worker",
+            "worker_binding": "binding",
+            "token": "",
+        }
+        payload = {"model": "fixture-model", "stream": True}
+        identifier = "a" * 64
+        with (
+            patch.object(
+                transport.model_dispatch,
+                "private_response_if_selected",
+                new=AsyncMock(return_value={"status": "completed"}),
+            ) as worker,
+            patch.object(transport.httpx, "AsyncClient") as direct,
+        ):
+            result, rejected = await transport.dispatch(
+                binding, payload, json.dumps(payload).encode(), request_id=identifier, timeout=1
+            )
+            self.assertEqual(result, {"status": "completed"})
+            self.assertFalse(rejected)
+            self.assertEqual(worker.await_args.kwargs["request_id"], identifier[:32])
+            direct.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

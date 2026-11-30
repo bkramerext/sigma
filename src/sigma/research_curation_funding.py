@@ -110,8 +110,9 @@ def check_headroom(
         remaining = snapshot.get("remaining_usd")
         if remaining is not None and float(remaining) + 1e-9 < quote.cost_hold + next_cost:
             raise BudgetExceeded("Insufficient hosted user allowance for next research wave")
-        if not snapshot.get("global_cap_exempt") and (
-            float(snapshot["global_remaining_usd"]) + 1e-9 < quote.cost_hold + next_liability
+        if (
+            not snapshot.get("global_cap_exempt")
+            and float(snapshot["global_remaining_usd"]) + 1e-9 < quote.cost_hold + next_liability
         ):
             raise BudgetExceeded("Insufficient global liability capacity for next research wave")
         if not cloud_research._admin_has_unlimited_spend():
@@ -133,6 +134,7 @@ def reserve_local(
 ) -> None:
     """Install the local reservation before any cloud reservation or provider I/O."""
     hard = record.get("hard_budget_ledger")
+    cost_hold = quote.cost_hold
     if isinstance(hard, dict):
         reservation = reserve_before_dispatch(
             hard,
@@ -142,15 +144,16 @@ def reserve_local(
             allow_concurrent=True,
         )
         reservation["purpose"] = "obligation_curation"
+        cost_hold = max(cost_hold, float(reservation["cost_bound_usd"]))
     attempt["token_reservation"] = quote.token_hold
-    attempt["cost_reserve"] = quote.cost_hold
+    attempt["cost_reserve"] = cost_hold
     attempt["output_token_bound"] = quote.output_bound
     record.setdefault("obligation_curation_attempts", []).append(attempt)
     record["calls_used"] += 1
     record["tokens_reserved"] = int(record.get("tokens_reserved") or 0) + quote.token_hold
     if attempt["metered_cost"]:
         record["estimated_cost_reserved_usd"] = (
-            float(record.get("estimated_cost_reserved_usd") or 0) + quote.cost_hold
+            float(record.get("estimated_cost_reserved_usd") or 0) + cost_hold
         )
 
 
