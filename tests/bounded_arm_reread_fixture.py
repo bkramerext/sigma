@@ -134,7 +134,13 @@ async def assert_registered_guard_reread_denials(path: str, session_id: str) -> 
         for boundary in (2, 3):
             reads = 0
 
-            def read_snapshot(actual_path: str, actual_id: str) -> dict[str, Any]:
+            def read_snapshot(
+                actual_path: str,
+                actual_id: str,
+                *,
+                corrupted: dict[str, Any] = corrupted,
+                boundary: int = boundary,
+            ) -> dict[str, Any]:
                 nonlocal reads
                 assert (actual_path, actual_id) == (path, session_id)
                 reads += 1

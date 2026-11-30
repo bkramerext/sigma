@@ -52,9 +52,7 @@ def assert_curation_configuration(preview: Record) -> None:
     assert hard["calls"] == []
 
 
-def pressure_transport(
-    path: str, read: Reader, underlying: Transport
-) -> Transport:
+def pressure_transport(path: str, read: Reader, underlying: Transport) -> Transport:
     """Generate actual first-pair pressure, then verify the exact curation wire."""
 
     async def handler(request: httpx.Request) -> httpx.Response:

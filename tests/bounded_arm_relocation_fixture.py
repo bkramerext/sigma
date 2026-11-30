@@ -72,9 +72,10 @@ async def assert_relocated_arm_denied(path: str, session_id: str) -> None:
             else:
                 assert KEY not in readback
                 assert readback["hard_budget_ledger"]["strict_output_cap"] is True
-                assert readback["matched_arm_initial_questions"] == record[
-                    "matched_arm_initial_questions"
-                ]
+                assert (
+                    readback["matched_arm_initial_questions"]
+                    == record["matched_arm_initial_questions"]
+                )
             try:
                 validate_execution_record(readback, str(destination))
             except ProjectError as exc:
@@ -132,9 +133,9 @@ async def assert_initial_question_drift_denied(path: str, session_id: str) -> No
             member.write_text(json.dumps(altered))
             altered_bytes = member.read_bytes()
             readback = sessions._read(path, session_id)
-            assert readback["matched_arm_initial_questions"] == record[
-                "matched_arm_initial_questions"
-            ]
+            assert (
+                readback["matched_arm_initial_questions"] == record["matched_arm_initial_questions"]
+            )
             try:
                 validate_execution_record(readback, path)
             except ProjectError as exc:

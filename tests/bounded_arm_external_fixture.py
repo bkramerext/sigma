@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import patch
 
-from sigma import python_sandbox, research_reference_content, research_sessions as sessions
-from sigma import research_supplied_evidence
+from sigma import python_sandbox, research_reference_content, research_supplied_evidence
+from sigma import research_sessions as sessions
 
 SOURCE = "https://example.invalid/bounded-arm-forbidden-source"
 CODE = "print('bounded arm must not execute')"

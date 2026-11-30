@@ -8,11 +8,11 @@ manufactures a positive admission by editing a saved record.
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import json
 import os
 import unittest
 from collections.abc import Awaitable, Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,19 +39,20 @@ from research_sessions_part1 import investigation, provider_response, setup, ske
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import (
+    chatgpt_auth,
     global_research_settings,
     project_types,
     rq_benchmarks,
     rq_public_pilot,
     rq_public_pilot_registry,
 )
-from sigma.rq_case_oracles import public_cases
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as admission
 from sigma.projects import ProjectError, create_strategy, initialize_project
-from sigma.rq_matched_runs import bind_registered_run
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
+from sigma.rq_case_oracles import public_cases
+from sigma.rq_matched_runs import bind_registered_run
 
 Record = dict[str, Any]
 Reader = Callable[[], Record]
@@ -125,8 +126,7 @@ class BoundedWireFixture:
         rows = [
             row
             for row in rows
-            if row.get("request_body_sha256") == digest
-            and row.get("purpose") == expected_purpose
+            if row.get("request_body_sha256") == digest and row.get("purpose") == expected_purpose
         ]
         self._require(len(rows) == 1, "No unique persisted exact-wire reservation")
         row = rows[0]
@@ -149,7 +149,8 @@ class BoundedWireFixture:
         )
         if "total_output_token_limit" in limits:
             self._require(
-                used_or_held["output_tokens_used_or_reserved"] <= limits["total_output_token_limit"],
+                used_or_held["output_tokens_used_or_reserved"]
+                <= limits["total_output_token_limit"],
                 "Authoritative aggregate output reservation exceeds declared ceiling",
             )
         output_tokens = cap + 1 if purpose == self.overrun_purpose else min(5, cap)
@@ -163,7 +164,11 @@ class BoundedWireFixture:
         observation, payload = self._observe(request)
         purpose = observation.purpose
         if purpose == "supervisor":
-            raw = {"status": "completed", "model": payload["model"], "output_text": SUPERVISOR_RESPONSE}
+            raw = {
+                "status": "completed",
+                "model": payload["model"],
+                "output_text": SUPERVISOR_RESPONSE,
+            }
         else:
             context = payload["input"]
             if isinstance(context, list):
@@ -306,13 +311,21 @@ async def exercise_registered_arm(
         return await original_worker(*args, **kwargs)
 
     with (
+        TemporaryDirectory() as auth_home,
         patch.dict(
-            os.environ, {"OPENAI_API_KEY": token, "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1"}
+            os.environ,
+            {
+                "OPENAI_API_KEY": token,
+                "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
+                "SIGMA_AUTH_HOME": auth_home,
+            },
         ),
         synthetic_transport(credential, config, transport) as verify_transport,
         probe.install(),
         patch.object(sessions, "_worker", side_effect=deferred_worker),
     ):
+        # Exercise the real isolated preference store, not an admission bypass.
+        await chatgpt_auth.select("api_key")
         started = await sessions.start_session(
             path,
             marker["strategy_ids"][0],
@@ -405,7 +418,9 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]
@@ -415,9 +430,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 project_types.replace_custom_types(
                     [],
                     reference_preferences_update={
-                        "common": {
-                            "research_standards_references": [row["url"] for row in common]
-                        },
+                        "common": {"research_standards_references": [row["url"] for row in common]},
                         mathematical.id: {
                             "research_standards_references": [
                                 row["url"] for row in mathematical.research_standards_references
@@ -500,7 +513,6 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     curation_pressure=curation,
                 )
 
-
     async def test_four_real_public_preview_slots_registry_and_execution(self):
         """Real distinct projects, immutable bridge, actual bounded workers, no live calls."""
         case = public_cases()[0]
@@ -515,7 +527,9 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]
@@ -525,9 +539,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 project_types.replace_custom_types(
                     [],
                     reference_preferences_update={
-                        "common": {
-                            "research_standards_references": [row["url"] for row in common]
-                        },
+                        "common": {"research_standards_references": [row["url"] for row in common]},
                         mathematical.id: {
                             "research_standards_references": [
                                 row["url"] for row in mathematical.research_standards_references
@@ -622,7 +634,9 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(projection, bridge["logical_projection"])
                 self.assertFalse(bridge["matched_v3_comparison_eligible"])
-                self.assertEqual(len({row["registry_marker"]["project_id"] for row in bridge["slots"]}), 4)
+                self.assertEqual(
+                    len({row["registry_marker"]["project_id"] for row in bridge["slots"]}), 4
+                )
                 (root / "public-plan.json").write_text(
                     json.dumps({"plan": plan, "bridge": bridge, "previews": queued_by_slot})
                 )
@@ -654,9 +668,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 bound_inputs = []
                 for slot, marker in zip(bridge["slots"], markers, strict=True):
                     self.assertEqual(marker, slot["registry_marker"])
-                    with patch.dict(
-                        os.environ, profiles()[slot["arm"]].experiment_environment()
-                    ):
+                    with patch.dict(os.environ, profiles()[slot["arm"]].experiment_environment()):
                         accepted, result = await exercise_registered_arm(
                             marker,
                             settings,

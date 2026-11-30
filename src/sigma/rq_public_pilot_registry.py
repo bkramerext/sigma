@@ -23,7 +23,9 @@ from sigma.rq_matched_runs import _controls
 
 VERSION = "rq-public-pilot-registry-bridge-v2"
 PROJECTION_VERSION = "rq-logical-physical-projection-v1"
-SLOT_NAMESPACE = uuid5(NAMESPACE_URL, "https://github.com/bkramerext/sigma/rq-public-pilot-registry")
+SLOT_NAMESPACE = uuid5(
+    NAMESPACE_URL, "https://github.com/bkramerext/sigma/rq-public-pilot-registry"
+)
 
 
 def _slot_uuid(slot: dict[str, Any]) -> str:

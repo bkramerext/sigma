@@ -4,6 +4,7 @@ Each scenario consumes a fresh synthetic claimed slot at a completed I/S pair,
 with the Supervisor not yet run. The caller supplies its normal offline
 transport and credential setup; never use a live credential or private data.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -13,9 +14,10 @@ from typing import Any
 from unittest.mock import patch
 
 import httpx
-
 from provider_replay import synthetic_transport
-from sigma import chat, research_sessions as sessions
+
+from sigma import chat
+from sigma import research_sessions as sessions
 from sigma.research_budget import settle_after_response
 from sigma.rq_bounded_admission import validate_saved_arm
 
@@ -61,8 +63,11 @@ async def assert_supervisor_fault_denied(
             record, _, own = current()
             assert own["status"] == "reserved" and own["purpose"] == "supervisor"
             own["purpose"] = "role"
-            injected.update(row=deepcopy(own), tokens=record["tokens_reserved"],
-                            cost=record.get("estimated_cost_reserved_usd"))
+            injected.update(
+                row=deepcopy(own),
+                tokens=record["tokens_reserved"],
+                cost=record.get("estimated_cost_reserved_usd"),
+            )
             sessions._save(path, record)
         return await real_respond(**kwargs)
 
@@ -86,13 +91,22 @@ async def assert_supervisor_fault_denied(
             # A JSON integer, not NaN or an invalid token type. Actual strict
             # settlement cannot represent the charge and must retain liability.
             usage["input_tokens"] = 10**400
-        injected.update(row=deepcopy(own), tokens=record["tokens_reserved"],
-                        cost=record.get("estimated_cost_reserved_usd"))
+        injected.update(
+            row=deepcopy(own),
+            tokens=record["tokens_reserved"],
+            cost=record.get("estimated_cost_reserved_usd"),
+        )
         assessment = {
             "assessment": "Otherwise valid synthetic process observation.",
             "dimensions": dict.fromkeys(
-                ("objective_alignment", "originality", "substantive_advancement",
-                 "evidence_validation", "research_health"), 4.0
+                (
+                    "objective_alignment",
+                    "originality",
+                    "substantive_advancement",
+                    "evidence_validation",
+                    "research_health",
+                ),
+                4.0,
             ),
             "action": "continue",
             "recipient": None,
@@ -100,10 +114,15 @@ async def assert_supervisor_fault_denied(
             "breakthrough_candidate": False,
             "breakthrough_detail": "",
         }
-        return httpx.Response(200, json={
-            "status": "completed", "model": original["model"],
-            "output_text": json.dumps(assessment), "usage": usage,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "model": original["model"],
+                "output_text": json.dumps(assessment),
+                "usage": usage,
+            },
+        )
 
     with (
         synthetic_transport(credential, config, transport),

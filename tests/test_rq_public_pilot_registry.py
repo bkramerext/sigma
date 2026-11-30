@@ -250,7 +250,9 @@ class PublicRegistryProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]
@@ -260,9 +262,7 @@ class PublicRegistryProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                 project_types.replace_custom_types(
                     [],
                     reference_preferences_update={
-                        "common": {
-                            "research_standards_references": [row["url"] for row in common]
-                        },
+                        "common": {"research_standards_references": [row["url"] for row in common]},
                         mathematical.id: {
                             "research_standards_references": [
                                 row["url"] for row in mathematical.research_standards_references
@@ -274,7 +274,10 @@ class PublicRegistryProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                 async def preview(name: str, arm: str) -> dict:
                     path = root / f"{name}.sigma"
                     view = initialize_project(
-                        path, "Public fixture", pilot.public_problem(case), research_mode="mathematical"
+                        path,
+                        "Public fixture",
+                        pilot.public_problem(case),
+                        research_mode="mathematical",
                     )
                     strategy = create_strategy(
                         path, "Saved approach", "Check the stated assumptions and finite claim."
@@ -309,7 +312,9 @@ class PublicRegistryProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
 
                 with (
                     patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
-                    patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                    patch.object(
+                        sessions, "configuration", side_effect=AssertionError("discovery")
+                    ),
                     patch.object(sessions, "_worker", side_effect=AssertionError("worker")),
                     patch.object(sessions, "_save", side_effect=AssertionError("session write")),
                 ):
@@ -373,11 +378,13 @@ class PublicRegistryProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                                 manifest_digest=marker["manifest_digest"],
                             ),
                         )
-                        entry = root / ".rq-bounded-arms" / f'{marker["slot_id"]}.json'
+                        entry = root / ".rq-bounded-arms" / f"{marker['slot_id']}.json"
                         self.assertIs(json.loads(entry.read_text())["claimed"], False)
                         self.assertEqual(sessions._all(marker["project_path"]), [])
                         self.assertEqual(record["deadline_at"], marker["deadline_at"])
-                        self.assertEqual(record["hard_budget_ledger"]["total_output_token_limit"], 8000)
+                        self.assertEqual(
+                            record["hard_budget_ledger"]["total_output_token_limit"], 8000
+                        )
 
 
 if __name__ == "__main__":
