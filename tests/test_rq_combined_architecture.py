@@ -350,7 +350,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(branch["adaptive_schedule"]["state"], "parked")
                 ledger = parked["hard_budget_ledger"]
                 self.assertTrue(all(row["status"] == "settled" for row in ledger["calls"]))
-                self.assertLessEqual(totals(ledger)["calls_including_unknown"], ledger["call_limit"])
+                self.assertLessEqual(
+                    totals(ledger)["calls_including_unknown"], ledger["call_limit"]
+                )
                 await sessions.control_session(str(path), session_id, "resume")
                 await wait_for(path, session_id)
                 unchanged = sessions._read(str(path), session_id)
