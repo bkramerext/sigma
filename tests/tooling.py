@@ -206,8 +206,12 @@ def check_failures() -> None:
             owner = "4"
         elif "tests/research_state.py" in step:
             owner = "3"
+        elif "tests/session_log.py" in step:
+            owner = "5"
         elif "tests/research_supplied_evidence_integration.py" in step:
-            owner = "4"
+            owner = "3"
+        elif "tests/cloud_research_sponsored_api.py" in step:
+            owner = "5"
         elif "tests/crucible_scheduler_evidence.py" in step:
             owner = "1"
         elif "tests/papers_part2.py" in step:
@@ -259,12 +263,13 @@ def check_failures() -> None:
         ("3", "tests/provider_replay.py"),
         ("4", "tests/cloud_auth_part1.py"),
         ("3", "tests/research_state.py"),
-        ("4", "tests/research_supplied_evidence_integration.py"),
+        ("3", "tests/research_supplied_evidence_integration.py"),
         ("4", "tests/cloud_research.py"),
         ("2", "tests/project_types.py"),
         ("4", "tests/publication_reference_compiler.py"),
         ("2", "tests/cloud_research_api.py"),
-        ("4", "tests/session_log.py"),
+        ("5", "tests/session_log.py"),
+        ("5", "tests/cloud_research_sponsored_api.py"),
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),
