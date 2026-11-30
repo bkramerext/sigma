@@ -83,6 +83,9 @@ from sigma.research_adaptive_iteration_records import (
     selected_question as adaptive_selected_question,
 )
 from sigma.research_adaptive_schedule import (
+    VERSION as ADAPTIVE_SCHEDULE_VERSION,
+)
+from sigma.research_adaptive_schedule import (
     after_pair as adaptive_schedule_after_pair,
 )
 from sigma.research_adaptive_schedule import (
@@ -126,9 +129,6 @@ from sigma.research_adaptive_schedule import (
 )
 from sigma.research_adaptive_schedule import (
     reopening_wire_facts as adaptive_reopening_wire_facts,
-)
-from sigma.research_adaptive_schedule import (
-    VERSION as ADAPTIVE_SCHEDULE_VERSION,
 )
 from sigma.research_budget import (
     BudgetExceeded,
