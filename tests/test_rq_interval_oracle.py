@@ -12,6 +12,7 @@ from sigma.rq_interval_oracle import (
     freeze_case,
     public_case,
 )
+from sigma.rq_trial_order import freeze_trial_order
 
 
 def certificate(case, selected, optimum, prefix):
@@ -284,6 +285,47 @@ class PublicCaseOracleTests(unittest.TestCase):
                 "oversize",
                 {"universe": 1, "sets": [[0]] * 17, "costs": [1] * 17, "conflicts": []},
             )
+
+
+class TrialOrderTests(unittest.TestCase):
+    def test_frozen_calibration_and_pilot_pairing_and_counterbalance(self):
+        public = {row["id"]: row["sha256"] for row in cases.public_cases()}
+        calibration = {
+            key: public[key] for key in ("mathematical", "computational", "evidence-limited")
+        }
+        # Test-only opaque references, NOT actual holdout digests.
+        pilot = {
+            "onp": "1" * 64,
+            "mathematical": "2" * 64,
+            "computational": "3" * 64,
+            "evidence-limited": "4" * 64,
+        }
+        for phase, digests, count, repeats, comparison in (
+            ("calibration", calibration, 12, 2, "unaided_single_model"),
+            ("pilot", pilot, 32, 4, "combined_deterministic"),
+        ):
+            plan = freeze_trial_order(phase, digests)
+            self.assertEqual(plan["arm_count"], count)
+            self.assertTrue(plan["planning_only"])
+            self.assertEqual(plan, freeze_trial_order(phase, dict(reversed(list(digests.items())))))
+            for category, digest in digests.items():
+                blocks = [row for row in plan["blocks"] if row["case_category"] == category]
+                self.assertEqual({row["block"] for row in blocks}, set(range(1, repeats + 1)))
+                self.assertEqual({row["case_sha256"] for row in blocks}, {digest})
+                self.assertEqual(
+                    sum(row["arms"] == ["paired_control", comparison] for row in blocks),
+                    repeats // 2,
+                )
+                self.assertEqual(
+                    sum(row["arms"] == [comparison, "paired_control"] for row in blocks),
+                    repeats // 2,
+                )
+        with self.assertRaises(ValueError):
+            freeze_trial_order("pilot", {**pilot, "computational": public["computational"]})
+        with self.assertRaises(ValueError):
+            freeze_trial_order("pilot", {**pilot, "computational": pilot["onp"]})
+        with self.assertRaises(ValueError):
+            freeze_trial_order("pilot", {"onp": pilot["onp"]})
 
 
 if __name__ == "__main__":

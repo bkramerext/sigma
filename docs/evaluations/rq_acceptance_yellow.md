@@ -64,6 +64,13 @@ are evaluator-only comparators, not product agents. RED owns shared
 manifest, arm transport, accounting and review import; do not use an
 alternative product harness.
 
+The draft order is executable via `rq_trial_order.freeze_trial_order(phase, case_digests)`.
+It counterbalances within-case arm order, pseudorandomly orders blocks with the
+fixed seed, binds the order to case digests and rejects missing, duplicate or
+public pilot cases. It cannot attest private custody or authorize execution;
+RED's separately frozen actual session manifest and the custodian's eligibility
+checks remain mandatory. The pilot test uses fake opaque digests only.
+
 Calibration proposal: 3 public development cases (math, computational,
 evidence-limited), 2 independent matched blocks each, paired control and
 unaided single-model = 12 arms. ONP analogue remains an offline smoke;
