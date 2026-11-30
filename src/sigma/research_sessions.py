@@ -163,6 +163,7 @@ from sigma.research_obligation_curation import (
 )
 from sigma.research_targeted_context import (
     TARGETED_CONTEXT_VERSION,
+    select_prior_findings,
     targeted_context_enabled,
     targeted_peer_candidates,
 )
@@ -10436,11 +10437,6 @@ def _agent_context(
                 "verification": source["verification"],
             }
         prior_session_findings = list(by_id.values())
-    prior_session_artifact_ids = [
-        item["id"]
-        for item in prior_session_findings
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
-    ]
     prior_session_obligations = record.get("prior_session_obligations", [])
     if not isinstance(prior_session_obligations, list):
         prior_session_obligations = []
@@ -10606,6 +10602,34 @@ def _agent_context(
         record.get("strategy_snapshot"), record.get("strategy_id")
     )
     targeted = targeted_context_enabled(record)
+    targeted_history_omitted: list[str] = []
+    targeted_history_scope_excluded = 0
+    if targeted and isinstance(strategy_id, str):
+        required_ids = {
+            source_id
+            for row in obligations
+            for field in ("source_artifact_ids", "basis_artifact_ids")
+            for source_id in row.get(field, [])
+            if isinstance(source_id, str)
+        }
+        prior_session_findings, targeted_history_omitted, targeted_history_scope_excluded = (
+            select_prior_findings(
+                prior_session_findings,
+                receiving_strategy=strategy_id,
+                question=str(record.get("current_question") or ""),
+                required_ids=required_ids,
+                approved_ids={
+                    source["artifact_id"] for source in packet.get("sources", [])
+                }
+                if isinstance(packet, dict)
+                else set(),
+            )
+        )
+    prior_session_artifact_ids = [
+        item["id"]
+        for item in prior_session_findings
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
     selected, manifest = _select_context_artifacts(
         artifacts,
         role,
@@ -10623,6 +10647,14 @@ def _agent_context(
         ),
         targeted=targeted,
     )
+    if targeted:
+        manifest["targeted_prior_findings"] = {
+            "scope_excluded_count": targeted_history_scope_excluded,
+            "attention_omitted_count": len(targeted_history_omitted),
+            "attention_omitted_ids": targeted_history_omitted[:MAX_CONTEXT_OMISSION_POINTERS],
+            "selected_count": len(prior_session_findings),
+            "reason": "Local relevant or material history and explicitly approved continuations.",
+        }
     artifact_availability = {
         item["id"]: item.get(
             "evidence_availability", "bounded_deterministic_extract_original_not_supplied"
@@ -10737,9 +10769,17 @@ def _agent_context(
             else record.get("prior_session_obligation_omitted_ids", [])
         ),
         "prior_session_artifact_ids": prior_session_artifact_ids,
-        "prior_session_findings_omitted": record.get("prior_session_findings_omitted", 0),
+        "prior_session_findings_omitted": (
+            record.get("prior_session_findings_omitted", 0)
+            + len(targeted_history_omitted)
+            + targeted_history_scope_excluded
+        ),
         "prior_session_findings_omitted_source_ids": (
-            [] if packet else record.get("prior_session_findings_omitted_source_ids", [])
+            targeted_history_omitted[:MAX_CONTEXT_OMISSION_POINTERS]
+            if targeted
+            else []
+            if packet
+            else record.get("prior_session_findings_omitted_source_ids", [])
         ),
         "prior_session_failures": list(prior_session_failures),
         "prior_session_failures_omitted": prior_session_failures_omitted,

@@ -10,6 +10,8 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from sigma.research_context_access import history_relevance, relevance_terms
+
 TARGETED_CONTEXT_VERSION = "targeted-v1"
 
 
@@ -47,3 +49,57 @@ def targeted_peer_candidates(
         and row.get("project_id") == project
         and row.get("session_id") == session
     ]
+
+
+def select_prior_findings(
+    rows: list[dict[str, Any]],
+    *,
+    receiving_strategy: str,
+    question: str,
+    required_ids: set[str],
+    approved_ids: set[str],
+) -> tuple[list[dict[str, Any]], list[str], int]:
+    """Only local relevant history or explicitly authorized continuation.
+
+    Keep local critical evidence and obligation bases regardless of lexical
+    relevance. Preserve original rows and distinguish scope from attention
+    omissions. Never return foreign IDs as available citation targets.
+    """
+    counts = Counter(
+        row["id"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
+    )
+    eligible = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and counts[row["id"]] == 1
+        and (row.get("strategy_id") == receiving_strategy or row["id"] in approved_ids)
+    ]
+    terms = relevance_terms(question)
+    latest = next(
+        (
+            row["id"]
+            for row in eligible
+            if row.get("strategy_id") == receiving_strategy
+        ),
+        None,
+    )
+    selected = [
+        row
+        for row in eligible
+        if row["id"] in required_ids | approved_ids
+        or row["id"] == latest
+        or row.get("retracted_by_artifact_ids")
+        or row.get("coordinator_decision")
+        in {"stop_decisive_counterexample", "stop_retracted_claim"}
+        or history_relevance(terms, row) > 0
+    ]
+    selected_ids = {row["id"] for row in selected}
+    return (
+        selected,
+        [row["id"] for row in eligible if row["id"] not in selected_ids],
+        len(rows) - len(eligible),
+    )
