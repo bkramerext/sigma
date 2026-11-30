@@ -114,6 +114,19 @@ def check_ci_rebalance_inventory() -> None:
         "                owner = 4",
         '            elif "tests/sage_execution.py" in step:\n                owner = 1',
     )
+    # Expand equivalent Ruff-consolidated conditions before reversing ownership.
+    for first, second, owner in (
+        ("tests/project_settings.py", "tests/test_sample_copies.py", 3),
+        ("tests/cloud_auth_part2.py", "tests/papers_part1.py", 5),
+        ("tests/recents.py", "tests/storage.py", 2),
+    ):
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{first}" in step or "{second}" in step:\n'
+            f"                owner = {owner}\n",
+            f'            elif "{first}" in step:\n                owner = {owner}\n'
+            f'            elif "{second}" in step:\n                owner = {owner}\n',
+        )
     for filename, move in inventory["normal_rebalance_round2"].items():
         owner = move["after"]
         tooling = _replace_once(
