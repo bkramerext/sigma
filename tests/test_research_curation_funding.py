@@ -1,17 +1,26 @@
 """Auxiliary funding portability and hosted settlement regression tests."""
 
 import ast
+import asyncio
+import json
 import unittest
 from copy import deepcopy
+from contextlib import asynccontextmanager
 from dataclasses import FrozenInstanceError, fields
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
 
 from sigma import research_curation_funding as funding
+from sigma import research_curation_service as service
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError
-from sigma.research_curation_port import CurationPort, WaveQuote
+from sigma.research_budget import BudgetExceeded, new_ledger
+from sigma.research_curation_port import CurationPort, WaveQuote, bounded_arm_cap, bounded_wire_cap
+from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_curation_transport import liability
 
 PRICES = {"input": 0.1, "cache_write": 0.125, "output": 0.5}
@@ -223,6 +232,233 @@ class FundingPortabilityTests(unittest.TestCase):
             sessions._validate_provider_transport_change(
                 saved, next_model="gpt-6-luna", next_mode="chatgpt", next_sponsored=False
             )
+
+
+class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_service_enforces_exact_wire_and_recovers_unknown(self):
+        for scenario in ("valid", "timeout", "oversized", "missing_ledger", "foreign_model"):
+            with self.subTest(scenario=scenario):
+                await self._run_bounded_case(scenario)
+
+    async def _run_bounded_case(self, scenario):
+        real_client = httpx.AsyncClient
+        saved = record("api_key")
+        saved.update(
+            status="running",
+            mode="api_key",
+            identity_hash=sha256(b"fixture-account").hexdigest(),
+            matched_arm_admission={"version": "rq-bounded-arm-v1"},
+            strategy_runs=[{"strategy_id": "s", "status": "running", "cycle": 1}],
+            call_limit=12,
+            problem="Fixture objective",
+            obligation_attention={
+                "version": "attention-v2",
+                "model_curation_enabled": True,
+                "model": "gpt-6-luna",
+                "effort": "low",
+                "active_limit": 2,
+                "request_policy": {
+                    "enabled": True,
+                    "minimum_changed_rows": 1,
+                    "output_token_bound": 1024,
+                },
+            },
+        )
+        hard = new_ledger(
+            call_limit=12,
+            input_token_limit=100_000,
+            output_tokens_per_call=1024,
+            cost_limit_usd=1,
+            input_price_per_million=1,
+            output_price_per_million=2,
+        )
+        # RED supplies this validated marker and BLUE the strict
+        # ledger gate in integrated production; this fixture tests
+        # the real curation service seam independently.
+        hard["strict_output_cap"] = True
+        saved["hard_budget_ledger"] = hard
+        if scenario == "oversized":
+            saved["obligation_attention"]["request_policy"]["output_token_bound"] = 2048
+        elif scenario == "missing_ledger":
+            hard.pop("strict_output_cap")
+        elif scenario == "foreign_model":
+            saved["obligation_attention"]["model"] = "gpt-6-astra"
+        context = EvidenceContext({})
+        context.obligation_curation_ledger = [
+            {
+                "obligation_id": f"o{i}",
+                "text": f"Check fixture condition {i}",
+                "status": "unresolved",
+                "text_complete": True,
+            }
+            for i in range(8)
+        ]
+        credential = {
+            "mode": "api_key",
+            "status": "connected",
+            "identity": "fixture-account",
+            "token": "fixture-token",
+        }
+        requests = []
+
+        def read(path, identifier):
+            return deepcopy(saved)
+
+        def save(path, value):
+            saved.clear()
+            saved.update(deepcopy(value))
+
+        @asynccontextmanager
+        async def gate(identifier):
+            yield
+
+        def serialize(payload):
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+
+        async def handler(request):
+            requests.append(request.content)
+            body = json.loads(request.content)
+            attempt = saved["obligation_curation_attempts"][0]
+            self.assertEqual(attempt["attempt_status"], "dispatched_unknown")
+            self.assertEqual(body["max_output_tokens"], 1024)
+            self.assertEqual(attempt["request_output_cap"], 1024)
+            self.assertEqual(attempt["request_body_sha256"], sha256(request.content).hexdigest())
+            entry = saved["hard_budget_ledger"]["calls"][0]
+            self.assertEqual(entry["output_token_reservation"], 1024)
+            self.assertEqual(entry["request_body_bytes"], len(request.content))
+            if scenario == "timeout":
+                raise httpx.ReadTimeout("fixture unknown", request=request)
+            result = {
+                "base_revision": json.loads(body["input"])["base_revision"],
+                "groups": [],
+                "attention": [],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "usage": {"input_tokens": 20, "output_tokens": 10},
+                    "output": [
+                        {"content": [{"type": "output_text", "text": json.dumps(result)}]}
+                    ],
+                },
+            )
+
+        port = CurationPort(
+            read=read,
+            save=save,
+            auth=AsyncMock(return_value=credential),
+            gate=gate,
+            context=lambda *args: context,
+            request_payload=lambda *args: {"max_output_tokens": 1024},
+            serialize=serialize,
+            guard=Mock(),
+            funding_source=lambda _: "api_key",
+            stop_requested=lambda *args: False,
+            timeout=lambda _: 60.0,
+            model_prices=lambda _: PRICES,
+            output_ceiling=lambda _: 128000,
+            now=lambda: "fixture-time",
+            usage=sessions._usage,
+            estimate_cost=lambda *args: 0.001,
+            reserve_cost=lambda *args: 0.02,
+            refresh_accounting=Mock(),
+        )
+        with (
+            patch.object(service.cloud_research, "billing_enabled", return_value=False),
+            patch.object(service.cloud_workspaces, "enabled", return_value=False),
+            patch.object(service, "models", new=AsyncMock()) as discovery,
+            patch(
+                "sigma.research_curation_transport.httpx.AsyncClient",
+                side_effect=lambda **kwargs: real_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+        ):
+            await service.service_optional_curation(
+                "fixture", "session", "s", 2, asyncio.Lock(), port=port
+            )
+            discovery.assert_not_awaited()
+        if scenario in ("valid", "timeout"):
+            self.assertEqual(len(requests), 1)
+            attempt = saved["obligation_curation_attempts"][0]
+            self.assertEqual(
+                attempt["attempt_status"], "settled" if scenario == "valid" else "unknown"
+            )
+            if scenario == "timeout":
+                self.assertTrue(saved["hard_budget_ledger"]["blocked_reason"])
+                before = deepcopy(saved)
+                service.recover_interrupted_curation(saved, now=port.now)
+                self.assertEqual(saved, before)
+        else:
+            self.assertEqual(requests, [])
+            self.assertFalse(saved.get("obligation_curation_attempts"))
+            self.assertEqual(saved["hard_budget_ledger"]["calls"], [])
+
+    def test_bounded_wire_rejects_missing_invalid_and_mismatched_caps(self):
+        for value in (None, True, 0, 1025):
+            payload = {"max_output_tokens": value}
+            with self.subTest(value=value), self.assertRaises(BudgetExceeded):
+                bounded_wire_cap(payload, json.dumps(payload).encode(), ceiling=1024)
+        with self.assertRaises(BudgetExceeded):
+            bounded_wire_cap({"max_output_tokens": 1024}, b"{}", ceiling=1024)
+        with self.assertRaises(BudgetExceeded):
+            bounded_arm_cap({"matched_arm_admission": None})
+        with self.assertRaises(BudgetExceeded):
+            bounded_arm_cap({"hard_budget_ledger": {"strict_output_cap": True}})
+
+    def test_known_integrity_failure_reconciles_settled_charge(self):
+        # Exercise the strict ledger consumer contract before the independent
+        # budget PR lands. The actual strict implementation has its own tests.
+        saved = record("api_key")
+        hard = new_ledger(
+            call_limit=8,
+            input_token_limit=100_000,
+            output_tokens_per_call=1024,
+            cost_limit_usd=1,
+            input_price_per_million=1,
+            output_price_per_million=2,
+        )
+        hard["strict_output_cap"] = True
+        saved["hard_budget_ledger"] = hard
+        auxiliary = attempt("api_key", hosted=False)
+        quote = liability(
+            7,
+            requested_output_bound=1024,
+            provider_output_bound=1024,
+            mode="api_key",
+            prices=PRICES,
+        )
+        funding.reserve_local(saved, auxiliary, b"fixture", quote)
+
+        def settled_then_fenced(ledger, **kwargs):
+            entry = ledger["calls"][0]
+            entry.update(
+                status="settled", input_tokens=20, output_tokens=1025, cost_bound_usd=0.00207
+            )
+            ledger["strict_integrity_error"] = "fixture known overrun"
+            ledger["blocked_reason"] = ledger["strict_integrity_error"]
+            raise BudgetExceeded(ledger["blocked_reason"])
+
+        usage = {"input_tokens": 20, "output_tokens": 1025, "cached_input_tokens": 0}
+        with patch.object(funding, "settle_after_response", side_effect=settled_then_fenced):
+            accepted = funding.settle(
+                saved,
+                auxiliary,
+                usage=usage,
+                rejected=False,
+                prices=PRICES,
+                now=lambda: "fixture-time",
+                estimate_cost=lambda *args: 0.00207,
+            )
+        self.assertFalse(accepted)
+        self.assertEqual(auxiliary["attempt_status"], "settled")
+        self.assertEqual(auxiliary["token_usage"], usage)
+        self.assertEqual(saved["tokens_reserved"], 0)
+        self.assertEqual(saved["estimated_cost_reserved_usd"], 0)
+        self.assertEqual(hard["calls"][0]["output_tokens"], 1025)
+        self.assertEqual(hard["blocked_reason"], "fixture known overrun")
+        self.assertNotIn("delta", auxiliary)
 
 
 if __name__ == "__main__":

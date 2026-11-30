@@ -232,7 +232,7 @@ def retain_unknown(
             mark_unknown(hard, call_id=attempt["request_id"])
             if prior_blocker not in {None, "Provider call outcome or usage is unknown"}:
                 hard["blocked_reason"] = prior_blocker
-            else:
+            elif hard.get("strict_output_cap") is not True:
                 abandon_unknown_curation(hard, call_id=attempt["request_id"])
         except BudgetExceeded:
             if not hard.get("blocked_reason"):
@@ -283,6 +283,7 @@ def settle(
     if usage is None or estimate is None:
         retain_unknown(record, attempt, now=now)
         return False
+    integrity_failure = False
     if isinstance(hard, dict):
         try:
             settle_after_response(
@@ -290,12 +291,28 @@ def settle(
                 call_id=identifier,
                 input_tokens=int(usage["input_tokens"] or 0),
                 output_tokens=int(usage["output_tokens"] or 0),
-                input_price_per_million=max(prices["input"], prices["cache_write"]),
-                output_price_per_million=prices["output"],
+                input_price_per_million=(
+                    hard["input_price_per_million"]
+                    if hard.get("strict_output_cap") is True
+                    else max(prices["input"], prices["cache_write"])
+                ),
+                output_price_per_million=(
+                    hard["output_price_per_million"]
+                    if hard.get("strict_output_cap") is True
+                    else prices["output"]
+                ),
             )
         except BudgetExceeded:
-            retain_unknown(record, attempt, now=now)
-            return False
+            # Strict settlement can retain the actual charged usage and then
+            # raise to fence further admission. Never turn that charge into
+            # an unknown hold or apply its scientific proposal.
+            integrity_failure = hard.get("strict_output_cap") is True and any(
+                item.get("call_id") == identifier and item.get("status") == "settled"
+                for item in hard["calls"]
+            )
+            if not integrity_failure:
+                retain_unknown(record, attempt, now=now)
+                return False
     _release_local_hold(record, attempt)
     if attempt["metered_cost"] and record.get("cost_status") == "available":
         record["estimated_cost_usd"] = float(record.get("estimated_cost_usd") or 0) + estimate
@@ -305,7 +322,9 @@ def settle(
             "attempt_status": "settled",
             "token_usage": usage,
             "estimated_cost_usd": estimate if attempt["metered_cost"] else None,
-            "reason": "invalid_or_stale_response",
+            "reason": (
+                "bounded_arm_integrity_violation" if integrity_failure else "invalid_or_stale_response"
+            ),
         }
     )
-    return True
+    return not integrity_failure

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from hashlib import sha256
 from collections.abc import Callable
 from typing import Any
 
@@ -24,7 +25,7 @@ from sigma.research_curation_funding import (
     retain_unknown,
     settle,
 )
-from sigma.research_curation_port import CurationPort
+from sigma.research_curation_port import CurationPort, bounded_arm_cap, bounded_wire_cap
 from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
 from sigma.research_curation_transport import dispatch, liability, same_binding
 from sigma.research_evidence_catalog import EvidenceContext
@@ -90,6 +91,13 @@ def _prepare(
     ):
         return [], {"status": "fallback", "reason": "already_attempted"}
     policy = RequestPolicy(**config.get("request_policy", {"enabled": True}))
+    arm_cap = bounded_arm_cap(record)
+    if arm_cap is not None and (
+        config.get("model") != record.get("model")
+        or config.get("effort") != record.get("reasoning_effort")
+        or policy.output_token_bound > arm_cap
+    ):
+        return [], {"status": "fallback", "reason": "bounded_arm_curation_policy_unavailable"}
     context = port.context(record, branch, "investigator", cycle)
     if not isinstance(context, EvidenceContext):
         return [], {"status": "fallback", "reason": "context_unavailable"}
@@ -142,6 +150,14 @@ async def service_optional_curation(
         return
 
     hosted = cloud_research.billing_enabled()
+    try:
+        arm_cap = bounded_arm_cap(initial)
+    except BudgetExceeded:
+        await skip("bounded_arm_curation_enforcement_unavailable")
+        return
+    if arm_cap is not None and (hosted or cloud_workspaces.enabled()):
+        await skip("bounded_arm_curation_transport_unavailable")
+        return
     if cloud_workspaces.enabled() and not hosted:
         await skip("hosted_accounting_unavailable")
         return
@@ -159,19 +175,30 @@ async def service_optional_curation(
         # A meaningful delta must exist before any model preflight.
         async with state_lock:
             record = port.read(path, session_id)
+            if bounded_arm_cap(record) != arm_cap:
+                raise BudgetExceeded("Bounded arm admission changed")
             _, prepared = _prepare(record, strategy_id, cycle, port)
             if prepared["status"] != "prepared":
                 _decision(record, strategy_id, cycle, prepared["reason"])
                 port.save(path, record)
                 return
         credential = await asyncio.wait_for(port.auth(), timeout=20)
-        discovery = await asyncio.wait_for(models(context=credential), timeout=20)
-        if not any(
-            item.get("id") == model and item.get("availability") == "available"
-            for item in discovery.get("models", [])
-        ):
-            await skip("model_unavailable")
-            return
+        if arm_cap is not None:
+            if (
+                credential.get("mode") != "api_key"
+                or credential.get("transport", "direct") != "direct"
+                or credential.get("worker_binding") is not None
+            ):
+                await skip("bounded_arm_curation_transport_unavailable")
+                return
+        else:
+            discovery = await asyncio.wait_for(models(context=credential), timeout=20)
+            if not any(
+                item.get("id") == model and item.get("availability") == "available"
+                for item in discovery.get("models", [])
+            ):
+                await skip("model_unavailable")
+                return
     except asyncio.CancelledError:
         if not strict:
             raise
@@ -208,6 +235,8 @@ async def service_optional_curation(
                 port.save(path, record)
                 return
             try:
+                if bounded_arm_cap(record) != arm_cap:
+                    raise BudgetExceeded("Bounded arm admission changed")
                 _, plan = _prepare(record, strategy_id, cycle, port)
                 if plan["status"] != "prepared":
                     _decision(record, strategy_id, cycle, plan["reason"])
@@ -227,6 +256,14 @@ async def service_optional_curation(
                     mode=record["mode"],
                     prices=prices,
                 )
+                actual_cap = None
+                if arm_cap is not None:
+                    actual_cap = bounded_wire_cap(payload, encoded, ceiling=arm_cap)
+                    if (
+                        actual_cap != quote.output_bound
+                        or actual_cap != plan["requested_output_bound"]
+                    ):
+                        raise BudgetExceeded("Bounded arm curation reservation differs from wire")
                 active = [
                     branch
                     for branch in record["strategy_runs"]
@@ -249,7 +286,19 @@ async def service_optional_curation(
                     "status": "running",
                     "attempt_status": "preparing",
                     "plan": plan,
-                    **({"request_body_bytes": len(encoded)} if strict else {}),
+                    **(
+                        {"request_body_bytes": len(encoded)}
+                        if strict or arm_cap is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "request_body_sha256": sha256(encoded).hexdigest(),
+                            "request_output_cap": actual_cap,
+                        }
+                        if arm_cap is not None
+                        else {}
+                    ),
                     "started_at": port.now(),
                     "model": model,
                     "hosted": hosted,
@@ -308,6 +357,9 @@ async def service_optional_curation(
             # a failed worker request cannot fall back to sponsored transport.
             async with state_lock:
                 current = port.read(path, session_id)
+                if bounded_arm_cap(current) != arm_cap:
+                    transport_failure = "bounded_arm_admission_changed"
+                    return
                 if _current_slot(current, strategy_id, cycle) is None or port.stop_requested(
                     current, path
                 ):

@@ -6,6 +6,7 @@ nor imports session orchestration. Funding preview receives detached values.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
@@ -16,6 +17,51 @@ from sigma.research_budget import INPUT_TOKEN_OVERHEAD_PER_CALL, BudgetExceeded
 
 Record = dict[str, Any]
 Usage = dict[str, int | None]
+BOUNDED_ARM_VERSION = "rq-bounded-arm-v1"
+
+
+def bounded_arm_cap(record: Mapping[str, Any]) -> int | None:
+    """Consume the validated, frozen session admission; never grant admission."""
+    hard = record.get("hard_budget_ledger")
+    if "matched_arm_admission" not in record:
+        if isinstance(hard, dict) and hard.get("strict_output_cap") is True:
+            raise BudgetExceeded("Strict curation budget has no bounded arm admission")
+        return None
+    marker = record["matched_arm_admission"]
+    if (
+        not isinstance(marker, dict)
+        or marker.get("version") != BOUNDED_ARM_VERSION
+        or record.get("mode") != "api_key"
+        or record.get("funding_source") != "api_key"
+        or record.get("cloud_sponsored")
+        or not isinstance(hard, dict)
+        or hard.get("strict_output_cap") is not True
+        or type(hard.get("output_tokens_per_call")) is not int
+        or hard["output_tokens_per_call"] < 1
+        or hard.get("blocked_reason")
+        or "strict_integrity_error" in hard
+        or any(
+            type(hard.get(key)) not in (int, float)
+            or not math.isfinite(hard[key])
+            or hard[key] < 0
+            for key in ("input_price_per_million", "output_price_per_million")
+        )
+    ):
+        raise BudgetExceeded("Bounded arm curation enforcement unavailable")
+    return hard["output_tokens_per_call"]
+
+
+def bounded_wire_cap(payload: Record, encoded: bytes, *, ceiling: int) -> int:
+    """Require the actual direct request to enforce the reserved output cap."""
+    cap = payload.get("max_output_tokens")
+    if (
+        type(cap) is not int
+        or not 1 <= cap <= ceiling
+        or payload.get("stream") is True
+        or json.loads(encoded) != payload
+    ):
+        raise BudgetExceeded("Bounded arm request cap cannot be enforced")
+    return cap
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +129,15 @@ class CurationPort:
         ceiling = self.output_ceiling(record["model"])
         if ceiling is None:
             raise BudgetExceeded("Research wave cannot be priced")
+        arm_cap = bounded_arm_cap(record)
+        if arm_cap is not None:
+            output = bounded_wire_cap(payload, wire, ceiling=min(ceiling, arm_cap))
+            hard = record["hard_budget_ledger"]
+            tokens = len(wire) + INPUT_TOKEN_OVERHEAD_PER_CALL
+            cost = (
+                tokens * hard["input_price_per_million"] + output * hard["output_price_per_million"]
+            ) / 1_000_000
+            return WaveQuote(wire, output, tokens + output, cost, cost)
         output = (
             min(ceiling, max(1, int(record.get("output_token_limit") or 4000)))
             if estimated
