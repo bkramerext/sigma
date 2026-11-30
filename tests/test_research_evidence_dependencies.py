@@ -2,13 +2,13 @@
 
 import asyncio
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from uuid import uuid4
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 from sigma import project_evidence, research_sessions, research_supplied_evidence
 from sigma.projects import initialize_project
@@ -17,6 +17,7 @@ from sigma.research_evidence_dependencies import (
     acquisition_decision,
     annotate_final_outcomes,
     blocked_outcome,
+    legacy_acquisition_conditions,
 )
 
 
@@ -124,6 +125,25 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    def test_historical_condition_and_own_failure_do_not_authorize_retry(self):
+        authority = (frozenset({"https://example.org/source"}), 2)
+        missing = {"status": "missing", "passages": []}
+        failed = {"status": "inaccessible", "passages": [], "unusable_source_count": 1}
+        condition = acquisition_condition(authority, missing)
+        self.assertEqual(condition, acquisition_condition(authority, failed))
+        old = next(iter(legacy_acquisition_conditions(authority, failed)))
+        self.assertNotEqual(old, condition)
+        self.assertEqual(
+            acquisition_decision(
+                [{"dependency_key": "key", "acquisition_condition": old, "status": "unavailable"}],
+                key="key",
+                condition=condition,
+                request_id="later",
+                legacy_conditions=legacy_acquisition_conditions(authority, failed),
+            )[0],
+            "suppress_unchanged_blocker",
+        )
+
     async def test_actual_optional_service_suppresses_then_reopens_on_access_change(self):
         url = "https://example.org/source"
         record: dict[str, Any] = {"project_id": "project", "id": "session"}
@@ -210,7 +230,7 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
         url = "https://example.org/evidence"
         second = "https://example.org/approved-alternative"
         session_id = str(uuid4())
-        record = {"project_id": "project", "id": session_id}
+        record: dict[str, Any] = {"project_id": "project", "id": session_id}
         authority = [(frozenset({url}), 2)]
         cycle = [1]
         calls = []
@@ -278,7 +298,9 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 cycle[0] = 2
                 await service()
                 suppressed = record["optional_external_evidence_requests"][-1]
-                self.assertEqual(suppressed["acquisition_condition"], first["acquisition_condition"])
+                self.assertEqual(
+                    suppressed["acquisition_condition"], first["acquisition_condition"]
+                )
                 self.assertEqual(suppressed["acquisition_decision"], "suppress_unchanged_blocker")
                 self.assertEqual(calls, [url])
                 # Only a changed trusted policy can reopen a permanent failure.
@@ -287,12 +309,16 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 await service()
                 delivered = record["optional_external_evidence_requests"][-1]
                 self.assertEqual(delivered["status"], "available")
-                self.assertNotEqual(delivered["acquisition_condition"], first["acquisition_condition"])
+                self.assertNotEqual(
+                    delivered["acquisition_condition"], first["acquisition_condition"]
+                )
                 self.assertEqual(calls, [url, url])
                 ledger_member = (
                     f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
                 )
-                ledger = json.loads(project_evidence._read(str(path), ledger_member))
+                raw = project_evidence._read(str(path), ledger_member)
+                assert raw is not None
+                ledger = json.loads(raw)
                 self.assertEqual(ledger["attempt_limit"], 2)
                 self.assertEqual(len(ledger["attempts"]), 2)
                 source = ledger["attempts"][1]["source"]
@@ -305,9 +331,11 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 cycle[0] = 4
                 await service()
                 self.assertEqual(calls, [url, url])
-                self.assertEqual(record["optional_external_evidence_requests"][-1]["acquisition_decision"],
-                                 "reuse_verified_snapshot")
-                self.assertEqual(json.loads(project_evidence._read(str(path), ledger_member)), ledger)
+                self.assertEqual(
+                    record["optional_external_evidence_requests"][-1]["acquisition_decision"],
+                    "reuse_verified_snapshot",
+                )
+                self.assertEqual(project_evidence._read(str(path), ledger_member), raw)
 
 
 if __name__ == "__main__":

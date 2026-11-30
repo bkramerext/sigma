@@ -31,6 +31,7 @@ from sigma.projects import inspect_project, project_path, project_write_lock
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
+    legacy_acquisition_conditions,
     dependency_key,
 )
 
@@ -1112,6 +1113,7 @@ async def service_optional_role_evidence(
                 key=key,
                 condition=condition,
                 request_id=request_id,
+                legacy_conditions=legacy_acquisition_conditions(authority, saved_lookup),
             )
         if saved_lookup["status"] == "available":
             decision = "reuse_verified_snapshot"
