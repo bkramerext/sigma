@@ -681,7 +681,22 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         for item in saved["hard_budget_ledger"]["calls"]
                     )
                 )
-                self.assertEqual(saved["calls_used"], 6)
+                calls = saved["hard_budget_ledger"]["calls"]
+                by_call = {item["call_id"]: item for item in calls}
+                self.assertEqual(len(by_call), len(calls))
+                role_ids = {step["id"] for step in saved["steps"] if step["status"] == "completed"}
+                review_ids = {
+                    review["id"]
+                    for review in saved["supervisor_reviews"]
+                    if review.get("id") and review.get("attempt_status") != "not_dispatched"
+                }
+                self.assertEqual(len(role_ids), 6)
+                self.assertFalse(role_ids & review_ids)
+                counted = role_ids | review_ids
+                self.assertEqual(saved["calls_used"], len(counted))
+                self.assertTrue(counted <= by_call.keys())
+                self.assertNotIn(attempts[0]["request_id"], counted)
+                self.assertNotIn(attempts[0]["request_id"], by_call)
                 self.assertEqual(saved["prior_session_obligations"], ledger)
                 return
             if scenario in {
