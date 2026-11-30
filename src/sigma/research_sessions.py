@@ -154,6 +154,7 @@ from sigma.research_obligation_attention import (
     DEFAULT_ACTIVE_LIMIT,
     dispatch_projection,
 )
+from sigma.research_obligation_curation import curated_dispatch_rows, deterministic_curation
 from sigma.research_tools import capability_guidance, execution_capabilities
 
 restrict_obligation_citations_to_supplied_context = (
@@ -4782,6 +4783,12 @@ def _role_input_audit(
             else {}
         ),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
+        **(
+            {"obligation_curation_checkpoint": deepcopy(context.obligation_curation_checkpoint)}
+            if isinstance(context, EvidenceContext)
+            and context.obligation_curation_checkpoint is not None
+            else {}
+        ),
         **(
             {"evidence_provenance": audit_inventory(context)}
             if isinstance(context, EvidenceContext) and "evidence_catalog" in context
@@ -10378,11 +10385,19 @@ def _agent_context(
         for item in obligations
     )
     attention_diagnostic = None
+    curation_checkpoint = None
     if attention_enabled and isinstance(attention_config, dict):
+        curation_checkpoint = deterministic_curation(obligations)
+        curated_rows, aliases = curated_dispatch_rows(obligations, curation_checkpoint)
         obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
-            obligations, active_limit=attention_config["active_limit"]
+            curated_rows, active_limit=attention_config["active_limit"]
         )
+        omitted_obligation_ids.extend(sorted(aliases))
         omitted_obligation_count = len(omitted_obligation_ids)
+        attention_diagnostic["available_ledger_count"] += len(aliases)
+        attention_diagnostic["open_count"] += len(aliases)
+        attention_diagnostic["alias_count"] = len(aliases)
+        attention_diagnostic["curation_operation_id"] = curation_checkpoint["operation_id"]
     # The full text remains in saved research; text_complete=False explicitly
     # prohibits treating a bounded extract as a complete obligation.
     strategy_snapshot, omitted_strategy_count, omitted_strategy_ids = _compact_strategy_snapshot(
@@ -10818,6 +10833,7 @@ def _agent_context(
         else prior_session_findings,
     )
     dispatch.original_obligations = original_obligations
+    dispatch.obligation_curation_checkpoint = curation_checkpoint
     dispatch.omission_metadata = {
         key: deepcopy(value) for key, value in manifest.items() if key.startswith("omitted_")
     }

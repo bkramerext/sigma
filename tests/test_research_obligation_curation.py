@@ -5,6 +5,8 @@ import unittest
 from copy import deepcopy
 
 from sigma.research_obligation_curation import (
+    curated_dispatch_rows,
+    deterministic_curation,
     ledger_revision,
     restore_aliases,
     validate_curation,
@@ -53,6 +55,23 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(ledger, original)
         self.assertEqual([item["status"] for item in ledger], ["unresolved", "unresolved"])
 
+    def test_deterministic_groups_do_not_transfer_closure(self):
+        ledger = [
+            row("b", "Verify whether x is finite"),
+            row("a", "Check whether x is finite"),
+            row("c", "Check whether x is finite", status="blocked"),
+        ]
+        checkpoint = deterministic_curation(ledger)
+        selected, aliases = curated_dispatch_rows(ledger, checkpoint)
+        self.assertEqual(aliases, {"b": "a"})
+        self.assertEqual([item["obligation_id"] for item in selected], ["a", "c"])
+        ledger[1]["status"] = "addressed"
+        with self.assertRaises(ValueError):
+            curated_dispatch_rows(ledger, checkpoint)
+        _, aliases = curated_dispatch_rows(ledger, deterministic_curation(ledger))
+        self.assertEqual(aliases, {})
+        self.assertEqual(ledger[0]["status"], "unresolved")
+
     def test_distinct_assumptions_negation_scope_dependencies_and_evidence(self):
         first = row("a", "Check whether x is finite")
         second = row("b", "Verify whether x is finite")
@@ -65,6 +84,7 @@ class CurationTests(unittest.TestCase):
             {"text_complete": False},
             {"importance": {"level": "objective_blocking"}},
             {"status": "addressed"},
+            {"status": "blocked"},
         )
         for fields in variants:
             with self.subTest(fields=fields), self.assertRaises(ValueError):

@@ -90,7 +90,20 @@ def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
         if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
             return None
         sets.append(tuple(sorted(set(values))))
-    return scope, proposition(text), *sets
+    importance = row.get("importance")
+    level = importance.get("level") if isinstance(importance, dict) else None
+    return scope, proposition(text), row.get("status"), row.get("kind"), level, *sets
+
+
+def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
+    importance = row.get("importance")
+    return (
+        row["obligation_id"] not in protected
+        and not (
+            isinstance(importance, dict) and importance.get("level") == "objective_blocking"
+        )
+        and row.get("epistemic_status") != "current_investigator_open_obligation"
+    )
 
 
 def validate_curation(
@@ -126,15 +139,8 @@ def validate_curation(
             raise ValueError("Obligation equivalence is not established")
         # Do not hide critical or current scientific requirements, even when
         # their literal propositions match.
-        for identifier in identifiers:
-            row = by_id[identifier]
-            importance = row.get("importance")
-            if (
-                isinstance(importance, dict)
-                and importance.get("level") == "objective_blocking"
-                or row.get("epistemic_status") == "current_investigator_open_obligation"
-            ):
-                raise ValueError("Critical obligations cannot become attention aliases")
+        if any(not _eligible(by_id[identifier], protected) for identifier in identifiers):
+            raise ValueError("Critical obligations cannot become attention aliases")
         seen.update(identifiers)
         groups.append(
             {
@@ -177,3 +183,37 @@ def restore_aliases(
         for group in groups
         for alias in group["alias_ids"]
     }
+
+
+def deterministic_curation(
+    ledger: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Find only independently checkable groups, never model-inferred truth."""
+    protected = prerequisite_ids(ledger)
+    by_signature: dict[tuple[Any, ...], list[str]] = {}
+    for row in ledger:
+        signature = _signature(row)
+        if signature is not None and _eligible(row, protected):
+            by_signature.setdefault(signature, []).append(row["obligation_id"])
+    operations = []
+    for identifiers in sorted(sorted(group) for group in by_signature.values()):
+        for start in range(0, len(identifiers), 8):
+            batch = identifiers[start : start + 8]
+            if len(batch) >= 2 and len(operations) < MAX_OPERATIONS:
+                operations.append(
+                    {
+                        "operation": "equivalence",
+                        "obligation_ids": batch,
+                        "rationale": "Identical scoped proposition under conservative equivalence rules.",
+                    }
+                )
+    return validate_curation(
+        ledger, {"base_revision": ledger_revision(ledger), "operations": operations}
+    )
+
+
+def curated_dispatch_rows(
+    ledger: list[dict[str, Any]], checkpoint: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    aliases = restore_aliases(ledger, checkpoint)
+    return [row for row in ledger if row["obligation_id"] not in aliases], aliases

@@ -140,6 +140,20 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     row(
                         f"o{n}",
                         strategy_id=strategy.id,
+                        text=(
+                            "Check whether x is finite"
+                            if n == 5
+                            else "Verify whether x is finite"
+                            if n == 6
+                            else f"Research requirement o{n}"
+                        ),
+                        source_refs=[
+                            {
+                                "project_id": view.project.id,
+                                "strategy_id": strategy.id,
+                                "artifact_id": f"source-{n}",
+                            }
+                        ],
                         kind="administrative" if n == 1 else "substantive",
                         importance={
                             "level": (
@@ -219,7 +233,17 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(ids), len(set(ids)))
                 if version == "attention-v1":
                     self.assertNotIn("o1", ids)
+                    self.assertNotIn("o6", ids)
+                    self.assertIn("o5", ids)
                     self.assertNotIn("outstanding_obligations", context)
+                    checkpoint = saved["steps"][0]["provider_input_audit"][
+                        "obligation_curation_checkpoint"
+                    ]
+                    self.assertEqual(checkpoint["groups"][0]["canonical_id"], "o5")
+                    self.assertEqual(checkpoint["groups"][0]["alias_ids"], ["o6"])
+                    self.assertEqual(
+                        context["context_manifest"]["obligation_attention"]["alias_count"], 1
+                    )
                     self.assertEqual(context["obligation_ledger_omitted_count"], 3)
                     self.assertEqual(saved["obligation_attention"]["active_limit"], 3)
                     self.assertEqual(
