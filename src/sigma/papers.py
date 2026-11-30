@@ -5864,6 +5864,36 @@ def _research_completion_limitations(package: dict[str, Any]) -> list[str]:
             continue
         reason = str(session.get("terminal_reason") or "")
         code = str(session.get("termination_reason_code") or "")
+        schedule = session.get("adaptive_schedule_diagnostics")
+        if (
+            session.get("adaptive_schedule_version") == "adaptive-schedule-v1"
+            and session.get("status") in {"paused", "ended", "stopped", "failed"}
+            and isinstance(schedule, dict)
+            and schedule.get("version") == session["adaptive_schedule_version"]
+            and isinstance(schedule.get("strategies"), list)
+            and any(
+                isinstance(branch, dict) and branch.get("lifecycle") == "parked"
+                for branch in schedule["strategies"]
+            )
+        ):
+            completed = schedule.get("completed_pairs")
+            ceiling = schedule.get("pair_ceiling")
+            settings = session.get("session_settings")
+            unlimited = isinstance(settings, dict) and settings.get("unlimited_turns") is True
+            count = ""
+            if type(completed) is int and completed >= 0:
+                count = f" {completed} Investigator/Skeptic pairs were accepted."
+                if not unlimited and type(ceiling) is int and ceiling >= completed:
+                    count = (
+                        f" {completed} of {ceiling} configured Investigator/Skeptic "
+                        "pair slots were accepted; the ceiling is not a completion target."
+                    )
+            identifier = str(session.get("id") or source.get("id") or "unknown")
+            notes.append(
+                f"Research session {identifier} retained deferred strategy work because "
+                f"required evidence was unavailable.{count} Saved findings remain available; "
+                "the deferred directions are not resolved or independently verified."
+            )
         incomplete = "research is incomplete" in reason.casefold() or (
             code in {"provider_or_strategy_failure", "research_incomplete"}
         )

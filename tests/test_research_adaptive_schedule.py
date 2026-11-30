@@ -2,9 +2,11 @@
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -23,13 +25,15 @@ from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import (
     chat,
+    papers,
     project_evidence,
     project_transfer,
+    research_batch,
     research_curation_service,
     research_supplied_evidence,
 )
 from sigma import research_sessions as sessions
-from sigma.projects import create_strategy
+from sigma.projects import ProjectError, create_strategy
 from sigma.research_adaptive_schedule import (
     after_pair,
     diagnostics,
@@ -600,6 +604,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["strategies"][0]["lifecycle"], "parked")
                 self.assertIn("deferred, not resolved", public["next_step_guidance"])
                 self.assertEqual(parked["strategy_runs"][0]["adaptive_schedule"]["state"], "parked")
+                if scenario == "guidance":
+                    self._assert_parked_projections(path, parked, public)
                 self.assertEqual(
                     [(role, cycle) for role, cycle, _ in calls],
                     [("investigator", 1), ("skeptic", 1)],
@@ -676,6 +682,64 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 final.get("termination_reason_code"), "adaptive_dependencies_parked"
             )
             assert_reopening_did_not_start_optional_work()
+
+    def _assert_parked_projections(self, path, parked, public):
+        entry = {
+            "name": "Parked research",
+            "project_path": str(path),
+            "project_id": parked["project_id"],
+            "session_id": parked["id"],
+            "additional_calls": 0,
+        }
+        snapshot = research_batch._snapshot(entry)
+        report = research_batch._report(snapshot)
+        self.assertEqual(report["accepted_turns"], 2)
+        self.assertEqual(report["target_turns"], 6)
+        self.assertEqual(report["percent_complete"], 33)
+        self.assertEqual(
+            report["adaptive_schedule_diagnostics"], public["adaptive_schedule_diagnostics"]
+        )
+        self.assertFalse(report["batch_resume_supported"])
+        self.assertNotIn("_record", report)
+        with self.assertRaisesRegex(ProjectError, "outside the fixed 12-slot"):
+            research_batch._validate_resume(snapshot)
+
+        spec = path.parent / "batch.json"
+        spec.write_text(json.dumps({"schema_version": 1, "projects": [entry]}))
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            patch.object(research_batch, "load_local_config"),
+            patch.object(research_batch, "control_session", new=AsyncMock()) as resume,
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(research_batch.run(str(spec), dry_run=True), 0)
+            self.assertEqual(json.loads(output.getvalue())["projects"], [report])
+            self.assertEqual(research_batch.run(str(spec)), 2)
+            self.assertIn("outside the fixed 12-slot", errors.getvalue())
+            resume.assert_not_awaited()
+        self.assertEqual(sessions._read(str(path), parked["id"]), parked)
+
+        package, _digest = papers._snapshot(str(path))
+        source = next(
+            row
+            for row in package["sources"]
+            if row["kind"] == "session" and row["data"]["id"] == parked["id"]
+        )
+        self.assertEqual(source["data"]["status"], "paused")
+        self.assertEqual(source["data"]["termination_reason_code"], "adaptive_dependencies_parked")
+        self.assertEqual(
+            source["data"]["adaptive_schedule_diagnostics"],
+            public["adaptive_schedule_diagnostics"],
+        )
+        artifacts = [row["data"] for row in package["sources"] if row["kind"] == "artifact"]
+        self.assertEqual(
+            [row["id"] for row in artifacts], [row["id"] for row in parked["artifacts"]]
+        )
+        notes = papers._research_completion_limitations(package)
+        self.assertTrue(any("1 of 3 configured" in note for note in notes), notes)
+        self.assertTrue(any("deferred directions are not resolved" in note for note in notes), notes)
+        self.assertFalse(any("was not successfully completed" in note for note in notes), notes)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
@@ -846,6 +910,20 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(
                 all("adaptive_schedule" not in branch for branch in final["strategy_runs"])
             )
+            legacy_report = research_batch._report(
+                research_batch._snapshot(
+                    {
+                        "name": "Legacy research",
+                        "project_path": str(path),
+                        "project_id": final["project_id"],
+                        "session_id": session_id,
+                        "additional_calls": 0,
+                    }
+                )
+            )
+            self.assertEqual(legacy_report["target_turns"], 12)
+            self.assertEqual(legacy_report["percent_complete"], 33)
+            self.assertNotIn("adaptive_schedule_diagnostics", legacy_report)
 
     async def test_three_lanes_authorized_source_reopens_and_restart_matches(self):
         uninterrupted = await self._exercise_external_reopening(restart=False)
@@ -1049,7 +1127,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 str(path),
                 f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json",
             )
-            self.assertIsNotNone(raw)
+            assert raw is not None
             ledger = json.loads(raw)
             self.assertEqual(ledger["attempt_limit"], 1)
             self.assertEqual(len(ledger["attempts"]), 1)
@@ -1063,6 +1141,20 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report["hard_budget"]["settled_calls"], 12)
             self.assertEqual(report["hard_budget"]["unknown_calls"], 0)
             self.assertFalse(report["redistribution"])
+            batch_report = research_batch._report(
+                research_batch._snapshot(
+                    {
+                        "name": "Three-lane research",
+                        "project_path": str(path),
+                        "project_id": final["project_id"],
+                        "session_id": session_id,
+                        "additional_calls": 0,
+                    }
+                )
+            )
+            self.assertEqual(batch_report["accepted_turns"], 12)
+            self.assertEqual(batch_report["target_turns"], 18)
+            self.assertEqual(batch_report["percent_complete"], 66)
             first_pair = next(row for row in final["artifacts"] if row["strategy_id"] == first.id)
             self.assertEqual(first_pair["adaptive_schedule"]["state"], "parked")
             self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
@@ -1495,6 +1587,18 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 {row["strategy_id"] for row in saved["strategy_runs"]}, set(strategy_ids)
             )
             self.assertTrue(saved["session_settings"]["unlimited_turns"])
+            unlimited_report = research_batch._snapshot(
+                {
+                    "name": "Unlimited research",
+                    "project_path": str(path),
+                    "project_id": saved["project_id"],
+                    "session_id": session_id,
+                    "additional_calls": 0,
+                }
+            )
+            self.assertTrue(unlimited_report["unlimited_turns"])
+            self.assertIsNone(unlimited_report["target_turns"])
+            self.assertIsNone(unlimited_report["percent_complete"])
             ledger = saved["hard_budget_ledger"]
             report = diagnostics(saved)
             hard = report["hard_budget"]
