@@ -308,7 +308,6 @@ class MatchedRunTests(unittest.TestCase):
                 result=result,
             )
 
-
     def test_scientific_certificate_requires_independent_review_and_counts_once(self):
         case = next(row for row in oracles.public_cases() if row["id"] == "onp-analog")
         admission = self.admission()
@@ -331,35 +330,41 @@ class MatchedRunTests(unittest.TestCase):
             i, s = f"i{cycle}", f"s{cycle}"
             investigator = {"claim": claim}
             skeptic = {"response": "The cut is closed under the finite relation."}
-            result["artifacts"].append({
-                "id": f"f{cycle}",
-                "session_id": result["id"],
-                "project_id": result["project_id"],
-                "strategy_id": "s",
-                "strategy_cycle": cycle,
-                "sequence": cycle,
-                "claim_or_question": claim,
-                "investigator_output": investigator,
-                "skeptic_output": skeptic,
-                "iteration_checkpoint": {
-                    "contract_version": CONTRACT_VERSION,
-                    "investigator_step_id": i,
-                    "skeptic_step_id": s,
-                },
-            })
-            for identifier, role, output in (
-                (i, "investigator", investigator), (s, "skeptic", skeptic)
-            ):
-                result["steps"].append({
-                    "id": identifier,
-                    "role": role,
+            result["artifacts"].append(
+                {
+                    "id": f"f{cycle}",
+                    "session_id": result["id"],
+                    "project_id": result["project_id"],
                     "strategy_id": "s",
-                    "cycle": cycle,
-                    "status": "completed",
-                    "token_usage_status": "reported",
-                    "token_usage": {"input_tokens": 12, "output_tokens": 4},
-                    "output": deepcopy(output),
-                })
+                    "strategy_cycle": cycle,
+                    "sequence": cycle,
+                    "created_at": f"2026-01-01T00:00:0{cycle}+00:00",
+                    "claim_or_question": claim,
+                    "investigator_output": investigator,
+                    "skeptic_output": skeptic,
+                    "iteration_checkpoint": {
+                        "contract_version": CONTRACT_VERSION,
+                        "investigator_step_id": i,
+                        "skeptic_step_id": s,
+                    },
+                }
+            )
+            for identifier, role, output in (
+                (i, "investigator", investigator),
+                (s, "skeptic", skeptic),
+            ):
+                result["steps"].append(
+                    {
+                        "id": identifier,
+                        "role": role,
+                        "strategy_id": "s",
+                        "cycle": cycle,
+                        "status": "completed",
+                        "token_usage_status": "reported",
+                        "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                        "output": deepcopy(output),
+                    }
+                )
                 ledger = result["hard_budget_ledger"]
                 reserve_before_dispatch(ledger, call_id=identifier, request_body=b"role")
                 settle_after_response(ledger, call_id=identifier, input_tokens=12, output_tokens=4)
@@ -403,6 +408,9 @@ class MatchedRunTests(unittest.TestCase):
         self.assertEqual(row["reviewed_contributions"], 2)
         self.assertEqual(row["distinct_verified_advances"], 1)
         self.assertEqual(row["per_million_tokens"], 1_000_000 / 64)
+        self.assertEqual(row["first_verified_material_advance_seconds"], 1.0)
+        self.assertFalse(row["total_experiment_usage_complete"])
+        self.assertFalse(row["dispatch_output_cap_verified"])
         minor = compare_runs(
             protocol, protocol["sha256"], [reviewed_trial(result, importance="minor")], case=case
         )
@@ -420,9 +428,7 @@ class MatchedRunTests(unittest.TestCase):
         withdrawn["steps"][-2]["output"]["claim"] = bad
         last["skeptic_output"]["retracted_cross_strategy_source_artifact_ids"] = ["f1"]
         withdrawn["steps"][-1]["output"] = deepcopy(last["skeptic_output"])
-        adverse = compare_runs(
-            protocol, protocol["sha256"], [reviewed_trial(withdrawn)], case=case
-        )
+        adverse = compare_runs(protocol, protocol["sha256"], [reviewed_trial(withdrawn)], case=case)
         row = next(row for row in adverse["runs"] if row["arm"] == "paired_control")
         self.assertEqual(row["certificate_status_by_finding"], {"f1": "retracted", "f2": "failed"})
         self.assertEqual(row["distinct_verified_advances"], 0)

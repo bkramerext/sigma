@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from copy import deepcopy
+from datetime import datetime
 from statistics import mean, stdev
 from typing import Any
 
@@ -250,6 +251,7 @@ def compare_runs(
             and row["alignment"] == "objective"
         ]
         count = None
+        meaningful_times: list[float] = []
         verification_status: dict[str, str] = {}
         if case is not None:
             for identifier in evaluation["finding_ids"]:
@@ -258,6 +260,24 @@ def compare_runs(
             if evaluation["assessment_complete"]:
                 keys = oracles.distinct_supported_subresults(case, trial["result"], qualifying_ids)
                 count = len(keys)
+                for finding in trial["result"]["artifacts"]:
+                    identifier = finding["id"]
+                    if (
+                        identifier not in qualifying_ids
+                        or verification_status[identifier] != "passed"
+                    ):
+                        continue
+                    try:
+                        started = datetime.fromisoformat(trial["admission"]["started_at"])
+                        committed = datetime.fromisoformat(finding["created_at"])
+                        if (
+                            started.tzinfo is not None
+                            and committed.tzinfo is not None
+                            and committed >= started
+                        ):
+                            meaningful_times.append((committed - started).total_seconds())
+                    except (KeyError, TypeError, ValueError):
+                        continue
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
         eligible = not run["budget_exceeded"]
@@ -269,6 +289,14 @@ def compare_runs(
             "certificate_status_by_finding": verification_status,
             "dimensions": evaluation["dimensions"],
             "usage": usage,
+            "wire_diagnostics": run["wire_diagnostics"],
+            "process_diagnostics": run["process_diagnostics"],
+            "dispatch_output_cap_verified": run["dispatch_output_cap_verified"],
+            "first_verified_material_advance_seconds": (
+                min(meaningful_times) if meaningful_times else None
+            ),
+            "review_and_synthesis_usage": None,
+            "total_experiment_usage_complete": False,
             "per_million_tokens": count * 1_000_000 / tokens
             if count is not None and eligible and tokens
             else None,
@@ -313,7 +341,9 @@ def compare_runs(
         "comparisons": comparisons,
         "confirmatory_eligible": False,
         "qualification": (
-            "Offline review only; finite certificates do not establish general scientific "
-            "validity or independently measured live RQ effect. Unbound cases have no primary rate."
+            "Rates use only reconciled saved session usage, not total experiment cost. "
+            "Review/synthesis usage unavailable. Offline finite certificates do not establish "
+            "general scientific validity or independently measured live RQ effect. "
+            "Unbound cases have no primary rate."
         ),
     }

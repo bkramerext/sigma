@@ -7,6 +7,7 @@ attestation, live execution authorization or scientific evaluator lives here.
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from copy import deepcopy
@@ -15,6 +16,7 @@ from typing import Any, TypeGuard
 
 from sigma import rq_benchmarks as rq
 from sigma import session_observability as obs
+from sigma.research_sessions import _expand_role_input_audit
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
@@ -387,6 +389,136 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, Any]:
+    """Observe exact saved wire, never infer a provider ceiling from a reservation."""
+    rows, gap = obs.attempts(record)
+    cap_values: dict[str, int] = {}
+    missing_caps: list[str] = []
+    retrieval: Counter[str] = Counter()
+    role_context_bytes = 0
+    role_context_count = 0
+    role_attempt_count = 0
+    for row in rows:
+        if row.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = row.get("id") or row.get("attempt_id")
+        if not isinstance(identifier, str):
+            continue
+        audit = row.get("provider_input_audit")
+        role = row.get("role")
+        if role in ("investigator", "skeptic"):
+            role_attempt_count += 1
+        if not isinstance(audit, dict):
+            missing_caps.append(identifier)
+            continue
+        decoded = deepcopy(audit)
+        _expand_role_input_audit(decoded)
+        body = decoded.get("request_body")
+        if (
+            decoded.get("status") == "audit_unavailable_or_corrupt"
+            or not isinstance(body, dict)
+            or obs.receipt_state(row) != "confirmed"
+        ):
+            missing_caps.append(identifier)
+            continue
+        cap = body.get("max_output_tokens")
+        if _integer(cap) and cap:
+            cap_values[identifier] = cap
+        else:
+            missing_caps.append(identifier)
+        if role not in ("investigator", "skeptic"):
+            continue
+        raw_context = body.get("input")
+        if not isinstance(raw_context, str):
+            continue
+        role_context_bytes += len(raw_context.encode("utf-8"))
+        role_context_count += 1
+        try:
+            context = json.loads(raw_context)
+        except ValueError:
+            continue
+        if not isinstance(context, dict):
+            continue
+        for item in context.get("context_retrieval_results", []):
+            if isinstance(item, dict):
+                outcome = item.get("dependency_outcome")
+                if isinstance(outcome, str):
+                    retrieval[outcome] += 1
+    for item in record.get("obligation_curation_attempts", []):
+        if isinstance(item, dict) and item.get("attempt_status") != "not_dispatched":
+            identifier = item.get("request_id")
+            if isinstance(identifier, str):
+                missing_caps.append(identifier)
+    excess = sorted(key for key, value in cap_values.items() if value > output_limit)
+    return {
+        "observed_dispatch_output_caps": cap_values,
+        "unverified_dispatch_output_cap_ids": sorted(set(missing_caps)),
+        "dispatch_caps_above_reservation": excess,
+        "all_dispatch_caps_observed": bool(cap_values) and not missing_caps and not gap,
+        "role_context_bytes_known": role_context_bytes,
+        "role_context_bytes": (
+            role_context_bytes
+            if role_context_count == role_attempt_count and not gap and role_context_count
+            else None
+        ),
+        "role_context_attempts_observed": role_context_count,
+        "retrieval_outcome_occurrences": dict(retrieval),
+        "retrieval_qualification": "Wire occurrences, not unique evidence requests or quality.",
+    }
+
+
+def _process_diagnostics(record: dict[str, Any]) -> dict[str, Any]:
+    """Descriptive process observations, not independent scientific judgments."""
+    decisions: Counter[str] = Counter()
+    schedules: Counter[str] = Counter()
+    opportunities: Counter[str] = Counter()
+    attempt_outcomes: Counter[str] = Counter()
+    identities: Counter[tuple[str, str]] = Counter()
+    methods: set[str] = set()
+    for artifact in record.get("artifacts", []):
+        decision = artifact.get("coordinator_decision")
+        if isinstance(decision, str):
+            decisions[decision] += 1
+        method = artifact.get("method")
+        if isinstance(method, str) and method.strip():
+            methods.add(method.strip())
+        schedule = artifact.get("adaptive_schedule") or {}
+        state = schedule.get("state")
+        if isinstance(state, str):
+            schedules[state] += 1
+        checkpoint = artifact.get("iteration_checkpoint") or {}
+        adaptive = (checkpoint.get("proposal") or {}).get("adaptive") or {}
+        selected = adaptive.get("selected") or {}
+        mode = selected.get("mode")
+        if isinstance(mode, str):
+            opportunities[mode] += 1
+        attempt = adaptive.get("attempt") or {}
+        outcome, identity = attempt.get("outcome"), attempt.get("identity")
+        if isinstance(outcome, str):
+            attempt_outcomes[outcome] += 1
+            if outcome in ("blocked", "stalled") and isinstance(identity, str):
+                identities[(str(artifact.get("strategy_id")), identity)] += 1
+    obligations: Counter[str] = Counter()
+    for item in record.get("prior_session_obligations", []):
+        if isinstance(item, dict):
+            status = item.get("status")
+            if isinstance(status, str):
+                obligations[status] += 1
+    return {
+        "coordinator_decisions": dict(decisions),
+        "saved_scheduler_states": dict(schedules),
+        "selected_opportunity_modes": dict(opportunities),
+        "skeptic_reported_outcomes": dict(attempt_outcomes),
+        "repeated_reported_blocked_or_stalled": sum(max(0, n - 1) for n in identities.values()),
+        "distinct_exact_method_texts": len(methods),
+        "starting_obligation_scientific_status": dict(obligations),
+        "qualification": (
+            "Saved process diagnostics; text diversity and reported stalls are not "
+            "independent scientific validity, novelty or semantic diversity."
+        ),
+    }
+
+
 def bind_saved_run(
     protocol: dict[str, Any],
     *,
@@ -433,6 +565,7 @@ def bind_saved_run(
         raise ValueError("Run identity, terminal state or frozen controls differ")
     usage = account_usage(result)
     budget = _controls(result)["hard_budget"]
+    wire = _wire_diagnostics(result, budget["output_tokens_per_call"])
     bounds = usage["bounds"]
     output_overruns = [
         row["call_id"]
@@ -468,7 +601,11 @@ def bind_saved_run(
         "output_overrun_call_ids": output_overruns,
         "wall_seconds": elapsed,
         "wall_cap_verified": elapsed is not None,
-        "dispatch_output_cap_verified": False,
+        "dispatch_output_cap_verified": (
+            wire["all_dispatch_caps_observed"] and not wire["dispatch_caps_above_reservation"]
+        ),
+        "wire_diagnostics": wire,
+        "process_diagnostics": _process_diagnostics(result),
         "confirmatory_eligible": False,
     }
     return {**body, "sha256": rq.freeze(body)}

@@ -168,6 +168,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertTrue(bound["usage"]["attempt_inventory_complete"])
                     self.assertFalse(bound["budget_exceeded"])
+                    wire = bound["wire_diagnostics"]
+                    self.assertEqual(wire["role_context_attempts_observed"], 2)
+                    self.assertGreater(wire["role_context_bytes"], 0)
+                    self.assertEqual(len(wire["observed_dispatch_output_caps"]), 2)
             self.assertEqual(len(run_ids), len(arms))
 
     async def test_combined_profile_three_strategy_dispatch(self):
