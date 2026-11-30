@@ -24,7 +24,12 @@ from sigma.rq_matched_comparator import (
     scientific_starting_input,
 )
 from sigma.rq_matched_review import compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import VERSION_V2, VERSION_V3, expected_verification_versions, freeze_protocol
+from sigma.rq_matched_runs import (
+    VERSION_V2,
+    VERSION_V3,
+    expected_verification_versions,
+    freeze_protocol,
+)
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 
@@ -169,9 +174,11 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             raise ValueError("Unregistered arm or seed")
         if protocol["arms"][arm] != profiles()[arm].experiment_environment():
             raise ValueError("Changed architecture configuration")
-        if protocol["version"] == VERSION_V3 and protocol.get(
-            "verification_dependency_version"
-        ) != expected_verification_versions(list(protocol["arms"])):
+        if (
+            protocol["version"] == VERSION_V3
+            and protocol.get("verification_dependency_version")
+            != expected_verification_versions(list(protocol["arms"]))
+        ):
             raise ValueError("Changed verification dependency configuration")
         return {
             "arm": arm,
@@ -181,8 +188,6 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             **(
                 {"verification_dependency_version": protocol["verification_dependency_version"][arm]}
                 if protocol["version"] == VERSION_V3
-                and protocol["verification_dependency_version"]
-                == expected_verification_versions(list(protocol["arms"]))
                 else {}
             ),
             "protocol_sha256": digest,

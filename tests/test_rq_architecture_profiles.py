@@ -310,6 +310,24 @@ class MatchedRunTests(unittest.TestCase):
             self.assertEqual(configuration["iteration_repeat_matching"], 1)
             self.assertIn("verification_dependency_version", configuration)
             self.assertIsNone(configuration["verification_dependency_version"])
+            changed_protocol = deepcopy(protocol)
+            changed_protocol["verification_dependency_version"]["iteration"] = (
+                "verification-result-v1"
+            )
+            changed_protocol["sha256"] = rq.freeze(
+                {key: value for key, value in changed_protocol.items() if key != "sha256"}
+            )
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "arm-config",
+                    {
+                        "protocol": write("changed-protocol.json", changed_protocol),
+                        "expected_protocol_sha256": changed_protocol["sha256"],
+                        "arm": "iteration",
+                        "seed": 3,
+                    },
+                    "invalid-configuration.json",
+                )
             baseline_path, baseline = invoke(
                 "comparator-plan",
                 {

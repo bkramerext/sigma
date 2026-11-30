@@ -190,7 +190,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("verification_dependency_version", record)
                         else:
                             self.assertEqual(record["verification_dependency_version"], marker)
-                    for replacement in (None, "unknown-verification-version"):
+                    replacements = (None, "unknown-verification-version")
+                    if marker is None:
+                        replacements = (*replacements, "verification-result-v1")
+                    for replacement in replacements:
                         changed_admission = deepcopy(admission)
                         changed_result = deepcopy(saved)
                         for changed in (changed_admission, changed_result):

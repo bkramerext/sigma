@@ -37,8 +37,7 @@ other arm requires the field to be absent from admission and terminal result.
 The saved arm must match the pin exactly. Historical v1/v2 protocols and
 digests can still be reconstructed by the existing APIs, but neither version
 pins this verification behavior; do not use them to qualify new comparisons.
-The
-operator must capture actual queued admissions and terminal raw records
+The operator must capture actual queued admissions and terminal raw records
 without modifying them. No command synthesizes an admission.
 
 Additional commands use the same --spec and --out flags: arm-config takes
