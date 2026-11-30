@@ -19615,18 +19615,37 @@ async def _portfolio_supervisor_call(
                     )
                     ledger = record.get("hard_budget_ledger")
                     pending = [row for row in reserved_rows if row.get("status") == "reserved"]
-                    strict_pending = len(reserved_rows) == 1 and len(pending) == 1
-                    if isinstance(ledger, dict):
-                        if reserved_wire is not None and not strict_pending:
-                            reason = (
-                                "Strict Supervisor settlement lacks a unique pending reservation."
-                            )
+                    strict_pending = (
+                        reserved_wire is not None
+                        and transport_fenced
+                        and review.get("attempt_status") == "dispatched_unknown"
+                        and isinstance(ledger, dict)
+                        and ledger.get("strict_output_cap") is True
+                        and len(reserved_rows) == 1
+                        and len(pending) == 1
+                        and pending[0].get("purpose") == "supervisor"
+                        and pending[0].get("request_body_sha256") == reserved_wire.sha256
+                        and pending[0].get("request_body_bytes") == reserved_wire.byte_count
+                        and pending[0].get("output_token_reservation") == reserved_wire.output_cap
+                        and isinstance(reservation, dict)
+                        and all(
+                            type(pending[0].get(key)) is type(reservation.get(key))
+                            and pending[0].get(key) == reservation.get(key)
+                            for key in ("input_token_bound", "cost_bound_usd")
+                        )
+                    )
+                    if reserved_wire is not None and not strict_pending:
+                        # A corrupted or already settled row is not ours to release
+                        # or rewrite. Preserve all holds, including sibling calls.
+                        reason = "Strict Supervisor settlement lacks an exact pending reservation."
+                        if isinstance(ledger, dict):
                             ledger.setdefault("strict_integrity_error", reason)
                             ledger["blocked_reason"] = ledger["strict_integrity_error"]
-                            assessment = None
-                            original_proposal = None
-                            failure_reason = reason
-                        elif valid_usage and usage is not None:
+                        assessment = None
+                        original_proposal = None
+                        failure_reason = reason
+                    elif isinstance(ledger, dict):
+                        if valid_usage and usage is not None:
                             try:
                                 settle_after_response(
                                     ledger,
