@@ -1,0 +1,179 @@
+"""Revision-bound administrative obligation proposals (#979).
+
+A proposal is not an authoritative obligation event. Only a verifiably
+equivalent scoped proposition can be consolidated by the initial policy.
+Unsupported semantic/subsumption suggestions remain separate, even when a
+model reports high confidence. The caller owns persistence and dispatch.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sigma.obligation_lifecycle import OPEN_STATES, proposition
+from sigma.research_obligation_attention import prerequisite_ids
+
+VERSION = "attention-curation-v1"
+MAX_OPERATIONS = 24
+
+
+class AliasProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    operation: Literal["equivalence", "subsumption"]
+    obligation_ids: list[str] = Field(min_length=2, max_length=8)
+    rationale: str = Field(min_length=1, max_length=600)
+
+
+class CurationProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    base_revision: str = Field(pattern="^[0-9a-f]{64}$")
+    operations: list[AliasProposal] = Field(max_length=MAX_OPERATIONS)
+
+
+def _digest(value: Any) -> str:
+    encoded = json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def ledger_revision(ledger: Sequence[Mapping[str, Any]]) -> str:
+    """Digest the exact available scientific rows, independent of list order."""
+    ids = [row.get("obligation_id") for row in ledger]
+    if any(not isinstance(item, str) or not item for item in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Invalid ledger identity")
+    return _digest(sorted((dict(row) for row in ledger), key=lambda row: row["obligation_id"]))
+
+
+def _scope(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    refs = row.get("source_refs", [])
+    if not isinstance(refs, list) or not refs:
+        return None
+    scopes = set()
+    for ref in refs:
+        if not isinstance(ref, dict):
+            return None
+        project = ref.get("project_id")
+        strategy = ref.get("strategy_id")
+        if not isinstance(project, str) or not isinstance(strategy, str):
+            return None
+        scopes.add((project, strategy))
+    if len(scopes) != 1:
+        return None
+    scope = next(iter(scopes))
+    if row.get("strategy_id", scope[1]) != scope[1]:
+        return None
+    return scope
+
+
+def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    scope = _scope(row)
+    text = row.get("text")
+    if (
+        scope is None
+        or not isinstance(text, str)
+        or not text.strip()
+        or row.get("text_complete") is not True
+        or row.get("status") not in OPEN_STATES
+    ):
+        return None
+    sets = []
+    for field in ("scope_assumptions", "depends_on", "basis_artifact_ids", "basis_step_ids"):
+        values = row.get(field, [])
+        if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
+            return None
+        sets.append(tuple(sorted(set(values))))
+    return scope, proposition(text), *sets
+
+
+def validate_curation(
+    ledger: Sequence[Mapping[str, Any]], raw: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate the entire batch before returning a replayable attention delta.
+
+    No model-supplied field can change scientific status. No overlapping groups,
+    transitive alias chains, or ungrounded subsumption are accepted. A later
+    policy may accept additional explicitly verified semantic certificates.
+    """
+    proposal = CurationProposal.model_validate(raw)
+    revision = ledger_revision(ledger)
+    if proposal.base_revision != revision:
+        raise ValueError("Stale obligation curation revision")
+    by_id = {row["obligation_id"]: row for row in ledger}
+    protected = prerequisite_ids(ledger)
+    groups = []
+    seen: set[str] = set()
+    for operation in proposal.operations:
+        identifiers = sorted(operation.obligation_ids)
+        if (
+            len(set(identifiers)) != len(identifiers)
+            or seen.intersection(identifiers)
+            or not set(identifiers) <= by_id.keys()
+            or protected.intersection(identifiers)
+        ):
+            raise ValueError("Invalid, overlapping or protected attention group")
+        if operation.operation != "equivalence":
+            raise ValueError("Subsumption requires a verified implication certificate")
+        signatures = [_signature(by_id[item]) for item in identifiers]
+        if signatures[0] is None or any(item != signatures[0] for item in signatures):
+            raise ValueError("Obligation equivalence is not established")
+        # Do not hide critical or current scientific requirements, even when
+        # their literal propositions match.
+        for identifier in identifiers:
+            row = by_id[identifier]
+            importance = row.get("importance")
+            if (
+                isinstance(importance, dict)
+                and importance.get("level") == "objective_blocking"
+                or row.get("epistemic_status") == "current_investigator_open_obligation"
+            ):
+                raise ValueError("Critical obligations cannot become attention aliases")
+        seen.update(identifiers)
+        groups.append(
+            {
+                "canonical_id": identifiers[0],
+                "alias_ids": identifiers[1:],
+                "rationale": operation.rationale,
+                "verification": "exact_scoped_proposition_v1",
+            }
+        )
+    groups.sort(key=lambda group: group["canonical_id"])
+    checkpoint = {"version": VERSION, "base_revision": revision, "groups": groups}
+    return {**checkpoint, "operation_id": _digest(checkpoint)}
+
+
+def restore_aliases(
+    ledger: Sequence[Mapping[str, Any]], checkpoint: Mapping[str, Any]
+) -> dict[str, str]:
+    """Revalidate a stored administrative checkpoint without executing a model."""
+    if checkpoint.get("version") != VERSION:
+        raise ValueError("Unknown obligation curation checkpoint")
+    groups = checkpoint.get("groups")
+    if not isinstance(groups, list):
+        raise ValueError("Invalid obligation curation checkpoint")
+    raw = {
+        "base_revision": checkpoint.get("base_revision"),
+        "operations": [
+            {
+                "operation": "equivalence",
+                "obligation_ids": [group["canonical_id"], *group["alias_ids"]],
+                "rationale": group["rationale"],
+            }
+            for group in groups
+        ],
+    }
+    validated = validate_curation(ledger, raw)
+    if validated != checkpoint:
+        raise ValueError("Inconsistent obligation curation checkpoint")
+    return {
+        alias: group["canonical_id"]
+        for group in groups
+        for alias in group["alias_ids"]
+    }
