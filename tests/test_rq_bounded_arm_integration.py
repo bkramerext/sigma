@@ -8,16 +8,23 @@ manufactures a positive admission by editing a saved record.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 from bounded_arm_external_fixture import ExternalGuardProbe
-from provider_replay import ReplayMismatch, request_digest
-from research_sessions_part1 import investigation, provider_response, skeptic
+from bounded_arm_relocation_fixture import assert_relocated_arm_denied
+from provider_replay import ReplayMismatch, request_digest, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
+from sigma import research_sessions as sessions
+from sigma import rq_bounded_admission as admission
+from sigma.projects import ProjectError
 from sigma.research_budget import totals
 
 Record = dict[str, Any]
@@ -215,3 +222,96 @@ async def assert_resume_does_not_replay(
     assert after["calls"] == before["calls"]
     assert after["strict_integrity_error"] == before["strict_integrity_error"]
     assert tuple(fixture.observations) == observations
+
+
+async def exercise_registered_arm(
+    marker: Record,
+    settings: Record,
+    config: Record,
+    *,
+    expected_purposes: set[str],
+    crash: bool = False,
+    overrun_purpose: str | None = None,
+) -> None:
+    """Drive an actual independently registered mock-only arm through start/Resume.
+
+    The caller must use the production preview/registration constructor and
+    provide an isolated local projects root. This fixture never patches the
+    activation gate, positive validator, claim, storage, or role dispatcher.
+    A closed activation gate is a test failure, not a skipped positive test.
+    """
+    path = marker["project_path"]
+    identifier = marker["session_id"]
+    token = "bounded-fixture-only-not-a-real-key"
+    assert admission.registered_arm(path, marker["project_id"]) == marker
+    assert not sessions._all(path)
+    root = admission.local_projects_root()
+    assert Path(path).is_relative_to(root)
+    entry_path = root / ".rq-bounded-arms" / f"{marker['slot_id']}.json"
+    registered = json.loads(entry_path.read_bytes())
+    assert registered["claimed"] is False
+    assert registered["credential_digest"] == admission.credential_fingerprint(token)
+
+    def read() -> Record:
+        return sessions._read(path, identifier)
+
+    def validate(record: Record) -> Mapping[str, Any]:
+        return admission.validate_saved_arm(record, path)
+
+    probe = ExternalGuardProbe(read, validate, crash_enabled=crash)
+    fixture = BoundedWireFixture(
+        read,
+        validate,
+        overrun_purpose=overrun_purpose,
+        external_probe=probe,
+    )
+    credential = {
+        "mode": "api_key",
+        "token": token,
+        "identity": "api_key",
+        "status": "connected",
+    }
+    original_save = sessions._save
+    with (
+        patch.dict(os.environ, {"OPENAI_API_KEY": token}),
+        synthetic_transport(credential, config, fixture) as verify_transport,
+        probe.install(),
+    ):
+        started = await sessions.start_session(
+            path,
+            marker["strategy_ids"][0],
+            marker["idempotency_key"],
+            marker["project_id"],
+            credential["identity"],
+            strategy_ids=marker["strategy_ids"],
+            session_settings=settings,
+            matched_arm_slot=marker["slot_id"],
+        )
+        assert started["id"] == identifier
+        assert json.loads(entry_path.read_bytes())["claimed"] is True
+        await wait_for(Path(path), identifier)
+        if crash:
+            assert probe.crash_image is not None
+            # Replay the actual durable pre-cancellation image, not a newly
+            # constructed checkpoint or a fabricated positive claim.
+            original_save(path, probe.crash_image)
+            sessions._recover(read())
+            assert read()["status"] == "paused"
+            await assert_relocated_arm_denied(path, identifier)
+            with probe.authorized_source():
+                await sessions.control_session(path, identifier, "resume")
+                await wait_for(Path(path), identifier)
+            probe.assert_recovered()
+        fixture.assert_accounted(expected_purposes, overrun=overrun_purpose is not None)
+        if overrun_purpose is not None:
+            await assert_resume_does_not_replay(
+                fixture,
+                lambda: sessions.control_session(path, identifier, "resume"),
+                lambda: wait_for(Path(path), identifier),
+                ProjectError,
+            )
+        else:
+            assert read()["status"] == "ended", read().get("message")
+        assert validate(read()) == marker
+        verify_transport()
+    assert not probe.forbidden_routes
