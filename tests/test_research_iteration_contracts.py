@@ -8,7 +8,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -32,6 +32,13 @@ from sigma.research_iteration_checkpoints import (
     accepted_pair,
     dispatch_checkpoint,
     restore_proposal,
+)
+from sigma.research_targeted_context import (
+    PeerSelectionScope,
+    peer_selection_scope,
+    select_peer_rows,
+    select_prior_findings,
+    targeted_peer_candidates,
 )
 
 SUPERVISOR_RESPONSE = json.dumps(
@@ -163,10 +170,87 @@ class IterationContractTests(unittest.TestCase):
             ("stop_budget_exhausted", ""),
         )
 
+    def test_targeted_selection_scope_and_nested_copies(self):
+        from copy import deepcopy
+
+        peer: dict[str, Any] = {
+            "id": "peer",
+            "strategy_id": "b",
+            "project_id": "project",
+            "session_id": "session",
+            "assumptions": ["original"],
+            "evidence": {"refs": [{"id": "evidence"}]},
+        }
+        foreign = {**peer, "id": "foreign", "project_id": "other"}
+        duplicate = {**peer, "id": "duplicate"}
+        local = {**peer, "id": "local", "strategy_id": "a"}
+        record: dict[str, Any] = {
+            "id": "session",
+            "project_id": "project",
+            "strategy_runs": [{"strategy_id": name} for name in ("a", "b", "c")],
+            "artifacts": [peer, foreign, duplicate, deepcopy(duplicate), local],
+        }
+        before = deepcopy(record)
+        scope = peer_selection_scope(record, "a")
+        assert scope is not None
+        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b", "c"}))
+        self.assertEqual(scope.artifact_owners, frozenset({("peer", "b")}))
+        with self.assertRaises(FrozenInstanceError):
+            scope.project_id = "other"  # type: ignore[misc]
+        with self.assertRaises(ValueError):
+            PeerSelectionScope("", "session", frozenset({"b"}), frozenset({("peer", "b")}))
+        with self.assertRaises(ValueError):
+            PeerSelectionScope(
+                "project", "session", cast(frozenset[str], {"b"}), frozenset({("peer", "b")})
+            )
+        with self.assertRaises(ValueError):
+            PeerSelectionScope(
+                "project",
+                "session",
+                frozenset({"b", "c"}),
+                frozenset({("peer", "b"), ("peer", "c")}),
+            )
+        rows = [peer, foreign, duplicate, local]
+        self.assertEqual(select_peer_rows(scope, [peer, deepcopy(peer)]), [])
+        self.assertEqual(select_peer_rows(scope, [{**peer, "strategy_id": "c"}]), [])
+        self.assertEqual(targeted_peer_candidates(record, "unknown", rows), [])
+        selected = targeted_peer_candidates(record, "a", rows)
+        self.assertEqual(selected, [peer])
+        self.assertEqual(select_peer_rows(scope, rows), [peer])
+        selected[0]["assumptions"].append("changed")
+        selected[0]["evidence"]["refs"][0]["id"] = "changed"
+        self.assertEqual(record, before)
+        self.assertEqual(targeted_peer_candidates({**record, "id": None}, "a", rows), [])
+
+        prior, omitted, excluded = select_prior_findings(
+            [peer, foreign, duplicate, deepcopy(duplicate)],
+            receiving_strategy="a",
+            question="",
+            required_ids={"foreign"},
+            approved_ids={"peer"},
+        )
+        self.assertEqual([row["id"] for row in prior], ["peer"])
+        self.assertEqual(omitted, [])
+        self.assertEqual(excluded, 3)
+        prior[0]["evidence"]["refs"][0]["id"] = "changed"
+        self.assertEqual(record, before)
+        # The identity-only snapshot does not retain mutable record membership.
+        record["strategy_runs"].append({"strategy_id": "foreign"})
+        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b", "c"}))
+
     def test_policy_import_boundary(self):
         root = Path(__file__).resolve().parents[1] / "src/sigma"
         permitted = {
             "research_iteration.py": {"__future__", "dataclasses", "typing"},
+            "research_targeted_context.py": {
+                "__future__",
+                "collections",
+                "collections.abc",
+                "copy",
+                "dataclasses",
+                "typing",
+                "sigma.research_context_access",
+            },
             "research_adaptive_iteration.py": {
                 "__future__",
                 "dataclasses",
