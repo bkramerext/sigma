@@ -15,6 +15,8 @@ from sigma.research_iteration import CandidateAction, PairObservation, Reopening
 POLICY_VERSION = "adaptive-v1"
 DEFAULT_CANDIDATE_LIMIT = 6
 DEFAULT_REPEAT_LIMIT = 1
+# Saved configurations lacking this field retain exact-text matching.
+CONSERVATIVE_REPEAT_MATCHING = 1
 
 Disposition = Literal["selected", "blocked", "answered", "repeated", "lower_priority"]
 TerminalReason = Literal["objective_reported", "evidence_unavailable", "exhausted"]
@@ -27,8 +29,14 @@ class Opportunity:
     reason: str
     expected_progress: str
     condition_fingerprint: str
+    identity_revision: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.identity_revision) is not int or self.identity_revision not in (
+            0,
+            CONSERVATIVE_REPEAT_MATCHING,
+        ):
+            raise ValueError("Unknown opportunity identity revision")
         if not isinstance(self.action, CandidateAction):
             raise TypeError("Opportunity requires a typed candidate")
         for value in (self.reason, self.expected_progress, self.condition_fingerprint):
@@ -46,6 +54,14 @@ class Opportunity:
             f"{self.action.scope.strategy_id}\x00{self.action.question.strip()}\x00"
             f"{self.condition_fingerprint}"
         )
+        if self.identity_revision == CONSERVATIVE_REPEAT_MATCHING:
+            dependency = self.action.reopening
+            text += (
+                f"\x00dependency\x00{dependency.dependency_id}\x00"
+                f"{dependency.condition_fingerprint}"
+                if dependency
+                else "\x00no-dependency"
+            )
         return sha256(text.encode()).hexdigest()
 
     @property
@@ -54,14 +70,92 @@ class Opportunity:
         return sha256(text.encode()).hexdigest()
 
 
+def question_equivalence_key(question: str) -> tuple[str, str]:
+    """Only equate a small set of equivalent task frames, not scientific text.
+
+    Preserve the entire case-sensitive proposition, including negation,
+    quantifiers, variables, punctuation and assumptions. No fuzzy similarity,
+    token removal, synonym substitution inside a proposition, or model call.
+    """
+    question = question.strip()
+    for prefix in ("Check whether ", "Determine whether ", "Test whether "):
+        if question.startswith(prefix):
+            return ("whether", question[len(prefix) :])
+    for prefix in ("Check ", "Examine "):
+        if question.startswith(prefix):
+            return ("inspect", question[len(prefix) :])
+    return ("exact", question)
+
+
 @dataclass(frozen=True, slots=True)
 class PriorAttempt:
     identity: str
     outcome: AttemptOutcome
+    strategy_id: str | None = None
+    question: str | None = None
+    condition_fingerprint: str | None = None
+    mode: str | None = None
+    expected_progress: str | None = None
+    dependency_id: str | None = None
+    dependency_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.identity or self.outcome not in ("progress", "stalled", "answered"):
+        if (
+            not isinstance(self.identity, str)
+            or not self.identity.strip()
+            or self.outcome not in ("progress", "stalled", "answered")
+        ):
             raise ValueError("Invalid prior research attempt")
+        metadata = (
+            self.strategy_id,
+            self.question,
+            self.condition_fingerprint,
+            self.mode,
+            self.expected_progress,
+        )
+        if any(value is not None for value in metadata) and not all(
+            isinstance(value, str) and value.strip() for value in metadata
+        ):
+            raise ValueError("Prior equivalence requires complete scoped provenance")
+        dependency = (self.dependency_id, self.dependency_fingerprint)
+        if any(value is not None for value in dependency) and (
+            self.strategy_id is None
+            or not all(isinstance(value, str) and value.strip() for value in dependency)
+        ):
+            raise ValueError("Prior dependency requires complete scoped provenance")
+
+    def matches(self, item: Opportunity, *, equivalence: bool) -> bool:
+        if self.strategy_id is not None and (
+            self.strategy_id != item.action.scope.strategy_id
+            or self.condition_fingerprint != item.condition_fingerprint
+        ):
+            return False
+        if equivalence and self.strategy_id is not None:
+            dep = item.action.reopening
+            if (self.dependency_id, self.dependency_fingerprint) != (
+                dep.dependency_id if dep else None,
+                dep.condition_fingerprint if dep else None,
+            ):
+                return False
+        if self.identity == item.identity:
+            return (
+                not equivalence
+                or self.mode is None
+                or (
+                    self.mode == item.action.mode
+                    and self.expected_progress == item.expected_progress
+                )
+            )
+        return bool(
+            equivalence
+            and self.strategy_id == item.action.scope.strategy_id
+            and self.condition_fingerprint == item.condition_fingerprint
+            and self.mode == item.action.mode
+            and self.expected_progress == item.expected_progress
+            and self.question is not None
+            and question_equivalence_key(self.question)
+            == question_equivalence_key(item.action.question)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +200,15 @@ class CandidateReview:
     candidate_id: str
     disposition: Disposition
 
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.candidate_id, str)
+            or not self.candidate_id.strip()
+            or self.disposition
+            not in ("selected", "blocked", "answered", "repeated", "lower_priority")
+        ):
+            raise ValueError("Invalid candidate review")
+
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveProposal:
@@ -117,6 +220,37 @@ class AdaptiveProposal:
     reopening: ReopeningCondition | None = None
     policy_version: str = POLICY_VERSION
 
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.pair, PairObservation)
+            or type(self.reviews) is not tuple
+            or not all(isinstance(row, CandidateReview) for row in self.reviews)
+            or len({row.candidate_id for row in self.reviews}) != len(self.reviews)
+            or self.policy_version != POLICY_VERSION
+        ):
+            raise ValueError("Invalid adaptive proposal")
+        selected_ids = [row.candidate_id for row in self.reviews if row.disposition == "selected"]
+        if self.selected is not None:
+            if (
+                not isinstance(self.selected, Opportunity)
+                or self.selected.action.scope != self.pair.scope
+                or self.selected.action.source_step_id
+                not in (self.pair.investigator.step_id, self.pair.skeptic.step_id)
+                or selected_ids != [self.selected.candidate_id]
+                or self.reason != "feasible_priority"
+                or self.terminal_reason is not None
+                or self.reopening is not None
+            ):
+                raise ValueError("Invalid selected adaptive proposal")
+        elif (
+            selected_ids
+            or self.reason != "no_feasible_candidate"
+            or self.terminal_reason
+            not in ("objective_reported", "evidence_unavailable", "exhausted")
+            or not isinstance(self.reopening, ReopeningCondition)
+        ):
+            raise ValueError("Invalid terminal adaptive proposal")
+
 
 @dataclass(frozen=True, slots=True)
 class AdaptivePolicy:
@@ -124,12 +258,18 @@ class AdaptivePolicy:
 
     candidate_limit: int = DEFAULT_CANDIDATE_LIMIT
     repeat_limit: int = DEFAULT_REPEAT_LIMIT
+    repeat_matching: int = 0
 
     def __post_init__(self) -> None:
         if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 12:
             raise ValueError("Candidate limit must be between 1 and 12")
         if type(self.repeat_limit) is not int or not 1 <= self.repeat_limit <= 4:
             raise ValueError("Repeat limit must be between 1 and 4")
+        if type(self.repeat_matching) is not int or self.repeat_matching not in (
+            0,
+            CONSERVATIVE_REPEAT_MATCHING,
+        ):
+            raise ValueError("Unknown repeat matching revision")
 
     def propose(self, observation: IterationObservation) -> AdaptiveProposal:
         if len(observation.candidates) > self.candidate_limit:
@@ -148,7 +288,9 @@ class AdaptivePolicy:
         for item in observation.candidates:
             dep = item.action.reopening
             attempts = [
-                prior for prior in observation.prior_attempts if prior.identity == item.identity
+                prior
+                for prior in observation.prior_attempts
+                if prior.matches(item, equivalence=bool(self.repeat_matching))
             ]
             if dep is not None and (dep.dependency_id, dep.condition_fingerprint) in dependencies:
                 rejected[item.candidate_id] = "blocked"

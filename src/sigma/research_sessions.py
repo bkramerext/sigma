@@ -71,6 +71,9 @@ from sigma.research_adaptive_iteration_records import (
     build_checkpoint as build_adaptive_checkpoint,
 )
 from sigma.research_adaptive_iteration_records import (
+    diagnostic_message as adaptive_diagnostic_message,
+)
+from sigma.research_adaptive_iteration_records import (
     policy_config as adaptive_policy_config,
 )
 from sigma.research_adaptive_iteration_records import (
@@ -4735,11 +4738,24 @@ def _role_request_payload(
             role=role,
             strategy_id=record.get("strategy_id"),
         )
+    instructions = _role_instructions(role, instructions_context)
+    if (
+        record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION
+        and record.get("iteration_policy_config", {}).get("repeat_matching") == 1
+        and any(item.get("kind") == "priority" for item in context.get("human_guidance", []))
+    ):
+        instructions += (
+            " A supplied authorized human priority takes precedence over the selected "
+            "opportunity and nonbinding Supervisor process nudge. Preserve the recorded "
+            "question as provenance and explain any change through human_guidance_reviews. "
+            "Human direction cannot grant evidence access, change the budget, or relax "
+            "verification requirements."
+        )
     payload: dict[str, Any] = {
         "model": record["model"],
         "store": False,
         "reasoning": {"effort": record["reasoning_effort"]},
-        "instructions": _role_instructions(role, instructions_context),
+        "instructions": instructions,
         "input": input_text,
         "text": {
             "format": {
@@ -15027,12 +15043,17 @@ def _commit_portfolio_review(
             "proposal": branch.pop("pending_iteration_proposal"),
         }
         if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
-            selected = artifact["iteration_checkpoint"]["proposal"]["adaptive"]["selected"]
+            adaptive = artifact["iteration_checkpoint"]["proposal"]["adaptive"]
+            selected = adaptive["selected"]
             _event(
                 record,
                 "iteration.adaptive_proposed",
-                f"{branch['strategy_title']}: adaptive proposal recorded; "
-                f"selected mode {selected['mode'] if selected else 'none'}.",
+                adaptive_diagnostic_message(adaptive, artifact_id)
+                if adaptive.get("repeat_matching") == 1
+                else (
+                    f"{branch['strategy_title']}: adaptive proposal recorded; "
+                    f"selected mode {selected['mode'] if selected else 'none'}."
+                ),
             )
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)

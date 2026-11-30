@@ -56,7 +56,15 @@ def dispatch_checkpoint(
     *,
     policy_version: str = LEGACY_VERSION,
 ) -> dict[str, Any]:
-    if role not in ("investigator", "skeptic") or not isinstance(question, str):
+    if (
+        not isinstance(scope, Scope)
+        or role not in ("investigator", "skeptic")
+        or not isinstance(question, str)
+        or not question.strip()
+        or policy_version not in (LEGACY_VERSION, "adaptive-v1")
+        or type(basis_artifact_ids) is not list
+        or any(not isinstance(item, str) or not item.strip() for item in basis_artifact_ids)
+    ):
         raise ValueError("Invalid iteration dispatch")
     # Action identity is scoped to its session by the enclosing record.
     # Provider retry attempts have independent step IDs.
