@@ -67,7 +67,7 @@ uv run --locked --no-sync python tests/test_rq_interval_oracle.py
 uv run --locked --no-sync python tests/test_rq_interval_production.py
 ```
 
-The last test and saved-finding binding are authored, not yet verified at this protocol's preparation. The combined uninterrupted fixture and original finite oracle passed at earlier recorded heads; the integrated restart variant has not yet passed. Existing rq_benchmarks.compare accepts digest-bound paired **offline** observations; do not mislabel live results as offline or pretend its current schema covers complete live accounting. Extend compatibility deliberately and preserve the same scientific evaluator. No live trial launcher, private holdout export or automatic provider access is supplied by this document.
+All four listed suites passed on the comparative PR head c52a061615d251695da40939f58b2cf64bfdc270 (including inherited parent recovery test). Production replay uses scripted question-dependent responses: control 0/3 correct finite certificates, adaptive question selection 1/3; both arms six research-role calls and three observation-only Supervisor calls. This establishes finite discriminating behavior in a synthetic fixture, not empirical model performance, a matched actual resource trial or a general proof. Existing rq_benchmarks.compare accepts digest-bound paired **offline** observations; do not mislabel live results as offline or pretend its current schema covers complete live accounting. Extend compatibility deliberately and preserve the same scientific evaluator. No live trial launcher, private holdout export or automatic provider access is supplied by this document.
 
 ## Requirement disposition
 
@@ -76,7 +76,7 @@ The last test and saved-finding binding are authored, not yet verified at this p
 | RQ01 | Existing public Stage-0 corpus; interval verifier; private ONP and genuinely held-out difficult cases missing. | UNMET |
 | RQ02 | Calibration design above; no authorized baseline execution. | UNVERIFIED |
 | RQ03 | rq_benchmarks dimensions and exact finite certificate verification, public positive/negative controls passed; more case-specific oracles required. | UNVERIFIED |
-| RQ04 | Production combined replay passed; actual question-dependent scientific oracle comparison authored, not verified. | UNMET |
+| RQ04 | Production combined replay passed; actual question-dependent scientific oracle comparison passed at exact comparative head below; broader mechanisms and difficult cases remain. | UNMET |
 | RQ05 | Frozen architecture profiles; live matched resource controls and baseline comparators missing. | UNMET |
 | RQ06 | Proposed phase/block design, missingness and stopping rules; final preregistration and authorization required. | UNVERIFIED |
 | RQ07 | Existing Stage-0 packet infrastructure; architecture/live compatibility and independent reviewers unavailable. | UNMET |
@@ -85,3 +85,5 @@ The last test and saved-finding binding are authored, not yet verified at this p
 | RQ10 | No empirical evidence or final per-mechanism disposition; keep #986 open. | UNVERIFIED |
 
 Exact author evidence: at e9505c69d9e0ad5a224140b41927454cea6c2f2d, [mandatory shard 6](https://github.com/bkramerext/sigma/actions/runs/46353759120/job/141632955055) ran `uv run --locked --no-sync python tests/test_rq_interval_oracle.py`: 3/3 passed. At 499a643020b93519be92e2412e2bf2d5f41046fb, [mandatory shard 6](https://github.com/bkramerext/sigma/actions/runs/46354545403/job/141635470526) repeated 3/3 passed; inherited parent restart fixture failed. Exact current-head evidence must supersede these references after further CI. No criterion is marked MET by this protocol.
+
+At c52a061615d251695da40939f58b2cf64bfdc270, [mandatory shard 6](https://github.com/bkramerext/sigma/actions/runs/46355800348/job/141639476474) ran the finite oracle (4/4), question-dependent production replay (1/1) and combined restart replay (2/2). All nine core jobs and browser verification passed. Ruff lint/format corrections prepared separately. Subsequent Skeptic binding and retraction negative controls still require fresh verification.
