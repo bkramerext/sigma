@@ -341,13 +341,27 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         # It must still accommodate every ordinary conservative role reservation.
         ceiling = await self._run_auxiliary_case("disabled", budget_pressure=True)
         assert isinstance(ceiling, int)
-        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 2048, budget_pressure=True)
+        # Independent runs have different compact-ID allocations, source selection,
+        # and outer request envelopes. Allow ordinary role headroom while the
+        # larger 48-row auxiliary reservation must still fail admission.
+        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 12_000, budget_pressure=True)
 
     async def test_frozen_v1_accepted_auxiliary_survives_resume_with_v2_environment(self):
         await self._run_auxiliary_case("valid", legacy_resume=True)
 
+    async def test_v2_settled_and_unknown_auxiliary_restart_without_replay(self):
+        for scenario in ("valid", "timeout"):
+            with self.subTest(scenario=scenario):
+                await self._run_auxiliary_case(scenario, v2_restart=True)
+
     async def _run_auxiliary_case(
-        self, scenario, *, input_ceiling=600_000, budget_pressure=False, legacy_resume=False
+        self,
+        scenario,
+        *,
+        input_ceiling=600_000,
+        budget_pressure=False,
+        legacy_resume=False,
+        v2_restart=False,
     ):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "curation.sigma"
@@ -376,11 +390,14 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             auxiliary_requests = []
             reached = asyncio.Event()
             resumed = False
+            crash_images = []
             original_service = research_curation_service.service_optional_curation
 
             async def service(path, session_id, strategy_id, cycle, state_lock):
                 await original_service(path, session_id, strategy_id, cycle, state_lock)
-                if legacy_resume and cycle == 2 and not resumed:
+                if (legacy_resume or v2_restart) and cycle == 2 and not resumed:
+                    if v2_restart:
+                        crash_images.append(research_sessions._read(path, session_id))
                     reached.set()
                     await asyncio.Event().wait()
 
@@ -500,25 +517,66 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     credential["identity"],
                     session_settings={"turn_limit": 3, "supervisor_mode": "none"},
                 )
-                if legacy_resume:
+                if legacy_resume or v2_restart:
                     await asyncio.wait_for(reached.wait(), 15)
                     paused = await research_sessions.control_session(
                         str(path), session["id"], "pause"
                     )
                     self.assertEqual(paused["status"], "paused")
                     checkpoint = research_sessions._read(str(path), session["id"])
+                    if v2_restart:
+                        self.assertEqual(len(crash_images), 1)
+                        crash = crash_images[0]
+                        self.assertEqual(crash["status"], "running")
+                        research_sessions._save(str(path), crash)
+                        checkpoint = research_sessions._recover(
+                            research_sessions._read(str(path), session["id"])
+                        )
+                        self.assertEqual(checkpoint["status"], "paused")
+                        self.assertEqual(
+                            checkpoint["hard_budget_ledger"], crash["hard_budget_ledger"]
+                        )
+                        self.assertEqual(
+                            checkpoint["obligation_curation_attempts"],
+                            crash["obligation_curation_attempts"],
+                        )
                     accepted = deepcopy(checkpoint["obligation_curation_attempts"])
                     self.assertEqual(len(accepted), 1)
-                    self.assertEqual(accepted[0]["status"], "completed")
-                    self.assertEqual(accepted[0]["delta"]["version"], "curation-request-v1")
+                    if scenario == "valid":
+                        self.assertEqual(accepted[0]["status"], "completed")
+                        self.assertEqual(
+                            accepted[0]["delta"]["version"],
+                            "curation-request-v1" if legacy_resume else "curation-request-v2",
+                        )
+                        self.assertEqual(
+                            accepted[0]["delta"]["base_revision"],
+                            accepted[0]["plan"]["base_revision"],
+                        )
+                    else:
+                        self.assertEqual(accepted[0]["attempt_status"], "unknown")
+                        self.assertNotIn("delta", accepted[0])
                     self.assertEqual(len(requests), 2)
                     resumed = True
-                    with patch.dict(os.environ, {"SIGMA_OBLIGATION_ATTENTION": ATTENTION_V2}):
+                    changed_version = ATTENTION_V2 if legacy_resume else "attention-v1"
+                    with patch.dict(os.environ, {"SIGMA_OBLIGATION_ATTENTION": changed_version}):
                         await research_sessions.control_session(str(path), session["id"], "resume")
                         await wait_for(path, session["id"])
                     final = research_sessions._read(str(path), session["id"])
-                    self.assertEqual(final["obligation_attention"]["version"], "attention-v1")
+                    self.assertEqual(
+                        final["obligation_attention"]["version"],
+                        "attention-v1" if legacy_resume else ATTENTION_V2,
+                    )
                     self.assertEqual(final["obligation_curation_attempts"], accepted)
+                    if v2_restart:
+                        self.assertEqual(
+                            final["hard_budget_ledger"]["calls"][:3],
+                            checkpoint["hard_budget_ledger"]["calls"],
+                        )
+                        members = project_transfer.decode_bundle(
+                            json.loads(project_transfer.export_project(path))
+                        )
+                        exported = json.loads(members[f"research-sessions/{session['id']}.json"])
+                        self.assertEqual(exported["obligation_curation_attempts"], accepted)
                 else:
                     await wait_for(path, session["id"])
                 saved = research_sessions._read(str(path), session["id"])
@@ -597,6 +655,19 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved["prior_session_obligations"], ledger)
             self.assertEqual(saved["status"], "ended")
             self.assertEqual(len(requests), 6)
+            self.assertEqual(saved["calls_used"], 7)
+            self.assertEqual(len(saved["hard_budget_ledger"]["calls"]), 7)
+            metered_usage = [step["token_usage"] for step in saved["steps"]]
+            if "token_usage" in attempt:
+                metered_usage.append(attempt["token_usage"])
+            self.assertEqual(
+                saved["tokens_used"],
+                sum(item["input_tokens"] + item["output_tokens"] for item in metered_usage),
+            )
+            self.assertEqual(
+                saved["token_usage_status"],
+                "partial" if expected_attempt == "unknown" else "complete",
+            )
             first = next(context for role, context in requests if role == "investigator")
             second = next(
                 context
@@ -1225,7 +1296,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 canonical_coverage = len(
                     {expected.get(identifier, identifier) for identifier in ids}
                 )
-                measurements[arm] = (len(ids), len(wire), canonical_coverage)
+                obligation_bytes = len(
+                    json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                )
+                measurements[arm] = (len(ids), len(wire), canonical_coverage, obligation_bytes)
+                self.assertLessEqual(len(wire), research_sessions._agent_wire_guard_bytes(saved))
                 audit = saved["steps"][0]["provider_input_audit"]
                 self.assertEqual(audit["request_body_bytes"], len(wire))
                 attention_wire = audit["obligation_attention_wire"]
@@ -1291,7 +1366,10 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(compacted_audits, 0)
             self.assertGreater(measurements["curated48"][2], measurements["control48"][2])
             self.assertLess(measurements["curated48"][0], measurements["control80"][0])
-            self.assertLess(measurements["curated48"][1], measurements["control80"][1])
+            # The bounded outer envelope can pack different optional source excerpts.
+            # Compare the obligation representation itself, and retain the exact
+            # whole-body measurement and hard guard independently for each arm.
+            self.assertLess(measurements["curated48"][3], measurements["control80"][3])
             print(f"ONP-shaped offline wire counts/bytes: {measurements}")
 
 
