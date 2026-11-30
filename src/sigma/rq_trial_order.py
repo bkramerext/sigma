@@ -78,3 +78,52 @@ def freeze_trial_order(phase: str, case_digests: dict[str, str]) -> dict[str, An
         "planning_only": True,
     }
     return {**body, "sha256": rq_benchmarks.freeze(body)}
+
+
+def freeze_onp_order(phase: str, snapshots: dict[str, str]) -> dict[str, Any]:
+    """Exploratory historical ONP only; never substitute for the held-out pilot."""
+    if set(snapshots) != {"pre_stagnation", "blocked"} or any(
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+        for value in snapshots.values()
+    ):
+        raise ValueError("Two frozen ONP snapshot references required")
+    public = {row["sha256"] for row in public_cases()}
+    if len(set(snapshots.values())) != 2 or public.intersection(snapshots.values()):
+        raise ValueError("Distinct historical snapshots required")
+    if phase == "calibration":
+        repetitions = 2
+        arms = ("paired_control", "unaided_single_model")
+    elif phase == "exploratory":
+        repetitions = 4
+        arms = ("paired_control", "combined_deterministic_v2")
+    else:
+        raise ValueError("Unknown ONP phase")
+    blocks = []
+    for stage, digest in sorted(snapshots.items()):
+        first = int(_rank("onp", phase, stage, digest, "first"), 16) % 2
+        for block in range(repetitions):
+            index = (first + block) % 2
+            blocks.append(
+                {
+                    "stage": stage,
+                    "snapshot_sha256": digest,
+                    "block": block + 1,
+                    "arms": [arms[index], arms[1 - index]],
+                }
+            )
+    blocks.sort(
+        key=lambda row: _rank("onp", phase, row["stage"], row["snapshot_sha256"], row["block"])
+    )
+    body = {
+        "version": "rq-onp-order-v1",
+        "phase": phase,
+        "seed": SEED,
+        "blocks": blocks,
+        "arm_count": len(blocks) * 2,
+        "planning_only": True,
+        "held_out": False,
+        "confirmatory_eligible": False,
+    }
+    return {**body, "sha256": rq_benchmarks.freeze(body)}

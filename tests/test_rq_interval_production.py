@@ -205,7 +205,16 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(control[2]), 1)
         self.assertFalse(abandoned[2])
 
-    async def _exercise(self, *, productive: bool, abandon: bool = False):
+    async def test_actual_committed_withdrawal_removes_previous_advance(self):
+        control, treatment = await self._exercise(productive=True, withdraw=True)
+        for requests, reports, keys in (control, treatment):
+            self.assertEqual(len(requests), 6)
+            self.assertEqual(
+                [report["status"] for report in reports], ["retracted", "retracted", "not_supplied"]
+            )
+            self.assertFalse(keys)
+
+    async def _exercise(self, *, productive: bool, abandon: bool = False, withdraw: bool = False):
         case = next(row for row in rq_case_oracles.public_cases() if row["id"] == "onp-analog")
         full = "Expand every reachable transition and test closure"
         partial = "Follow only the first outgoing transition from each vertex"
@@ -275,6 +284,8 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                         output["claim"] = rq_case_oracles.CERTIFICATE_PREFIX + json.dumps(
                             certificate
                         )
+                        if withdraw and cycle == 3:
+                            output["claim"] = "Withdraw the prior certificate pending review."
                         output["method"] = question
                         output["assumptions"] = ["Complete finite transition list"]
                     else:
@@ -287,6 +298,14 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                             if closed
                             else "An outgoing transition was omitted; the cut is not closed."
                         )
+                        if withdraw and cycle == 3:
+                            self.assertGreaterEqual(len(context["context_artifact_ids"]), 2)
+                            output["retracted_cross_strategy_source_artifact_ids"] = list(
+                                context["context_artifact_ids"]
+                            )
+                            output["response"] = (
+                                "Withdraw both earlier findings from the research record."
+                            )
                     properties = payload["text"]["format"]["schema"]["properties"]
                     if "next_opportunities" in properties:
                         output["next_opportunities"] = []
