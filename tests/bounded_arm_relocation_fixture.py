@@ -39,7 +39,7 @@ async def assert_relocated_arm_denied(path: str, session_id: str) -> None:
     assert json.loads(claim_bytes)["claimed"] is True
     registry_before = {entry.name: entry.read_bytes() for entry in registry.glob("*.json")}
 
-    for variant in ("relocated", "rekeyed", "marker_removed"):
+    for variant in ("relocated", "rekeyed", "marker_removed", "rekeyed_marker_removed"):
         destination = root / f"relocation-probe-{uuid4()}.sigma"
         try:
             # Deliberate raw filesystem bypass of the public archival fence.
@@ -49,7 +49,7 @@ async def assert_relocated_arm_denied(path: str, session_id: str) -> None:
             altered = json.loads(target.read_bytes())
             altered["project_path"] = str(destination)
             copied_id = session_id
-            if variant == "rekeyed":
+            if variant in {"rekeyed", "rekeyed_marker_removed"}:
                 copied_id = str(uuid4())
                 altered["id"] = copied_id
                 altered["idempotency_key"] = str(uuid4())
@@ -60,15 +60,21 @@ async def assert_relocated_arm_denied(path: str, session_id: str) -> None:
                 project.write_text(json.dumps(document))
                 target.unlink()
                 target = destination / "research-sessions" / f"{copied_id}.json"
-            elif variant == "marker_removed":
+            if variant in {"marker_removed", "rekeyed_marker_removed"}:
                 # A copied registered project cannot fall back to legacy mode.
                 altered.pop(KEY)
             target.write_text(json.dumps(altered))
             copied_bytes = target.read_bytes()
             readback = sessions._read(str(destination), copied_id)
             assert readback == altered
-            if variant != "marker_removed":
+            if variant not in {"marker_removed", "rekeyed_marker_removed"}:
                 assert readback[KEY] == marker
+            else:
+                assert KEY not in readback
+                assert readback["hard_budget_ledger"]["strict_output_cap"] is True
+                assert readback["matched_arm_initial_questions"] == record[
+                    "matched_arm_initial_questions"
+                ]
             try:
                 validate_execution_record(readback, str(destination))
             except ProjectError as exc:
@@ -101,3 +107,57 @@ async def assert_relocated_arm_denied(path: str, session_id: str) -> None:
             if destination.exists():
                 shutil.rmtree(destination)
     assert validate_saved_arm(sessions._read(str(origin), session_id), str(origin)) == marker
+
+
+async def assert_initial_question_drift_denied(path: str, session_id: str) -> None:
+    """Call at a real paused checkpoint with at least one untouched strategy."""
+    record = sessions._read(path, session_id)
+    assert record["status"] == "paused"
+    marker = validate_saved_arm(record, path)
+    member = Path(path) / "research-sessions" / f"{session_id}.json"
+    saved = member.read_bytes()
+    registry = local_projects_root() / ".rq-bounded-arms"
+    registry_before = {entry.name: entry.read_bytes() for entry in registry.glob("*.json")}
+    untouched = [
+        row["strategy_id"]
+        for row in record["strategy_runs"]
+        if row["calls_used"] == 0 and not row["artifacts"]
+    ]
+    assert untouched, "Run the probe before first dispatch or with an untouched sibling"
+    for strategy_id in untouched:
+        altered = json.loads(saved)
+        branch = next(row for row in altered["strategy_runs"] if row["strategy_id"] == strategy_id)
+        branch["current_question"] += " [unauthorized synthetic question drift]"
+        try:
+            member.write_text(json.dumps(altered))
+            altered_bytes = member.read_bytes()
+            readback = sessions._read(path, session_id)
+            assert readback["matched_arm_initial_questions"] == record[
+                "matched_arm_initial_questions"
+            ]
+            try:
+                validate_execution_record(readback, path)
+            except ProjectError as exc:
+                assert "bounded arm" in str(exc).lower(), str(exc)
+            else:
+                raise AssertionError("Untouched strategy question drift passed validation")
+            with (
+                patch("sigma.memory_guard.require_capacity"),
+                patch.object(sessions, "auth_context") as auth,
+                patch.object(sessions, "_worker") as worker,
+            ):
+                try:
+                    await sessions.control_session(path, session_id, "resume")
+                except ProjectError as exc:
+                    assert "bounded arm" in str(exc).lower(), str(exc)
+                else:
+                    raise AssertionError("Untouched strategy question drift accepted Resume")
+                auth.assert_not_called()
+                worker.assert_not_called()
+            assert member.read_bytes() == altered_bytes
+            assert {entry.name: entry.read_bytes() for entry in registry.glob("*.json")} == (
+                registry_before
+            )
+        finally:
+            member.write_bytes(saved)
+        assert validate_saved_arm(sessions._read(path, session_id), path) == marker

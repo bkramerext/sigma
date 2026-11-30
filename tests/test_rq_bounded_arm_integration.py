@@ -7,6 +7,7 @@ manufactures a positive admission by editing a saved record.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import unittest
@@ -21,15 +22,27 @@ from uuid import uuid4
 
 import httpx
 from bounded_arm_external_fixture import ExternalGuardProbe
-from bounded_arm_relocation_fixture import assert_relocated_arm_denied
+from bounded_arm_relocation_fixture import (
+    assert_initial_question_drift_denied,
+    assert_relocated_arm_denied,
+)
+from bounded_arm_reread_fixture import assert_registered_guard_reread_denials
 from provider_replay import ReplayMismatch, deny_network, request_digest, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import global_research_settings, project_types, rq_benchmarks
+from sigma import (
+    global_research_settings,
+    project_types,
+    rq_benchmarks,
+    rq_public_pilot,
+    rq_public_pilot_registry,
+)
+from sigma.rq_case_oracles import public_cases
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as admission
-from sigma.projects import ProjectError
+from sigma.projects import ProjectError, create_strategy, initialize_project
+from sigma.rq_matched_runs import account_registered_arm
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
@@ -232,7 +245,9 @@ async def exercise_registered_arm(
     expected_purposes: set[str],
     crash: bool = False,
     overrun_purpose: str | None = None,
-) -> None:
+    test_rereads: bool = False,
+    probe_external: bool = True,
+) -> tuple[Record, Record]:
     """Drive an actual independently registered mock-only arm through start/Resume.
 
     The caller must use the production preview/registration constructor and
@@ -263,7 +278,7 @@ async def exercise_registered_arm(
         read,
         validate,
         overrun_purpose=overrun_purpose,
-        external_probe=probe,
+        external_probe=probe if probe_external else None,
     )
     credential = {
         "mode": "api_key",
@@ -272,10 +287,19 @@ async def exercise_registered_arm(
         "status": "connected",
     }
     original_save = sessions._save
+    original_worker = sessions._worker
+    worker_release = asyncio.Event()
+    worker_release.clear()
+
+    async def deferred_worker(*args: Any, **kwargs: Any) -> Any:
+        await worker_release.wait()
+        return await original_worker(*args, **kwargs)
+
     with (
         patch.dict(os.environ, {"OPENAI_API_KEY": token}),
         synthetic_transport(credential, config, fixture) as verify_transport,
         probe.install(),
+        patch.object(sessions, "_worker", side_effect=deferred_worker),
     ):
         started = await sessions.start_session(
             path,
@@ -289,6 +313,24 @@ async def exercise_registered_arm(
         )
         assert started["id"] == identifier
         assert json.loads(entry_path.read_bytes())["claimed"] is True
+        queued = read()
+        assert queued["status"] == "queued"
+        assert queued["hard_budget_ledger"]["calls"] == []
+        try:
+            if test_rereads:
+                await assert_registered_guard_reread_denials(path, identifier)
+                # Cancel only the held scheduling task before any worker logic.
+                # Actual recovery creates the durable zero-call paused checkpoint.
+                task = sessions._tasks[identifier]
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                sessions._recover(read())
+                assert read()["status"] == "paused"
+                await assert_initial_question_drift_denied(path, identifier)
+                await assert_relocated_arm_denied(path, identifier)
+                await sessions.control_session(path, identifier, "resume")
+        finally:
+            worker_release.set()
         await wait_for(Path(path), identifier)
         if crash:
             assert probe.crash_image is not None
@@ -315,6 +357,7 @@ async def exercise_registered_arm(
         assert validate(read()) == marker
         verify_transport()
     assert not probe.forbidden_routes
+    return queued, read()
 
 
 class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -423,7 +466,192 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     expected_purposes=expected,
                     crash=crash,
                     overrun_purpose=overrun_purpose,
+                    test_rereads=crash,
                 )
+
+
+    async def test_four_real_public_preview_slots_registry_and_execution(self):
+        """Real distinct projects, immutable bridge, actual bounded workers, no live calls."""
+        case = public_cases()[0]
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                deny_network(),
+            ):
+                common = project_types.common_references()["research_standards_references"]
+                mathematical = next(
+                    item for item in project_types.builtin_types() if item.id == "mathematical"
+                )
+                project_types.replace_custom_types(
+                    [],
+                    reference_preferences_update={
+                        "common": {
+                            "research_standards_references": [row["url"] for row in common]
+                        },
+                        mathematical.id: {
+                            "research_standards_references": [
+                                row["url"] for row in mathematical.research_standards_references
+                            ]
+                        },
+                    },
+                )
+                settings = {"turn_limit": 1, "supervisor_mode": "none"}
+                model = "gpt-6.1-sol"
+                effort = "high"
+                config = {"available": True, "model": model, "reasoning_effort": effort}
+                deadline = (datetime.now(UTC) + timedelta(minutes=9)).isoformat()
+
+                async def preview(arm: str, index: int) -> Record:
+                    path = root / f"public-{index}.sigma"
+                    view = initialize_project(
+                        path,
+                        "Public fixture",
+                        rq_public_pilot.public_problem(case),
+                        research_mode="mathematical",
+                        ai_model=model,
+                        reasoning_effort=effort,
+                    )
+                    strategy = create_strategy(
+                        path, "Bounded route", "Derive and check the finite public facts."
+                    ).project.strategies[0]
+                    sessions.save_limits(
+                        str(path),
+                        {
+                            **sessions.NEW_DEFAULT_LIMITS,
+                            "session_duration_minutes": 10,
+                            "maximum_estimated_cost_usd": 5.0,
+                            "maximum_input_tokens_per_session": 200_000,
+                            "output_tokens_per_call": 4000,
+                        },
+                    )
+                    with patch.dict(os.environ, profiles()[arm].experiment_environment()):
+                        captured = await sessions.preview_bounded_arm(
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            session_id=str(uuid4()),
+                            model=model,
+                            reasoning_effort=effort,
+                            deadline_at=deadline,
+                            session_settings=settings,
+                            total_output_token_limit=16_000,
+                        )
+                    self.assertFalse(sessions._all(str(path)))
+                    profiles()[arm].verify_saved(captured)
+                    return captured
+
+                baseline = await preview(rq_public_pilot.ARMS[0], 0)
+                fixture_digest = rq_benchmarks.freeze(
+                    {"fixture": "bounded-real-wire-v1", "public_case": case["sha256"]}
+                )
+                plan = rq_public_pilot.freeze_public_pilot(
+                    baseline, case, fixture_sha256=fixture_digest
+                )
+                plan_consent = {
+                    "mode": "mock_fixture_only",
+                    "plan_sha256": plan["sha256"],
+                    "fixture_sha256": fixture_digest,
+                }
+                queued_by_slot = {}
+                baseline_used = False
+                for index, slot in enumerate(plan["slots"], start=1):
+                    if slot["arm"] == rq_public_pilot.ARMS[0] and not baseline_used:
+                        captured = baseline
+                        baseline_used = True
+                    else:
+                        captured = await preview(slot["arm"], index)
+                    queued_by_slot[slot["slot_id"]] = captured
+                args = {
+                    "baseline_admission": baseline,
+                    "case": case,
+                    "fixture_sha256": fixture_digest,
+                    "queued_by_slot": queued_by_slot,
+                    "consent": plan_consent,
+                    "transport_mode": "mock_fixture_only",
+                }
+                bridge = rq_public_pilot_registry.freeze_registry_bridge(
+                    plan, plan["sha256"], **args
+                )
+                projection = rq_public_pilot_registry.validate_logical_projection(
+                    bridge,
+                    bridge["sha256"],
+                    plan=plan,
+                    expected_plan_sha256=plan["sha256"],
+                    **args,
+                )
+                self.assertEqual(projection, bridge["logical_projection"])
+                self.assertFalse(bridge["matched_v3_comparison_eligible"])
+                self.assertEqual(len({row["registry_marker"]["project_id"] for row in bridge["slots"]}), 4)
+                (root / "public-plan.json").write_text(
+                    json.dumps({"plan": plan, "bridge": bridge, "previews": queued_by_slot})
+                )
+                credential_digest = admission.credential_fingerprint(
+                    "bounded-fixture-only-not-a-real-key"
+                )
+                registration_consent = {
+                    "mode": "mock_fixture_only",
+                    "bridge_sha256": bridge["sha256"],
+                    "plan_sha256": plan["sha256"],
+                    "fixture_sha256": fixture_digest,
+                    "credential_digest": credential_digest,
+                }
+                markers = rq_public_pilot_registry.register_fixture_bridge(
+                    bridge,
+                    bridge["sha256"],
+                    plan=plan,
+                    expected_plan_sha256=plan["sha256"],
+                    baseline_admission=baseline,
+                    case=case,
+                    fixture_sha256=fixture_digest,
+                    queued_by_slot=queued_by_slot,
+                    plan_consent=plan_consent,
+                    consent=registration_consent,
+                    credential_digest=credential_digest,
+                    transport_mode="mock_fixture_only",
+                )
+                accounts = []
+                for slot, marker in zip(bridge["slots"], markers, strict=True):
+                    self.assertEqual(marker, slot["registry_marker"])
+                    with patch.dict(
+                        os.environ, profiles()[slot["arm"]].experiment_environment()
+                    ):
+                        accepted, result = await exercise_registered_arm(
+                            marker,
+                            settings,
+                            config,
+                            expected_purposes={"investigator", "skeptic", "supervisor"},
+                            probe_external=slot["arm"] != rq_public_pilot.ARMS[0],
+                        )
+                    account = account_registered_arm(
+                        accepted, result, expected_marker_digest=marker["admission_digest"]
+                    )
+                    self.assertFalse(account["budget_exceeded"])
+                    self.assertTrue(account["durable_reservation_inventory_complete"])
+                    self.assertFalse(account["matched_comparison_eligible"])
+                    accounts.append(account)
+                self.assertEqual(len(accounts), 4)
+                self.assertEqual(len({row["slot_id"] for row in accounts}), 4)
+                (root / "public-fixture-accounts.json").write_text(json.dumps(accounts))
+                with self.assertRaises(ProjectError):
+                    await sessions.start_session(
+                        markers[0]["project_path"],
+                        markers[0]["strategy_ids"][0],
+                        str(uuid4()),
+                        markers[0]["project_id"],
+                        "api_key",
+                        session_settings=settings,
+                        matched_arm_slot=markers[0]["slot_id"],
+                    )
 
 
 if __name__ == "__main__":
