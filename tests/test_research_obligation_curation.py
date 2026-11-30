@@ -57,9 +57,7 @@ class CurationTests(unittest.TestCase):
                 ]
                 original = deepcopy(ledger)
                 checkpoint = deterministic_curation(ledger, policy_version=version)
-                curated, aliases = curated_dispatch_rows(
-                    ledger, checkpoint, policy_version=version
-                )
+                curated, aliases = curated_dispatch_rows(ledger, checkpoint, policy_version=version)
                 self.assertEqual(curated, original)
                 self.assertEqual(aliases, {})
                 selected, omitted, _ = dispatch_projection(
@@ -76,9 +74,7 @@ class CurationTests(unittest.TestCase):
                 curated[0]["scope_assumptions"].clear()
                 curated[0]["importance"]["level"] = "nonblocking_followup"
                 self.assertEqual(ledger, original)
-                self.assertEqual(
-                    deterministic_curation(ledger, policy_version=version), checkpoint
-                )
+                self.assertEqual(deterministic_curation(ledger, policy_version=version), checkpoint)
 
     def test_sparse_dense_dependency_validation_scaling(self):
         # Measure actual validation work, not timing-sensitive wall-clock gates.
