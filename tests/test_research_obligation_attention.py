@@ -25,10 +25,10 @@ from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 from sigma import chat, project_transfer, research_curation_service, research_sessions
 from sigma.projects import ProjectError
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
+from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_curation_funding import reserve_local
 from sigma.research_curation_transport import Liability
-from sigma.research_context_budget import compact_dispatch_context
-from sigma.research_obligation_attention import dispatch_projection, project_attention
+from sigma.research_obligation_attention import ATTENTION_V2, dispatch_projection, project_attention
 from sigma.research_obligation_curation import (
     deterministic_curation,
     ledger_revision,
@@ -208,8 +208,14 @@ class AttentionTests(unittest.TestCase):
             row("nonblocking", importance={"level": "nonblocking_followup"}),
         ]
         before = deepcopy(ledger)
-        projection = project_attention(ledger, active_limit=1)
+        projection = project_attention(
+            ledger, active_limit=1, prioritized_ids=frozenset({"nonblocking"}), policy_version=ATTENTION_V2
+        )
         self.assertEqual(projection.active_ids, ("actionable",))
+        self.assertEqual(
+            project_attention(ledger, active_limit=1, prioritized_ids=frozenset({"nonblocking"})).active_ids,
+            ("nonblocking",),
+        )
         self.assertEqual(ledger, before)
 
     def test_invalid_identity_or_cap_rejected(self):
@@ -327,16 +333,19 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_auxiliary_budget_exhaustion_preserves_feasible_research(self):
         # Derive a tight frozen input ceiling from a matched, no-auxiliary run.
         # It must still accommodate every ordinary conservative role reservation.
-        ceiling = await self._run_auxiliary_case("disabled")
-        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 2048)
+        ceiling = await self._run_auxiliary_case("disabled", budget_pressure=True)
+        assert isinstance(ceiling, int)
+        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 2048, budget_pressure=True)
 
-    async def _run_auxiliary_case(self, scenario, *, input_ceiling=600_000):
+    async def _run_auxiliary_case(self, scenario, *, input_ceiling=600_000, budget_pressure=False):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "curation.sigma"
             view, strategy, credential, config = await setup(path)
             ledger = [
                 row(
                     f"o{n:02}",
+                    text=(f"Research requirement o{n:02}: " + "Verify the detailed scoped condition. " * 20
+                          if budget_pressure else f"Research requirement o{n:02}"),
                     strategy_id=strategy.id,
                     source_refs=[
                         {
@@ -346,7 +355,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         }
                     ],
                 )
-                for n in range(20)
+                for n in range(48 if budget_pressure else 20)
             ]
             requests = []
             auxiliary_requests = []
@@ -398,7 +407,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 patch.dict(
                     os.environ,
                     {
-                        "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": ATTENTION_V2,
+                        "SIGMA_CURATION_MAXIMUM_ROWS": "48" if budget_pressure else "24",
+                        "SIGMA_CURATION_MAXIMUM_PAYLOAD_BYTES": "64000" if budget_pressure else "24000",
                         "SIGMA_OBLIGATION_ATTENTION_LIMIT": "5",
                         "SIGMA_OBLIGATION_MODEL_CURATION": (
                             "false" if scenario == "disabled" else "true"
@@ -678,13 +689,13 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         cleanup = [f"Format the bibliography for optional cleanup {n}" for n in range(20)]
         distinct = [f"Prove that labeled bound R{n} holds" for n in range(131)]
         new_distinct = [f"Prove that x is at most {n}" for n in range(1, 13)]
-        retained = [left for left, _ in pairs] + critical + distinct
+        retained = distinct + critical + [left for left, _ in pairs]
         added = [right for _, right in pairs] + cleanup + new_distinct
         self.assertEqual((len(retained), len(added)), (151, 48))
         measurements = {}
         with TemporaryDirectory() as directory:
-            for treatment in (False, True):
-                path = Path(directory) / f"history-{treatment}.sigma"
+            for arm, treatment, active_limit in (("control48", False, 48), ("curated48", True, 48), ("control80", False, 80)):
+                path = Path(directory) / f"history-{arm}.sigma"
                 view, strategy, credential, config = await setup(path)
                 session_id = str(uuid4())
                 origin = datetime(2026, 1, 1, tzinfo=UTC)
@@ -765,7 +776,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 for left, right in pairs:
                     a, b = sorted((by_text[left]["obligation_id"], by_text[right]["obligation_id"]))
                     expected[b] = a
-                planned = deterministic_curation(frozen)
+                planned = deterministic_curation(frozen, policy_version=ATTENTION_V2)
                 self.assertEqual(restore_aliases(frozen, planned), expected)
                 if treatment:
                     payload = json.loads(project_transfer.export_project(path))
@@ -786,7 +797,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(missing, 0)
                     self.assertEqual(
-                        restore_aliases(imported_frozen, deterministic_curation(imported_frozen)),
+                        restore_aliases(imported_frozen, deterministic_curation(imported_frozen, policy_version=ATTENTION_V2)),
                         expected,
                     )
                     with self.assertRaises(ValueError):
@@ -801,19 +812,17 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     output = investigation(1) if role == "investigator" else skeptic(1)
                     return httpx.Response(200, json=provider_response(output))
 
-                def uncurated(rows):
+                def uncurated(rows, *, policy_version=ATTENTION_V2):
                     return validate_curation(
-                        rows, {"base_revision": ledger_revision(rows), "operations": []}
+                        rows, {"base_revision": ledger_revision(rows), "operations": []}, policy_version=policy_version
                     )
 
                 with (
                     patch.dict(
                         os.environ,
                         {
-                            "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
-                            # Both arms retain 199 rows; compare two bounded dispatches.
-                            # The wide cap is not a request to bypass the hard wire limit.
-                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "48" if treatment else "80",
+                            "SIGMA_OBLIGATION_ATTENTION": ATTENTION_V2,
+                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": str(active_limit),
                             "SIGMA_OBLIGATION_MODEL_CURATION": "false",
                             "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
                         },
@@ -871,9 +880,14 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 critical_ids = {by_text[note]["obligation_id"] for note in critical}
                 self.assertTrue(critical_ids <= ids)
                 self.assertFalse({by_text[note]["obligation_id"] for note in cleanup} & ids)
-                measurements[treatment] = (len(ids), len(wire))
+                canonical_coverage = len({expected.get(identifier, identifier) for identifier in ids})
+                measurements[arm] = (len(ids), len(wire), canonical_coverage)
                 audit = saved["steps"][0]["provider_input_audit"]
                 self.assertEqual(audit["request_body_bytes"], len(wire))
+                attention_wire = audit["obligation_attention_wire"]
+                self.assertEqual(attention_wire["wire_count"], len(rows))
+                self.assertEqual(attention_wire["request_body_bytes"], len(wire))
+                self.assertEqual(attention_wire["wire_obligation_bytes"], len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
                 if treatment:
                     manifest = context["context_manifest"]["obligation_attention"]
                     self.assertEqual(manifest["alias_count"], 16)
@@ -907,7 +921,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                                 skeptic_context, {**review, "obligation_id": hidden}
                             )
                     research_sessions._validate_obligation_review_basis(
-                        skeptic_context, {**review, "obligation_id": sorted(supplied)[0]}
+                        skeptic_context, {**review, "obligation_id": min(supplied)}
                     )
                     self.assertEqual(
                         restore_aliases(
@@ -925,8 +939,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         after_by_id[original["obligation_id"]]["text"], original["text"]
                     )
-            self.assertLess(measurements[True][0], measurements[False][0])
-            self.assertLess(measurements[True][1], measurements[False][1])
+            self.assertGreater(measurements["curated48"][2], measurements["control48"][2])
+        self.assertLess(measurements["curated48"][0], measurements["control80"][0])
+            self.assertLess(measurements["curated48"][1], measurements["control80"][1])
             print(f"ONP-shaped offline wire counts/bytes: {measurements}")
 
 
