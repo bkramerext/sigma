@@ -208,3 +208,81 @@ unmetered local Personal calls keep their original history without transferring
 their token hold to new sponsor funding. Neither a new funding source nor
 a provider error replays an ambiguous historical auxiliary request. Existing
 hard-ledger and unresolved paid-liability guards still apply.
+
+## Closure-wave dependency and ownership audit (#1003)
+
+The executable child-module dependency check in
+`test_research_iteration_contracts.py::test_child_module_dependency_direction`
+checks exact direct SIGMA imports of the policy, adapters, scheduling classifier,
+budget, targeted context, context compaction, evidence-dependency and attention/
+curation-validation modules. It also checks their internal graph for cycles.
+The check intentionally excludes I/O services: the curation service/funding
+and optional evidence service use local imports of research_sessions for
+existing persistence, lock, authorization and budget callbacks. These are
+runtime service dependencies, not pure policy dependencies. They do not
+constitute fully typed immutable interfaces; replacing those callbacks would
+be a broader refactor, not justified solely by a dependency audit.
+
+| Boundary | Caller / authoritative owner | Compatibility invariant |
+|---|---|---|
+| Adaptive checkpoint | research_sessions / accepted pair transaction | Scheduler consumes selected question and accepted step IDs; no reranking |
+| after_pair, evidence_reopening, recheck_reopened_dispatch | research_sessions / existing strategy worker | Preview is not delivery; actual wire must match; no grant of access or budget |
+| project_attention, dispatch_projection | context assembly / saved scientific ledger | Projection copies only; original IDs, disposition and prerequisite basis retained |
+| validate_curation, validate_result, restore_delta | optional curation service / saved auxiliary attempts | Scoped validated administrative proposal only; no closure authority |
+| targeted_peer_candidates, select_prior_findings | role context assembly / evidence catalog | Relevance changes selection, not permission; hard guard remains authoritative |
+| acquisition_condition, acquisition_decision | optional evidence service / durable acquisition ledger | Changed trusted condition required; unknown pending dispatch not replayed |
+| reserve_before_dispatch, settle_after_response, mark_unknown | existing session and auxiliary funding admission | Single hard budget ledger; unknown liability retained |
+| budget_diagnostics, schedule diagnostics | session/API, batch CLI, paper input | Observational projection; parked is incomplete, ceilings are not completion targets |
+
+The prerequisite traversal `prerequisite_ids` builds an ID map once and visits
+any reachable ID at most once. With V rows and E dependency references, time
+and temporary storage are O(V+E), assuming amortized constant-time hash access;
+cycles terminate via the visited set. This statement is specific to that
+traversal, not all semantic consolidation or context assembly. No optimization
+or broader policy redesign follows from the bound alone.
+
+### Recovery and peer evidence constraints
+
+The combined-profile fault matrix exercises the actual provider wire at
+predispatch, accepted Investigator, accepted Skeptic, persisted proposal and
+committed-pair boundaries, then restores the pre-cancellation durable image,
+changes process defaults, resumes and checks exact accepted prefixes, request
+hashes, unique IDs, ledger settlements and export/import. Existing external
+three-lane and human reopening cases cover park and reactivation boundaries.
+This does not substitute for accepted auxiliary/evidence service faults.
+
+A peer request is authorized by the origin-role wire's visible or explicitly
+omitted artifact IDs and the matching saved lineage digest. A guessed future
+artifact ID or a changed digest must not bypass that fence. A newly committed
+peer artifact has a different identity from an old blocked dependency; treating
+it as an equivalent prerequisite requires an explicit attributable relationship,
+not a general relaxation of peer permissions. The exact peer reopening case
+remains a distinct acceptance question.
+
+The compiler-enabled parity fixture invokes the existing real reference compiler
+integration test under frozen legacy and paired contract settings and compares
+selected/omitted reference IDs, compact guidance and digest, metered compiler
+usage and ordered scientific artifacts. The combined-profile ambiguous HTTP
+fixture interrupts a real synthetic receipt after an accepted pair and accepted
+next Investigator, then verifies the exact settled prefix and unknown full
+reservation after durable recovery and export/import. It does not authorize a
+replacement request or claim scientific completion.
+
+The known-peer delivery fixture changes only the offline result-size ceiling
+for the initial request and unchanged resume. It retains the previously known
+same-session peer ID and saved digest, and then restores the ordinary ceiling
+before another explicit Resume. It requires the exact original pair in the
+actual reopened Investigator wire, not a new guessed peer identity. The narrow
+future contract for a genuinely new peer result would need an explicit scoped
+prerequisite request (origin role, receiving strategy, relevant authorized peer
+scope, condition identity), trusted immutable artifact attribution after commit,
+versioned revalidation before dispatch and negative tests for stale, foreign,
+retracted, unrelated and unchanged results. No permission expansion is made here.
+The T95 Chrome fixture generates a separate parked project through the real
+worker using offline HTTP, then opens it through the real API/UI and checks
+visible incomplete status, unused call slots, Resume affordance and saved bytes.
+
+The same five-boundary recovery, ambiguous HTTP dispatch and attributable peer
+reactivation fixtures run under both frozen combined deterministic attention-v1
+and attention-v2 arms. Each preserves the original scientific and accounting
+assertions and validates the saved profile rather than assuming current defaults.

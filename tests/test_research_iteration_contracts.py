@@ -189,6 +189,65 @@ class IterationContractTests(unittest.TestCase):
                     )
                 )
 
+    def test_child_module_dependency_direction(self):
+        """Policy/projection modules cannot acquire orchestration or provider authority."""
+        root = Path(__file__).resolve().parents[1] / "src/sigma"
+        dependencies = {
+            "research_iteration": set(),
+            "research_iteration_checkpoints": {"research_iteration"},
+            "research_adaptive_iteration": {"research_iteration"},
+            "research_adaptive_iteration_records": {
+                "research_adaptive_iteration",
+                "research_evidence_dependencies",
+                "research_iteration",
+            },
+            "research_adaptive_schedule": {"research_budget", "research_iteration"},
+            "research_budget": set(),
+            "research_evidence_dependencies": set(),
+            "research_targeted_context": {"research_context_access"},
+            "research_context_budget": {
+                "research_context_access",
+                "research_evidence_catalog",
+            },
+            "research_obligation_attention": {"obligation_lifecycle"},
+            "research_obligation_curation": {
+                "obligation_lifecycle",
+                "research_obligation_attention",
+            },
+            "research_curation_requests": {
+                "obligation_lifecycle",
+                "research_obligation_attention",
+                "research_obligation_curation",
+            },
+        }
+        graph = {}
+        for module, allowed in dependencies.items():
+            with self.subTest(module=module):
+                imports = ast.walk(ast.parse((root / f"{module}.py").read_text()))
+                actual = set()
+                for node in imports:
+                    if isinstance(node, ast.ImportFrom):
+                        if node.module == "sigma" or node.level:
+                            actual.update(alias.name for alias in node.names)
+                        elif node.module and node.module.startswith("sigma."):
+                            actual.add(node.module.split(".")[1])
+                    elif isinstance(node, ast.Import):
+                        actual.update(
+                            alias.name.split(".")[1]
+                            for alias in node.names
+                            if alias.name.startswith("sigma.")
+                        )
+                self.assertEqual(actual, allowed)
+                graph[module] = actual & dependencies.keys()
+
+        def visit(module, ancestors):
+            self.assertNotIn(module, ancestors, "Child dependency cycle")
+            for target in graph[module]:
+                visit(target, ancestors | {module})
+
+        for module in graph:
+            visit(module, set())
+
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_saved_dispatch_and_pair_through_real_worker(self):
