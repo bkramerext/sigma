@@ -4,6 +4,7 @@ The mock provider reacts to actual selected questions; these assertions concern
 behavior and provenance, not measured research quality or scientific validity.
 """
 
+import asyncio
 import json
 import os
 import unittest
@@ -25,11 +26,19 @@ from test_research_obligation_attention import row
 
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
+from sigma.research_adaptive_iteration import AdaptivePolicy
+from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
 
 class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_combined_profile_three_strategy_dispatch(self):
+        await self._exercise_combined(restart=False)
+
+    async def test_combined_profile_recovers_committed_parked_pair(self):
+        await self._exercise_combined(restart=True)
+
+    async def _exercise_combined(self, *, restart):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "integrated.sigma"
             view, first, credential, config = await setup(path)
@@ -77,6 +86,34 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
             requests = {}
+            original_save = sessions._save
+            crash_snapshot = None
+            if restart:
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "maximum_estimated_cost_usd": 10.0,
+                        "maximum_input_tokens_per_session": 2_000_000,
+                    },
+                )
+
+            def save_then_interrupt(project_path, record):
+                nonlocal crash_snapshot
+                original_save(project_path, record)
+                if (
+                    restart
+                    and crash_snapshot is None
+                    and record["status"] == "running"
+                    and len(record["artifacts"]) == 3
+                    and all(step.get("status") != "running" for step in record["steps"])
+                    and any(
+                        branch.get("adaptive_schedule", {}).get("state") == "parked"
+                        for branch in record["strategy_runs"]
+                    )
+                ):
+                    crash_snapshot = sessions._read(str(path), record["id"])
+                    raise asyncio.CancelledError
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -161,6 +198,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 ),
                 patch.object(sessions, "execution_capabilities", return_value=[]),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -172,6 +210,31 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     session_settings={"turn_limit": 3, "supervisor_mode": "none"},
                 )
                 await wait_for(path, started["id"])
+                if restart:
+                    assert crash_snapshot is not None, "Expected committed parked-pair boundary"
+                    self.assertEqual(len(requests), 6)
+                    preserved = [row["id"] for row in crash_snapshot["artifacts"]]
+                    self.assertEqual(len(preserved), 3)
+                    ledger_before = crash_snapshot["hard_budget_ledger"]
+                    self.assertIsNotNone(ledger_before)
+                    self.assertTrue(
+                        all(item["status"] == "settled" for item in ledger_before["calls"])
+                    )
+                    original_save(str(path), crash_snapshot)
+                    sessions._recover(sessions._read(str(path), started["id"]))
+                    paused = sessions._read(str(path), started["id"])
+                    self.assertEqual(paused["status"], "paused")
+                    self.assertEqual(paused["hard_budget_ledger"], ledger_before)
+                    os.environ.update(profiles()["paired_control"].environment())
+                    original_propose = AdaptivePolicy.propose
+
+                    def guard_replay(policy, observation):
+                        self.assertGreater(observation.pair.scope.cycle, 1)
+                        return original_propose(policy, observation)
+
+                    with patch.object(AdaptivePolicy, "propose", new=guard_replay):
+                        await sessions.control_session(str(path), started["id"], "resume")
+                        await wait_for(path, started["id"])
                 saved = sessions._read(str(path), started["id"])
 
             profile.verify_saved(saved)
@@ -202,6 +265,25 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(saved["artifacts"]), 8)
             self.assertEqual(len(requests), 16)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
+            if restart:
+                assert crash_snapshot is not None
+                before = crash_snapshot["hard_budget_ledger"]
+                after = saved["hard_budget_ledger"]
+                self.assertEqual(saved["artifacts"][:3], crash_snapshot["artifacts"])
+                self.assertEqual(after["calls"][: len(before["calls"])], before["calls"])
+                self.assertEqual(after["call_limit"], before["call_limit"])
+                self.assertEqual(after["input_token_limit"], before["input_token_limit"])
+                self.assertEqual(after["cost_limit_usd"], before["cost_limit_usd"])
+                self.assertTrue(all(row["status"] == "settled" for row in after["calls"]))
+                observed = totals(after)
+                self.assertLessEqual(observed["calls_including_unknown"], after["call_limit"])
+                self.assertLessEqual(
+                    observed["input_tokens_used_or_reserved"], after["input_token_limit"]
+                )
+                self.assertLessEqual(observed["cost_usd_used_or_reserved"], after["cost_limit_usd"])
+                self.assertEqual(
+                    len({row["call_id"] for row in after["calls"]}), len(after["calls"])
+                )
             for key, (_, byte_count) in requests.items():
                 self.assertLessEqual(byte_count, sessions._agent_wire_guard_bytes(saved))
                 step = next(
