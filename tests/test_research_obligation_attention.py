@@ -120,6 +120,32 @@ class AttentionTests(unittest.TestCase):
         self.assertEqual(ledger[0]["status"], "addressed")
         self.assertEqual(ledger[2]["status"], "unresolved")
 
+    def test_defer_until_supported_prerequisite_without_closing(self):
+        ledger = [
+            row("prerequisite"),
+            row("dependent", status="blocked", depends_on=["prerequisite"]),
+            row(
+                "critical",
+                depends_on=["prerequisite"],
+                importance={"level": "objective_blocking"},
+            ),
+        ]
+        original = deepcopy(ledger)
+        projection = project_attention(ledger, active_limit=3)
+        entries = {item.obligation_id: item for item in projection.entries}
+        self.assertEqual(entries["dependent"].state, "deferred")
+        self.assertEqual(entries["dependent"].reopening_ids, ("prerequisite",))
+        self.assertEqual(entries["critical"].state, "active")
+        self.assertEqual(entries["prerequisite"].state, "active")
+        self.assertEqual(ledger, original)
+        ledger[0]["status"] = "addressed"
+        self.assertNotIn("dependent", project_attention(ledger).active_ids)
+        ledger[0]["justification_status"] = "accepted_exact_wire"
+        self.assertIn("dependent", project_attention(ledger).active_ids)
+        self.assertEqual(ledger[1]["status"], "blocked")
+        ledger[0]["status"] = "unresolved"
+        self.assertNotIn("dependent", project_attention(ledger).active_ids)
+
     def test_invalid_identity_or_cap_rejected(self):
         with self.assertRaises(ValueError):
             project_attention([row("same"), row("same")])

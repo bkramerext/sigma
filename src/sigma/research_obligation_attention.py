@@ -24,6 +24,7 @@ class AttentionEntry:
     obligation_id: str
     state: AttentionState
     reason: str
+    reopening_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +66,7 @@ def project_attention(
     protected = set(protected_ids) | required
     routine: list[str] = []
     entries: dict[str, AttentionEntry] = {}
+    by_id = {row["obligation_id"]: row for row in ledger}
     for row in open_rows:
         identifier = row["obligation_id"]
         importance = row.get("importance")
@@ -76,6 +78,17 @@ def project_attention(
             or not row.get("text_complete", True)
         ):
             entries[identifier] = AttentionEntry(identifier, "active", "protected")
+        elif missing := tuple(
+            sorted(
+                dependency
+                for dependency in row.get("depends_on", [])
+                if by_id.get(dependency, {}).get("status") != "addressed"
+                or by_id.get(dependency, {}).get("justification_status") != "accepted_exact_wire"
+            )
+        ):
+            entries[identifier] = AttentionEntry(
+                identifier, "deferred", "unresolved_prerequisite", missing
+            )
         elif row.get("kind") == "administrative" and level == "nonblocking_followup":
             entries[identifier] = AttentionEntry(
                 identifier, "deprioritized", "explicit_nonblocking_administration"
@@ -159,6 +172,17 @@ def dispatch_projection(
         "active_count_before_wire_budget": len(active),
         "deferred_count": sum(item.state == "deferred" for item in projection.entries),
         "deprioritized_count": sum(item.state == "deprioritized" for item in projection.entries),
+        "prerequisite_deferred_count": sum(
+            item.reason == "unresolved_prerequisite" for item in projection.entries
+        ),
+        "reopening_conditions": [
+            {
+                "obligation_id": item.obligation_id,
+                "require_addressed_with_accepted_basis": list(item.reopening_ids),
+            }
+            for item in projection.entries
+            if item.reopening_ids
+        ][:32],
         "active_limit": active_limit,
         "protected_overflow": projection.protected_overflow,
         "qualification": "Attention only; omitted requirements remain in saved scientific history.",
