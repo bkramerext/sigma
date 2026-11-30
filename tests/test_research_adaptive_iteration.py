@@ -321,9 +321,7 @@ class AdaptivePolicyTests(unittest.TestCase):
         saved = build_checkpoint(record, branch, self.pair, {}, output)
         self.assertEqual(len(saved["candidates"]), 2)
         self.assertEqual(saved["selected"]["dependency"]["dependency_id"], "source-b")
-        self.assertEqual(
-            [row["disposition"] for row in saved["reviews"]], ["blocked", "selected"]
-        )
+        self.assertEqual([row["disposition"] for row in saved["reviews"]], ["blocked", "selected"])
         self.assertEqual(selected_question(self.pair, saved), question)
         legacy = build_checkpoint(
             {**record, "iteration_policy_config": {"candidate_limit": 6, "repeat_limit": 1}},
@@ -386,7 +384,9 @@ class AdaptivePolicyTests(unittest.TestCase):
             ),
         ):
             self.assertIsNotNone(
-                build_checkpoint(record, branch, self.pair, current_investigation, review)["selected"]
+                build_checkpoint(record, branch, self.pair, current_investigation, review)[
+                    "selected"
+                ]
             )
 
     def test_supervisor_redirect_is_process_only_and_yields_to_targeted_priority(self):
@@ -836,9 +836,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(reviews[blocked["candidate_id"]], "blocked")
             self.assertNotIn(paraphrase, [row["question"] for row in adaptive["candidates"]])
-            self.assertEqual(
-                final["steps"][2]["iteration_dispatch"]["question"], alternative
-            )
+            self.assertEqual(final["steps"][2]["iteration_dispatch"]["question"], alternative)
             self.assertEqual(
                 final["artifacts"][1]["investigator_output"]["claim"],
                 "The local recurrence value is 8",

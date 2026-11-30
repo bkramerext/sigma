@@ -470,9 +470,7 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
         raw_candidates = checkpoint["candidates"]
         if not isinstance(raw_candidates, list) or len(raw_candidates) > policy.candidate_limit:
             raise ValueError("Saved candidate cap exceeded")
-        candidates = tuple(
-            _restore_opportunity(pair, item, revision) for item in raw_candidates
-        )
+        candidates = tuple(_restore_opportunity(pair, item, revision) for item in raw_candidates)
         ids = [item.candidate_id for item in candidates]
         reviews = tuple(CandidateReview(**row) for row in checkpoint["reviews"])
         if [row.candidate_id for row in reviews] != ids:
