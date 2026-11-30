@@ -1690,5 +1690,174 @@ class MatchedRunTests(unittest.TestCase):
                 replay_comparator(plan, plan["sha256"], starting, changed)
 
 
+class BoundedArmRegistryTests(unittest.TestCase):
+    def test_registry_consumes_slot_once_and_rejects_drift(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import UTC, datetime, timedelta
+        from unittest.mock import patch
+        from uuid import uuid4
+
+        from sigma.projects import ProjectError
+        from sigma.research_method_sources import methodology_digest
+        from sigma.rq_bounded_admission import (
+            KEY,
+            admission_controls_digest,
+            claim_arm,
+            credential_fingerprint,
+            freeze_marker,
+            register_arm,
+            registered_arm,
+            validate_credential,
+            validate_execution_record,
+            validate_saved_arm,
+            validate_wire_reservation,
+        )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "arm.sigma"
+            path.mkdir()
+            sources: dict[str, Any] = {"sources": []}
+            sources["sha256"] = methodology_digest(sources)
+            settings = {"brainstorm_mode": False, "supervisor_mode": "none"}
+            limits = {
+                "call_limit": 4,
+                "input_token_limit": 100_000,
+                "output_tokens_per_call": 256,
+                "total_output_token_limit": 512,
+                "cost_limit_usd": 1.0,
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 5.0,
+            }
+            strategy_id = str(uuid4())
+            questions = [{"strategy_id": strategy_id, "question": "Test the bounded claim."}]
+            runs = [{"strategy_id": strategy_id, "current_question": questions[0]["question"]}]
+            fields = {
+                "slot_id": str(uuid4()),
+                "project_id": str(uuid4()),
+                "project_path": str(path),
+                "session_id": str(uuid4()),
+                "idempotency_key": str(uuid4()),
+                "manifest_digest": "a" * 64,
+                "source_digest": sources["sha256"],
+                "identity_hash": hashlib.sha256(b"api_key").hexdigest(),
+                "guard_state_hash": "c" * 64,
+                "controls_digest": admission_controls_digest(
+                    {
+                        "scheduler_version": 2,
+                        "strategy_runs": runs,
+                        "matched_arm_initial_questions": questions,
+                        "session_settings": settings,
+                        "research_method_sources": sources,
+                    }
+                ),
+                "settings_digest": rq.freeze({"settings": settings}),
+                "strategy_ids": [strategy_id],
+                "model": "gpt-6-luna",
+                "reasoning_effort": "low",
+                "mode": "api_key",
+                "funding_source": "api_key",
+                "deadline_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+                "limits": limits,
+            }
+            with patch("sigma.rq_bounded_admission.local_projects_root", return_value=root):
+                marker = freeze_marker(fields)
+                fingerprint = credential_fingerprint("synthetic-test-credential")
+                register_arm(marker, credential_digest=fingerprint)
+                self.assertEqual(registered_arm(str(path), fields["project_id"]), marker)
+                with self.assertRaises(ProjectError):
+                    register_arm(marker, credential_digest=fingerprint)
+
+                def attempt_claim():
+                    try:
+                        claim_arm(marker)
+                    except ProjectError:
+                        return False
+                    return True
+
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    self.assertEqual(
+                        sorted(workers.map(lambda _: attempt_claim(), range(2))), [False, True]
+                    )
+                # A crash after the claim cannot grant a fresh claim.
+                with self.assertRaises(ProjectError):
+                    claim_arm(marker)
+
+                record = {
+                    **{
+                        key: marker[key]
+                        for key in (
+                            "project_id",
+                            "project_path",
+                            "idempotency_key",
+                            "model",
+                            "reasoning_effort",
+                            "identity_hash",
+                            "mode",
+                            "funding_source",
+                            "deadline_at",
+                            "guard_state_hash",
+                            "strategy_ids",
+                        )
+                    },
+                    "id": marker["session_id"],
+                    "cloud_sponsored": False,
+                    "scheduler_version": 2,
+                    "strategy_runs": runs,
+                    "matched_arm_initial_questions": questions,
+                    "session_settings": settings,
+                    "research_method_sources": sources,
+                    "hard_budget_ledger": {**limits, "version": 1, "strict_output_cap": True},
+                    "call_limit": limits["call_limit"],
+                    "output_token_limit": limits["output_tokens_per_call"],
+                    "maximum_input_tokens_per_session": limits["input_token_limit"],
+                    "maximum_estimated_cost_usd": limits["cost_limit_usd"],
+                    KEY: marker,
+                }
+                self.assertEqual(validate_saved_arm(record, str(path)), marker)
+                wire = b"{}"
+                call_id = str(uuid4())
+                row = {
+                    "call_id": call_id,
+                    "status": "reserved",
+                    "purpose": "role",
+                    "request_body_bytes": len(wire),
+                    "request_body_sha256": hashlib.sha256(wire).hexdigest(),
+                    "output_token_reservation": 256,
+                }
+                record["hard_budget_ledger"]["calls"] = [row]
+                validate_wire_reservation(record, call_id, wire, 256)
+                for key, value in (
+                    ("purpose", "supervisor"),
+                    ("request_body_bytes", 3),
+                    ("status", "unknown"),
+                    ("output_token_reservation", 255),
+                    ("request_body_sha256", "0" * 64),
+                ):
+                    with self.subTest(reservation_field=key), self.assertRaises(ProjectError):
+                        record["hard_budget_ledger"]["calls"] = [{**row, key: value}]
+                        validate_wire_reservation(record, call_id, wire, 256)
+                record["hard_budget_ledger"]["calls"] = [row]
+                validate_credential(marker, "synthetic-test-credential", "api_key")
+                with self.assertRaises(ProjectError):
+                    validate_credential(marker, "different-credential", "api_key")
+                without_marker = {key: value for key, value in record.items() if key != KEY}
+                with self.assertRaises(ProjectError):
+                    validate_execution_record(without_marker, str(path))
+                for field, replacement in (
+                    ("model", "different"),
+                    ("matched_arm_initial_questions", []),
+                    ("deadline_at", "2027-01-01T00:00:00+00:00"),
+                    ("call_limit", 100),
+                    (KEY, None),
+                ):
+                    with self.subTest(field=field), self.assertRaises(ProjectError):
+                        validate_saved_arm({**record, field: replacement}, str(path))
+                with self.assertRaises(ProjectError):
+                    validate_saved_arm(record, str(root / "copied.sigma"))
+                with self.assertRaises(ProjectError):
+                    registered_arm(str(path), str(uuid4()))
+
+
 if __name__ == "__main__":
     unittest.main()
