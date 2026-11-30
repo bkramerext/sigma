@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -77,6 +78,18 @@ class RequestPolicy:
             raise ValueError("Invalid administrative curation request policy")
 
 
+def frozen_request_policy() -> dict[str, Any]:
+    """Server-owned opt-in policy frozen when the Session is created."""
+    defaults = RequestPolicy()
+    values = {
+        field: int(os.environ.get("SIGMA_CURATION_" + field.upper(), str(value)))
+        for field, value in asdict(defaults).items()
+        if field != "enabled"
+    }
+    enabled = os.environ.get("SIGMA_OBLIGATION_MODEL_CURATION", "false").lower() == "true"
+    return asdict(RequestPolicy(enabled=enabled, **values))
+
+
 def _encoded(value: Any) -> bytes:
     return json.dumps(
         value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -135,6 +148,7 @@ def prepare_request(
     effort: str,
     mode: str,
     attempts: Sequence[Mapping[str, Any]],
+    session_id: str = "",
 ) -> dict[str, Any]:
     """Return a bounded plan or a reason to use deterministic attention.
 
@@ -222,6 +236,7 @@ def prepare_request(
     request_id = _digest(
         {
             "version": VERSION,
+            "session_id": session_id,
             "strategy_id": strategy_id,
             "cycle": cycle,
             "revision": revision,
@@ -232,6 +247,7 @@ def prepare_request(
         "status": "prepared",
         "version": VERSION,
         "request_id": request_id,
+        "session_id": session_id,
         "strategy_id": strategy_id,
         "cycle": cycle,
         "base_revision": revision,
@@ -342,6 +358,17 @@ def restore_delta(
             "payload": payload,
         }
     )
+    if "session_id" in plan:
+        expected = _digest(
+            {
+                "version": VERSION,
+                "session_id": plan["session_id"],
+                "strategy_id": plan.get("strategy_id"),
+                "cycle": plan.get("cycle"),
+                "revision": plan.get("base_revision"),
+                "payload": payload,
+            }
+        )
     if expected != plan["request_id"]:
         raise ValueError("Administrative curation payload identity mismatch")
     wire = json.loads(payload["input"])

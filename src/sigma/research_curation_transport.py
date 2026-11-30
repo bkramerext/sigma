@@ -8,9 +8,11 @@ the caller must persist and reserve before invoking it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 import httpx
@@ -59,8 +61,6 @@ def same_binding(
     original: Mapping[str, Any], current: Mapping[str, Any], *, identity_hash: str
 ) -> bool:
     """Compare account, transport and secret binding without saving credentials."""
-    from hashlib import sha256
-
     identity = current.get("identity")
     return (
         isinstance(identity, str)
@@ -72,8 +72,7 @@ def same_binding(
         )
         and (
             model_dispatch.uses_personal_worker(current)
-            or isinstance(current.get("token"), str)
-            and bool(current["token"])
+            or (isinstance(current.get("token"), str) and bool(current["token"]))
         )
     )
 
@@ -92,8 +91,6 @@ async def dispatch(
     malformed response remains uncertain; callers must not release liability.
     Personal worker errors propagate without trying direct HTTP.
     """
-    import asyncio
-
     if timeout <= 0 or credential.get("status") != "connected":
         raise ProjectError("Auxiliary provider connection unavailable")
     mode = credential.get("mode")

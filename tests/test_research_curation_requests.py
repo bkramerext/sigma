@@ -71,6 +71,12 @@ class CurationRequestTests(unittest.TestCase):
         )
         self.assertNotIn("max_output_tokens", plan(rows, mode="chatgpt")["payload"])
 
+    def test_request_identity_is_session_specific(self):
+        rows = ledger()
+        left = plan(rows, session_id="session-a")
+        right = plan(rows, session_id="session-b")
+        self.assertNotEqual(left["request_id"], right["request_id"])
+
     def test_replayed_attention_changes_projection_not_science(self):
         rows = ledger()
         original = deepcopy(rows)

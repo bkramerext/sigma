@@ -112,7 +112,7 @@ from sigma.research_context_budget import (
     compact_dispatch_context,
     finalize_dispatch_evidence,
 )
-from sigma.research_curation_requests import restore_delta
+from sigma.research_curation_requests import frozen_request_policy, restore_delta
 from sigma.research_epistemics import (
     OUTCOME_POLICY_VERSION,
     argument_availability,
@@ -5785,6 +5785,9 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         ) or any(
             isinstance(review, dict) and review.get("status") == "running"
             for review in record.get("supervisor_reviews", [])
+        ) or any(
+            isinstance(item, dict) and item.get("status") == "running"
+            for item in record.get("obligation_curation_attempts", [])
         )
         try:
             unsettled = cloud_research.has_reserved_calls(record["id"])
@@ -5835,6 +5838,7 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         from sigma.research_curation_service import recover_interrupted_curation
 
         recover_interrupted_curation(record)
+        _refresh_token_accounting(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
                 continue
@@ -5949,6 +5953,9 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         ) or any(
             isinstance(review, dict) and review.get("status") == "interrupted"
             for review in record.get("supervisor_reviews", [])
+        ) or any(
+            isinstance(item, dict) and item.get("attempt_status") == "unknown"
+            for item in record.get("obligation_curation_attempts", [])
         )
         record["message"] = (
             "Backend restarted with an unsettled provider reservation or call. "
@@ -7113,6 +7120,27 @@ def _sponsored_attempts_to_preserve(record: dict[str, Any]) -> list[str]:
                 "reference compiler has no verifiable saved reservation."
             )
         attempts.append(attempt_id)
+    for auxiliary in record.get("obligation_curation_attempts", []):
+        if not isinstance(auxiliary, dict) or auxiliary.get("attempt_status") not in {
+            "preparing",
+            "dispatched_unknown",
+            "unknown",
+        }:
+            continue
+        if auxiliary.get("funding_provenance") == "sponsored_chatgpt_preserved":
+            continue
+        amount = auxiliary.get("cost_reserve")
+        identifier = auxiliary.get("request_id")
+        if (
+            not isinstance(amount, (int, float))
+            or isinstance(amount, bool)
+            or not math.isfinite(amount)
+            or amount <= 0
+            or not isinstance(identifier, str)
+            or not identifier
+        ):
+            raise ProjectError("Cannot safely switch connection: missing auxiliary reservation.")
+        attempts.append(identifier)
     if len(attempts) != len(set(attempts)):
         raise ProjectError("Saved sponsored provider attempt identifiers conflict.")
     return attempts
@@ -7202,6 +7230,13 @@ def _validate_provider_transport_change(
     reserved = record.get("estimated_cost_reserved_usd") or 0.0
     if type(reserved) not in (int, float) or not math.isfinite(reserved) or reserved < 0:
         raise ProjectError("Cannot change provider transport with invalid cost accounting.")
+    if any(
+        isinstance(item, dict)
+        and item.get("attempt_status") in {"preparing", "dispatched_unknown", "unknown"}
+        and item.get("funding_provenance") != "sponsored_chatgpt_preserved"
+        for item in record.get("obligation_curation_attempts", [])
+    ) and not retire_sponsor:
+        raise ProjectError("Cannot change provider transport with unresolved auxiliary usage.")
     if reserved > 0 and not retire_sponsor:
         raise ProjectError("Cannot change provider transport with outstanding cost reservations.")
     ledger = record.get("hard_budget_ledger")
@@ -7272,6 +7307,11 @@ def _rebind_provider_transport(
                     old_step["status"] = "interrupted"
                     old_step["failure_kind"] = "interrupted"
                 old_step["attempt_status"] = "unknown"
+        for auxiliary in record.get("obligation_curation_attempts", []):
+            if isinstance(auxiliary, dict) and auxiliary.get("request_id") in pending_ids:
+                auxiliary["funding_provenance"] = "sponsored_chatgpt_preserved"
+                auxiliary["status"] = "fallback"
+                auxiliary["attempt_status"] = "unknown"
         compiler = record.get("reference_compilation")
         if isinstance(compiler, dict) and compiler.get("attempt_id") in pending_ids:
             compiler["funding_provenance"] = "sponsored_chatgpt_preserved"
@@ -7767,6 +7807,10 @@ async def start_session(
         raise ProjectError("Invalid obligation attention limit") from exc
     if not 1 <= attention_limit <= 512:
         raise ProjectError("Invalid obligation attention limit")
+    try:
+        curation_policy = frozen_request_policy() if attention_version == ATTENTION_VERSION else {}
+    except (TypeError, ValueError) as exc:
+        raise ProjectError("Invalid administrative curation policy") from exc
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8201,10 +8245,8 @@ async def start_session(
                         record["obligation_attention"] = {
                             "version": attention_version,
                             "active_limit": attention_limit,
-                            "model_curation_enabled": os.environ.get(
-                                "SIGMA_OBLIGATION_MODEL_CURATION", "false"
-                            ).lower()
-                            == "true",
+                            "model_curation_enabled": curation_policy.get("enabled", False),
+                            "request_policy": curation_policy,
                             "model": os.environ.get(
                                 "SIGMA_OBLIGATION_CURATION_MODEL", "gpt-6-luna"
                             ),
@@ -14762,6 +14804,9 @@ def _portfolio_has_pending_reservation(
     return any(
         step.get("status") == "running" and step.get("id") != exclude_step_id
         for step in record.get("steps", [])
+    ) or any(
+        item.get("status") == "running"
+        for item in record.get("obligation_curation_attempts", [])
     )
 
 
