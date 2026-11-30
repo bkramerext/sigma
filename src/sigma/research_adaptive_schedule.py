@@ -251,8 +251,7 @@ class EvidenceReopeningFacts:
             or (self.question is not None and not isinstance(self.question, str))
             or not isinstance(self.condition_fingerprint, str)
             or any(
-                not isinstance(items, frozenset)
-                or any(not isinstance(item, str) for item in items)
+                not isinstance(items, frozenset) or any(not isinstance(item, str) for item in items)
                 for items in (self.delivered_fingerprints, self.rejected_fingerprints)
             )
             or len(self.rejected_fingerprints) > MAX_REJECTED_PREVIEW_FINGERPRINTS
@@ -324,9 +323,7 @@ def propose_human_reopening(facts: HumanReopeningFacts) -> ReopeningProposal | N
     )
 
 
-def apply_reopening(
-    decision: Mapping[str, Any], proposal: ReopeningProposal
-) -> dict[str, Any]:
+def apply_reopening(decision: Mapping[str, Any], proposal: ReopeningProposal) -> dict[str, Any]:
     """Persistence adapter: the caller owns and replaces the saved schedule."""
     result = {
         **_fresh_reopening_state(decision),
@@ -466,7 +463,9 @@ def evidence_reopening_facts(
     condition = decision.get("reopening")
     strategy = final_context.get("strategy")
     question = decision.get("blocked_question")
-    if not isinstance(condition, dict) or not isinstance(condition.get("condition_fingerprint"), str):
+    if not isinstance(condition, dict) or not isinstance(
+        condition.get("condition_fingerprint"), str
+    ):
         return None
     matches = [
         row
@@ -590,8 +589,7 @@ class ReopeningWireFacts:
             )
             or (self.reason is not None and not isinstance(self.reason, str))
             or any(
-                not isinstance(items, frozenset)
-                or any(not isinstance(item, str) for item in items)
+                not isinstance(items, frozenset) or any(not isinstance(item, str) for item in items)
                 for items in (
                     self.supplied_guidance,
                     self.expected_guidance,
@@ -652,7 +650,8 @@ def reopening_wire_facts(
             if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
         ]
     return ReopeningWireFacts(
-        scope_matches=isinstance(strategy, dict) and strategy.get("id") == branch.get("strategy_id"),
+        scope_matches=isinstance(strategy, dict)
+        and strategy.get("id") == branch.get("strategy_id"),
         question_matches=context.get("question") == decision.get("question"),
         reason=reason if isinstance(reason, str) else None,
         supplied_guidance=frozenset(

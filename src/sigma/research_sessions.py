@@ -21130,9 +21130,12 @@ def _reconsider_parked_strategies(record: dict[str, Any]) -> None:
                 if admission.eligible()
                 else None
             )
-            if proposal is None and adaptive_reopening_admission(
-                record, branch, time_remaining=_call_timeout_seconds(record) > 0
-            ).eligible():
+            if (
+                proposal is None
+                and adaptive_reopening_admission(
+                    record, branch, time_remaining=_call_timeout_seconds(record) > 0
+                ).eligible()
+            ):
                 question = branch["adaptive_schedule"].get("blocked_question")
                 if isinstance(question, str) and question:
                     try:
