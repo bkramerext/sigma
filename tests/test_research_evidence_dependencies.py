@@ -337,6 +337,84 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(project_evidence._read(str(path), ledger_member), raw)
 
+    def test_durable_condition_cycle_cap_revocation_and_pending(self):
+        url = "https://example.org/evidence"
+        session_id = str(uuid4())
+        calls = []
+
+        def fail(target):
+            calls.append(target)
+            raise ValueError("http_403")
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "retry-fences.sigma"
+            initialize_project(path, "Retry fences", "Conditional evidence")
+            with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+                def acquire(condition, *, allowed=True, cap=3, transport=fail):
+                    return research_supplied_evidence.acquire_external_evidence(
+                        str(path),
+                        session_id,
+                        url,
+                        query="conditional evidence",
+                        approved_urls=frozenset({url}),
+                        attempt_limit=cap,
+                        transport=transport,
+                        retry_condition=condition,
+                        authority_check=lambda: allowed,
+                    )
+
+                a, b, c = "a" * 64, "b" * 64, "c" * 64
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(acquire(b, allowed=False)["status"], "denied")
+                self.assertEqual(calls, [url])
+                self.assertEqual(acquire(b)["status"], "unavailable")
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(calls, [url, url])
+
+                def interrupted(target):
+                    calls.append(target)
+                    raise KeyboardInterrupt
+
+                with self.assertRaises(KeyboardInterrupt):
+                    acquire(c, transport=interrupted)
+                self.assertEqual(acquire("d" * 64)["status"], "pending")
+                self.assertEqual(calls, [url, url, url])
+
+    def test_conditionless_legacy_failure_and_immutable_cap(self):
+        url = "https://example.org/evidence"
+        session_id = str(uuid4())
+        calls = []
+
+        def fail(target):
+            calls.append(target)
+            raise ValueError("http_403")
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "legacy-fences.sigma"
+            initialize_project(path, "Legacy fences", "Conditional evidence")
+            with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+                kwargs: dict[str, Any] = {
+                    "query": "conditional evidence",
+                    "approved_urls": frozenset({url}),
+                    "transport": fail,
+                    "authority_check": lambda: True,
+                }
+                first = research_supplied_evidence.acquire_external_evidence(
+                    str(path), session_id, url, attempt_limit=1, **kwargs
+                )
+                later = research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    attempt_limit=4,
+                    retry_condition="a" * 64,
+                    **kwargs,
+                )
+                self.assertEqual(first, later)
+                self.assertEqual(calls, [url])
+
 
 if __name__ == "__main__":
     unittest.main()

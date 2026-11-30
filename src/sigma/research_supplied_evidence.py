@@ -31,8 +31,8 @@ from sigma.projects import inspect_project, project_path, project_write_lock
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
-    legacy_acquisition_conditions,
     dependency_key,
+    legacy_acquisition_conditions,
 )
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024

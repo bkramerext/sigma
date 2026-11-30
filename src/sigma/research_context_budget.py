@@ -85,7 +85,9 @@ def bound_attention_manifest(context: dict[str, Any], *, limit: int) -> None:
             if isinstance(groups, dict):
                 for status, group in groups.items():
                     if isinstance(group, dict):
-                        pointers.append((group, "ids", f"final_evidence_selection.{category}.{status}"))
+                        pointers.append(
+                            (group, "ids", f"final_evidence_selection.{category}.{status}")
+                        )
     for cap in (16, 8, 4, 2, 1, 0):
         for owner, field, path in pointers:
             trim(owner, field, path, cap)
