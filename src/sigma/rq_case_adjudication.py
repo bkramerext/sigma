@@ -109,6 +109,14 @@ def adjudicate(
     pair; additional references cannot rely on withdrawn evidence.
     """
     output = rq.replay_output(record)
+    # replay_output rejects ambiguous completed evidence. Also fence reused
+    # attempt IDs even if the colliding attempt was not accepted.
+    identities = set(output["finding_ids"])
+    for step in record["steps"]:
+        identifier = step.get("id") if isinstance(step, dict) else None
+        if not isinstance(identifier, str) or not identifier or identifier in identities:
+            raise ValueError("Missing or ambiguous saved attempt identity")
+        identities.add(identifier)
     pairs: dict[str, set[str]] = {}
     withdrawn: set[str] = set()
     seen_steps: set[str] = set()
@@ -143,8 +151,7 @@ def adjudicate(
             or not isinstance(verdict, str)
             or verdict not in _VERDICTS
             or (
-                advance is not None
-                and (not isinstance(advance, str) or advance not in advance_ids)
+                advance is not None and (not isinstance(advance, str) or advance not in advance_ids)
             )
             or (verdict in ("supported", "unsupported") and advance is None)
             or (verdict == "not_applicable" and advance is not None)
@@ -173,11 +180,7 @@ def adjudicate(
         uncertain = uncertain or verdict == "unknown"
         statuses[identifier] = "retracted" if identifier in withdrawn else verdict
 
-    complete = (
-        evaluation["assessment_complete"]
-        and set(statuses) == set(pairs)
-        and not uncertain
-    )
+    complete = evaluation["assessment_complete"] and set(statuses) == set(pairs) and not uncertain
     return {
         "distinct_expert_adjudicated_advances": len(supported) if complete else None,
         "adjudication_complete": complete,

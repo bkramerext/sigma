@@ -603,7 +603,6 @@ class OnpAuditTests(unittest.TestCase):
                     bind_onp_order(protocol, order, order["sha256"], other)
 
 
-
 class GeneralCaseAdjudicationTests(unittest.TestCase):
     def test_general_case_counts_distinct_committed_expert_advances(self):
         # Invented public development fixture, not a private or measured trial.
@@ -810,6 +809,13 @@ class GeneralCaseAdjudicationTests(unittest.TestCase):
         foreign["artifacts"][0]["project_id"] = "foreign"
         with self.assertRaises(ValueError):
             row(trial(foreign))
+        for identifier in ("i1", "f1"):
+            collision = deepcopy(saved)
+            collision["steps"].append(
+                {"id": identifier, "role": "investigator", "status": "failed"}
+            )
+            with self.subTest(collision=identifier), self.assertRaises(ValueError):
+                row(trial(collision))
         ambiguous = deepcopy(saved)
         ambiguous["steps"].append({**deepcopy(ambiguous["steps"][0]), "id": "other"})
         with self.assertRaises(ValueError):
