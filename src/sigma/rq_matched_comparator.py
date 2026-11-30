@@ -12,9 +12,35 @@ from typing import Any
 
 from sigma import rq_benchmarks as rq
 from sigma.research_budget import new_ledger, reserve_before_dispatch, settle_after_response, totals
-from sigma.rq_matched_runs import _controls
+from sigma.rq_matched_runs import _controls, _require_queued
 
 VERSION = "rq-offline-comparator-v1"
+
+
+def scientific_starting_input(admission: dict[str, Any]) -> dict[str, Any]:
+    """Canonical full frozen scientific input, excluding treatment and answer history."""
+    _require_queued(admission)
+    _controls(admission)
+    return deepcopy(
+        {
+            "objective": admission["problem"],
+            "desired_outcomes": admission.get("desired_outcomes"),
+            "research_method_sources": admission["research_method_sources"],
+            "uploaded_project_evidence": admission.get("uploaded_project_evidence", []),
+            "prior_findings": admission["prior_session_findings"],
+            "prior_obligations": admission["prior_session_obligations"],
+            "prior_failures": admission["prior_session_failures"],
+            "strategies": [
+                {
+                    "id": row["strategy_id"],
+                    "title": row["strategy_title"],
+                    "approach": row["strategy_text"],
+                    "initial_question": row["current_question"],
+                }
+                for row in admission["strategy_runs"]
+            ],
+        }
+    )
 
 
 def freeze_comparator(
@@ -39,7 +65,7 @@ def freeze_comparator(
         or (kind == "unaided_single_model" and sample_count != 1)
         or (kind == "independent_sampling" and sample_count < 2)
         or not isinstance(starting_input, dict)
-        or starting_input.get("objective") != admission["problem"]
+        or starting_input != scientific_starting_input(admission)
     ):
         raise ValueError("Invalid or unmatched offline comparator")
     body = {
@@ -51,6 +77,7 @@ def freeze_comparator(
         "model": admission["model"],
         "effort": admission["reasoning_effort"],
         "hard_budget": deepcopy(controls["hard_budget"]),
+        "external_access_verified": False,
         "confirmatory_eligible": False,
     }
     return {**body, "sha256": rq.freeze(body)}

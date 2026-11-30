@@ -280,11 +280,21 @@ def compare_runs(
                         continue
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
-        eligible = not run["budget_exceeded"]
+        eligible = (
+            not run["budget_exceeded"]
+            and run["wall_cap_verified"]
+            and run["dispatch_output_cap_verified"]
+            and run["status"] in ("ended", "completed")
+            and count is not None
+            and tokens is not None
+            and cost is not None
+        )
         observed[slot] = {
             "status": run["status"],
             "budget_exceeded": run["budget_exceeded"],
             "reviewed_contributions": reviewed_count,
+            "comparable_session": eligible,
+            "comparable_distinct_advances": count if eligible else None,
             "distinct_verified_advances": count,
             "certificate_status_by_finding": verification_status,
             "dimensions": evaluation["dimensions"],
@@ -297,6 +307,9 @@ def compare_runs(
             ),
             "review_and_synthesis_usage": None,
             "total_experiment_usage_complete": False,
+            "descriptive_session_per_million_tokens": count * 1_000_000 / tokens
+            if count is not None and tokens
+            else None,
             "per_million_tokens": count * 1_000_000 / tokens
             if count is not None and eligible and tokens
             else None,
@@ -315,7 +328,7 @@ def compare_runs(
             if arm == baseline:
                 continue
             for metric in (
-                "distinct_verified_advances",
+                "comparable_distinct_advances",
                 "per_million_tokens",
                 "per_accounted_dollar",
             ):
@@ -330,6 +343,7 @@ def compare_runs(
                         "arm": arm,
                         "metric": metric,
                         "available_pairs": len(deltas),
+                        "complete_pairs_only": True,
                         "planned_pairs": len(protocol["seeds"]),
                         "mean_delta": mean(deltas) if deltas else None,
                         "sample_stddev": stdev(deltas) if len(deltas) > 1 else None,
@@ -344,6 +358,7 @@ def compare_runs(
             "Rates use only reconciled saved session usage, not total experiment cost. "
             "Review/synthesis usage unavailable. Offline finite certificates do not establish "
             "general scientific validity or independently measured live RQ effect. "
-            "Unbound cases have no primary rate."
+            "Only complete cap-verified session pairs contribute to deltas; "
+            "finite certificate counts are not general research quality."
         ),
     }

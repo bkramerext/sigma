@@ -14,7 +14,11 @@ from sigma.research_budget import (
 from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
-from sigma.rq_matched_comparator import freeze_comparator, replay_comparator
+from sigma.rq_matched_comparator import (
+    freeze_comparator,
+    replay_comparator,
+    scientific_starting_input,
+)
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
@@ -296,6 +300,22 @@ class MatchedRunTests(unittest.TestCase):
             result=absent_receipt,
         )
         self.assertIsNone(unverified["usage"]["reported_total_tokens"])
+        wrong_purpose = deepcopy(result)
+        wrong_purpose["hard_budget_ledger"]["calls"][0]["purpose"] = "obligation_curation"
+        purpose_bound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=wrong_purpose,
+        )
+        self.assertIsNone(purpose_bound["usage"]["reported_total_tokens"])
+        for key in ("pending_skeptic", "pending_iteration_proposal"):
+            stale = deepcopy(admission)
+            stale["strategy_runs"][0][key] = {"uncommitted": True}
+            with self.assertRaises(ValueError):
+                self.protocol(stale)
         changed_admission = deepcopy(admission)
         changed_admission["strategy_runs"][0]["current_question"] = "Different starting question"
         with self.assertRaises(ValueError):
@@ -407,10 +427,30 @@ class MatchedRunTests(unittest.TestCase):
         row = next(row for row in report["runs"] if row["arm"] == "paired_control")
         self.assertEqual(row["reviewed_contributions"], 2)
         self.assertEqual(row["distinct_verified_advances"], 1)
-        self.assertEqual(row["per_million_tokens"], 1_000_000 / 64)
+        self.assertEqual(row["descriptive_session_per_million_tokens"], 1_000_000 / 64)
+        self.assertIsNone(row["per_million_tokens"])
+        self.assertIsNone(row["comparable_distinct_advances"])
+        self.assertFalse(row["comparable_session"])
         self.assertEqual(row["first_verified_material_advance_seconds"], 1.0)
         self.assertFalse(row["total_experiment_usage_complete"])
         self.assertFalse(row["dispatch_output_cap_verified"])
+        exceeded = deepcopy(result)
+        exceeded["updated_at"] = "2026-01-01T02:00:00+00:00"
+        overrun = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(exceeded)], case=case
+        )
+        overrun_row = next(row for row in overrun["runs"] if row["arm"] == "paired_control")
+        self.assertTrue(overrun_row["budget_exceeded"])
+        self.assertEqual(overrun_row["distinct_verified_advances"], 1)
+        self.assertIsNone(overrun_row["comparable_distinct_advances"])
+        self.assertIsNone(overrun_row["per_million_tokens"])
+        missing_time = deepcopy(result)
+        missing_time.pop("updated_at")
+        no_clock = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(missing_time)], case=case
+        )
+        clock_row = next(row for row in no_clock["runs"] if row["arm"] == "paired_control")
+        self.assertIsNone(clock_row["per_million_tokens"])
         minor = compare_runs(
             protocol, protocol["sha256"], [reviewed_trial(result, importance="minor")], case=case
         )
@@ -438,7 +478,7 @@ class MatchedRunTests(unittest.TestCase):
     def test_independent_samples_share_input_and_budget_without_new_roles(self):
         admission = self.admission()
         protocol = self.protocol(admission)
-        starting = {"objective": admission["problem"], "evidence": ["Finite relation"]}
+        starting = scientific_starting_input(admission)
         plan = freeze_comparator(
             protocol,
             protocol["sha256"],
@@ -447,6 +487,15 @@ class MatchedRunTests(unittest.TestCase):
             sample_count=2,
             starting_input=starting,
         )
+        with self.assertRaises(ValueError):
+            freeze_comparator(
+                protocol,
+                protocol["sha256"],
+                admission,
+                kind="independent_sampling",
+                sample_count=2,
+                starting_input={**starting, "prior_findings": ["Different evidence"]},
+            )
         samples = [
             {
                 "receipt_id": f"sample-{index}",

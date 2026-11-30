@@ -16,7 +16,6 @@ from typing import Any, TypeGuard
 
 from sigma import rq_benchmarks as rq
 from sigma import session_observability as obs
-from sigma.research_sessions import _expand_role_input_audit
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
@@ -225,6 +224,7 @@ def _require_queued(record: dict[str, Any]) -> None:
         or ledger.get("calls") != []
         or record.get("obligation_curation_attempts", [])
         or record.get("supervisor_reviews", [])
+        or (record.get("reference_compilation") or {}).get("attempts", [])
         or record.get("simulated")
         or record.get("cycle", 0) != 0
         or record.get("current_step") is not None
@@ -235,6 +235,8 @@ def _require_queued(record: dict[str, Any]) -> None:
             or row.get("calls_used") != 0
             or row.get("artifacts") != []
             or row.get("pending_investigation") is not None
+            or row.get("pending_skeptic") is not None
+            or row.get("pending_iteration_proposal") is not None
             or not isinstance(row.get("current_question"), str)
             or not row["current_question"].strip()
             for row in record.get("strategy_runs", [])
@@ -339,13 +341,26 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
             role, {"attempts": 0, "settled_tokens": 0, "held_cost_usd": 0.0, "cost_usd": 0.0}
         )
         group["attempts"] += 1
+        purpose = row.get("purpose")
+        if (
+            role in ("investigator", "skeptic") and purpose not in (None, "research")
+            or role == "supervisor" and purpose != "supervisor"
+            or role == "obligation_curation" and purpose != "obligation_curation"
+            or role == "reference_compiler" and purpose not in ("reference_compiler", "compiler")
+        ):
+            usage_consistent = False
         if row["status"] == "settled":
             raw = (
                 item.get("token_usage")
                 if role == "obligation_curation" and item.get("attempt_status") == "settled"
                 else obs.reported_usage(item)
             )
-            if role != "obligation_curation" and obs.receipt_state(item) != "confirmed":
+            if role == "obligation_curation":
+                # V1 persisted settlement has no independent response receipt;
+                # retain its known ledger subtotal, not a complete denominator.
+                if not isinstance(item.get("provider_response_id"), str):
+                    receipt_complete = False
+            elif obs.receipt_state(item) != "confirmed":
                 receipt_complete = False
             if (
                 not isinstance(raw, dict)
@@ -391,6 +406,8 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
 
 def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, Any]:
     """Observe exact saved wire, never infer a provider ceiling from a reservation."""
+    from sigma.research_sessions import _expand_role_input_audit
+
     rows, gap = obs.attempts(record)
     cap_values: dict[str, int] = {}
     missing_caps: list[str] = []
