@@ -4,11 +4,13 @@ The mock provider reacts to actual selected questions; these assertions concern
 behavior and provenance, not measured research quality or scientific validity.
 """
 
+import asyncio
 import json
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -21,16 +23,161 @@ from research_sessions_part1 import (
     skeptic,
     wait_for,
 )
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 from test_research_obligation_attention import row
 
+from sigma import chat, global_research_settings
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
+from sigma.research_adaptive_iteration import AdaptivePolicy
+from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
 
 class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_combined_profile_three_strategy_dispatch(self):
+        await self._exercise_combined(restart=False)
+
+    async def test_combined_profile_recovers_committed_parked_pair(self):
+        await self._exercise_combined(restart=True)
+
+    async def test_combined_profile_cannot_close_unresolved_objective(self):
         with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
+            path = Path(directory) / "false-conclusion.sigma"
+            view, strategy, credential, config = await setup(path)
+            profile = profiles()["combined_deterministic"]
+            critical = "Prove the boundary assumption for every admissible input"
+            ledger = [
+                row(
+                    "critical",
+                    strategy_id=strategy.id,
+                    text=critical,
+                    kind="substantive",
+                    importance={"level": "objective_blocking"},
+                    source_refs=[
+                        {
+                            "project_id": view.project.id,
+                            "strategy_id": strategy.id,
+                            "artifact_id": "prior-critical",
+                        }
+                    ],
+                ),
+                row(
+                    "admin",
+                    strategy_id=strategy.id,
+                    text="Routine formatting reminder",
+                    kind="administrative",
+                    importance={"level": "nonblocking_followup"},
+                ),
+            ]
+            requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                cycle = context["cycle"]
+                requests.append((cycle, role))
+                ids = {entry["obligation_id"] for entry in context["obligation_ledger"]}
+                self.assertIn("critical", ids)
+                self.assertNotIn("admin", ids)
+                if role == "investigator":
+                    output = investigation(cycle)
+                    output["claim"] = "The recurrence is valid for every admissible input."
+                    output["assumptions"] = ["The boundary assumption holds."]
+                    output["open_obligations"] = [critical]
+                else:
+                    output = skeptic(cycle, "stop", "productive_conclusion")
+                    # A plausible but unsupported global closure request: the local
+                    # deduction is accepted, but the indispensable premise is not proved.
+                    output.update(
+                        objective_status="achieved",
+                        strategy_contribution="solution",
+                        solution_claim="The recurrence is valid for every admissible input.",
+                        remaining_obligations=[],
+                        objections=[],
+                        unresolved_objections=[],
+                        next_question="Independently test the boundary assumption.",
+                        assumptions_reviewed=["The boundary assumption holds."],
+                        proof_obligations=[critical],
+                        prior_opportunity_outcome=None,
+                    )
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.environment()),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch.object(
+                    sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+
+            profile.verify_saved(saved)
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(
+                requests, [(1, "investigator"), (1, "skeptic"), (2, "investigator"), (2, "skeptic")]
+            )
+            self.assertEqual(len(saved["artifacts"]), 2)
+            self.assertEqual(saved["prior_session_obligations"], ledger)
+            for artifact in saved["artifacts"]:
+                self.assertEqual(artifact["skeptic_output"]["objective_status"], "achieved")
+                self.assertFalse(artifact["scientific_objective_review"]["candidate_complete"])
+                self.assertIn(
+                    "objective_dependency_open",
+                    artifact["scientific_objective_review"]["blocking_reasons"],
+                )
+                self.assertIn(critical, artifact["open_obligations"])
+                self.assertFalse(
+                    artifact["skeptic_output"]["coordinator_global_closure"]["accepted"]
+                )
+                self.assertNotEqual(artifact["objective_review"]["status"], "achieved")
+                self.assertNotEqual(artifact["strategy_review"]["assessment"], "solution")
+                self.assertNotEqual(artifact["coordinator_decision"], "stop_productive_conclusion")
+
+    async def _exercise_combined(self, *, restart):
+        with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
             path = Path(directory) / "integrated.sigma"
             view, first, credential, config = await setup(path)
             second = create_strategy(
@@ -77,6 +224,33 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
             requests = {}
+            original_save = sessions._save
+            crash_images: list[dict[str, Any]] = []
+            if restart:
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "maximum_estimated_cost_usd": 10.0,
+                        "maximum_input_tokens_per_session": 1_000_000,
+                    },
+                )
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if (
+                    restart
+                    and not crash_images
+                    and record["status"] == "running"
+                    and len(record["artifacts"]) == 3
+                    and all(step.get("status") != "running" for step in record["steps"])
+                    and any(
+                        branch.get("adaptive_schedule", {}).get("state") == "parked"
+                        for branch in record["strategy_runs"]
+                    )
+                ):
+                    crash_images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -160,7 +334,14 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         transport=httpx.MockTransport(handler), **kwargs
                     ),
                 ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                 patch.object(sessions, "execution_capabilities", return_value=[]),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -172,10 +353,40 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     session_settings={"turn_limit": 3, "supervisor_mode": "none"},
                 )
                 await wait_for(path, started["id"])
+                if restart:
+                    self.assertEqual(
+                        len(crash_images), 1, "Expected committed parked-pair boundary"
+                    )
+                    crash_snapshot = crash_images[0]
+                    self.assertEqual(len(requests), 6)
+                    preserved = [row["id"] for row in crash_snapshot["artifacts"]]
+                    self.assertEqual(len(preserved), 3)
+                    ledger_before = crash_snapshot["hard_budget_ledger"]
+                    self.assertIsNotNone(ledger_before)
+                    self.assertTrue(
+                        all(item["status"] == "settled" for item in ledger_before["calls"])
+                    )
+                    original_save(str(path), crash_snapshot)
+                    sessions._recover(sessions._read(str(path), started["id"]))
+                    paused = sessions._read(str(path), started["id"])
+                    self.assertEqual(paused["status"], "paused")
+                    self.assertEqual(paused["hard_budget_ledger"], ledger_before)
+                    os.environ.update(profiles()["paired_control"].environment())
+                    original_propose = AdaptivePolicy.propose
+
+                    def guard_replay(policy, observation):
+                        self.assertGreater(observation.pair.scope.cycle, 1)
+                        return original_propose(policy, observation)
+
+                    with patch.object(AdaptivePolicy, "propose", new=guard_replay):
+                        await sessions.control_session(str(path), started["id"], "resume")
+                        await wait_for(path, started["id"])
                 saved = sessions._read(str(path), started["id"])
 
             profile.verify_saved(saved)
             self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(len(saved["artifacts"]), 8, saved.get("message"))
+            self.assertEqual(len(requests), 16, saved.get("message"))
             self.assertEqual(saved["prior_session_obligations"], ledger)
             initial = requests[(first.id, "investigator", 1)][0]
             ids = [item["obligation_id"] for item in initial["obligation_ledger"]]
@@ -199,9 +410,26 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertNotIn((third.id, "investigator", 3), requests)
-            self.assertEqual(len(saved["artifacts"]), 8)
-            self.assertEqual(len(requests), 16)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
+            if restart:
+                crash_snapshot = crash_images[0]
+                before = crash_snapshot["hard_budget_ledger"]
+                after = saved["hard_budget_ledger"]
+                self.assertEqual(saved["artifacts"][:3], crash_snapshot["artifacts"])
+                self.assertEqual(after["calls"][: len(before["calls"])], before["calls"])
+                self.assertEqual(after["call_limit"], before["call_limit"])
+                self.assertEqual(after["input_token_limit"], before["input_token_limit"])
+                self.assertEqual(after["cost_limit_usd"], before["cost_limit_usd"])
+                self.assertTrue(all(row["status"] == "settled" for row in after["calls"]))
+                observed = totals(after)
+                self.assertLessEqual(observed["calls_including_unknown"], after["call_limit"])
+                self.assertLessEqual(
+                    observed["input_tokens_used_or_reserved"], after["input_token_limit"]
+                )
+                self.assertLessEqual(observed["cost_usd_used_or_reserved"], after["cost_limit_usd"])
+                self.assertEqual(
+                    len({row["call_id"] for row in after["calls"]}), len(after["calls"])
+                )
             for key, (_, byte_count) in requests.items():
                 self.assertLessEqual(byte_count, sessions._agent_wire_guard_bytes(saved))
                 step = next(
