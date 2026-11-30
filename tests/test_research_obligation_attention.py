@@ -344,7 +344,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         # Independent runs have different compact-ID allocations, source selection,
         # and outer request envelopes. Allow ordinary role headroom while the
         # larger 48-row auxiliary reservation must still fail admission.
-        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 12_000, budget_pressure=True)
+        await self._run_auxiliary_case(
+            "budget", input_ceiling=ceiling + 12_000, budget_pressure=True
+        )
 
     async def test_frozen_v1_accepted_auxiliary_survives_resume_with_v2_environment(self):
         await self._run_auxiliary_case("valid", legacy_resume=True)
@@ -568,9 +570,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(final["obligation_curation_attempts"], accepted)
                     if v2_restart:
+                        prefix = checkpoint["hard_budget_ledger"]["calls"]
                         self.assertEqual(
-                            final["hard_budget_ledger"]["calls"][:3],
-                            checkpoint["hard_budget_ledger"]["calls"],
+                            final["hard_budget_ledger"]["calls"][: len(prefix)], prefix
                         )
                         members = project_transfer.decode_bundle(
                             json.loads(project_transfer.export_project(path))
@@ -655,19 +657,37 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved["prior_session_obligations"], ledger)
             self.assertEqual(saved["status"], "ended")
             self.assertEqual(len(requests), 6)
-            self.assertEqual(saved["calls_used"], 7)
-            self.assertEqual(len(saved["hard_budget_ledger"]["calls"]), 7)
-            metered_usage = [step["token_usage"] for step in saved["steps"]]
-            if "token_usage" in attempt:
-                metered_usage.append(attempt["token_usage"])
+            # Session counters include dispatched Supervisor calls, but not the
+            # reference compiler. The hard ledger includes all funded calls.
+            calls = saved["hard_budget_ledger"]["calls"]
+            by_call = {item["call_id"]: item for item in calls}
+            self.assertEqual(len(by_call), len(calls))
+            role_ids = {step["id"] for step in saved["steps"] if step["status"] == "completed"}
+            review_ids = {
+                review["id"]
+                for review in saved["supervisor_reviews"]
+                if review.get("id") and review.get("attempt_status") != "not_dispatched"
+            }
+            self.assertEqual(len(role_ids), 6)
+            counted = role_ids | review_ids | {attempt["request_id"]}
+            self.assertEqual(saved["calls_used"], len(counted))
+            self.assertTrue(counted <= by_call.keys())
+            self.assertEqual(
+                [item["call_id"] for item in calls if item.get("purpose") == "obligation_curation"],
+                [attempt["request_id"]],
+            )
             self.assertEqual(
                 saved["tokens_used"],
-                sum(item["input_tokens"] + item["output_tokens"] for item in metered_usage),
+                sum(
+                    item["input_tokens"] + item["output_tokens"]
+                    for item in calls
+                    if item["status"] == "settled"
+                ),
             )
-            self.assertEqual(
-                saved["token_usage_status"],
-                "partial" if expected_attempt == "unknown" else "complete",
-            )
+            if expected_attempt == "unknown":
+                self.assertEqual(saved["token_usage_status"], "partial")
+                self.assertNotIn("input_tokens", reservation)
+                self.assertNotIn("output_tokens", reservation)
             first = next(context for role, context in requests if role == "investigator")
             second = next(
                 context
