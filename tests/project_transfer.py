@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tarfile
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from sigma import (
     research_supplied_evidence,
 )
 from sigma.project_bundle import BundleError
-from sigma.projects import initialize_project, inspect_project
+from sigma.projects import ProjectError, initialize_project, inspect_project
 from sigma.zstd_codec import compress
 
 
@@ -95,6 +96,115 @@ def test_single_archive_roundtrip() -> None:
         assert restored_sources[1]["id"] == link["id"]
         assert restored_sources[1]["url"] == link["url"]
         _expect_failure(lambda: project_transfer.decode_bundle({**payload, "version": 3}))
+
+
+def test_bounded_arm_archive_cannot_be_published_as_executable_copy() -> None:
+    from uuid import uuid4
+
+    from sigma.project_copy import rebase_copy
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        origin = root / "marked.sigma"
+        project = initialize_project(origin, "Marked", "Bounded experiment").project
+        session_id = str(uuid4())
+        directory = origin / "research-sessions"
+        directory.mkdir(exist_ok=True)
+        member = f"research-sessions/{session_id}.json"
+        record = {
+            "id": session_id,
+            "project_id": project.id,
+            "project_path": str(origin.resolve()),
+            "session_number": 1,
+            "status": "paused",
+            "idempotency_key": str(uuid4()),
+        }
+        marker = {
+            "version": "rq-bounded-arm-v1",
+            "slot_id": str(uuid4()),
+            "session_id": session_id,
+            "project_id": project.id,
+            "project_path": str(origin.resolve()),
+        }
+
+        def rejected(call, destination):
+            try:
+                call()
+            except (BundleError, ProjectError) as exc:
+                assert "Bounded experiment sessions" in str(exc), str(exc)
+            else:
+                raise AssertionError("Marked experiment was published as executable")
+            assert not destination.exists()
+
+        for index, value in enumerate((marker, None, False, {"version": "unknown"})):
+            marked = {**record, "matched_arm_admission": value}
+            original = json.dumps(marked).encode()
+            (origin / member).write_bytes(original)
+            legacy = project_bundle.snapshot(origin)
+            portable = json.loads(project_transfer.export_project(origin))
+            assert json.loads(project_bundle._decode(legacy)[member]) == marked
+            assert json.loads(project_transfer.decode_bundle(portable)[member]) == marked
+            # No identity-preserving or already-rekeyed exception may publish it.
+            for rekey in (True, False):
+                dest = root / f"json-{index}-{rekey}.json"
+                rejected(
+                    partial(project_bundle.import_bundle, legacy, dest, rekey_sessions=rekey),
+                    dest,
+                )
+            for independent, preserve in ((True, False), (False, True), (False, False)):
+                dest = root / f"v4-{index}-{independent}-{preserve}.sigma"
+                rejected(
+                    partial(
+                        project_transfer.import_project,
+                        portable,
+                        dest,
+                        independent=independent,
+                        preserve_identity=preserve,
+                    ),
+                    dest,
+                )
+            dest = root / f"restore-{index}.sigma"
+            rejected(partial(project_bundle.restore, legacy, dest), dest)
+            dest = root / f"migrate-{index}.json"
+            rejected(partial(project_bundle.migrate, origin, dest), dest)
+            dest = root / f"independent-{index}.json"
+            rejected(partial(project_bundle.import_independent_bundle, legacy, dest), dest)
+            copied = project_bundle._decode(legacy)
+            new_id = str(uuid4())
+            document = json.loads(copied["project.json"])
+            document["id"] = new_id
+            copied["project.json"] = json.dumps(document).encode()
+            dest = root / f"copy-{index}.json"
+            rejected(
+                partial(
+                    rebase_copy,
+                    project_bundle.portable_bundle(copied),
+                    source_id=project.id,
+                    new_id=new_id,
+                    source_path=str(origin),
+                    destination_path=str(dest),
+                    scrub_record=lambda value: (
+                        {key: item for key, item in value.items() if key != "matched_arm_admission"}
+                        if isinstance(value, dict)
+                        else value
+                    ),
+                ),
+                dest,
+            )
+            assert (origin / member).read_bytes() == original
+
+        # An ordinary paused session still imports through the same public path.
+        (origin / member).write_text(json.dumps(record))
+        ordinary = root / "ordinary.sigma"
+        project_transfer.import_project(
+            json.loads(project_transfer.export_project(origin)), ordinary
+        )
+        sessions = list((ordinary / "research-sessions").glob("*.json"))
+        assert len(sessions) == 1
+        imported = json.loads(sessions[0].read_bytes())
+        assert imported["id"] != session_id
+        assert "matched_arm_admission" not in imported
+        assert imported["source_session_id"] == session_id
 
 
 def test_multiframe_artifact_archive_is_lossless_and_bounded() -> None:
@@ -876,6 +986,7 @@ def test_bounded_log_observation() -> None:
 
 if __name__ == "__main__":
     test_single_archive_roundtrip()
+    test_bounded_arm_archive_cannot_be_published_as_executable_copy()
     test_multiframe_artifact_archive_is_lossless_and_bounded()
     test_total_size_includes_metadata_and_artifacts()
     test_rejects_traversal_in_archive()

@@ -42,7 +42,10 @@ from sigma.projects import (
 )
 from sigma.research_budget import (
     BudgetExceeded,
+    abandon_unknown_curation,
     authorize_independent_review_after_unknown,
+    authorize_supervisor_recovery_after_unknown,
+    cancel_before_dispatch,
     increase_call_limit,
     mark_unknown,
     new_ledger,
@@ -123,6 +126,216 @@ def test_rejected_call_releases_hard_tokens_but_counts_attempt() -> None:
         assert "only be increased" in str(exc)
     else:
         raise AssertionError("A research call ceiling was reduced")
+
+
+def _strict_budget_fixture(**overrides: Any) -> dict[str, Any]:
+    settings: dict[str, Any] = {
+        "call_limit": 5,
+        "input_token_limit": 100_000,
+        "output_tokens_per_call": 100,
+        "cost_limit_usd": 1.0,
+        "input_price_per_million": 1.0,
+        "output_price_per_million": 10.0,
+        "strict_output_cap": True,
+    }
+    settings.update(overrides)
+    return new_ledger(**settings)
+
+
+def _assert_budget_refused(action) -> None:
+    try:
+        action()
+    except BudgetExceeded:
+        return
+    raise AssertionError("Strict budget violation was not refused")
+
+
+def test_strict_budget_rejects_invalid_limits_and_preserves_legacy() -> None:
+    for override in (
+        {"call_limit": True},
+        {"input_token_limit": 1.5},
+        {"output_tokens_per_call": True},
+        {"cost_limit_usd": float("nan")},
+        {"cost_limit_usd": float("inf")},
+        {"cost_limit_usd": 0.0},
+        {"input_price_per_million": float("nan")},
+        {"output_price_per_million": float("inf")},
+        {"total_output_token_limit": True},
+        {"total_output_token_limit": 0},
+        {"strict_output_cap": False, "total_output_token_limit": 100},
+    ):
+        _assert_budget_refused(lambda override=override: _strict_budget_fixture(**override))
+    ledger = _strict_budget_fixture()
+    original = deepcopy(ledger)
+    _assert_budget_refused(lambda: increase_call_limit(ledger, 6))
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(
+            ledger, call_id="too-large", request_body=b"{}", output_token_reservation=101
+        )
+    )
+    assert ledger == original
+    legacy = _strict_budget_fixture(strict_output_cap=False)
+    assert "strict_output_cap" not in legacy
+    reserve_before_dispatch(
+        legacy, call_id="legacy", request_body=b"{}", output_token_reservation=101
+    )
+    settle_after_response(legacy, call_id="legacy", input_tokens=10, output_tokens=102)
+    assert legacy["calls"][0]["output_tokens"] == 102
+    assert legacy["blocked_reason"] is None
+    assert increase_call_limit(legacy, 6) == (5, 6)
+
+
+def test_strict_budget_reserves_optional_aggregate_output_and_unknown_liability() -> None:
+    ledger = _strict_budget_fixture(total_output_token_limit=100)
+    reserve_before_dispatch(
+        ledger, call_id="first", request_body=b"{}", output_token_reservation=60
+    )
+    reserve_before_dispatch(
+        ledger,
+        call_id="second",
+        request_body=b"{}",
+        output_token_reservation=40,
+        allow_concurrent=True,
+    )
+    before = deepcopy(ledger)
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(
+            ledger,
+            call_id="overflow",
+            request_body=b"{}",
+            output_token_reservation=1,
+            allow_concurrent=True,
+        )
+    )
+    assert ledger == before
+    settle_after_response(ledger, call_id="first", input_tokens=10, output_tokens=60)
+    mark_unknown(ledger, call_id="second")
+    restored = json.loads(json.dumps(ledger))
+    assert totals(restored)["output_tokens_used_or_reserved"] == 100
+    authorize_independent_review_after_unknown(restored, uncertain_call_ids={"second"})
+    assert restored["calls"][1] == {**before["calls"][1], "status": "unknown"}
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(
+            restored, call_id="no-free-output", request_body=b"{}", output_token_reservation=1
+        )
+    )
+    unbounded = _strict_budget_fixture()
+    reserve_before_dispatch(unbounded, call_id="one", request_body=b"{}")
+    settle_after_response(unbounded, call_id="one", input_tokens=10, output_tokens=100)
+    reserve_before_dispatch(unbounded, call_id="two", request_body=b"{}")
+    assert totals(unbounded)["output_tokens_used_or_reserved"] == 200
+    cancel_before_dispatch(unbounded, call_id="two")
+    assert totals(unbounded)["output_tokens_used_or_reserved"] == 100
+    for overrides in (
+        {"input_token_limit": 8193},
+        {"cost_limit_usd": 0.001},
+    ):
+        bounded = _strict_budget_fixture(**overrides)
+        _assert_budget_refused(
+            lambda bounded=bounded: reserve_before_dispatch(
+                bounded, call_id="no-room", request_body=b"{}"
+            )
+        )
+        assert bounded["calls"] == []
+    limited = _strict_budget_fixture(call_limit=1)
+    reserve_before_dispatch(limited, call_id="rejected", request_body=b"{}")
+    settle_rejected(limited, call_id="rejected")
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(limited, call_id="another", request_body=b"{}")
+    )
+
+
+def test_strict_budget_overrun_keeps_actual_charge_and_fences_recovery() -> None:
+    ledger = _strict_budget_fixture()
+    reserve_before_dispatch(ledger, call_id="role", request_body=b"{}", output_token_reservation=40)
+    sibling = reserve_before_dispatch(
+        ledger, call_id="aux", request_body=b"{}", allow_concurrent=True
+    )
+    sibling["purpose"] = "obligation_curation"
+    _assert_budget_refused(
+        lambda: settle_after_response(ledger, call_id="role", input_tokens=20, output_tokens=41)
+    )
+    charged = ledger["calls"][0]
+    assert charged["status"] == "settled"
+    assert charged["input_tokens"] == 20
+    assert charged["output_tokens"] == 41
+    assert charged["cost_bound_usd"] == (20 + 41 * 10) / 1_000_000
+    integrity = ledger["strict_integrity_error"]
+    mark_unknown(ledger, call_id="aux")
+    restored = json.loads(json.dumps(ledger))
+    assert restored["blocked_reason"] == integrity
+    assert restored["strict_integrity_error"] == integrity
+    assert totals(restored)["output_tokens_used_or_reserved"] == 141
+    _assert_budget_refused(
+        lambda: authorize_independent_review_after_unknown(restored, uncertain_call_ids={"aux"})
+    )
+    _assert_budget_refused(lambda: abandon_unknown_curation(restored, call_id="aux"))
+    _assert_budget_refused(
+        lambda: authorize_supervisor_recovery_after_unknown(restored, call_id="aux")
+    )
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(restored, call_id="no-replay", request_body=b"{}")
+    )
+    assert restored["calls"][0] == charged
+    assert restored["calls"][1]["status"] == "unknown"
+    assert restored["blocked_reason"] == integrity
+
+
+def test_strict_budget_invalid_usage_and_rate_changes_fail_closed() -> None:
+    ledger = _strict_budget_fixture()
+    reserve_before_dispatch(ledger, call_id="invalid", request_body=b"{}")
+    reserved = deepcopy(ledger["calls"][0])
+    _assert_budget_refused(
+        lambda: settle_after_response(ledger, call_id="invalid", input_tokens=-1, output_tokens=10)
+    )
+    assert ledger["calls"][0] == {**reserved, "status": "unknown"}
+    assert ledger["strict_integrity_error"]
+    changed = _strict_budget_fixture()
+    reserve_before_dispatch(changed, call_id="price", request_body=b"{}")
+    _assert_budget_refused(
+        lambda: settle_after_response(
+            changed,
+            call_id="price",
+            input_tokens=10,
+            output_tokens=20,
+            output_price_per_million=20.0,
+        )
+    )
+    assert changed["calls"][0]["status"] == "settled"
+    assert changed["calls"][0]["cost_bound_usd"] == (10 + 20 * 20) / 1_000_000
+    assert changed["strict_integrity_error"]
+    corrupt = _strict_budget_fixture()
+    corrupt["input_price_per_million"] = float("nan")
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(corrupt, call_id="no-call", request_body=b"{}")
+    )
+    assert corrupt["calls"] == []
+    valid = _strict_budget_fixture()
+    reserve_before_dispatch(valid, call_id="prior", request_body=b"{}")
+    settle_after_response(valid, call_id="prior", input_tokens=10, output_tokens=20)
+    for key, value in (
+        ("input_tokens", True),
+        ("output_tokens", -1),
+        ("cost_bound_usd", float("nan")),
+        ("cost_bound_usd", 0.0),
+        ("input_token_bound", 0),
+        ("output_token_reservation", 101),
+        ("status", "unrecognized"),
+    ):
+        malformed = deepcopy(valid)
+        malformed["calls"][0][key] = value
+        _assert_budget_refused(
+            lambda malformed=malformed: reserve_before_dispatch(
+                malformed, call_id="next", request_body=b"{}"
+            )
+        )
+        assert len(malformed["calls"]) == 1
+    duplicate = deepcopy(valid)
+    duplicate["calls"].append(deepcopy(duplicate["calls"][0]))
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(duplicate, call_id="next", request_body=b"{}")
+    )
+    assert len(duplicate["calls"]) == 2
 
 
 def test_transient_provider_failure_classes_are_bounded_and_permanent_errors_not_retried():

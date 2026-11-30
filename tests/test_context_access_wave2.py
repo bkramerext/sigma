@@ -652,8 +652,12 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
     lock = asyncio.Lock()
     order: list[str] = []
 
-    async def service(*args: Any) -> None:
+    async def service(*args: Any, port: research_supplied_evidence.EvidenceIOPort) -> None:
         assert not lock.locked()
+        assert isinstance(port, research_supplied_evidence.EvidenceIOPort)
+        assert port.read is sessions._read
+        assert port.save is sessions._save
+        assert port.resolve_requests is sessions.role_retrieval_requests
         order.append("advisory")
 
     async def auth() -> None:
@@ -681,7 +685,9 @@ async def _test_optional_preflight(live: dict[str, Any]) -> None:
             assert "offline stop before provider" in str(exc)
         else:
             raise AssertionError("Offline preflight did not stop")
-        adapter.assert_awaited_once_with("unused", "session", "s", "investigator", 20, lock)
+        adapter.assert_awaited_once_with(
+            "unused", "session", "s", "investigator", 20, lock, port=sessions._evidence_io_port()
+        )
 
     if hasattr(research_supplied_evidence, "service_optional_role_evidence"):
         # Combined-tree test: invoke the real adapter from the actual scheduler,

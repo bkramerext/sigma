@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
@@ -36,6 +37,23 @@ from sigma.research_evidence_dependencies import (
     legacy_acquisition_conditions,
     lookup_facts,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceIOPort:
+    """Injected session persistence and trusted authority; no orchestration import."""
+
+    read: Callable[[str, str], dict[str, Any]]
+    save: Callable[[str, dict[str, Any]], None]
+    current_authority: Callable[[str, str, dict[str, Any]], tuple[frozenset[str], int] | None]
+    resolve_requests: Callable[[dict[str, Any], str, int], list[dict[str, Any]]] | None
+
+    def __post_init__(self) -> None:
+        if not all(callable(item) for item in (self.read, self.save, self.current_authority)):
+            raise ValueError("Invalid evidence IO port")
+        if self.resolve_requests is not None and not callable(self.resolve_requests):
+            raise ValueError("Invalid evidence request resolver")
+
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024
 MAX_LINK_SECONDS = 10
@@ -386,6 +404,7 @@ def compile_entry(
     session_id: str | None = None,
     *,
     alternative_transport: Callable[[str], tuple[bytes, str, str]] | None = None,
+    port: EvidenceIOPort | None = None,
 ) -> dict:
     """Convert a frozen source entry into a content-bearing evidence record."""
     if entry["id"].startswith("uploaded-pdf:"):
@@ -485,6 +504,7 @@ def compile_entry(
         result = read_link(entry["url"], fetched)
         if (
             session_id is not None
+            and port is not None
             and fetched is not None
             and result.get("extraction_quality", {}).get("reason")
             in {"navigation_or_index_only", "headings_only"}
@@ -492,7 +512,7 @@ def compile_entry(
             # Explicit server authority permits discovery, not a replacement of
             # the user-supplied mandatory premise or a silent completeness claim.
             alternatives = _discover_supplied_alternatives(
-                path, session_id, entry, fetched, alternative_transport
+                path, session_id, entry, fetched, alternative_transport, port=port
             )
             if alternatives is not None:
                 result["approved_alternative_discovery"] = alternatives
@@ -565,6 +585,7 @@ def acquire_external_evidence(
     session_id: str,
     url: str,
     *,
+    port: EvidenceIOPort,
     query: str,
     approved_urls: frozenset[str],
     attempt_limit: int,
@@ -604,11 +625,9 @@ def acquire_external_evidence(
     except (ValueError, TypeError):
         return {"status": "denied", "reason": "invalid_session_id", "sources": []}
     # Validate actual membership before consulting or writing a ledger.
-    from sigma import research_sessions
-
     try:
         project_evidence._require_source_editor()
-        research_sessions._read(path, session_id)
+        port.read(path, session_id)
     except project_evidence.ProjectError:
         return {"status": "denied", "reason": "source_access_not_authorized", "sources": []}
     prefix = f"artifacts/source_material/snapshots/{session_id}/optional"
@@ -984,12 +1003,12 @@ def _discover_supplied_alternatives(
     entry: dict,
     fetched: tuple[bytes, str, str],
     transport: Callable[[str], tuple[bytes, str, str]] | None,
+    *,
+    port: EvidenceIOPort,
 ) -> dict | None:
-    from sigma import research_sessions
-
     def current_authority() -> tuple[frozenset[str], int] | None:
         try:
-            record = research_sessions._read(path, session_id)
+            record = port.read(path, session_id)
             stage = record.get("supplied_evidence_compilation")
             if (
                 record.get("status") not in {"queued", "running"}
@@ -999,7 +1018,7 @@ def _discover_supplied_alternatives(
                 or any(row.get("id") == entry["id"] for row in stage.get("sources", []))
             ):
                 return None
-            return _optional_authority(path, session_id, record)
+            return port.current_authority(path, session_id, record)
         except (OSError, ValueError, project_evidence.ProjectError):
             return None
 
@@ -1007,11 +1026,12 @@ def _discover_supplied_alternatives(
     if authority is None or entry["url"] not in authority[0]:
         return None
     approved, cap = authority
-    record = research_sessions._read(path, session_id)
+    record = port.read(path, session_id)
     discovered = acquire_external_evidence(
         path,
         session_id,
         entry["url"],
+        port=port,
         query=str(record.get("problem") or "")[:1000],
         approved_urls=approved,
         attempt_limit=cap,
@@ -1044,7 +1064,7 @@ async def service_optional_role_evidence(
     cycle: int,
     state_lock: asyncio.Lock,
     *,
-    request_resolver: Callable[[dict[str, Any], str, int], list[dict[str, Any]]] | None = None,
+    port: EvidenceIOPort,
     transport: Callable[[str], tuple[bytes, str, str]] | None = None,
 ) -> None:
     """Bounded acquisition for accepted, immediately preceding role requests.
@@ -1053,29 +1073,19 @@ async def service_optional_role_evidence(
     session state lock across transport. The durable acquisition ledger fences
     duplicate and interrupted attempts independently of a role request.
     """
-    from sigma import research_sessions
-
     if transport is None and _OFFLINE_ACQUISITION.get():
         transport = _TEST_TRANSPORT.get()
     async with state_lock:
-        record = research_sessions._read(path, session_id)
-        authority = _optional_authority(path, session_id, record)
+        record = port.read(path, session_id)
+        authority = port.current_authority(path, session_id, record)
         branch_record = _optional_role_slot(record, strategy_id, role, cycle)
         if branch_record is None:
             return
         question = str(branch_record.get("current_question") or record.get("problem") or "")[:1000]
         project_id = record["project_id"]
-    if request_resolver is None:
-        # BLUE provides this existing dispatch contract in the integrated tree.
-        from importlib import import_module
-        from importlib.util import find_spec
-
-        if find_spec("sigma.research_context_access") is None:
-            return
-        request_resolver = import_module("sigma.research_context_access").role_retrieval_requests
-    if request_resolver is None:
+    resolve_requests = port.resolve_requests
+    if resolve_requests is None:
         return
-    resolve_requests = request_resolver
     requests = resolve_requests(branch_record, role, cycle)
 
     def request_is_current(current: dict[str, Any], expected: dict[str, Any]) -> bool:
@@ -1083,7 +1093,7 @@ async def service_optional_role_evidence(
         return (
             current.get("project_id") == project_id
             and slot is not None
-            and _optional_authority(path, session_id, current) == authority
+            and port.current_authority(path, session_id, current) == authority
             and expected in resolve_requests(slot, role, cycle)[:4]
         )
 
@@ -1099,7 +1109,7 @@ async def service_optional_role_evidence(
         ):
             continue
         async with state_lock:
-            current = research_sessions._read(path, session_id)
+            current = port.read(path, session_id)
             if not request_is_current(current, request):
                 return
             key = dependency_key(project_id, session_id, strategy_id, "external_evidence", target)
@@ -1138,7 +1148,7 @@ async def service_optional_role_evidence(
 
             def still_authorized(expected: dict[str, Any] = request) -> bool:
                 try:
-                    latest = research_sessions._read(path, session_id)
+                    latest = port.read(path, session_id)
                     return request_is_current(latest, expected)
                 except (OSError, ValueError, project_evidence.ProjectError):
                     return False
@@ -1148,6 +1158,7 @@ async def service_optional_role_evidence(
                 path,
                 session_id,
                 target,
+                port=port,
                 query=question,
                 approved_urls=approved,
                 attempt_limit=attempt_limit,
@@ -1158,7 +1169,7 @@ async def service_optional_role_evidence(
                 retry_condition=condition,
             )
         async with state_lock:
-            current = research_sessions._read(path, session_id)
+            current = port.read(path, session_id)
             if not request_is_current(current, request):
                 # The durable transport ledger retains the reserved attempt;
                 # a superseded slot must not publish newly eligible evidence.
@@ -1224,4 +1235,4 @@ async def service_optional_role_evidence(
             # Acquisition results are advisory and never mutate role status or
             # mandatory premise checks. The durable ledger retains attempts
             # even when a stopped or superseded slot cannot publish evidence.
-            research_sessions._save(path, current)
+            port.save(path, current)

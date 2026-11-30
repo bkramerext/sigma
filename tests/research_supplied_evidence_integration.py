@@ -31,7 +31,7 @@ async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
         async def portfolio(_session_id: str, _path: str) -> None:
             ready.set()
 
-        def compile_source(_path: str, source: dict, _session_id: str) -> dict:
+        def compile_source(_path: str, source: dict, _session_id: str, *, port) -> dict:
             url = source["url"]
             if url.endswith("/unavailable.txt"):
                 return {**source, "status": "unavailable", "reason": "http_403"}
@@ -180,7 +180,7 @@ async def check_previously_blocked_192k_source_resumes() -> None:
         excerpt_sha = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
         reached_portfolio = asyncio.Event()
 
-        def compile_large_source(_path: str, source: dict, _session_id: str) -> dict:
+        def compile_large_source(_path: str, source: dict, _session_id: str, *, port) -> dict:
             assert source["id"] == f"uploaded-link:{link['id']}"
             return {
                 **source,
@@ -292,7 +292,7 @@ async def check_edited_source_selection_resume(*, remove: bool) -> None:
         real_compile = research_supplied_evidence.compile_entry
         compiled_ids: list[str] = []
 
-        def compile_frozen_source(p: str, source: dict, session_id: str) -> dict:
+        def compile_frozen_source(p: str, source: dict, session_id: str, *, port) -> dict:
             compiled_ids.append(source["id"])
             if source["id"] == f"uploaded-link:{link['id']}":
                 return {
@@ -302,7 +302,7 @@ async def check_edited_source_selection_resume(*, remove: bool) -> None:
                     "excerpt_sha256": hashlib.sha256(oversized_text.encode()).hexdigest(),
                     "incomplete_extract": False,
                 }
-            return real_compile(p, source, session_id)
+            return real_compile(p, source, session_id, port=port)
 
         ready = asyncio.Event()
 

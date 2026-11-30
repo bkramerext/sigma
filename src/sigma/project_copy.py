@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from sigma.project_bundle import _decode, portable_bundle
+from sigma.project_bundle import _decode, portable_bundle, reject_matched_arm_publication
 from sigma.project_obligation_ids import rebase_obligation_ids
 from sigma.projects import ProjectError
 
@@ -100,6 +100,7 @@ def rebase_copy(
 
     try:
         members = _decode(bundle)
+        reject_matched_arm_publication(members)
         original = json.loads(members["project.json"])
         if original.get("id") != new_id:
             raise ProjectError("Save As requires the new project identity.")

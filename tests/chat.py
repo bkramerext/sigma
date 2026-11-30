@@ -1,15 +1,18 @@
 """Two-agent chat service and API checks with deterministic provider responses."""
 
 import asyncio
+import hashlib
 import json
 import re
 import stat
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 
 from sigma import chat, chat_supervisor, chat_transcripts
@@ -205,6 +208,265 @@ def check_service() -> None:
     print(
         "PASS live-connection requests, account switching, no-store payload and bounded transcript"
     )
+
+
+def check_reserved_supervisor_wire() -> None:
+    credential = {
+        "mode": "api_key",
+        "token": "fixture-only",
+        "status": "connected",
+        "identity": "fixture-account",
+    }
+    messages = [{"speaker": "human", "text": "Check a café argument."}]
+    args: dict[str, Any] = {
+        "speaker": "supervisor",
+        "messages": messages,
+        "model": "gpt-6.1-sol",
+        "reasoning_effort": "low",
+        "research_objective": "Inspect the assumptions.",
+        "repeated_text": "Observation only.",
+        "session_supervision": True,
+        "process_guidance_codes": True,
+    }
+    payload = chat.build_response_payload(**args, mode="api_key", output_cap=127)
+    body = chat.response_body(payload)
+    wire = chat.ReservedSupervisorWire.from_payload(payload)
+    assert wire.sha256 == hashlib.sha256(body).hexdigest()
+    assert wire.byte_count == len(body)
+    assert wire.output_cap == 127
+    seen: list[bytes] = []
+    fences: list[bool] = []
+    response = {"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 5}}
+
+    async def fence(binding) -> None:
+        assert binding == credential
+        fences.append(True)
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["content-type"] == "application/json"
+        assert request.content == body
+        seen.append(request.content)
+        return httpx.Response(200, json=response)
+
+    real_client = httpx.AsyncClient
+    kwargs: dict[str, Any] = {
+        **args,
+        "conversation_id": str(uuid4()),
+        "expected_mode": "api_key",
+        "expected_identity_hash": hashlib.sha256(credential["identity"].encode()).hexdigest(),
+        "external_session_billing": True,
+        "before_reserved_dispatch": fence,
+        "return_raw_response": True,
+    }
+    with (
+        patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
+        patch.object(chat.cloud_workspaces, "enabled", return_value=False),
+        patch.object(chat.cloud_research, "billing_enabled", return_value=False),
+        patch("sigma.personal_browser.enabled", return_value=False),
+        patch.object(
+            chat.model_dispatch,
+            "private_response_if_selected",
+            side_effect=AssertionError("Unexpected private transport"),
+        ),
+        patch.object(
+            chat.httpx,
+            "AsyncClient",
+            side_effect=lambda **opts: real_client(
+                transport=httpx.MockTransport(transport), **opts
+            ),
+        ),
+    ):
+        assert asyncio.run(chat.respond(**kwargs, reserved_wire=wire)) == response
+        for invalid in (
+            chat.ReservedSupervisorWire("0" * 64, wire.byte_count, 127),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count + 1, 127),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count, 128),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count, 0),
+        ):
+            try:
+                asyncio.run(chat.respond(**kwargs, reserved_wire=invalid))
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Mismatched Supervisor wire reached transport")
+        assert seen == [body]
+        assert fences == [True]
+    print("PASS reserved Supervisor exact wire, cap and no alternate provider transport")
+
+
+def check_reserved_supervisor_session() -> None:
+    """The real portfolio caller reserves the actual bytes before mock transport."""
+    from provider_replay import synthetic_transport
+    from supervisor_experiment import CASES, frozen_case
+
+    from sigma import research_sessions
+    from sigma.research_budget import new_ledger
+
+    async def exercise(scenario: str) -> None:
+        record = frozen_case(CASES[0])
+        model = record["model"]
+        strategy_id = record["steps"][0]["strategy_id"]
+        credential = {
+            "mode": "api_key",
+            "token": "fixture-only",
+            "status": "connected",
+            "identity": "fixture-account",
+        }
+        ledger = new_ledger(
+            call_limit=1,
+            input_token_limit=64_000,
+            output_tokens_per_call=127,
+            cost_limit_usd=10.0,
+            input_price_per_million=10.0,
+            output_price_per_million=100.0,
+        )
+        # The separately owned strict ledger extension is integrated by RED.
+        ledger["strict_output_cap"] = True
+        record.update(
+            status="running",
+            mode="api_key",
+            identity_hash=research_sessions._digest(credential["identity"]),
+            calls_used=0,
+            call_limit=1,
+            total_token_limit=65_000,
+            tokens_used=0,
+            tokens_reserved=0,
+            hard_budget_ledger=ledger,
+            matched_arm_admission={"version": "rq-bounded-arm-v1"},
+        )
+        seen: list[str] = []
+        assessment = {
+            "assessment": "An otherwise valid process observation.",
+            "dimensions": dict.fromkeys(
+                (
+                    "objective_alignment",
+                    "originality",
+                    "substantive_advancement",
+                    "evidence_validation",
+                    "research_health",
+                ),
+                4.0,
+            ),
+            "action": "continue",
+            "recipient": None,
+            "guidance": "",
+            "breakthrough_candidate": False,
+            "breakthrough_detail": "",
+        }
+
+        async def chat_credential():
+            # The sibling becomes fenced AFTER the local reservation, while
+            # the chat transport resolves the credential, before actual I/O.
+            if scenario in {"sibling_block", "sibling_integrity"}:
+                assert len(ledger["calls"]) == 1
+                key = "blocked_reason" if scenario == "sibling_block" else "strict_integrity_error"
+                ledger[key] = "Sibling fence must survive"
+            return credential
+
+        def transport(request: httpx.Request) -> httpx.Response:
+            assert scenario not in {"sibling_block", "sibling_integrity"}
+            call = ledger["calls"][0]
+            digest = hashlib.sha256(request.content).hexdigest()
+            assert call["status"] == "reserved"
+            assert call["purpose"] == "supervisor"
+            assert call["request_body_sha256"] == digest
+            assert call["request_body_bytes"] == len(request.content)
+            assert call["output_token_reservation"] == 127
+            assert json.loads(request.content)["max_output_tokens"] == 127
+            assert record["supervisor_reviews"][0]["attempt_status"] == "dispatched_unknown"
+            seen.append(digest)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": model,
+                    "output_text": (
+                        "Not a valid assessment."
+                        if scenario == "reported"
+                        else json.dumps(assessment)
+                    ),
+                    "usage": {
+                        "input_tokens": (
+                            call["input_token_bound"] + 1 if scenario == "input_overrun" else 100
+                        ),
+                        "output_tokens": (
+                            None
+                            if scenario == "unknown"
+                            else 128
+                            if scenario == "output_overrun"
+                            else 5
+                        ),
+                    },
+                },
+            )
+
+        @asynccontextmanager
+        async def gate(_session_id: str):
+            yield
+
+        with (
+            synthetic_transport(credential, {}, transport),
+            patch.object(chat, "auth_context", side_effect=chat_credential),
+            patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
+            patch.object(chat.cloud_workspaces, "enabled", return_value=False),
+            patch.object(chat.cloud_research, "billing_enabled", return_value=False),
+            patch("sigma.personal_browser.enabled", return_value=False),
+            patch.object(research_sessions, "_portfolio_global_gate", side_effect=gate),
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_sessions, "_save"),
+        ):
+            await research_sessions._portfolio_supervisor_call(
+                "fixture", "fixture", strategy_id, 1, asyncio.Lock()
+            )
+        review = record["supervisor_reviews"][0]
+        if scenario == "valid":
+            assert review["assessment"]["assessment"] == assessment["assessment"]
+            assert review["status"] == "completed"
+        else:
+            assert "assessment" not in review
+        if scenario in {"sibling_block", "sibling_integrity"}:
+            assert not seen and not ledger["calls"]
+            assert record["calls_used"] == 0
+            assert record["tokens_reserved"] == 0
+            assert review["attempt_status"] == "not_dispatched"
+            key = "blocked_reason" if scenario == "sibling_block" else "strict_integrity_error"
+            assert ledger[key] == "Sibling fence must survive"
+            return
+        assert len(seen) == 1
+        assert len(ledger["calls"]) == 1
+        assert review["status"] == ("completed" if scenario == "valid" else "failed")
+        if scenario == "unknown":
+            assert ledger["calls"][0]["status"] == "unknown"
+            assert ledger["blocked_reason"]
+            assert review["attempt_status"] == "unknown"
+        elif scenario == "input_overrun":
+            # The standalone port does not own the strict ledger. After the
+            # BLUE integration, this must retain known charge as settled.
+            call = ledger["calls"][0]
+            assert review["token_usage"]["input_tokens"] == call["input_token_bound"] + 1
+            assert review["hard_budget_status"] == "usage_exceeded_reservation"
+            assert ledger["blocked_reason"]
+        else:
+            assert ledger["calls"][0]["status"] == "settled"
+            assert ledger["calls"][0]["input_tokens"] == 100
+            assert ledger["calls"][0]["output_tokens"] == (
+                128 if scenario == "output_overrun" else 5
+            )
+            assert review["attempt_status"] == "settled"
+
+    for scenario in (
+        "valid",
+        "reported",
+        "unknown",
+        "input_overrun",
+        "output_overrun",
+        "sibling_block",
+        "sibling_integrity",
+    ):
+        asyncio.run(exercise(scenario))
+    print("PASS actual Supervisor exact reservation, sibling fences and metered failure isolation")
 
 
 def check_streamed_multisegment_completion() -> None:
@@ -589,6 +851,8 @@ def check_transcripts() -> None:
 def main() -> None:
     check_configuration()
     check_service()
+    check_reserved_supervisor_wire()
+    check_reserved_supervisor_session()
     check_response_recovery()
     check_streamed_multisegment_completion()
     check_api()

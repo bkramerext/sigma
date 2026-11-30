@@ -215,6 +215,7 @@ from sigma.research_obligation_curation import (
     curated_dispatch_rows,
     deterministic_curation,
 )
+from sigma.research_supplied_evidence import EvidenceIOPort
 from sigma.research_targeted_context import (
     TARGETED_CONTEXT_VERSION,
     select_prior_findings,
@@ -15459,6 +15460,70 @@ def _portfolio_has_pending_reservation(
     )
 
 
+# These are deny-only external-work fences. RED's admission and registry
+# validation is the sole authority for starting/resuming a marked arm.
+# Presence, including a malformed marker, never enables unsupported work.
+def _bounded_arm_external_guard(record: dict[str, Any]) -> bool:
+    return "matched_arm_admission" in record
+
+
+def _bounded_arm_external_marker_invalid(record: dict[str, Any]) -> bool:
+    marker = record.get("matched_arm_admission")
+    return _bounded_arm_external_guard(record) and (
+        not isinstance(marker, dict) or marker.get("version") != "rq-bounded-arm-v1"
+    )
+
+
+def _bounded_arm_disabled_tools() -> list[dict[str, Any]]:
+    # Do not probe Docker images or runtime configuration in a marked arm.
+    return [
+        {
+            "name": name,
+            "available": False,
+            "request_field": request_field,
+            "result_field": result_field,
+            "unavailable_reason": (
+                "Bounded experiment arms do not authorize unaccounted computation."
+            ),
+        }
+        for name, request_field, result_field in (
+            ("Scientific Python", "python_code", "python_execution"),
+            ("SageMath", "sage_code", "sage_execution"),
+        )
+    ]
+
+
+def _bounded_arm_compiler_block_reason(record: dict[str, Any]) -> str | None:
+    if not _bounded_arm_external_guard(record):
+        return None
+    if _bounded_arm_external_marker_invalid(record) or not record.get("strategy_runs"):
+        return "Bounded arm external work denied: malformed marker or unsupported legacy session."
+    if record.get("uploaded_project_evidence") or record.get("supplied_evidence_compilation"):
+        return (
+            "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
+        )
+    compilation = record.get("reference_compilation")
+    if (
+        not isinstance(compilation, dict)
+        or compilation.get("status") not in ("disabled", "not_needed")
+        or compilation.get("attempts") != []
+    ):
+        return "Bounded arm external work denied: reference compilation is unsupported."
+    return None
+
+
+def _evidence_io_port() -> EvidenceIOPort:
+    """Bind existing storage and authority capabilities at the orchestration boundary."""
+    from sigma import research_supplied_evidence
+
+    return EvidenceIOPort(
+        read=_read,
+        save=_save,
+        current_authority=research_supplied_evidence._optional_authority,
+        resolve_requests=role_retrieval_requests,
+    )
+
+
 async def _service_optional_role_evidence(
     path: str,
     session_id: str,
@@ -15472,7 +15537,9 @@ async def _service_optional_role_evidence(
 
     service = getattr(research_supplied_evidence, "service_optional_role_evidence", None)
     if service is not None:
-        await service(path, session_id, strategy_id, role, cycle, state_lock)
+        await service(
+            path, session_id, strategy_id, role, cycle, state_lock, port=_evidence_io_port()
+        )
 
 
 async def _portfolio_role_call(
@@ -15492,6 +15559,10 @@ async def _portfolio_role_call(
         initial = _read(path, session_id)
         if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
             return False
+        if _bounded_arm_external_marker_invalid(initial):
+            raise ProjectError(
+                "Malformed bounded arm marker; external work denied before preflight."
+            )
         initial_branch = next(
             item for item in initial["strategy_runs"] if item["strategy_id"] == strategy_id
         )
@@ -15528,7 +15599,11 @@ async def _portfolio_role_call(
     pending_reopening = adaptive_schedule_enabled(
         record_for_preflight
     ) and adaptive_reopening_pending(preflight_branch, role, cycle)
-    if record_for_preflight.get("research_context_version") == 3 and not pending_reopening:
+    if (
+        record_for_preflight.get("research_context_version") == 3
+        and not pending_reopening
+        and not _bounded_arm_external_guard(record_for_preflight)
+    ):
         await _service_optional_role_evidence(
             path, session_id, strategy_id, role, cycle, state_lock
         )
@@ -15576,7 +15651,11 @@ async def _portfolio_role_call(
             refresh_accounting=_refresh_token_accounting,
         )
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
-    tools = await asyncio.to_thread(execution_capabilities)
+    tools = (
+        _bounded_arm_disabled_tools()
+        if _bounded_arm_external_guard(record_for_preflight)
+        else await asyncio.to_thread(execution_capabilities)
+    )
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
     async with _portfolio_global_gate(session_id):
@@ -15659,7 +15738,14 @@ async def _portfolio_role_call(
                 )
                 if clipped_prior_attempts:
                     context["retry_after_clipped_response"] = True
-                context["execution_tools"] = tools
+                if _bounded_arm_external_guard(record):
+                    context["execution_tools"] = _bounded_arm_disabled_tools()
+                    context["external_evidence_acquisition"] = {
+                        "status": "unavailable",
+                        "reason": "Bounded experiment arms do not authorize new external retrieval.",
+                    }
+                else:
+                    context["execution_tools"] = tools
                 human_guidance = _guidance_for_target(record, strategy_id, role)
                 context["human_guidance"] = human_guidance
                 guidance_group = _manifest_source_group(
@@ -16765,6 +16851,37 @@ async def _execute_pending_python(
             or not output.get(code_field)
             or output.get(result_field) is not None
         ):
+            return
+        if _bounded_arm_external_guard(record):
+            # Preserve the proposal, not an invented failed or successful execution.
+            # Re-entering after restart must not create a computation reservation.
+            step = next(
+                (
+                    item
+                    for item in reversed(record["steps"])
+                    if item.get("strategy_id") == strategy_id
+                    and item.get("role") == "investigator"
+                    and item.get("cycle") == cycle
+                ),
+                None,
+            )
+            if step is None:
+                raise ProjectError(
+                    "Bounded arm computation proposal has no saved Investigator step."
+                )
+            if "bounded_arm_execution_unavailable" not in step:
+                step["bounded_arm_execution_unavailable"] = {
+                    "runtime": runtime_name,
+                    "reason": "Unaccounted computation is unsupported in bounded experiment arms.",
+                }
+                branch["current_action"] = "Skeptic"
+                _event(
+                    record,
+                    runtime_name + ".unavailable",
+                    f"{tool} proposal retained without execution: bounded experiment arm.",
+                    "investigator",
+                )
+                _save(path, record)
             return
         code = output[code_field]
         saved_execution = find_session_execution(
@@ -18626,6 +18743,10 @@ async def _portfolio_supervisor_call(
     async with _portfolio_global_gate(session_id):
         # The same frozen account identity is validated before reservation and
         # again by the transport immediately before provider dispatch.
+        async with state_lock:
+            initial = _read(path, session_id)
+            if "matched_arm_admission" in initial:
+                chat.require_local_supervisor_wire_transport()
         credential = await auth_context()
         async with state_lock:
             record = _read(path, session_id)
@@ -18677,8 +18798,57 @@ async def _portfolio_supervisor_call(
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
+            hard_ledger = record.get("hard_budget_ledger")
+            reserved_wire: chat.ReservedSupervisorWire | None = None
+            marker_snapshot: str | None = None
+            repeated_text = (
+                "Heavy, attentive process supervision."
+                if mode == "heavy"
+                else "Light, restrained process supervision."
+                if mode == "light"
+                else "Observation only; never inject nudges, redirects or guidance."
+            )
+            if "matched_arm_admission" in record or (
+                isinstance(hard_ledger, dict) and hard_ledger.get("strict_output_cap") is True
+            ):
+                marker = record.get("matched_arm_admission")
+                cap = (
+                    hard_ledger.get("output_tokens_per_call")
+                    if isinstance(hard_ledger, dict)
+                    else None
+                )
+                if (
+                    not isinstance(marker, dict)
+                    or marker.get("version") != "rq-bounded-arm-v1"
+                    or record["mode"] != "api_key"
+                    or credential.get("transport") == "personal_worker"
+                    or not isinstance(hard_ledger, dict)
+                    or hard_ledger.get("strict_output_cap") is not True
+                    or type(cap) is not int
+                    or cap <= 0
+                    or cloud_research.billing_enabled()
+                ):
+                    raise ProjectError("Bounded Supervisor requires an exact-wire API-key budget.")
+                chat.require_local_supervisor_wire_transport()
+                marker_snapshot = json.dumps(marker, sort_keys=True)
+                payload = chat.build_response_payload(
+                    speaker="supervisor",
+                    messages=pair,
+                    model=model,
+                    reasoning_effort=effort,
+                    mode="api_key",
+                    research_objective=objective,
+                    repeated_text=repeated_text,
+                    session_supervision=True,
+                    process_guidance_codes=safe_process_policy,
+                    output_cap=min(chat.MAX_OUTPUT_TOKENS, cap),
+                )
+                request_body = chat.response_body(payload)
+                reserved_wire = chat.ReservedSupervisorWire.from_payload(payload)
             input_bound = len(request_body) + 8192
-            output_bound = chat.MAX_OUTPUT_TOKENS
+            output_bound = (
+                reserved_wire.output_cap if reserved_wire is not None else chat.MAX_OUTPUT_TOKENS
+            )
             token_reserve = input_bound + output_bound
             prices = TOKEN_PRICES_PER_MILLION.get(model)
             cost_reserve = (
@@ -18737,7 +18907,6 @@ async def _portfolio_supervisor_call(
                 _save(path, record)
                 return
             call_id = str(uuid4())
-            hard_ledger = record.get("hard_budget_ledger")
             if isinstance(hard_ledger, dict):
                 try:
                     reservation = reserve_before_dispatch(
@@ -18761,6 +18930,8 @@ async def _portfolio_supervisor_call(
                     _save(path, record)
                     return
                 reservation["purpose"] = "supervisor"
+                if reserved_wire is not None:
+                    reservation["request_body_sha256"] = reserved_wire.sha256
             else:
                 reservation = None
             review = {
@@ -18830,7 +19001,10 @@ async def _portfolio_supervisor_call(
         response_observed = False
         partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
-        try:
+        transport_fenced = False
+
+        async def fence_dispatch(binding: Mapping[str, Any] | None = None) -> None:
+            nonlocal transport_fenced
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -18838,9 +19012,52 @@ async def _portfolio_supervisor_call(
                 review = next(
                     item for item in record["supervisor_reviews"] if item.get("id") == call_id
                 )
+                if reserved_wire is not None:
+                    saved_ledger = record.get("hard_budget_ledger")
+                    saved_marker = record.get("matched_arm_admission")
+                    calls = saved_ledger.get("calls", []) if isinstance(saved_ledger, dict) else []
+                    matches = [row for row in calls if row.get("call_id") == call_id]
+                    if (
+                        not isinstance(saved_marker, dict)
+                        or saved_marker.get("version") != "rq-bounded-arm-v1"
+                        or json.dumps(saved_marker, sort_keys=True) != marker_snapshot
+                        or record["status"] not in {"running", "queued"}
+                        or record.get("model") != model
+                        or record.get("reasoning_effort") != effort
+                        or record.get("identity_hash") != expected_identity
+                        or record.get("mode") != expected_mode
+                        or review.get("attempt_status") != "reserved"
+                        or binding is None
+                        or binding.get("token") != credential["token"]
+                        or not isinstance(saved_ledger, dict)
+                        or saved_ledger.get("strict_output_cap") is not True
+                        or saved_ledger.get("blocked_reason")
+                        or saved_ledger.get("strict_integrity_error")
+                        or len(matches) != 1
+                        or matches[0].get("status") != "reserved"
+                        or matches[0].get("purpose") != "supervisor"
+                        or matches[0].get("request_body_sha256") != reserved_wire.sha256
+                        or matches[0].get("request_body_bytes") != reserved_wire.byte_count
+                        or matches[0].get("output_token_reservation") != reserved_wire.output_cap
+                    ):
+                        raise ProjectError("Saved Supervisor wire reservation changed or blocked.")
                 review["attempt_status"] = "dispatched_unknown"
+                # A failed checkpoint write cannot authorize transport.
                 _save(path, record)
+                transport_fenced = True
+
+        try:
+            if reserved_wire is None:
+                await fence_dispatch()
             provider_started = _provider_attempt_clock()
+            wire_kwargs: dict[str, Any] = (
+                {
+                    "reserved_wire": reserved_wire,
+                    "before_reserved_dispatch": fence_dispatch,
+                }
+                if reserved_wire is not None
+                else {}
+            )
             raw = await chat.respond(
                 speaker="supervisor",
                 messages=pair,
@@ -18848,19 +19065,14 @@ async def _portfolio_supervisor_call(
                 model=model,
                 reasoning_effort=effort,
                 research_objective=objective,
-                repeated_text=(
-                    "Heavy, attentive process supervision."
-                    if mode == "heavy"
-                    else "Light, restrained process supervision."
-                    if mode == "light"
-                    else "Observation only; never inject nudges, redirects or guidance."
-                ),
+                repeated_text=repeated_text,
                 session_supervision=True,
                 process_guidance_codes=safe_process_policy,
                 external_session_billing=True,
                 expected_mode=expected_mode,
                 expected_identity_hash=expected_identity,
                 return_raw_response=True,
+                **wire_kwargs,
             )
             response_observed = isinstance(raw, dict)
             raw_usage = raw.get("usage")
@@ -18889,6 +19101,21 @@ async def _portfolio_supervisor_call(
                 cache_observation["observed_reasoning_tokens"] = reasoning
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
+            if (
+                reserved_wire is not None
+                and usage is not None
+                and (
+                    (
+                        type(usage.get("output_tokens")) is int
+                        and int(usage["output_tokens"] or 0) > reserved_wire.output_cap
+                    )
+                    or (
+                        type(usage.get("input_tokens")) is int
+                        and int(usage["input_tokens"] or 0) > input_bound
+                    )
+                )
+            ):
+                raise ProjectError("Supervisor response exceeded its reserved token ceiling.")
             text = chat._response_text(raw, model)
             assessment = session_supervisor.parse_assessment(text)
             if safe_process_policy:
@@ -18927,178 +19154,236 @@ async def _portfolio_supervisor_call(
                     raise ProjectError(
                         "Supervisor checkpoint missing; call must never be replayed."
                     )
-                valid_usage = (
-                    usage is not None
-                    and type(usage.get("input_tokens")) is int
-                    and type(usage.get("output_tokens")) is int
-                    and int(usage["input_tokens"] or 0) >= 0
-                    and int(usage["output_tokens"] or 0) >= 0
+                # Only a still-identifiable reservation which never reached the
+                # transport fence may be released. Preserve any sibling block.
+                ledger = record.get("hard_budget_ledger")
+                calls = ledger.get("calls", []) if isinstance(ledger, dict) else []
+                reserved_rows = [row for row in calls if row.get("call_id") == call_id]
+                can_cancel = (
+                    reserved_wire is not None
+                    and not transport_fenced
+                    and isinstance(ledger, dict)
+                    and review.get("attempt_status") == "reserved"
+                    and len(reserved_rows) == 1
+                    and reserved_rows[0].get("status") == "reserved"
+                    and reserved_rows[0].get("request_body_sha256") == reserved_wire.sha256
+                    and reserved_rows[0].get("request_body_bytes") == reserved_wire.byte_count
+                    and reserved_rows[0].get("output_token_reservation") == reserved_wire.output_cap
                 )
-                review["status"] = "completed" if assessment else "failed"
-                review["finished_at"] = _now()
-                review["provider_attempt_duration_seconds"] = provider_duration
-                review.update(failure_fields)
-                review.update(cache_observation)
-                review["provider_response_observed"] = response_observed
-                if assessment is not None:
-                    previous = next(
-                        (
-                            item
-                            for item in record.get("supervisor_reviews", [])
-                            if item.get("strategy_id") == strategy_id
-                            and item.get("cycle") == cycle - 1
-                            and item.get("status") == "completed"
-                        ),
-                        None,
+                if can_cancel and isinstance(ledger, dict):
+                    cancel_before_dispatch(ledger, call_id=call_id)
+                    review.update(
+                        status="skipped_budget",
+                        attempt_status="not_dispatched",
+                        finished_at=_now(),
+                        reason=failure_reason or "Supervisor dispatch was not admitted.",
+                        budget_reservation=None,
                     )
-                    access = input_observation.get("participant_access", {})
-                    if safe_process_policy:
-                        suppressed = session_supervisor.suppress_recent_recurrence(
-                            assessment,
-                            record["supervisor_reviews"],
-                            strategy_id,
-                            cycle,
-                            input_observation,
+                    record["calls_used"] = max(0, record["calls_used"] - 1)
+                    record["tokens_reserved"] = max(
+                        0, int(record.get("tokens_reserved") or 0) - token_reserve
+                    )
+                    if cost_cap is not None and cost_reserve is not None:
+                        record["estimated_cost_reserved_usd"] = max(
+                            0.0,
+                            float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
+                        )
+                    _refresh_token_accounting(record)
+                    _save(path, record)
+                else:
+                    valid_usage = (
+                        usage is not None
+                        and type(usage.get("input_tokens")) is int
+                        and type(usage.get("output_tokens")) is int
+                        and int(usage["input_tokens"] or 0) >= 0
+                        and int(usage["output_tokens"] or 0) >= 0
+                    )
+                    ledger = record.get("hard_budget_ledger")
+                    if isinstance(ledger, dict):
+                        if valid_usage and usage is not None:
+                            try:
+                                settle_after_response(
+                                    ledger,
+                                    call_id=call_id,
+                                    input_tokens=int(usage["input_tokens"] or 0),
+                                    output_tokens=int(usage["output_tokens"] or 0),
+                                    input_price_per_million=(
+                                        max(prices["input"], prices["cache_write"])
+                                        if prices and reserved_wire is None
+                                        else None
+                                    ),
+                                )
+                            except BudgetExceeded:
+                                review["hard_budget_status"] = "usage_exceeded_reservation"
+                                if reserved_wire is not None:
+                                    assessment = None
+                                    original_proposal = None
+                                    failure_reason = (
+                                        "Supervisor usage violated its frozen reservation."
+                                    )
+                        else:
+                            mark_unknown(ledger, call_id=call_id)
+                            if reserved_wire is not None:
+                                assessment = None
+                                original_proposal = None
+                                failure_reason = (
+                                    "Supervisor usage is unknown; no guidance delivered."
+                                )
+                    review["status"] = "completed" if assessment else "failed"
+                    review["finished_at"] = _now()
+                    review["provider_attempt_duration_seconds"] = provider_duration
+                    review.update(failure_fields)
+                    review.update(cache_observation)
+                    review["provider_response_observed"] = response_observed
+                    if assessment is not None:
+                        previous = next(
+                            (
+                                item
+                                for item in record.get("supervisor_reviews", [])
+                                if item.get("strategy_id") == strategy_id
+                                and item.get("cycle") == cycle - 1
+                                and item.get("status") == "completed"
+                            ),
+                            None,
+                        )
+                        access = input_observation.get("participant_access", {})
+                        if safe_process_policy:
+                            suppressed = session_supervisor.suppress_recent_recurrence(
+                                assessment,
+                                record["supervisor_reviews"],
+                                strategy_id,
+                                cycle,
+                                input_observation,
+                            )
+                        else:
+                            suppressed = session_supervisor.suppress_repeated_guidance(
+                                assessment, previous, access, observation=input_observation
+                            )
+                        if suppressed is not None:
+                            review["suppressed_intervention"] = suppressed
+                        review["assessment"] = assessment
+                        if original_proposal is not None:
+                            review["original_process_proposal"] = original_proposal
+                        if safe_process_policy and assessment.get("action") in (
+                            "nudge",
+                            "redirect",
+                        ):
+                            review["recurrence_status"] = (
+                                "comparison_unavailable_or_changed"
+                                if previous is not None
+                                else "no_adjacent_completed_review"
+                            )
+                        elif suppressed is not None:
+                            review["recurrence_status"] = "exact_observed_recurrence_suppressed"
+                    if failure_reason:
+                        review["reason"] = failure_reason
+                    if valid_usage and usage is not None:
+                        review["attempt_status"] = "settled"
+                        review["token_usage"] = usage
+                        review["token_usage_status"] = "reported"
+                        record["tokens_reserved"] = max(
+                            0,
+                            int(record.get("tokens_reserved") or 0) - token_reserve,
                         )
                     else:
-                        suppressed = session_supervisor.suppress_repeated_guidance(
-                            assessment, previous, access, observation=input_observation
-                        )
-                    if suppressed is not None:
-                        review["suppressed_intervention"] = suppressed
-                    review["assessment"] = assessment
-                    if original_proposal is not None:
-                        review["original_process_proposal"] = original_proposal
-                    if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
-                        review["recurrence_status"] = (
-                            "comparison_unavailable_or_changed"
-                            if previous is not None
-                            else "no_adjacent_completed_review"
-                        )
-                    elif suppressed is not None:
-                        review["recurrence_status"] = "exact_observed_recurrence_suppressed"
-                if failure_reason:
-                    review["reason"] = failure_reason
-                if valid_usage and usage is not None:
-                    review["attempt_status"] = "settled"
-                    review["token_usage"] = usage
-                    review["token_usage_status"] = "reported"
-                    record["tokens_reserved"] = max(
-                        0,
-                        int(record.get("tokens_reserved") or 0) - token_reserve,
-                    )
-                else:
-                    review["attempt_status"] = "unknown"
-                    review["token_usage_status"] = "unavailable"
-                    if partial_usage is not None:
-                        review["observed_token_usage"] = partial_usage
-                ledger = record.get("hard_budget_ledger")
-                if isinstance(ledger, dict):
-                    if valid_usage and usage is not None:
+                        review["attempt_status"] = "unknown"
+                        review["token_usage_status"] = "unavailable"
+                        if partial_usage is not None:
+                            review["observed_token_usage"] = partial_usage
+                    if cloud_research.billing_enabled():
                         try:
-                            settle_after_response(
-                                ledger,
-                                call_id=call_id,
-                                input_tokens=int(usage["input_tokens"] or 0),
-                                output_tokens=int(usage["output_tokens"] or 0),
-                                input_price_per_million=(
-                                    max(prices["input"], prices["cache_write"]) if prices else None
+                            cloud_research.settle_call(
+                                session_id,
+                                call_id,
+                                input_tokens=(
+                                    usage["input_tokens"] if valid_usage and usage else None
+                                ),
+                                output_tokens=(
+                                    usage["output_tokens"] if valid_usage and usage else None
+                                ),
+                                estimated_cost_usd=(
+                                    _estimate_cost(model, usage) if valid_usage and usage else None
                                 ),
                             )
-                        except BudgetExceeded:
-                            review["hard_budget_status"] = "usage_exceeded_reservation"
-                    else:
-                        mark_unknown(ledger, call_id=call_id)
-                if cloud_research.billing_enabled():
-                    try:
-                        cloud_research.settle_call(
-                            session_id,
-                            call_id,
-                            input_tokens=usage["input_tokens"] if valid_usage and usage else None,
-                            output_tokens=usage["output_tokens"] if valid_usage and usage else None,
-                            estimated_cost_usd=(
-                                _estimate_cost(model, usage) if valid_usage and usage else None
-                            ),
+                        except cloud_research.CloudResearchUnavailable:
+                            review["cloud_settlement_status"] = "unknown"
+                    if cost_cap is not None and cost_reserve is not None and valid_usage and usage:
+                        record["estimated_cost_reserved_usd"] = max(
+                            0.0,
+                            float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
                         )
-                    except cloud_research.CloudResearchUnavailable:
-                        review["cloud_settlement_status"] = "unknown"
-                if cost_cap is not None and cost_reserve is not None and valid_usage and usage:
-                    record["estimated_cost_reserved_usd"] = max(
-                        0.0,
-                        float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
+                        estimate = _estimate_cost(model, usage)
+                        if estimate is not None and record.get("cost_status") == "available":
+                            record["estimated_cost_usd"] = (
+                                float(record.get("estimated_cost_usd") or 0) + estimate
+                            )
+                    _refresh_token_accounting(record)
+                    if assessment is not None:
+                        # Append the actual process observation to the existing
+                        # transcript stream, preserving strategy/turn attribution.
+                        dimension_labels = {
+                            "objective_alignment": "Objective alignment",
+                            "originality": "Originality",
+                            "substantive_advancement": "Substantive advancement",
+                            "evidence_validation": "Evidence & validation",
+                            "research_health": "Research health",
+                        }
+                        scores = assessment.get("dimensions", {})
+                        dimension_text = "\n".join(
+                            f"{label}: {float(scores[key]):.1f}/10.0"
+                            for key, label in dimension_labels.items()
+                            if key in scores
+                        )
+                        recipient_labels = {
+                            "ai_1": "AI #1",
+                            "ai_2": "AI #2",
+                            "both": "both investigators",
+                        }
+                        if assessment["action"] == "continue":
+                            intervention_text = "No intervention."
+                        else:
+                            recipient_label = recipient_labels.get(
+                                str(assessment["recipient"]), "both investigators"
+                            )
+                            intervention_text = (
+                                f"Intervention to {recipient_label}: {assessment['guidance']}"
+                            )
+                        observation = (
+                            str(assessment["assessment"])[:1000]
+                            + "\n\n"
+                            + intervention_text
+                            + ("\n\n" + dimension_text if dimension_text else "")
+                        )
+                        candidate = (
+                            " Unverified breakthrough candidate: "
+                            + str(assessment["breakthrough_detail"])[:1200]
+                            if assessment["breakthrough_candidate"]
+                            else ""
+                        )
+                        log_context = _session_log_context(record)
+                        if log_context:
+                            session_log.append(
+                                path,
+                                log_context,
+                                {
+                                    "type": "session_event",
+                                    "event_kind": "supervisor.review",
+                                    "role": "supervisor",
+                                    "round": cycle,
+                                    "strategy_id": strategy_id,
+                                    "step_id": call_id,
+                                    "message": observation + candidate,
+                                },
+                            )
+                    _event(
+                        record,
+                        "supervisor.completed" if assessment else "supervisor.failed",
+                        "Independent process review saved."
+                        if assessment
+                        else "Independent process review unavailable; research is retained.",
+                        "supervisor",
                     )
-                    estimate = _estimate_cost(model, usage)
-                    if estimate is not None and record.get("cost_status") == "available":
-                        record["estimated_cost_usd"] = (
-                            float(record.get("estimated_cost_usd") or 0) + estimate
-                        )
-                _refresh_token_accounting(record)
-                if assessment is not None:
-                    # Append the actual process observation to the existing
-                    # transcript stream, preserving strategy/turn attribution.
-                    dimension_labels = {
-                        "objective_alignment": "Objective alignment",
-                        "originality": "Originality",
-                        "substantive_advancement": "Substantive advancement",
-                        "evidence_validation": "Evidence & validation",
-                        "research_health": "Research health",
-                    }
-                    scores = assessment.get("dimensions", {})
-                    dimension_text = "\n".join(
-                        f"{label}: {float(scores[key]):.1f}/10.0"
-                        for key, label in dimension_labels.items()
-                        if key in scores
-                    )
-                    recipient_labels = {
-                        "ai_1": "AI #1",
-                        "ai_2": "AI #2",
-                        "both": "both investigators",
-                    }
-                    if assessment["action"] == "continue":
-                        intervention_text = "No intervention."
-                    else:
-                        recipient_label = recipient_labels.get(
-                            str(assessment["recipient"]), "both investigators"
-                        )
-                        intervention_text = (
-                            f"Intervention to {recipient_label}: {assessment['guidance']}"
-                        )
-                    observation = (
-                        str(assessment["assessment"])[:1000]
-                        + "\n\n"
-                        + intervention_text
-                        + ("\n\n" + dimension_text if dimension_text else "")
-                    )
-                    candidate = (
-                        " Unverified breakthrough candidate: "
-                        + str(assessment["breakthrough_detail"])[:1200]
-                        if assessment["breakthrough_candidate"]
-                        else ""
-                    )
-                    log_context = _session_log_context(record)
-                    if log_context:
-                        session_log.append(
-                            path,
-                            log_context,
-                            {
-                                "type": "session_event",
-                                "event_kind": "supervisor.review",
-                                "role": "supervisor",
-                                "round": cycle,
-                                "strategy_id": strategy_id,
-                                "step_id": call_id,
-                                "message": observation + candidate,
-                            },
-                        )
-                _event(
-                    record,
-                    "supervisor.completed" if assessment else "supervisor.failed",
-                    "Independent process review saved."
-                    if assessment
-                    else "Independent process review unavailable; research is retained.",
-                    "supervisor",
-                )
-                _save(path, record)
+                    _save(path, record)
 
 
 async def _portfolio_strategy_pipeline(
@@ -21587,7 +21872,11 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
             _save(path, record)
         # The potentially slow linked-document request is outside locks.
         compiled = await asyncio.to_thread(
-            research_supplied_evidence.compile_entry, path, source, session_id
+            research_supplied_evidence.compile_entry,
+            path,
+            source,
+            session_id,
+            port=_evidence_io_port(),
         )
         async with _session_state_lock(session_id):
             latest = _read(path, session_id)
@@ -21704,6 +21993,79 @@ async def _await_session_execution_slot(session_id: str, path: str) -> bool:
         await asyncio.sleep(0.5)
 
 
+async def _prepare_worker_external_work(
+    session_id: str, path: str
+) -> Literal["blocked", "portfolio", "legacy"]:
+    """Preserve compiler checks while fencing unsupported marked-arm IO."""
+    # Decide from the saved record after waiting for admission. Marked
+    # arms skip both compiler services entirely, never granting IO from
+    # a status string. Ordinary sessions retain their original routes.
+    async with _session_state_lock(session_id):
+        initial = _read(path, session_id)
+        if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+            return "blocked"
+        external_block = _bounded_arm_compiler_block_reason(initial)
+        if external_block:
+            initial["status"] = "paused"
+            initial["current_action"] = "Paused · bounded arm external work"
+            initial["message"] = external_block
+            initial["stopped_at"] = initial.get("stopped_at") or _now()
+            initial["updated_at"] = _now()
+            for branch in initial.get("strategy_runs", []):
+                if branch.get("status") in {"queued", "running"}:
+                    branch["status"] = "paused"
+                    branch["current_action"] = "Paused"
+                    branch["reason"] = external_block
+            _event(initial, "research.bounded_arm_external_work_denied", external_block)
+            _save(path, initial)
+            return "blocked"
+        bounded_external = _bounded_arm_external_guard(initial)
+    # All newly started sessions use the branch-aware path, including a
+    # one-strategy session. The legacy worker below remains only for
+    # persisted records created before per-strategy state existed.
+    if initial.get("strategy_runs"):
+        # Settle Source Material before paid compilation. Missing content
+        # is advisory; corrupted checkpoints and oversized verified inputs
+        # still prevent dispatch.
+        if not bounded_external and not await _ensure_supplied_evidence_compilation(
+            session_id, path
+        ):
+            return "blocked"
+        if not await _ensure_mandatory_dispatch_preflight(session_id, path):
+            return "blocked"
+        if not bounded_external and not await _ensure_reference_compilation(session_id, path):
+            return "blocked"
+        # Keep this gate after the final settled compilation attempt,
+        # before any Investigator wave, including after worker restarts.
+        async with _session_state_lock(session_id):
+            latest = _read(path, session_id)
+            blocked = _strict_compilation_block_reason(latest)
+            if blocked:
+                if latest["status"] not in {
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
+                }:
+                    latest["status"] = "paused"
+                    latest["current_action"] = "Paused · reference compilation required"
+                    latest["message"] = blocked
+                    latest["stopped_at"] = latest.get("stopped_at") or _now()
+                    for branch in latest.get("strategy_runs", []):
+                        if branch.get("status") in {"queued", "running"}:
+                            branch["status"] = "paused"
+                            branch["current_action"] = "Paused · reference compilation"
+                            branch["reason"] = blocked
+                    latest["outcome"] = _outcome(latest)
+                    latest["updated_at"] = _now()
+                    _event(latest, "references.compilation.acceptance_blocked", blocked)
+                    _save(path, latest)
+                return "blocked"
+        return "portfolio"
+    return "legacy"
+
+
 async def _worker(session_id: str, path: str) -> None:
     worker_lock = _worker_lock_path(path, session_id)
     worker_fd = os.open(worker_lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -21733,47 +22095,10 @@ async def _worker(session_id: str, path: str) -> None:
                 return
         if not await _await_session_execution_slot(session_id, path):
             return
-        # All newly started sessions use the branch-aware path, including a
-        # one-strategy session. The legacy worker below remains only for
-        # persisted records created before per-strategy state existed.
-        if initial.get("strategy_runs"):
-            # Settle Source Material before paid compilation. Missing content
-            # is advisory; corrupted checkpoints and oversized verified inputs
-            # still prevent dispatch.
-            if not await _ensure_supplied_evidence_compilation(session_id, path):
-                return
-            if not await _ensure_mandatory_dispatch_preflight(session_id, path):
-                return
-            if not await _ensure_reference_compilation(session_id, path):
-                return
-            # Keep this gate after the final settled compilation attempt,
-            # before any Investigator wave, including after worker restarts.
-            async with _session_state_lock(session_id):
-                latest = _read(path, session_id)
-                blocked = _strict_compilation_block_reason(latest)
-                if blocked:
-                    if latest["status"] not in {
-                        "paused",
-                        "stopped",
-                        "ended",
-                        "completed",
-                        "failed",
-                    }:
-                        latest["status"] = "paused"
-                        latest["current_action"] = "Paused · reference compilation required"
-                        latest["message"] = blocked
-                        latest["stopped_at"] = latest.get("stopped_at") or _now()
-                        for branch in latest.get("strategy_runs", []):
-                            if branch.get("status") in {"queued", "running"}:
-                                branch["status"] = "paused"
-                                branch["current_action"] = "Paused · reference compilation"
-                                branch["reason"] = blocked
-                        latest["outcome"] = _outcome(latest)
-                        latest["updated_at"] = _now()
-                        _event(latest, "references.compilation.acceptance_blocked", blocked)
-                        _save(path, latest)
-                    return
+        route = await _prepare_worker_external_work(session_id, path)
+        if route == "portfolio":
             await _portfolio_worker(session_id, path)
+        if route != "legacy":
             return
         while True:
             record = _read(path, session_id)
