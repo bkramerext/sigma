@@ -133,9 +133,7 @@ def _semantic_proposition(
     return f"{operator}:real_order", f"{variable} {relation} {threshold}"
 
 
-def _signature(
-    row: Mapping[str, Any], *, semantic: bool = False
-) -> tuple[Any, ...] | None:
+def _signature(row: Mapping[str, Any], *, semantic: bool = False) -> tuple[Any, ...] | None:
     scope = _scope(row)
     text = row.get("text")
     if (
@@ -334,11 +332,7 @@ def deterministic_curation(
     by_id = {row["obligation_id"]: row for row in ledger}
     for row in ledger:
         signature = _signature(row, semantic=True)
-        if (
-            signature is not None
-            and _eligible(row, protected)
-            and _dependencies_valid(row, by_id)
-        ):
+        if signature is not None and _eligible(row, protected) and _dependencies_valid(row, by_id):
             by_signature.setdefault(signature, []).append(row["obligation_id"])
     operations = []
     for identifiers in sorted(sorted(group) for group in by_signature.values()):

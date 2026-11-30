@@ -5,7 +5,7 @@ import json
 import os
 import unittest
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -23,7 +23,10 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import chat, project_transfer, research_curation_service, research_sessions
+from sigma.projects import ProjectError
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
+from sigma.research_curation_funding import reserve_local
+from sigma.research_curation_transport import Liability
 from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_obligation_attention import dispatch_projection, project_attention
 from sigma.research_obligation_curation import (
@@ -219,6 +222,42 @@ class AttentionTests(unittest.TestCase):
 
 
 class CurationRecoveryTests(unittest.TestCase):
+    def test_pre_dispatch_restart_releases_only_proven_unused_reservation_once(self):
+        hard = new_ledger(
+            call_limit=8,
+            input_token_limit=100_000,
+            output_tokens_per_call=1024,
+            cost_limit_usd=1,
+            input_price_per_million=1,
+            output_price_per_million=2,
+        )
+        record = {
+            "hard_budget_ledger": hard,
+            "calls_used": 0,
+            "tokens_reserved": 0,
+            "estimated_cost_reserved_usd": 0.0,
+        }
+        attempt = {
+            "request_id": "aux",
+            "status": "running",
+            "attempt_status": "preparing",
+            "metered_cost": True,
+            "hosted": False,
+        }
+        reserve_local(record, attempt, b"fixture", Liability(8199, 1024, 9223, 0.02))
+        self.assertEqual(record["calls_used"], 1)
+        self.assertGreater(record["tokens_reserved"], 0)
+        research_curation_service.recover_interrupted_curation(record)
+        self.assertEqual(record["calls_used"], 0)
+        self.assertEqual(record["tokens_reserved"], 0)
+        self.assertEqual(record["estimated_cost_reserved_usd"], 0.0)
+        self.assertEqual(hard["calls"], [])
+        self.assertEqual(attempt["attempt_status"], "not_dispatched")
+        self.assertEqual(attempt["reason"], "restart_before_dispatch")
+        recovered = deepcopy(record)
+        research_curation_service.recover_interrupted_curation(record)
+        self.assertEqual(record, recovered)
+
     def test_restart_abandons_only_auxiliary_liability_and_preserves_integrity_errors(self):
         for other_blocker in ("role_unknown", "integrity_error", None):
             with self.subTest(other_blocker=other_blocker):
@@ -285,7 +324,13 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(scenario=scenario):
                 await self._run_auxiliary_case(scenario)
 
-    async def _run_auxiliary_case(self, scenario):
+    async def test_real_auxiliary_budget_exhaustion_preserves_feasible_research(self):
+        # Derive a tight frozen input ceiling from a matched, no-auxiliary run.
+        # It must still accommodate every ordinary conservative role reservation.
+        ceiling = await self._run_auxiliary_case("disabled")
+        await self._run_auxiliary_case("budget", input_ceiling=ceiling + 2048)
+
+    async def _run_auxiliary_case(self, scenario, *, input_ceiling=600_000):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "curation.sigma"
             view, strategy, credential, config = await setup(path)
@@ -346,7 +391,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             limits = {
                 **research_sessions.NEW_DEFAULT_LIMITS,
                 "maximum_estimated_cost_usd": 10.0,
-                "maximum_input_tokens_per_session": 600_000,
+                "maximum_input_tokens_per_session": input_ceiling,
             }
             research_sessions.save_limits(str(path), limits)
             with (
@@ -417,7 +462,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await wait_for(path, session["id"])
                 saved = research_sessions._read(str(path), session["id"])
-            if scenario in {"disabled", "unavailable", "cancelled_preflight"}:
+            if scenario in {"disabled", "unavailable", "cancelled_preflight", "budget"}:
                 self.assertEqual(auxiliary_requests, [])
                 self.assertEqual(saved.get("obligation_curation_attempts", []), [])
                 self.assertEqual(saved["prior_session_obligations"], ledger)
@@ -427,6 +472,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     "disabled": "disabled",
                     "unavailable": "model_unavailable",
                     "cancelled_preflight": "cancelled_preflight",
+                    "budget": "budget_or_context_unavailable",
                 }[scenario]
                 self.assertIn(
                     expected_reason,
@@ -438,7 +484,12 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         for item in saved["hard_budget_ledger"]["calls"]
                     )
                 )
-                return
+                peak_input = settled_input = 0
+                for call in saved["hard_budget_ledger"]["calls"]:
+                    self.assertEqual(call["status"], "settled")
+                    peak_input = max(peak_input, settled_input + call["input_token_bound"])
+                    settled_input += call["input_tokens"]
+                return peak_input
             self.assertEqual(len(auxiliary_requests), 1)
             attempt = saved["obligation_curation_attempts"][0]
             self.assertEqual(attempt["status"], "completed" if scenario == "valid" else "fallback")
@@ -452,6 +503,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(attempt["attempt_status"], expected_attempt)
             if scenario in {"valid", "invalid"}:
                 self.assertEqual(attempt["token_usage"]["input_tokens"], 120)
+                self.assertGreater(attempt["estimated_cost_usd"], 0)
             else:
                 self.assertNotIn("token_usage", attempt)
             reservation = next(
@@ -460,6 +512,8 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 if item["call_id"] == attempt["request_id"]
             )
             self.assertEqual(reservation["purpose"], "obligation_curation")
+            self.assertEqual(reservation["request_body_bytes"], attempt["request_body_bytes"])
+            self.assertGreater(attempt["request_body_bytes"], 0)
             expected_reservation = (
                 "unknown_curation_abandoned"
                 if scenario in {"timeout", "cancelled_transport"}
@@ -616,14 +670,10 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     )
             self.assertEqual(counts, {"legacy-v1": 6, "attention-v1": 3})
 
-
     async def test_onp_shaped_history_semantic_curation_actual_wire_and_import(self):
         # Synthetic obligations, not a reconstruction of the ONP experiment.
         # Exercise admission from saved artifacts rather than mocking the ledger.
-        pairs = [
-            (f"Prove that x is greater than {n}", f"Prove that {n} < x")
-            for n in range(1, 17)
-        ]
+        pairs = [(f"Prove that x is greater than {n}", f"Prove that {n} < x") for n in range(1, 17)]
         critical = [f"Format the bibliography for required caveat {n}" for n in range(4)]
         cleanup = [f"Format the bibliography for optional cleanup {n}" for n in range(20)]
         distinct = [f"Prove that labeled bound R{n} holds" for n in range(131)]
@@ -637,7 +687,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 path = Path(directory) / f"history-{treatment}.sigma"
                 view, strategy, credential, config = await setup(path)
                 session_id = str(uuid4())
-                origin = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                origin = datetime(2026, 1, 1, tzinfo=UTC)
                 history = {
                     "id": session_id,
                     "project_id": view.project.id,
@@ -658,17 +708,17 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 history_path = path / "research-sessions" / f"{session_id}.json"
                 history_path.parent.mkdir(parents=True, exist_ok=True)
 
-                def append_observations(notes, history=history):
+                def append_observations(notes, history=history, origin=origin):
                     for offset in range(0, len(notes), 12):
                         batch = notes[offset : offset + 12]
                         sequence = len(history["artifacts"]) + 1
                         history["artifacts"].append(
                             {
                                 "id": str(uuid4()),
-                                "session_id": session_id,
-                                "project_id": view.project.id,
-                                "strategy_id": strategy.id,
-                                "strategy_title": strategy.title,
+                                "session_id": history["id"],
+                                "project_id": history["project_id"],
+                                "strategy_id": history["strategy_id"],
+                                "strategy_title": history["strategy_title"],
                                 "sequence": sequence,
                                 "created_at": (origin + timedelta(minutes=sequence)).isoformat(),
                                 "claim_or_question": "Synthetic open requirements, not a proof.",
@@ -701,20 +751,19 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 append_observations(added)
                 history_path.write_text(json.dumps(history))
                 original_bytes = history_path.read_bytes()
-                before = research_sessions.project_obligation_ledger(str(path))
-                original_rows = before["obligations"]
-                self.assertEqual(len(original_rows), 199)
-                self.assertEqual({item["status"] for item in original_rows}, {"unresolved"})
                 frozen, omitted, *_ = research_sessions._prior_session_obligations_index(
                     str(path), str(uuid4()), [strategy.id], attention_snapshot=True
                 )
                 self.assertEqual((len(frozen), omitted), (199, 0))
+                # Admission allocates stable IDs. Read the authoritative rows after allocation.
+                before = research_sessions.project_obligation_ledger(str(path))
+                original_rows = before["obligations"]
+                self.assertEqual(len(original_rows), 199)
+                self.assertEqual({item["status"] for item in original_rows}, {"unresolved"})
                 by_text = {item["text"]: item for item in frozen}
                 expected = {}
                 for left, right in pairs:
-                    a, b = sorted(
-                        (by_text[left]["obligation_id"], by_text[right]["obligation_id"])
-                    )
+                    a, b = sorted((by_text[left]["obligation_id"], by_text[right]["obligation_id"]))
                     expected[b] = a
                 planned = deterministic_curation(frozen)
                 self.assertEqual(restore_aliases(frozen, planned), expected)
@@ -722,16 +771,18 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     payload = json.loads(project_transfer.export_project(path))
                     imported = Path(directory) / "imported.sigma"
                     project_transfer.import_project(payload, imported)
-                    imported_rows = research_sessions.project_obligation_ledger(
-                        str(imported)
-                    )["obligations"]
+                    imported_rows = research_sessions.project_obligation_ledger(str(imported))[
+                        "obligations"
+                    ]
                     self.assertEqual(len(imported_rows), 199)
                     self.assertEqual(
                         {item["text"]: item["status"] for item in imported_rows},
                         {item["text"]: item["status"] for item in original_rows},
                     )
-                    imported_frozen, missing, *_ = research_sessions._prior_session_obligations_index(
-                        str(imported), str(uuid4()), [strategy.id], attention_snapshot=True
+                    imported_frozen, missing, *_ = (
+                        research_sessions._prior_session_obligations_index(
+                            str(imported), str(uuid4()), [strategy.id], attention_snapshot=True
+                        )
                     )
                     self.assertEqual(missing, 0)
                     self.assertEqual(
@@ -760,7 +811,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         os.environ,
                         {
                             "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
-                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "48" if treatment else "512",
+                            # Both arms retain 199 rows; compare two bounded dispatches.
+                            # The wide cap is not a request to bypass the hard wire limit.
+                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "48" if treatment else "80",
                             "SIGMA_OBLIGATION_MODEL_CURATION": "false",
                             "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
                         },
@@ -802,7 +855,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     await wait_for(path, session["id"])
                     saved = research_sessions._read(str(path), session["id"])
-                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(
+                    saved["status"],
+                    "ended",
+                    (treatment, saved.get("message"), saved.get("strategy_runs"), len(requests)),
+                )
                 self.assertEqual(len(requests), 2)
                 self.assertEqual(len(saved["prior_session_obligations"]), 199)
                 self.assertEqual(history_path.read_bytes(), original_bytes)
@@ -825,6 +882,33 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(set(expected) & ids)
                     self.assertTrue(set(expected.values()) <= ids)
                     self.assertNotIn("outstanding_obligations", context)
+                    self.assertEqual(
+                        manifest["reason_counts"]["explicit_nonblocking_administration"], 20
+                    )
+                    # Exact actual Skeptic context, not the authoritative hidden ledger.
+                    skeptic_context = requests[1][1]
+                    supplied = {
+                        row["obligation_id"] for row in skeptic_context["obligation_ledger"]
+                    }
+                    basis = skeptic_context["investigator_step_id"]
+                    omitted_ids = set(expected) | {
+                        by_text[note]["obligation_id"] for note in cleanup
+                    }
+                    self.assertFalse(omitted_ids & supplied)
+                    review = {
+                        "status": "addressed",
+                        "rationale": "A saved investigator step is supplied as the declared basis.",
+                        "basis_artifact_ids": [],
+                        "basis_step_ids": [basis],
+                    }
+                    for hidden in sorted(omitted_ids):
+                        with self.assertRaisesRegex(ProjectError, "not supplied"):
+                            research_sessions._validate_obligation_review_basis(
+                                skeptic_context, {**review, "obligation_id": hidden}
+                            )
+                    research_sessions._validate_obligation_review_basis(
+                        skeptic_context, {**review, "obligation_id": sorted(supplied)[0]}
+                    )
                     self.assertEqual(
                         restore_aliases(
                             saved["prior_session_obligations"],

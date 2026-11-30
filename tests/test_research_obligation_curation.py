@@ -71,7 +71,9 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(group["alias_ids"], ["b", "c"])
         saved = json.loads(json.dumps({"ledger": rows, "checkpoint": checkpoint}))
         self.assertEqual(saved["ledger"], before)
-        self.assertEqual(restore_aliases(saved["ledger"], saved["checkpoint"]), {"b": "a", "c": "a"})
+        self.assertEqual(
+            restore_aliases(saved["ledger"], saved["checkpoint"]), {"b": "a", "c": "a"}
+        )
         selected, _ = curated_dispatch_rows(rows, checkpoint)
         self.assertEqual(selected, rows[:1])
         self.assertEqual(rows, before)
@@ -96,9 +98,7 @@ class CurationTests(unittest.TestCase):
         for assumptions in ([], ["x is complex"], ["x is real", "x is not real"]):
             changed = [{**item, "scope_assumptions": assumptions} for item in rows[:2]]
             self.assertEqual(deterministic_curation(changed)["groups"], [])
-        reopened = combine_checkpoints(
-            rows, checkpoint, checkpoint, protected_ids=frozenset({"b"})
-        )
+        reopened = combine_checkpoints(rows, checkpoint, checkpoint, protected_ids=frozenset({"b"}))
         self.assertEqual(restore_aliases(rows, reopened), {})
         self.assertEqual(rows, before)
 

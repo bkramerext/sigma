@@ -220,6 +220,7 @@ async def service_optional_curation(
                     "status": "running",
                     "attempt_status": "preparing",
                     "plan": plan,
+                    "request_body_bytes": len(encoded),
                     "started_at": sessions._now(),
                     "model": model,
                     "hosted": hosted,

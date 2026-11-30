@@ -106,6 +106,7 @@ def project_attention(
 
     protected_count = len([row for row in entries.values() if row.state == "active"])
     available = max(0, active_limit - protected_count)
+
     # Prefer explicitly actionable, feasible requirements to unclassified
     # recent notes, and explicitly nonblocking follow-up last. Model priority
     # remains advisory and can only choose from this feasible routine set.
@@ -210,6 +211,10 @@ def dispatch_projection(
         "open_count": len(projection.entries),
         "active_count_before_wire_budget": len(active),
         "deferred_count": sum(item.state == "deferred" for item in projection.entries),
+        "reason_counts": {
+            reason: sum(item.reason == reason for item in projection.entries)
+            for reason in sorted({item.reason for item in projection.entries})
+        },
         "deprioritized_count": sum(item.state == "deprioritized" for item in projection.entries),
         "prerequisite_deferred_count": sum(
             item.reason == "unresolved_prerequisite" for item in projection.entries
