@@ -1,6 +1,7 @@
 """Provider-free tests for the extracted pure iteration policy."""
 
 import ast
+import asyncio
 import json
 import os
 import unittest
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from research_sessions_part1 import investigation, setup, skeptic, wait_for
 
-from sigma import chat, research_sessions
+from sigma import chat, project_transfer, projects, research_sessions
 from sigma.research_iteration import (
     AcceptedRole,
     CandidateAction,
@@ -25,7 +26,6 @@ from sigma.research_iteration import (
     coordinate_decision,
 )
 from sigma.research_iteration_checkpoints import accepted_pair, dispatch_checkpoint
-
 
 SUPERVISOR_RESPONSE = json.dumps(
     {
@@ -110,9 +110,7 @@ class IterationContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             accepted_pair(record, branch, scope.session_id, 2)
         with self.assertRaises(ValueError):
-            accepted_pair(
-                {**record, "steps": list(reversed(steps))}, branch, scope.session_id, 1
-            )
+            accepted_pair({**record, "steps": list(reversed(steps))}, branch, scope.session_id, 1)
         with self.assertRaises(ValueError):
             accepted_pair(
                 {**record, "steps": [steps[0], {**steps[1], "strategy_id": "other"}]},
@@ -218,7 +216,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(
                         chat,
                         "respond",
-                        new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                        new=AsyncMock(
+                            return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                        ),
                     ) as supervisor,
                     patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                     patch.object(research_sessions, "execution_capabilities", return_value=[]),
@@ -247,10 +247,122 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(checkpoint["skeptic_step_id"], saved["steps"][1]["id"])
                     self.assertEqual(checkpoint["next_question"], artifact["next_question"])
                     self.assertEqual(checkpoint["decision"], artifact["coordinator_decision"])
+                    self.assert_copy_roundtrip(path, saved, directory)
                 else:
                     self.assertNotIn("iteration_checkpoint", artifact)
                 results.append((calls, artifact["coordinator_decision"], artifact["next_question"]))
         self.assertEqual(results[0], results[1])
+
+
+    def assert_copy_roundtrip(self, path, saved, directory):
+        imported = Path(directory) / "imported.sigma"
+        project_transfer.import_project(json.loads(project_transfer.export_project(path)), imported)
+        with patch.object(projects, "projects_root", return_value=Path(directory)):
+            copied = projects.save_project_as(path, "Iteration contract copy")
+        for destination in (imported, copied.path):
+            records = research_sessions._all(str(destination))
+            self.assertEqual(len(records), 1)
+            restored = records[0]
+            self.assertNotEqual(restored["id"], saved["id"])
+            self.assertEqual(restored["iteration_contract_version"], "paired-v1")
+            self.assertEqual(
+                restored["artifacts"][0]["iteration_checkpoint"],
+                saved["artifacts"][0]["iteration_checkpoint"],
+            )
+            self.assertEqual(
+                [step["iteration_dispatch"] for step in restored["steps"]],
+                [step["iteration_dispatch"] for step in saved["steps"]],
+            )
+            self.assertEqual(restored["calls_used"], saved["calls_used"])
+
+    async def test_cancel_and_resume_at_committed_boundaries(self):
+        with TemporaryDirectory() as directory:
+            for phase in ("before_dispatch", "investigator", "skeptic", "committed_pair"):
+                with self.subTest(phase=phase):
+                    await self.exercise_resume_boundary(Path(directory), phase)
+
+    async def exercise_resume_boundary(self, root, phase):
+        path = root / f"{phase}.sigma"
+        view, strategy, credential, config = await setup(path)
+        original_save = research_sessions._save
+        interrupted = False
+        calls = []
+
+        def save_then_interrupt(project_path, record):
+            nonlocal interrupted
+            original_save(project_path, record)
+            if interrupted or record["status"] != "running":
+                return
+            branch = record["strategy_runs"][0]
+            hit = (
+                phase == "before_dispatch" and not record["steps"]
+                or phase == "investigator" and branch.get("pending_investigation") is not None
+                or phase == "skeptic" and branch.get("pending_skeptic") is not None
+                or phase == "committed_pair" and len(record["artifacts"]) == 1
+            )
+            if hit:
+                interrupted = True
+                raise asyncio.CancelledError
+
+        async def provider(record, role, _context, timeout_seconds=None, step_id=None):
+            del timeout_seconds
+            saved = research_sessions._read(str(path), record["id"])
+            step = next(item for item in saved["steps"] if item["id"] == step_id)
+            calls.append((step["cycle"], role, step_id))
+            cycle = step["cycle"]
+            output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+            return output, {"input_tokens": 120, "output_tokens": 90}
+
+        with (
+            patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1"}),
+            patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+            patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+            patch.object(research_sessions, "_call", new=AsyncMock(side_effect=provider)),
+            patch.object(
+                chat,
+                "respond",
+                new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+            ),
+            patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+            patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            patch.object(research_sessions, "_save", side_effect=save_then_interrupt),
+        ):
+            session = await research_sessions.start_session(
+                str(path),
+                strategy.id,
+                str(uuid4()),
+                view.project.id,
+                credential["identity"],
+                session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+            )
+            await wait_for(path, session["id"])
+            self.assertTrue(interrupted, phase)
+            paused = research_sessions._read(str(path), session["id"])
+            self.assertEqual(paused["status"], "paused")
+            preserved = [
+                step["id"] for step in paused["steps"] if step.get("status") == "completed"
+            ]
+            self.assertEqual(
+                len(preserved),
+                {"before_dispatch": 0, "investigator": 1, "skeptic": 2, "committed_pair": 2}[phase],
+            )
+            os.environ["SIGMA_RESEARCH_ITERATION_CONTRACT"] = "legacy-v1"
+            await research_sessions.control_session(str(path), session["id"], "resume")
+            await wait_for(path, session["id"])
+            final = research_sessions._read(str(path), session["id"])
+        self.assertEqual(final["status"], "ended")
+        self.assertEqual(final["iteration_contract_version"], "paired-v1")
+        self.assertEqual(
+            [(cycle, role) for cycle, role, _ in calls],
+            [(1, "investigator"), (1, "skeptic"), (2, "investigator"), (2, "skeptic")],
+        )
+        self.assertEqual(len({step_id for _, _, step_id in calls}), 4)
+        self.assertEqual(len(final["artifacts"]), 2)
+        self.assertEqual(final["calls_used"], 6)
+        self.assertEqual([step["id"] for step in final["steps"]][: len(preserved)], preserved)
+        for artifact in final["artifacts"]:
+            checkpoint = artifact["iteration_checkpoint"]
+            self.assertEqual(checkpoint["next_question"], artifact["next_question"])
 
 
 if __name__ == "__main__":

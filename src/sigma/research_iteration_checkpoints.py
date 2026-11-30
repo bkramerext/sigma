@@ -36,7 +36,7 @@ def accepted_pair(
     if not isinstance(investigator.get("output"), dict) or not isinstance(
         skeptic.get("output"), dict
     ):
-        raise ValueError("Accepted pair output is missing")
+        raise TypeError("Accepted pair output is missing")
     return PairObservation(
         scope,
         AcceptedRole(scope, "investigator", investigator["id"]),

@@ -223,6 +223,4 @@ class LegacyPolicy:
             if decision in ("continue", "revise")
             else None
         )
-        return ContinuationDecision(
-            observation.pair.scope, decision, question, candidate=candidate
-        )
+        return ContinuationDecision(observation.pair.scope, decision, question, candidate=candidate)

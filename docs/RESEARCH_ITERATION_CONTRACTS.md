@@ -60,8 +60,10 @@ flowchart TD
 
 CandidateAction and ReopeningCondition now provide the first typed attention
 contract; legacy policy emits a scoped candidate when continuing. Additional
-B–E interfaces, fault injection, save-copy verification and full production-loop
-acceptance remain outstanding. No independent proposal checkpoint is claimed;
+B–E interfaces and full production-loop acceptance remain outstanding. The CI suite
+now includes real Save As and bundle export/import checks, plus cancellation and
+Resume immediately after persisted predispatch, Investigator, Skeptic, and pair
+commit boundaries. Exact-head test execution must establish their results. No independent proposal checkpoint is claimed;
 the decision is committed with the pair. No adaptive policy is enabled. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.
