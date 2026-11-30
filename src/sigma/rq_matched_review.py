@@ -296,6 +296,14 @@ def compare_runs(
             "comparable_session": eligible,
             "comparable_distinct_advances": count if eligible else None,
             "distinct_verified_advances": count,
+            "general_rq_advance_count": None,
+            "certificate_inventory_complete": (
+                bool(verification_status)
+                and all(
+                    status in ("passed", "failed", "retracted")
+                    for status in verification_status.values()
+                )
+            ),
             "certificate_status_by_finding": verification_status,
             "dimensions": evaluation["dimensions"],
             "usage": usage,

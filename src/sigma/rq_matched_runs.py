@@ -415,6 +415,7 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
     role_context_bytes = 0
     role_context_count = 0
     role_attempt_count = 0
+    budget_rows = {row["call_id"]: row for row in record["hard_budget_ledger"]["calls"]}
     for row in rows:
         if row.get("attempt_status") == "not_dispatched":
             continue
@@ -435,6 +436,9 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
             decoded.get("status") == "audit_unavailable_or_corrupt"
             or not isinstance(body, dict)
             or obs.receipt_state(row) != "confirmed"
+            or identifier not in budget_rows
+            or decoded.get("request_body_bytes")
+            != budget_rows[identifier].get("request_body_bytes")
         ):
             missing_caps.append(identifier)
             continue

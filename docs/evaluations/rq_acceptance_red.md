@@ -25,6 +25,20 @@ author assertion. This is not the final independent acceptance audit.
   [Browser](https://github.com/bkramerext/sigma/actions/runs/46367251529) passed;
   [Ruff](https://github.com/bkramerext/sigma/actions/runs/46367251633)
   lint passed and format failed only in two files; exact hunks corrected.
+- `3a4d0eb901c6c5fe8e0036d9b87b9a0380104a97`,
+  [core 46368249145](https://github.com/bkramerext/sigma/actions/runs/46368249145),
+  [Part 6](https://github.com/bkramerext/sigma/actions/runs/46368249145/job/141678857065):
+  all nine core jobs passed; combined 4/4 and profile 7/7 passed, including
+  scientific certificate/review intersection and independent-sample replay.
+  [Browser](https://github.com/bkramerext/sigma/actions/runs/46368249137)
+  passed. [Ruff](https://github.com/bkramerext/sigma/actions/runs/46368249146)
+  lint passed; format failed only in the profile test. All workflows terminal.
+  YELLOW changed-scope review found missing comparability gates, comparator
+  input mismatch, purpose/receipt validation and stale queued state checks.
+  Consolidated correction addresses those findings and adds saved wire caps,
+  process observations and time-to-verified-finite-advance diagnostics;
+  revised assertions await exact-head CI. Total experiment review/synthesis
+  cost and real held-out custody remain unverified.
 - YELLOW `d4bbd902d98b65978397706da0159fdcec8968a6`:
   [core](https://github.com/bkramerext/sigma/actions/runs/46366230979),
   [browser](https://github.com/bkramerext/sigma/actions/runs/46366231054) and
@@ -38,8 +52,8 @@ The exact focused commands are `uv run --locked --no-sync python
 tests/test_rq_combined_architecture.py` and `uv run --locked --no-sync python
 tests/test_rq_architecture_profiles.py`. The mandatory workflows executed
 these on the PR merge ref for each named head. Local checkout/pinned tools
-unavailable; no local ./sigma test result is claimed. The newest scientific
-adapter, recorded comparator, threshold pin and matrix are not yet tested.
+unavailable; no local ./sigma test result is claimed. The 3a4d0eb9 scientific adapter, comparator and threshold pin passed;
+subsequent diagnostic/comparability corrections await exact-head CI.
 
 ## Campaign cross-check
 

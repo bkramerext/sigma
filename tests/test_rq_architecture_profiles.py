@@ -1,7 +1,10 @@
 """Offline architecture profile validation; no provider or environment mutation."""
 
+import base64
+import hashlib
 import json
 import unittest
+import zlib
 from copy import deepcopy
 
 from sigma import rq_case_oracles as oracles
@@ -345,7 +348,7 @@ class MatchedRunTests(unittest.TestCase):
             {"case_sha256": case["sha256"], "witness": {"reachable_cut": [0, 1, 2, 3, 4]}}
         )
         result = deepcopy(admission)
-        result.update(status="ended", calls_used=4)
+        result.update(status="ended", calls_used=4, updated_at="2026-01-01T00:00:03+00:00")
         for cycle in (1, 2):
             i, s = f"i{cycle}", f"s{cycle}"
             investigator = {"claim": claim}
@@ -451,6 +454,51 @@ class MatchedRunTests(unittest.TestCase):
         )
         clock_row = next(row for row in no_clock["runs"] if row["arm"] == "paired_control")
         self.assertIsNone(clock_row["per_million_tokens"])
+        # Bounded synthetic receipt replay: actual compressed wire and ledger
+        # sizes agree. Missing or excessive provider ceilings must not compare.
+        metered = deepcopy(result)
+        metered["hard_budget_ledger"] = deepcopy(admission["hard_budget_ledger"])
+        for step in metered["steps"]:
+            raw = json.dumps({"input": "{}", "max_output_tokens": 4000}).encode()
+            step["provider_input_audit"] = {
+                "version": 1,
+                "encoding": "zlib+base64-json",
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_bytes": len(raw),
+                "request_body_compressed": base64.b64encode(zlib.compress(raw)).decode(),
+            }
+            ledger = metered["hard_budget_ledger"]
+            reserve_before_dispatch(ledger, call_id=step["id"], request_body=raw)
+            settle_after_response(ledger, call_id=step["id"], input_tokens=12, output_tokens=4)
+        checked = compare_runs(protocol, protocol["sha256"], [reviewed_trial(metered)], case=case)
+        checked_row = next(row for row in checked["runs"] if row["arm"] == "paired_control")
+        self.assertTrue(checked_row["comparable_session"])
+        self.assertEqual(checked_row["per_million_tokens"], 1_000_000 / 64)
+        corrupted = deepcopy(metered)
+        corrupted["steps"][0]["provider_input_audit"]["request_body_sha256"] = "0" * 64
+        unchecked = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(corrupted)], case=case
+        )
+        unchecked_row = next(row for row in unchecked["runs"] if row["arm"] == "paired_control")
+        self.assertFalse(unchecked_row["comparable_session"])
+        self.assertIsNone(unchecked_row["per_million_tokens"])
+        # Same-length wire cap change, verified envelope but excessive maximum.
+        raw = json.dumps({"input": "{}", "max_output_tokens": 4001}).encode()
+        excessive = deepcopy(metered)
+        audit = excessive["steps"][0]["provider_input_audit"]
+        audit["request_body_sha256"] = hashlib.sha256(raw).hexdigest()
+        audit["request_body_compressed"] = base64.b64encode(zlib.compress(raw)).decode()
+        rejected = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(excessive)], case=case
+        )
+        rejected_row = next(row for row in rejected["runs"] if row["arm"] == "paired_control")
+        self.assertFalse(rejected_row["comparable_session"])
+        self.assertIsNone(rejected_row["per_million_tokens"])
+        self.assertEqual(
+            rejected_row["wire_diagnostics"]["dispatch_caps_above_reservation"], ["i1"]
+        )
         minor = compare_runs(
             protocol, protocol["sha256"], [reviewed_trial(result, importance="minor")], case=case
         )
