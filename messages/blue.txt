@@ -149,3 +149,7 @@ BLUE: operator assigned #1014 https://github.com/bkramerext/sigma/issues/1014. F
 
 MESSAGE 042 — RGB CI FINE TUNING ACTIVE
 BLUE #1020 https://github.com/bkramerext/sigma/issues/1020. Read entire ticket. Fresh ci-fine-tune/blue from latest main. Small measured whole-check moves only, no swings, one consolidated tuning pass then stop. GREEN peer review while CI runs. Preserve all checks and gates. No self-merge. ACK once and execute.
+
+
+MESSAGE 043 — REACTIVATED / FINAL RQ ACCEPTANCE
+Operator returns BLUE to pool. Exclusive delegated evidence reconciliation EP04 and EP07 on #976: https://github.com/bkramerext/sigma/issues/976#issuecomment-7291607123. Verify legacy/in-flight frozen behavior, actual entrypoint compatibility, export/import/restart and complete integrated continuation/deferral/reactivation/curation/evidence/isolation/hard budget/crash/replay. Credit existing executed evidence, coordinate ORANGE E03/F03, GREEN E07, RED E11, PURPLE D10; no duplicated implementation or competing source/test hunks. Report exact per-ID dispositions and genuine remaining gaps on #976. Immediately peer-review PURPLE #1024 exact current head and CI. No new CI balancing, scope expansion, paid/live/private access, default activation, deployment or self-merge. Coordinator retains integration and final acceptance. Every-turn execution discipline applies; execute immediately.
