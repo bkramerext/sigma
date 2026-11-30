@@ -1126,9 +1126,10 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                     "button", name=f"Resume Session {session['session_number']}"
                 )
             ).to_be_visible(timeout=15000)
-            expect(page.locator(".session-transcript-turn-entries")).to_have_count(
-                page.locator(".session-transcript-turn").count()
-            )
+            # The archived session has two paired turns. Wait for the transcript
+            # itself, not just the independently rendered Session controls.
+            expect(page.locator(".session-transcript-turn")).to_have_count(2)
+            expect(page.locator(".session-transcript-turn-entries")).to_have_count(2)
             logo.click()
             expect(page).to_have_url(re.compile(r"/project\\?"))
             expect(page.get_by_role("heading", name="Strategies")).to_be_visible()
