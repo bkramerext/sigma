@@ -139,6 +139,14 @@ def peer_transfer_counts(
         artifacts.setdefault(identifier, []).append(artifact)
         pairs.setdefault((strategy, cycle), []).append(artifact)
 
+    def peer_bearing(artifact: dict[str, Any]) -> bool:
+        output = artifact.get("skeptic_output")
+        return bool(artifact.get("peer_handoffs_prompted")) or (
+            isinstance(output, dict) and bool(output.get("peer_handoff_reviews"))
+        )
+
+    expected = {key for key, group in pairs.items() if any(peer_bearing(item) for item in group)}
+    reconciled: dict[tuple[str, int], int] = {}
     dispositions: dict[str, tuple[str, str, str, str, bool]] = {}
     conflicts: set[str] = set()
     unknown = unverified_reviews
@@ -163,12 +171,17 @@ def peer_transfer_counts(
             continue
         supplied = context.get("peer_handoffs", [])
         reviews = output.get("peer_handoff_reviews", [])
-        if supplied == [] and reviews == []:
+        scope = (strategy, cycle)
+        if supplied == [] and reviews == [] and scope not in expected:
             continue
-        pair = pairs.get((strategy, cycle), [])
+        pair = pairs.get(scope, [])
+        pair_output = pair[0].get("skeptic_output") if len(pair) == 1 else None
         if (
             len(pair) != 1
-            or pair[0].get("skeptic_output") != output
+            or not isinstance(pair_output, dict)
+            # The commit transaction may reconcile other obligation fields.
+            # The accepted handoff reviews themselves must match exactly.
+            or pair_output.get("peer_handoff_reviews", []) != reviews
             or not isinstance(supplied, list)
             or not isinstance(reviews, list)
             or len(supplied) > 12
@@ -195,6 +208,14 @@ def peer_transfer_counts(
             unknown += 1
             continue
         prompted_by_id = {item["handoff_id"]: item for item in prompted}
+        if (
+            len(prompted_by_id) != len(prompted)
+            or prompted_by_id.keys() != supplied_by_id.keys()
+            or not supplied
+        ):
+            unknown += 1
+            continue
+        reconciled[scope] = reconciled.get(scope, 0) + 1
         for identifier, handoff in supplied_by_id.items():
             review = reviewed_by_id[identifier]
             original = prompted_by_id.get(identifier)
@@ -210,6 +231,7 @@ def peer_transfer_counts(
                 or source_strategy == strategy
                 or handoff.get("target_strategy_id") != strategy
                 or type(retracted) is not bool
+                or ("retracted" in original and original["retracted"] is not retracted)
                 or disposition not in ("narrow", "accept_for_local_testing", "reject", "unresolved")
                 or any(
                     original.get(key) != handoff.get(key)
@@ -234,6 +256,20 @@ def peer_transfer_counts(
                 conflicts.add(identifier)
             dispositions[identifier] = identity
 
+    # A missing or empty counterpart must never erase saved peer-bearing history.
+    missing_scopes = {scope for scope in expected if reconciled.get(scope) != 1}
+    unknown += len(missing_scopes)
+    for scope in missing_scopes:
+        for pair in pairs[scope]:
+            output = pair.get("skeptic_output")
+            for items in (
+                pair.get("peer_handoffs_prompted"),
+                output.get("peer_handoff_reviews") if isinstance(output, dict) else None,
+            ):
+                if isinstance(items, list):
+                    for handoff in items:
+                        if isinstance(handoff, dict) and isinstance(handoff.get("handoff_id"), str):
+                            conflicts.add(handoff["handoff_id"])
     accepted = [value for key, value in dispositions.items() if key not in conflicts]
     active = [value[3] for value in accepted if not value[4]]
     useful = sum(item in ("narrow", "accept_for_local_testing") for item in active)
@@ -246,6 +282,7 @@ def peer_transfer_counts(
         "unresolved_known_subtotal": active.count("unresolved"),
         "withdrawn_at_review_known_subtotal": sum(value[4] for value in accepted),
         "unverified_review_observations": unknown,
+        "unreconciled_peer_pair_count": len(missing_scopes),
         "conflicting_handoff_identities": len(conflicts),
         "qualification": (
             "Distinct historical wire-supplied handoffs accepted for local testing or "
@@ -638,6 +675,7 @@ def project(
             audits.get((identifier, digest)) if identifier and isinstance(digest, str) else None
         )
         units = None
+        verified_wire = False
         if (
             expanded is not None
             and receipt == "confirmed"
@@ -646,6 +684,11 @@ def project(
             size = expanded.get("request_body_bytes")
             if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
                 analyzed_wire_bytes += size
+                verified_wire = (
+                    hashlib.sha256(_json(expanded["request_body"]).encode("utf-8")).hexdigest()
+                    == digest
+                    and _wire_bytes(expanded["request_body"]) == size
+                )
                 units = _units(expanded["request_body"], size)
                 if units is not None and not simulated:
                     entry["passage_development"] = passage_development(
@@ -655,7 +698,7 @@ def project(
                 skipped_wire_attempts += 1
         if role == "skeptic" and row.get("status") == "completed":
             if (
-                units is not None
+                verified_wire
                 and expanded is not None
                 and expanded.get("status") == "provider_response_received"
                 and not simulated

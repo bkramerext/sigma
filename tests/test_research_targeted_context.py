@@ -1,9 +1,11 @@
 """Question-specific context and peer isolation tests."""
 
+import base64
 import hashlib
 import json
 import os
 import unittest
+import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -286,8 +288,7 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                     output["next_question"] = "Test the finite boundary recurrence assumptions."
                     if strategy == source.id and cycle == 2:
                         peers = {
-                            row["strategy_id"]: row
-                            for row in context["other_strategy_evidence"]
+                            row["strategy_id"]: row for row in context["other_strategy_evidence"]
                         }
                         self.assertTrue(set(dispositions) <= set(peers))
                         output["cross_strategy_relations"] = [
@@ -350,7 +351,7 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
 
             before = deepcopy(saved)
             counted = measure(saved)
-            self.assertEqual(counted["model_reported_useful_known_subtotal"], 1)
+            self.assertEqual(counted["model_reported_useful_known_subtotal"], 1, counted)
             self.assertEqual(counted["rejected_known_subtotal"], 1)
             self.assertEqual(counted["unresolved_known_subtotal"], 0)
             self.assertEqual(counted["model_reported_useful_total"], 1)
@@ -381,9 +382,52 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
             inaccessible = measure(foreign)
             self.assertEqual(inaccessible["model_reported_useful_known_subtotal"], 0)
             self.assertIsNone(inaccessible["model_reported_useful_total"])
-            duplicate = deepcopy(saved)
-            duplicate["artifacts"].append(deepcopy(duplicate["artifacts"][-1]))
-            self.assertLessEqual(measure(duplicate)["model_reported_useful_known_subtotal"], 1)
+            for variant in ("missing", "empty", "retracted", "duplicate_source"):
+                changed = deepcopy(saved)
+                step = next(
+                    row
+                    for row in changed["steps"]
+                    if row["strategy_id"] == narrow.id
+                    and row["role"] == "skeptic"
+                    and row["cycle"] == 3
+                )
+                pair = next(
+                    row
+                    for row in changed["artifacts"]
+                    if row["strategy_id"] == narrow.id and row["strategy_cycle"] == 3
+                )
+                if variant == "missing":
+                    changed["steps"].remove(step)
+                    changed["calls_used"] -= 1
+                elif variant == "empty":
+                    step["output"]["peer_handoff_reviews"] = []
+                    audit = step["provider_input_audit"]
+                    sessions._expand_role_input_audit(audit)
+                    payload = audit.pop("request_body")
+                    context = json.loads(payload["input"])
+                    context["peer_handoffs"] = []
+                    payload["input"] = json.dumps(context, ensure_ascii=False)
+                    raw = sessions._serialized_role_request(payload)
+                    audit.update(
+                        request_body_compressed=base64.b64encode(zlib.compress(raw)).decode(),
+                        request_body_sha256=hashlib.sha256(raw).hexdigest(),
+                        request_body_bytes=len(raw),
+                    )
+                elif variant == "retracted":
+                    pair["peer_handoffs_prompted"][0]["retracted"] = True
+                else:
+                    source_id = pair["peer_handoffs_prompted"][0]["source_artifact_id"]
+                    original = next(
+                        row for row in changed["artifacts"] if row["id"] == source_id
+                    )
+                    changed["artifacts"].append(deepcopy(original))
+                measured = measure(changed)
+                self.assertEqual(
+                    measured["model_reported_useful_known_subtotal"], 0, (variant, measured)
+                )
+                self.assertIsNone(measured["model_reported_useful_total"], variant)
+                if variant in ("missing", "empty"):
+                    self.assertGreater(measured["unreconciled_peer_pair_count"], 0, variant)
 
     async def test_requested_oversized_saved_history_delivered_as_incomplete_extract(self):
         """Exercise an actual role request against a saved >48KB historical artifact."""
