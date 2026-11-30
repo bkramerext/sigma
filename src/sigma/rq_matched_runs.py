@@ -20,6 +20,7 @@ from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
 VERSION = "rq-matched-run-v1"
+VERSION_V2 = "rq-matched-run-v2"
 TERMINAL = frozenset(("ended", "failed", "stopped", "completed", "paused"))
 _BUDGET_FIELDS = (
     "version",
@@ -172,6 +173,7 @@ def freeze_protocol(
     arms: list[str],
     seeds: list[int],
     reviewer_seed: int,
+    version: str = VERSION_V2,
 ) -> dict[str, Any]:
     """Freeze a trusted, pre-dispatch production admission and trial inventory.
 
@@ -180,7 +182,8 @@ def freeze_protocol(
     eligible; a self-generated digest cannot authorize real trials.
     """
     if (
-        not all(_digest(value) for value in (case_sha256, starting_state_sha256, access_sha256))
+        version not in (VERSION, VERSION_V2)
+        or not all(_digest(value) for value in (case_sha256, starting_state_sha256, access_sha256))
         or not isinstance(arms, list)
         or len(arms) < 2
         or any(not isinstance(arm, str) or arm not in profiles() for arm in arms)
@@ -195,7 +198,7 @@ def freeze_protocol(
     _require_queued(admission)
     controls = _controls(admission)
     body = {
-        "version": VERSION,
+        "version": version,
         "mode": "offline_fixture_only",
         "case_sha256": case_sha256,
         "starting_state_sha256": starting_state_sha256,
@@ -210,6 +213,10 @@ def freeze_protocol(
         "reviewer_seed": reviewer_seed,
         "confirmatory_eligible": False,
     }
+    if version == VERSION_V2:
+        body["iteration_repeat_matching"] = {
+            name: 1 if profiles()[name].iteration else None for name in arms
+        }
     return {**body, "sha256": rq.freeze(body)}
 
 
@@ -562,6 +569,7 @@ def bind_saved_run(
         arms=list(protocol["arms"]),
         seeds=protocol["seeds"],
         reviewer_seed=protocol["reviewer_seed"],
+        version=protocol["version"],
     )
     if rebuilt != protocol or protocol["sha256"] != expected_protocol_sha256:
         raise ValueError("Changed or unregistered experiment protocol")
@@ -576,6 +584,10 @@ def bind_saved_run(
             not isinstance(frozen, dict)
             or frozen.get("candidate_limit") != 6
             or frozen.get("repeat_limit") != 1
+            or (
+                protocol["version"] == VERSION_V2
+                and frozen.get("repeat_matching") != protocol["iteration_repeat_matching"][arm]
+            )
             or frozen != result.get("iteration_policy_config")
         ):
             raise ValueError("Saved adaptive thresholds differ from the frozen arm")
@@ -613,7 +625,7 @@ def bind_saved_run(
         or bounds["cost_usd_used_or_reserved"] > budget["cost_limit_usd"]
     )
     body = {
-        "version": VERSION,
+        "version": protocol["version"],
         "protocol_sha256": expected_protocol_sha256,
         "arm": arm,
         "seed": seed,

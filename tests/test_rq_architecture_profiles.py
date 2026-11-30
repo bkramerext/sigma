@@ -23,7 +23,7 @@ from sigma.rq_matched_comparator import (
     scientific_starting_input,
 )
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
+from sigma.rq_matched_runs import VERSION, VERSION_V2, bind_saved_run, freeze_protocol
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -145,6 +145,68 @@ class MatchedRunTests(unittest.TestCase):
             seeds=[3],
             reviewer_seed=5,
         )
+
+    def test_versioned_iteration_revision_preserves_legacy_protocol(self):
+        admission = self.admission()
+        admission["iteration_policy_version"] = "adaptive-v1"
+        admission["iteration_policy_config"] = {"candidate_limit": 6, "repeat_limit": 1}
+        legacy = freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+            version=VERSION,
+        )
+        result = deepcopy(admission)
+        result["status"] = "ended"
+        old = bind_saved_run(
+            legacy,
+            expected_protocol_sha256=legacy["sha256"],
+            arm="iteration",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        self.assertEqual(old["version"], VERSION)
+        self.assertNotIn("iteration_repeat_matching", legacy)
+        protocol = self.protocol(admission)
+        self.assertEqual(protocol["version"], VERSION_V2)
+        self.assertEqual(
+            protocol["iteration_repeat_matching"], {"paired_control": None, "iteration": 1}
+        )
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="iteration",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
+        admission["iteration_policy_config"]["repeat_matching"] = 1
+        result["iteration_policy_config"]["repeat_matching"] = 1
+        updated = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="iteration",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        self.assertEqual(updated["version"], VERSION_V2)
+        result["iteration_policy_config"]["repeat_matching"] = 0
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="iteration",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
 
     def test_exact_saved_run_and_unknown_liability(self):
         admission = self.admission()

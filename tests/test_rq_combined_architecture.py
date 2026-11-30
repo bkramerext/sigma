@@ -68,6 +68,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 "iteration_schedule",
                 "combined_deterministic",
                 "combined_auxiliary",
+                "attention_v2",
+                "combined_deterministic_v2",
+                "combined_auxiliary_v2",
             ]
             protocol = None
             run_ids = set()
@@ -141,6 +144,14 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(admitted), 1)
                     admission = admitted[0]
                     profile.verify_saved(saved)
+                    if profile.iteration:
+                        self.assertEqual(
+                            admission["iteration_policy_config"],
+                            {"candidate_limit": 6, "repeat_limit": 1, "repeat_matching": 1},
+                        )
+                        self.assertEqual(
+                            saved["iteration_policy_config"], admission["iteration_policy_config"]
+                        )
                     self.assertEqual(saved["status"], "ended", saved.get("message"))
                     self.assertEqual(len(saved["artifacts"]), 1, saved.get("message"))
                     self.assertEqual(
@@ -177,10 +188,19 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_combined_profile_three_strategy_dispatch(self):
         await self._exercise_combined(restart=False)
 
+    async def test_combined_v2_three_strategy_dispatch(self):
+        await self._exercise_combined(restart=False, arm="combined_deterministic_v2")
+
     async def test_combined_profile_recovers_committed_parked_pair(self):
         await self._exercise_combined(restart=True)
 
     async def test_combined_profile_cannot_close_unresolved_objective(self):
+        await self._exercise_closure("combined_deterministic")
+
+    async def test_combined_v2_cannot_close_unresolved_objective(self):
+        await self._exercise_closure("combined_deterministic_v2")
+
+    async def _exercise_closure(self, arm):
         with TemporaryDirectory() as directory:
             self.enterContext(
                 patch.object(
@@ -191,7 +211,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             )
             path = Path(directory) / "false-conclusion.sigma"
             view, strategy, credential, config = await setup(path)
-            profile = profiles()["combined_deterministic"]
+            profile = profiles()[arm]
             critical = "Prove the boundary assumption for every admissible input"
             ledger = [
                 row(
@@ -308,7 +328,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(artifact["strategy_review"]["assessment"], "solution")
                 self.assertNotEqual(artifact["coordinator_decision"], "stop_productive_conclusion")
 
-    async def _exercise_combined(self, *, restart):
+    async def _exercise_combined(self, *, restart, arm="combined_deterministic"):
         with TemporaryDirectory() as directory:
             self.enterContext(
                 patch.object(
@@ -329,7 +349,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             alternative = "Construct an independent spectral determinant counterexample family"
             blocked = "Evaluate the cyclotomic discriminator"
             request_spec = {"kind": "historical_query", "target": "cyclotomic discriminator"}
-            profile = profiles()["combined_deterministic"]
+            profile = profiles()[arm]
             ledger = [
                 row(
                     identifier,
@@ -560,14 +580,14 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     case_sha256="a" * 64,
                     starting_state_sha256=admission["guard_hash"],
                     access_sha256="b" * 64,
-                    arms=["paired_control", "combined_deterministic"],
+                    arms=["paired_control", arm],
                     seeds=[1],
                     reviewer_seed=7,
                 )
                 bound = bind_saved_run(
                     protocol,
                     expected_protocol_sha256=protocol["sha256"],
-                    arm="combined_deterministic",
+                    arm=arm,
                     seed=1,
                     admission=admission,
                     result=saved,
