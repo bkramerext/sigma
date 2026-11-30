@@ -8594,6 +8594,9 @@ async def control_session(
                 if branch.get("status") in {"queued", "running"}:
                     branch["status"] = branch_status
                     branch["current_action"] = branch_status.title()
+            if record.get("termination_reason_code") == "adaptive_dependencies_parked":
+                record.pop("termination_reason_code", None)
+                record.pop("terminal_reason", None)
             if record.get("strategy_runs"):
                 record["outcome"] = _outcome(record)
                 record["strategy_assessments"] = _strategy_assessments(record)
@@ -9153,6 +9156,7 @@ async def control_session(
             )
             + f"{len(record.get('artifacts', []))} saved findings were preserved; research is incomplete."
         )
+        record["terminal_reason"] = record["message"]
         for branch in record.get("strategy_runs", []):
             if branch.get("status") in {"queued", "running", "paused", "stopped"}:
                 branch["status"] = "ended"
@@ -9216,6 +9220,7 @@ async def control_session(
             f"The shared turn limit stopped research after {record['calls_used']} of {record.get('call_limit', CALL_LIMIT)} available turns. "
             f"{len(record.get('artifacts', []))} saved findings were preserved; research is incomplete."
         )
+        record["terminal_reason"] = record["message"]
         for branch in record.get("strategy_runs", []):
             if branch.get("status") in {"queued", "running", "paused", "stopped"}:
                 branch["status"] = "ended"
@@ -9404,6 +9409,9 @@ async def control_session(
             # Research-role attempts freeze their already delivered premises.
             _refresh_supplied_evidence_on_resume(path, record)
             record["status"] = "queued"
+            if record.get("termination_reason_code") == "adaptive_dependencies_parked":
+                record.pop("termination_reason_code", None)
+                record.pop("terminal_reason", None)
             record.pop("stop_advisory", None)
             for branch in record.get("strategy_runs", []):
                 if branch.get("status") in {"paused", "stopped"}:
@@ -17506,6 +17514,8 @@ def _pause_for_stop_advisory(record: dict[str, Any], path: str) -> bool:
 
 
 async def _portfolio_worker(session_id: str, path: str) -> None:
+    from sigma.research_adaptive_schedule import parked_portfolio_disposition
+
     state_lock = _session_state_lock(session_id)
     # One in-flight call per strategy; the backend-wide gate protects provider
     # capacity, while the existing durable ledger reserves funded attempts.
@@ -17602,23 +17612,11 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     _event(record, "provider.usage_limit_recovery_paused", pause_message)
                     _save(path, record)
                     return
-                if (
-                    adaptive_schedule_enabled(record)
-                    and not active
-                    and remaining >= 2
-                    and _call_timeout_seconds(record) > 0
-                    and not record.get("turn_limit_stop_requested")
-                    and any(adaptive_parked(branch) for branch in runs)
-                    and all(branch.get("status") == "ended" for branch in runs)
-                ):
-                    record["status"] = "paused"
-                    record["current_action"] = "Deferred · evidence unavailable"
-                    record["termination_reason_code"] = "adaptive_dependencies_parked"
-                    record["message"] = (
-                        "No runnable research direction remains. Parked strategies retain "
-                        "their reopening conditions and unspent limits; saved findings are "
-                        "incomplete. Resume with changed evidence or targeted guidance."
-                    )
+                scheduler_disposition = parked_portfolio_disposition(
+                    record, time_remaining=_call_timeout_seconds(record) > 0
+                )
+                if scheduler_disposition is not None:
+                    record.update(scheduler_disposition)
                     record["stopped_at"] = _now()
                     record["updated_at"] = _now()
                     record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
@@ -17626,7 +17624,13 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
                     record["portfolio_decision"] = _portfolio_decision(record)
-                    _event(record, "iteration.portfolio_parked", record["message"])
+                    _event(
+                        record,
+                        "iteration.portfolio_parked"
+                        if record["termination_reason_code"] == "adaptive_dependencies_parked"
+                        else "portfolio.terminated",
+                        record["message"],
+                    )
                     _save(path, record)
                     return
                 context_paused = [branch for branch in runs if branch.get("status") == "paused"]
@@ -20832,25 +20836,26 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
         if adaptive_schedule_enabled(record):
             # Persist any reopening before compilation or provider admission.
             _save(path, record)
-        if (
-            not active
-            and adaptive_schedule_enabled(record)
-            and any(adaptive_parked(branch) for branch in record.get("strategy_runs", []))
-        ):
-            record["status"] = "paused"
-            record["current_action"] = "Deferred · evidence unavailable"
-            record["termination_reason_code"] = "adaptive_dependencies_parked"
-            record["message"] = (
-                "No runnable research direction remains. Parked strategies retain their "
-                "reopening conditions; no additional research call was dispatched."
-            )
+        from sigma.research_adaptive_schedule import parked_portfolio_disposition
+
+        scheduler_disposition = parked_portfolio_disposition(
+            record, time_remaining=_call_timeout_seconds(record) > 0
+        )
+        if scheduler_disposition is not None:
+            record.update(scheduler_disposition)
             record["terminal_reason"] = record["message"]
             record["stopped_at"] = record.get("stopped_at") or _now()
             record["updated_at"] = _now()
             record["outcome"] = _outcome(record)
             record["strategy_assessments"] = _strategy_assessments(record)
             record["portfolio_decision"] = _portfolio_decision(record)
-            _event(record, "iteration.portfolio_parked", record["message"])
+            _event(
+                record,
+                "iteration.portfolio_parked"
+                if record["termination_reason_code"] == "adaptive_dependencies_parked"
+                else "portfolio.terminated",
+                record["message"],
+            )
             _save(path, record)
             return False
         if not active:

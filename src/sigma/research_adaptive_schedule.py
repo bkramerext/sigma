@@ -191,6 +191,102 @@ def parked(branch: Mapping[str, Any]) -> bool:
     )
 
 
+def parked_portfolio_disposition(
+    record: Mapping[str, Any], *, time_remaining: bool
+) -> dict[str, str] | None:
+    """Classify an entirely terminal portfolio with an intentionally parked branch.
+
+    Scientific waiting is resumable only while a full pair is still possible.
+    Never replace a live branch, a user stop, or a provider-limit recovery.
+    This is an observational guard, not a funding or dispatch authorization.
+    """
+    runs = record.get("strategy_runs", [])
+    if (
+        not enabled(record)
+        or record.get("status") not in {"queued", "running"}
+        or record.get("provider_usage_limited")
+        or not any(parked(branch) for branch in runs)
+        or not all(branch.get("status") == "ended" for branch in runs)
+    ):
+        return None
+
+    def disposition(status: str, code: str, action: str, message: str) -> dict[str, str]:
+        return {
+            "status": status,
+            "termination_reason_code": code,
+            "current_action": action,
+            "message": message + " Saved research and reopening conditions are preserved.",
+        }
+
+    if not time_remaining:
+        return disposition(
+            "ended",
+            "time_limit_reached",
+            "Ended · time ceiling",
+            "The time ceiling prevents another research pair.",
+        )
+    if record.get("turn_limit_stop_requested") or all(
+        branch["cycle"] >= record["cycle_limit"] for branch in runs if parked(branch)
+    ):
+        return disposition(
+            "ended",
+            "round_limit_reached",
+            "Ended · round limit",
+            "The configured per-strategy turn ceiling prevents another research pair.",
+        )
+    if record["call_limit"] - record["calls_used"] < 2:
+        return disposition(
+            "ended",
+            "turn_limit_reached",
+            "Ended · turn limit",
+            "The remaining shared turn allowance cannot fund a full research pair.",
+        )
+    hard = record.get("hard_budget_ledger")
+    if isinstance(hard, dict):
+        try:
+            budget = budget_diagnostics(hard)
+        except (KeyError, TypeError, ValueError):
+            budget = None
+        if hard.get("blocked_reason") or budget is None:
+            return disposition(
+                "paused",
+                "budget_limit_reached",
+                "Paused · budget reconciliation",
+                "The saved budget ledger blocks further dispatch until it can be reconciled.",
+            )
+        if budget["remaining_call_slots"] < 2:
+            return disposition(
+                "ended",
+                "budget_limit_reached",
+                "Ended · budget limit",
+                "The hard budget ledger has insufficient call slots for another research pair.",
+            )
+        if budget["remaining_input_tokens"] <= 0 or budget["remaining_cost_bound_usd"] <= 0:
+            return disposition(
+                "ended",
+                "budget_limit_reached",
+                "Ended · budget limit",
+                "The hard token or cost ceiling prevents another research pair.",
+            )
+    if any(
+        branch.get("current_action") in {"Cost limit", "Budget limit", "Token limit"}
+        for branch in runs
+    ):
+        return disposition(
+            "ended",
+            "budget_limit_reached",
+            "Ended · budget limit",
+            "A strategy reached its hard budget limit; additional funding is not implied.",
+        )
+    return disposition(
+        "paused",
+        "adaptive_dependencies_parked",
+        "Deferred · evidence unavailable",
+        "No runnable research direction remains. Saved findings are incomplete; "
+        "resume with changed evidence or targeted guidance.",
+    )
+
+
 def evidence_reopening(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
