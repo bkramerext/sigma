@@ -25,6 +25,7 @@ from sigma.research_curation_funding import (
 from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
 from sigma.research_curation_transport import dispatch, liability, same_binding
 from sigma.research_evidence_catalog import EvidenceContext
+from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION
 
 
 def recover_interrupted_curation(record: dict[str, Any]) -> None:
@@ -104,6 +105,7 @@ def _prepare(
         mode=record["mode"],
         attempts=[item["plan"] for item in attempts if "plan" in item],
         session_id=record["id"],
+        policy_version=config.get("version", ATTENTION_VERSION),
     )
 
 
@@ -118,6 +120,9 @@ async def service_optional_curation(
     if not isinstance(config, dict) or cycle < 2:
         return
 
+    policy_version = config.get("version", ATTENTION_VERSION)
+    strict = policy_version == ATTENTION_V2
+
     async def skip(reason: str) -> None:
         async with state_lock:
             latest = sessions._read(path, session_id)
@@ -125,7 +130,8 @@ async def service_optional_curation(
             sessions._save(path, latest)
 
     if config.get("model_curation_enabled") is not True:
-        await skip("disabled")
+        if strict:
+            await skip("disabled")
         return
 
     hosted = cloud_research.billing_enabled()
@@ -160,6 +166,8 @@ async def service_optional_curation(
             await skip("model_unavailable")
             return
     except asyncio.CancelledError:
+        if not strict:
+            raise
         # A cancelled optional discovery task is not a request to stop research.
         # Preserve genuine cancellation of the enclosing scheduler task.
         await skip("cancelled_preflight")
@@ -220,7 +228,7 @@ async def service_optional_curation(
                     "status": "running",
                     "attempt_status": "preparing",
                     "plan": plan,
-                    "request_body_bytes": len(encoded),
+                    **({"request_body_bytes": len(encoded)} if strict else {}),
                     "started_at": sessions._now(),
                     "model": model,
                     "hosted": hosted,
@@ -293,6 +301,8 @@ async def service_optional_curation(
                 timeout=min(60.0, sessions._call_timeout_seconds(record)),
             )
         except asyncio.CancelledError:
+            if not strict:
+                raise
             transport_failure = "CancelledError"
             task = asyncio.current_task()
             if task is not None and task.cancelling():
@@ -352,6 +362,7 @@ async def service_optional_curation(
                             plan,
                             response,
                             active_limit=config["active_limit"],
+                            policy_version=policy_version,
                         )
                         saved.update(
                             {
@@ -368,7 +379,7 @@ async def service_optional_curation(
                     strategy_id,
                     cycle,
                     "cancelled_transport"
-                    if transport_failure == "CancelledError"
+                    if strict and transport_failure == "CancelledError"
                     else saved.get("reason", "fallback"),
                 )
                 sessions._refresh_token_accounting(latest)
