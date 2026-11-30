@@ -186,7 +186,9 @@ def check_failures() -> None:
         elif "tests/research_sessions_part2.py" in step:
             owner = "5"
         elif "tests/sage_execution.py" in step:
-            owner = "1"
+            owner = "8"
+        elif "tests/research_sessions_part4.py" in step:
+            owner = "4"
         elif "tests/storage.py" in step:
             owner = "2"
         elif "pyright" in step:
@@ -216,7 +218,8 @@ def check_failures() -> None:
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),
-        ("1", "tests/sage_execution.py"),
+        ("8", "tests/sage_execution.py"),
+        ("4", "tests/research_sessions_part4.py"),
         ("2", "tests/storage.py"),
         ("4", "pyright"),
     ):

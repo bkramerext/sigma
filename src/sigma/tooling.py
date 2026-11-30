@@ -294,7 +294,9 @@ def run_tooling(command: str) -> int:
             elif "tests/research_sessions_part2.py" in step:
                 owner = 5
             elif "tests/sage_execution.py" in step:
-                owner = 1
+                owner = 8
+            elif "tests/research_sessions_part4.py" in step:
+                owner = 4
             elif "tests/storage.py" in step:
                 owner = 2
             elif "pyright" in step:
