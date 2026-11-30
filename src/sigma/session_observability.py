@@ -12,6 +12,8 @@ import re
 from datetime import datetime
 from typing import Any, Literal, cast
 
+ATTEMPT_INVENTORY_VERSION = 2
+
 _ACTIVE = ("queued", "running")
 _TERMINAL = ("completed", "ended", "failed", "stopped")
 
@@ -242,6 +244,9 @@ def _conflicts(first: dict[str, Any], second: dict[str, Any]) -> bool:
         "strategy_id",
         "cycle",
         "attempt_status",
+        "request_id",
+        "purpose",
+        "request_body_bytes",
         "token_usage",
         "observed_token_usage",
         "token_usage_status",
@@ -375,12 +380,36 @@ def unique_rows(value: Any) -> list[dict[str, Any]]:
     return [row for row in result if row is not None]
 
 
-def inventory_complete(record: dict[str, Any], rows: list[dict[str, Any]], gap: int) -> bool:
+def inventory_complete(
+    record: dict[str, Any],
+    rows: list[dict[str, Any]],
+    gap: int,
+    *,
+    include_auxiliary: bool = False,
+) -> bool:
     if gap or type(record.get("calls_used")) is not int or record["calls_used"] < 0:
         return False
     for key in ("steps", "supervisor_reviews"):
         source = record.get(key, [] if key == "supervisor_reviews" else None)
         if not isinstance(source, list) or any(not isinstance(row, dict) for row in source):
+            return False
+    if include_auxiliary:
+        source = record.get("obligation_curation_attempts", [])
+        if not isinstance(source, list) or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("request_id"), str)
+            or not row["request_id"]
+            or row.get("attempt_status")
+            not in (
+                "preparing",
+                "dispatched_unknown",
+                "settled",
+                "unknown",
+                "rejected",
+                "not_dispatched",
+            )
+            for row in source
+        ):
             return False
     compiler = record.get("reference_compilation")
     if isinstance(compiler, dict) and "attempts" in compiler:
@@ -456,12 +485,55 @@ def _compiler_row(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def attempts(record: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
-    """Existing role, review and compiler attempt records; separate budget gaps.
+def _curation_row(item: dict[str, Any]) -> dict[str, Any]:
+    """Preserve accounting metadata without manufacturing a transport receipt."""
+    identifier = item.get("request_id")
+    status = item.get("attempt_status")
+    conflict = (
+        not isinstance(identifier, str)
+        or not identifier
+        or any(
+            item.get(key) is not None and item[key] != identifier for key in ("id", "attempt_id")
+        )
+        or any(
+            item.get(key) not in (None, "", "obligation_curation") for key in ("role", "purpose")
+        )
+    )
+    aliases = sorted(
+        {
+            value
+            for key in ("id", "attempt_id", "request_id")
+            if isinstance(value := item.get(key), str) and value
+        }
+    )
+    return {
+        **item,
+        "id": identifier,
+        "role": "obligation_curation",
+        "purpose": "obligation_curation",
+        "status": (
+            "running"
+            if status in ("preparing", "dispatched_unknown")
+            else "interrupted"
+            if status == "unknown"
+            else "completed"
+            if status == "settled" and item.get("status") == "completed"
+            else "failed"
+        ),
+        "failure_kind": "provider_rejected" if status == "rejected" else item.get("failure_type"),
+        **({"observability_conflict": True, "observability_aliases": aliases} if conflict else {}),
+    }
 
-    The scheduler's calls_used includes role and Supervisor calls, not compiler
-    attempts. A discrepancy is evidence of missing status, never a synthetic
-    success or an extra metered invocation.
+
+def attempts(
+    record: dict[str, Any], *, include_auxiliary: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """Reconcile persisted call identities; never invent a missing invocation.
+
+    calls_used includes roles, Supervisor and curation, but excludes compiler.
+    Explicit v2 callers include auxiliary rows exactly once; legacy callers
+    retain their existing inventory until the companion evaluator migrates.
+    Rejected calls count; proven not-dispatched reservations do not.
     """
     rows = unique_rows(record.get("steps"))
     for review in unique_rows(record.get("supervisor_reviews")):
@@ -471,6 +543,10 @@ def attempts(record: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             or review.get("attempt_status") == "not_dispatched"
         ):
             rows.append({**review, "role": "supervisor"})
+    if include_auxiliary:
+        auxiliary = record.get("obligation_curation_attempts", [])
+        if isinstance(auxiliary, list):
+            rows.extend(_curation_row(item) for item in auxiliary if isinstance(item, dict))
     rows = unique_rows(rows)
     counted = sum(row.get("attempt_status") != "not_dispatched" for row in rows)
     saved = record.get("calls_used")
@@ -874,6 +950,7 @@ def budget_observation(record: dict[str, Any]) -> dict[str, Any]:
                 "rejected",
                 "unknown_supervisor_abandoned",
                 "unknown_compiler_abandoned",
+                "unknown_curation_abandoned",
             )
         ):
             return {"ledger_inventory_complete": False}
@@ -888,6 +965,173 @@ def budget_observation(record: dict[str, Any]) -> dict[str, Any]:
         "ledger_inventory_complete": complete,
         "ledger_call_counts": counts,
         "ledger_cost_bound_usd_by_status": cost,
+    }
+
+
+def _ledger_attempt_consistent(row: dict[str, Any], item: dict[str, Any], purpose: str) -> bool:
+    """Check lifecycle and saved settlement without inferring a transport receipt."""
+    attempt_status = row.get("attempt_status")
+    status = item.get("status")
+    abandoned = {
+        "unknown_supervisor_abandoned": "supervisor",
+        "unknown_compiler_abandoned": "reference_compiler",
+        "unknown_curation_abandoned": "obligation_curation",
+    }
+    if not isinstance(status, str) or (status in abandoned and abandoned[status] != purpose):
+        return False
+    expected: tuple[str, ...] | None = None
+    if attempt_status in ("settled", "usage_estimated"):
+        expected = ("settled",)
+    elif attempt_status in ("rejected", "provider_rejected"):
+        expected = ("rejected",)
+    elif attempt_status == "unknown":
+        expected = ("unknown", *(key for key, owner in abandoned.items() if owner == purpose))
+    elif attempt_status in ("preparing", "reserved", "dispatched_unknown"):
+        expected = ("reserved",)
+    elif attempt_status == "not_dispatched":
+        return False
+    if expected is not None and status not in expected:
+        return False
+    if status == "settled":
+        usage = row.get("token_usage")
+        return isinstance(usage, dict) and all(
+            type(usage.get(key)) is int and usage[key] == item.get(key)
+            for key in ("input_tokens", "output_tokens")
+        )
+    return True
+
+
+def purpose_observation(
+    record: dict[str, Any], rows: list[dict[str, Any]], *, simulated: bool = False
+) -> dict[str, Any]:
+    """Reconcile saved attempts and hard-ledger settlement, separately from receipts.
+
+    Missing or contradictory identities remain unattributed. A rejected call
+    has zero liability, not a token receipt. Held values are bounds, not spend.
+    """
+    groups: dict[str, dict[str, Any]] = {}
+
+    def group(purpose: str) -> dict[str, Any]:
+        return groups.setdefault(
+            purpose,
+            {
+                "attempt_status_counts": {},
+                "receipt_counts": {},
+                "ledger_status_counts": {},
+                "known_settled_input_tokens": 0,
+                "known_settled_output_tokens": 0,
+                "known_settled_cost_bound_usd": 0.0,
+                "known_held_input_tokens": 0,
+                "known_held_output_tokens": 0,
+                "known_held_cost_bound_usd": 0.0,
+                "missing_accounting_rows": 0,
+            },
+        )
+
+    def increment(counts: dict[str, int], key: str) -> None:
+        counts[key] = counts.get(key, 0) + 1
+
+    def purpose_for_role(row: dict[str, Any]) -> str:
+        if row.get("observability_conflict") or _identity(row) is None:
+            return "unattributed"
+        role = row.get("role")
+        if role in ("investigator", "skeptic"):
+            return "research"
+        if role in ("supervisor", "reference_compiler", "obligation_curation"):
+            return str(role)
+        return "unattributed"
+
+    by_id: dict[str, dict[str, Any]] = {}
+    missing_attempts = 0
+    for row in rows:
+        purpose = purpose_for_role(row)
+        bucket = group(purpose)
+        status = row.get("attempt_status") or row.get("status")
+        increment(bucket["attempt_status_counts"], str(status or "unknown"))
+        increment(bucket["receipt_counts"], receipt_state(row, simulated=simulated))
+        if row.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = _identity(row)
+        if identifier is None or row.get("observability_conflict"):
+            missing_attempts += 1
+        else:
+            by_id[identifier] = row
+
+    ledger = record.get("hard_budget_ledger")
+    calls = ledger.get("calls") if isinstance(ledger, dict) else None
+    if not isinstance(calls, list):
+        return {"by_purpose": groups, "ledger_reconciled": False}
+    seen: set[str] = set()
+    unmatched = 0
+    for item in calls:
+        if not isinstance(item, dict):
+            unmatched += 1
+            continue
+        identifier = item.get("call_id")
+        if not isinstance(identifier, str) or not identifier or identifier in seen:
+            unmatched += 1
+            continue
+        seen.add(identifier)
+        attempt = by_id.get(identifier)
+        purpose = item.get("purpose")
+        if purpose == "compiler":
+            purpose = "reference_compiler"
+        if purpose is None and attempt is not None and purpose_for_role(attempt) == "research":
+            purpose = "research"
+        if purpose not in ("research", "supervisor", "reference_compiler", "obligation_curation"):
+            purpose = "unattributed"
+        if (
+            attempt is None
+            or purpose == "unattributed"
+            or purpose_for_role(attempt) != purpose
+            or not _ledger_attempt_consistent(attempt, item, str(purpose))
+        ):
+            unmatched += 1
+            purpose = "unattributed"
+        bucket = group(str(purpose))
+        status = item.get("status")
+        increment(bucket["ledger_status_counts"], str(status or "unknown"))
+        if status == "settled":
+            prefix = "known_settled"
+            inp, out = item.get("input_tokens"), item.get("output_tokens")
+        elif status == "rejected":
+            if (
+                item.get("input_tokens") != 0
+                or item.get("output_tokens") != 0
+                or item.get("cost_bound_usd") != 0
+            ):
+                bucket["missing_accounting_rows"] += 1
+            continue
+        elif status in (
+            "reserved",
+            "unknown",
+            "unknown_supervisor_abandoned",
+            "unknown_compiler_abandoned",
+            "unknown_curation_abandoned",
+        ):
+            prefix = "known_held"
+            inp, out = item.get("input_token_bound"), item.get("output_token_reservation")
+        else:
+            bucket["missing_accounting_rows"] += 1
+            continue
+        cost = _number(item.get("cost_bound_usd"))
+        if type(inp) is not int or inp < 0 or type(out) is not int or out < 0 or cost is None:
+            bucket["missing_accounting_rows"] += 1
+            continue
+        bucket[prefix + "_input_tokens"] += inp
+        bucket[prefix + "_output_tokens"] += out
+        bucket[prefix + "_cost_bound_usd"] += cost
+    unmatched += len(set(by_id) - seen)
+    return {
+        "by_purpose": groups,
+        "unmatched_ledger_or_attempt_rows": unmatched + missing_attempts,
+        "ledger_reconciled": not (
+            not inventory_complete(record, rows, 0, include_auxiliary=True)
+            or unmatched
+            or missing_attempts
+            or any(bucket["missing_accounting_rows"] for bucket in groups.values())
+        ),
+        "qualification": "Saved ledger settlement and liability bounds, not invoice or raw receipt.",
     }
 
 

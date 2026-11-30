@@ -1,10 +1,12 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import unittest
+import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,17 +16,26 @@ from uuid import uuid4
 
 import httpx
 from provider_replay import ReplayMismatch, synthetic_transport
-from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+from research_sessions_part1 import (
+    execution_tool_fixture,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
 
 from sigma import (
     project_evidence,
     project_transfer,
+    python_sandbox,
+    research_adaptive_iteration_records,
     research_batch,
     research_sessions,
     research_source_quality,
     research_supplied_evidence,
 )
-from sigma.projects import create_strategy, initialize_project
+from sigma.projects import ProjectError, create_strategy, initialize_project
 from sigma.research_adaptive_schedule import diagnostics
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
@@ -33,6 +44,15 @@ from sigma.research_evidence_dependencies import (
     blocked_outcome,
     dependency_key,
     legacy_acquisition_conditions,
+)
+from sigma.research_iteration import AcceptedRole, PairObservation, Scope
+from sigma.research_verification_observations import (
+    VERIFICATION_VERSION,
+    _verification_fingerprint,
+    accepted_verification_outcomes,
+    annotate_verification_outcomes,
+    valid_verification_outcome,
+    verification_enabled,
 )
 from sigma.rq_architecture_profiles import profiles
 
@@ -430,6 +450,305 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(first, later)
                 self.assertEqual(calls, [url])
+
+
+class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_durable_verification_recovery(self):
+        for scenario in ("completed", "interrupted", "no_visible_result"):
+            with self.subTest(scenario=scenario):
+                await self._verification_recovery(scenario=scenario)
+
+    async def _verification_recovery(self, *, scenario):
+        interrupted = scenario == "interrupted"
+        empty_result = scenario == "no_visible_result"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "verification.sigma"
+            view, strategy, credential, config = await setup(path)
+            profile = profiles()["combined_deterministic_v2"]
+            research_sessions.save_limits(
+                str(path),
+                {
+                    **research_sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 1,
+                    "model_calls": 2,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            code = "x = 2 + 2" if empty_result else "print(2 + 2 == 5)"
+            contexts = []
+            checkpoints = []
+            calls = []
+            crashed = False
+            original_save = research_sessions._save
+            session_id = ""
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                contexts.append((role, context))
+                if role == "investigator":
+                    output = {**investigation(1), "python_code": code}
+                    output["next_opportunities"] = []
+                    output["context_requests"] = []
+                else:
+                    output = skeptic(1, "stop", "no_progress")
+                    output["next_opportunities"] = []
+                    output["context_requests"] = []
+                    output["prior_opportunity_outcome"] = None
+                return httpx.Response(200, json=provider_response(output))
+
+            async def fixture(source):
+                self.assertEqual(source, code)
+                calls.append(source)
+                if interrupted:
+                    # The real service already persisted the reservation.
+                    raise asyncio.CancelledError
+                return python_sandbox.ExecutionResult(
+                    "completed", 0, "" if empty_result else "False\n", "", 50, "sha256:" + "a" * 64
+                )
+
+            async def execute_then_capture(*args, **kwargs):
+                try:
+                    return await python_sandbox.execute_research_code(*args, **kwargs)
+                finally:
+                    checkpoints.append(research_sessions._read(str(path), session_id))
+
+            def save_then_interrupt(project_path, record):
+                nonlocal crashed
+                original_save(project_path, record)
+                if (
+                    checkpoints
+                    and not interrupted
+                    and not crashed
+                    and record["status"] == "running"
+                    and len(contexts) == 1
+                    and any(
+                        isinstance(step.get("output"), dict)
+                        and step["output"].get("python_execution")
+                        for step in record.get("steps", [])
+                    )
+                ):
+                    crashed = True
+                    raise asyncio.CancelledError
+
+            async def defer_worker(*_args):
+                return None
+
+            with (
+                patch.dict(os.environ, profile.environment()),
+                synthetic_transport(credential, config, handler),
+                patch.object(
+                    research_sessions,
+                    "execution_capabilities",
+                    return_value=execution_tool_fixture(True),
+                ),
+                patch.object(python_sandbox, "execute", side_effect=fixture),
+                patch.object(
+                    research_sessions, "execute_research_code", side_effect=execute_then_capture
+                ),
+            ):
+                with patch.object(research_sessions, "_worker", new=defer_worker):
+                    started = await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                    )
+                session_id = started["id"]
+                with patch.object(research_sessions, "_save", side_effect=save_then_interrupt):
+                    worker = asyncio.create_task(research_sessions._worker(session_id, str(path)))
+                    research_sessions._tasks[session_id] = worker
+                    await wait_for(path, session_id)
+                self.assertEqual(len(checkpoints), 1)
+                self.assertEqual(len(contexts), 1)
+                self.assertEqual(calls, [code])
+                checkpoint = checkpoints[0]
+                self.assertEqual(
+                    checkpoint["verification_dependency_version"], VERIFICATION_VERSION
+                )
+                self.assertNotIn(
+                    "python_execution", checkpoint["strategy_runs"][0]["pending_investigation"]
+                )
+                stored = python_sandbox.list_executions(path)
+                self.assertEqual(len(stored), 1)
+                self.assertEqual(stored[0]["status"], "interrupted" if interrupted else "completed")
+                original_save(str(path), checkpoint)
+                recovered = research_sessions._recover(
+                    research_sessions._read(str(path), session_id)
+                )
+                self.assertEqual(recovered["status"], "paused")
+                with patch.object(
+                    research_sessions,
+                    "execute_research_code",
+                    side_effect=AssertionError("Saved execution must not be dispatched again"),
+                ):
+                    await research_sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+
+            final = research_sessions._read(str(path), session_id)
+            self.assertIn(final["status"], ("ended", "completed"), final["message"])
+            self.assertEqual([role for role, _ in contexts], ["investigator", "skeptic"])
+            self.assertEqual(calls, [code])
+            self.assertNotIn("verification_dependency_outcomes", contexts[0][1])
+            row = contexts[1][1]["verification_dependency_outcomes"][0]
+            expected = {
+                "completed": "verification_result",
+                "interrupted": "uncertain_delivery",
+                "no_visible_result": "budget_or_size",
+            }[scenario]
+            expected_blocked = expected != "verification_result"
+            self.assertEqual(row["dependency_outcome"], expected)
+            self.assertEqual(row["execution_id"], stored[0]["id"])
+            self.assertEqual(row["source_sha256"], hashlib.sha256(code.encode()).hexdigest())
+            self.assertEqual(blocked_outcome(row), expected_blocked)
+            investigator, reviewer = final["steps"]
+            self.assertEqual(row["origin_step_id"], investigator["id"])
+            self.assertEqual(
+                reviewer["provider_input_audit"]["verification_dependency_outcomes"], [row]
+            )
+            scope = Scope(session_id, strategy.id, 1)
+            pair = PairObservation(
+                scope,
+                AcceptedRole(scope, "investigator", investigator["id"]),
+                AcceptedRole(scope, "skeptic", reviewer["id"]),
+            )
+            known, blocked, fingerprints = (
+                research_adaptive_iteration_records._retrieval_dependencies(
+                    final,
+                    pair,
+                    verification_rows=research_sessions._accepted_pair_verification_outcomes(
+                        final, pair
+                    ),
+                )
+            )
+            self.assertEqual(
+                known[row["dependency_key"]].condition_fingerprint, row["condition_fingerprint"]
+            )
+            self.assertIn(row["condition_fingerprint"], fingerprints)
+            self.assertEqual(
+                any(dep.dependency_id == row["dependency_key"] for dep in blocked), expected_blocked
+            )
+            self.assertFalse(
+                valid_verification_outcome(
+                    final,
+                    {**row, "strategy_id": "foreign"},
+                    strategy_id=strategy.id,
+                    investigator_step_id=investigator["id"],
+                )
+            )
+            # Rehashed classifications and duplicates cannot influence the
+            # policy, even if the mutable audit projection claims delivery.
+            for variant in ("relabel", "duplicate", "relabel_wire", "duplicate_wire", "corrupt"):
+                changed_record = deepcopy(final)
+                changed_step = changed_record["steps"][-1]
+                audit = changed_step["provider_input_audit"]
+                changed_row = audit["verification_dependency_outcomes"][0]
+                if variant in ("duplicate", "duplicate_wire"):
+                    audit["verification_dependency_outcomes"].append(deepcopy(changed_row))
+                elif variant == "corrupt":
+                    audit["request_body_compressed"] = "invalid"
+                else:
+                    changed_row["dependency_outcome"] = (
+                        "verification_result" if expected_blocked else "unavailable"
+                    )
+                    changed_row["qualification"] = (
+                        "Executed bounded test result, including possible negative findings; "
+                        "not a proof."
+                        if expected_blocked
+                        else "Environmental or delivery limitation, not a negative scientific test."
+                    )
+                    changed_row["condition_fingerprint"] = _verification_fingerprint(changed_row)
+                if variant in ("relabel_wire", "duplicate_wire"):
+                    decoded = dict(audit)
+                    research_sessions._expand_role_input_audit(decoded)
+                    payload = decoded["request_body"]
+                    wire_context = json.loads(payload["input"])
+                    wire_context["verification_dependency_outcomes"] = audit[
+                        "verification_dependency_outcomes"
+                    ]
+                    research_sessions._refresh_context_manifest_bytes(wire_context)
+                    payload["input"] = json.dumps(wire_context, ensure_ascii=False)
+                    raw = research_sessions._serialized_role_request(payload)
+                    audit.update(
+                        request_body_compressed=base64.b64encode(zlib.compress(raw)).decode(),
+                        request_body_sha256=hashlib.sha256(raw).hexdigest(),
+                        request_body_bytes=len(raw),
+                    )
+                self.assertEqual(
+                    accepted_verification_outcomes(
+                        changed_record,
+                        changed_step,
+                        strategy_id=strategy.id,
+                        investigator_step_id=investigator["id"],
+                        decode_audit=research_sessions._expand_role_input_audit,
+                    ),
+                    [],
+                )
+                known_changed, _, _ = (
+                    research_adaptive_iteration_records._retrieval_dependencies(
+                        changed_record,
+                        pair,
+                        verification_rows=research_sessions._accepted_pair_verification_outcomes(
+                            changed_record, pair
+                        ),
+                    )
+                )
+                self.assertNotIn(row["dependency_key"], known_changed)
+            # Proposed code without the saved execution and foreign scope never
+            # produce an observation; a historical session keeps its old wire.
+            for variant in ("proposal", "foreign", "historical"):
+                changed = deepcopy(contexts[1][1])
+                changed.pop("verification_dependency_outcomes")
+                snapshot = deepcopy(final)
+                if variant == "proposal":
+                    changed["investigator_output"].pop("python_execution")
+                elif variant == "foreign":
+                    changed["strategy"]["id"] = str(uuid4())
+                else:
+                    snapshot.pop("verification_dependency_version")
+                annotate_verification_outcomes(snapshot, changed)
+                self.assertNotIn("verification_dependency_outcomes", changed)
+            with self.assertRaises(ProjectError):
+                verification_enabled({**final, "verification_dependency_version": "unknown"})
+            with self.assertRaises(ProjectError):
+                research_sessions._assert_session_build_immutable(
+                    final,
+                    {
+                        key: value
+                        for key, value in final.items()
+                        if key != "verification_dependency_version"
+                    },
+                )
+            bundle = json.loads(project_transfer.export_project(path))
+            members = project_transfer.decode_bundle(bundle)
+            exported = json.loads(members[f"research-sessions/{session_id}.json"])
+            self.assertEqual(
+                exported["steps"][-1]["provider_input_audit"]["verification_dependency_outcomes"],
+                [row],
+            )
+            imported = Path(directory) / "verification-import.sigma"
+            project_transfer.import_project(bundle, imported)
+            restored = research_sessions._all(str(imported))[0]
+            self.assertEqual(restored["verification_dependency_version"], VERIFICATION_VERSION)
+            self.assertEqual(
+                restored["steps"][-1]["provider_input_audit"]["verification_dependency_outcomes"],
+                [row],
+            )
+            restored_execution = python_sandbox.get_execution(imported, row["execution_id"])
+            self.assertEqual(restored_execution["source_sha256"], row["source_sha256"])
+            self.assertEqual(restored_execution["session_id"], restored["id"])
+            self.assertFalse(
+                valid_verification_outcome(
+                    restored,
+                    row,
+                    strategy_id=strategy.id,
+                    investigator_step_id=investigator["id"],
+                )
+            )
 
 
 class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
