@@ -143,7 +143,14 @@ def acquisition_condition(
     return _digest(
         [
             [sorted(authority[0]), authority[1]] if authority is not None else None,
-            saved_lookup.get("status"),
+            # A failed acquisition itself adds an unusable saved source and
+            # changes missing -> inaccessible. That is an outcome, not an
+            # independently changed prerequisite.
+            (
+                "no_saved_passage"
+                if saved_lookup.get("status") in {"missing", "inaccessible"}
+                else saved_lookup.get("status")
+            ),
             [
                 [row.get("id"), row.get("content_sha256"), row.get("extract_sha256")]
                 for row in saved_lookup.get("passages", [])

@@ -568,6 +568,7 @@ def acquire_external_evidence(
     transport: Callable[[str], tuple[bytes, str, str]] | None = None,
     allow_live: bool = False,
     retry_failed: bool = False,
+    retry_condition: str | None = None,
     authority_check: Callable[[], bool] | None = None,
     initial_fetched: tuple[bytes, str, str] | None = None,
 ) -> dict:
@@ -578,6 +579,12 @@ def acquire_external_evidence(
     transport is for offline tests. Pending reservations never auto-replay.
     Only one hop from an inadequate index; alternate eligible links use the\n    same durable attempt cap. A supplied seed is the original fetched bytes.
     """
+    if retry_condition is not None and (
+        not isinstance(retry_condition, str)
+        or re.fullmatch(r"[0-9a-f]{64}", retry_condition) is None
+        or authority_check is None
+    ):
+        return {"status": "denied", "reason": "invalid_retry_condition", "sources": []}
     if not _approved_external_url(url, approved_urls):
         return {"status": "denied", "reason": "unapproved_external_destination", "sources": []}
     if transport is None and (
@@ -669,7 +676,20 @@ def acquire_external_evidence(
                     ):
                         raise ValueError("optional_source_extract_integrity_failed")
                     return saved, saved_payload
-                if not retry_failed or saved.get("retryable_failure") is not True:
+                # Only a new trusted condition can reopen a permanent failure.
+                # Old ledgers without a condition remain conservatively fenced.
+                # A changed request ID alone is not a changed prerequisite.
+                previous_condition = previous.get("retry_condition")
+                changed_condition = (
+                    retry_condition is not None
+                    and isinstance(previous_condition, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", previous_condition) is not None
+                    and previous_condition != retry_condition
+                    and not any(row.get("retry_condition") == retry_condition for row in rows)
+                )
+                if not changed_condition and not (
+                    retry_failed and saved.get("retryable_failure") is True
+                ):
                     return saved, saved_payload
             cap = min(ledger["attempt_limit"], attempt_limit)
             if len(ledger["attempts"]) >= cap:
@@ -677,7 +697,13 @@ def acquire_external_evidence(
             number = len(ledger["attempts"]) + 1
             retry_delay = _RETRY_DELAYS_SECONDS[min(len(rows) - 1, 1)] if rows else 0.0
             ledger["attempts"].append(
-                {"number": number, "url": target, "parent_url": parent, "status": "pending"}
+                {
+                    "number": number,
+                    "url": target,
+                    "parent_url": parent,
+                    "status": "pending",
+                    **({"retry_condition": retry_condition} if retry_condition is not None else {}),
+                }
             )
             project_evidence._write(path, {ledger_path: encoded(ledger)})
         payload = None
@@ -1124,6 +1150,7 @@ async def service_optional_role_evidence(
                 allow_live=transport is None,
                 authority_check=still_authorized,
                 retry_failed=decision == "bounded_transient_retry",
+                retry_condition=condition,
             )
         async with state_lock:
             current = research_sessions._read(path, session_id)
