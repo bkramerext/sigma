@@ -101,6 +101,196 @@ def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def peer_transfer_counts(
+    record: dict[str, Any],
+    verified_reviews: list[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    complete: bool,
+    unverified_reviews: int,
+) -> dict[str, Any]:
+    """Historical model-reported usefulness, never independent scientific benefit.
+
+    Only accepted Skeptic reviews reconciled with actual request bodies and
+    the authoritative completed pair count. Availability or a queued handoff
+    alone is not a transfer. Conflicting identities remain unknown.
+    """
+    raw = record.get("artifacts")
+    artifacts: dict[str, list[dict[str, Any]]] = {}
+    pairs: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    if not isinstance(raw, list) or len(raw) > 4096:
+        complete = False
+        raw = []
+    for artifact in raw:
+        if not isinstance(artifact, dict):
+            complete = False
+            continue
+        identifier = artifact.get("id")
+        strategy = artifact.get("strategy_id")
+        cycle = artifact.get("strategy_cycle", artifact.get("sequence"))
+        if (
+            not isinstance(identifier, str)
+            or not isinstance(strategy, str)
+            or type(cycle) is not int
+            or artifact.get("project_id") != record.get("project_id")
+            or artifact.get("session_id") != record.get("id")
+        ):
+            complete = False
+            continue
+        artifacts.setdefault(identifier, []).append(artifact)
+        pairs.setdefault((strategy, cycle), []).append(artifact)
+
+    def peer_bearing(artifact: dict[str, Any]) -> bool:
+        output = artifact.get("skeptic_output")
+        return bool(artifact.get("peer_handoffs_prompted")) or (
+            isinstance(output, dict) and bool(output.get("peer_handoff_reviews"))
+        )
+
+    expected = {key for key, group in pairs.items() if any(peer_bearing(item) for item in group)}
+    reconciled: dict[tuple[str, int], int] = {}
+    dispositions: dict[str, tuple[str, str, str, str, bool]] = {}
+    conflicts: set[str] = set()
+    unknown = unverified_reviews
+    for row, body in verified_reviews:
+        context = _context_from_body(body)
+        output = row.get("output")
+        strategy = _strategy(row, record)
+        cycle = row.get("cycle")
+        if (
+            context is None
+            or not isinstance(output, dict)
+            or strategy is None
+            or type(cycle) is not int
+            or not isinstance(context.get("strategy"), dict)
+            or context["strategy"].get("id") != strategy
+            or context.get("cycle") != cycle
+            or not isinstance(body.get("text"), dict)
+            or not isinstance(body["text"].get("format"), dict)
+            or body["text"]["format"].get("name") != "research_skeptic"
+        ):
+            unknown += 1
+            continue
+        supplied = context.get("peer_handoffs", [])
+        reviews = output.get("peer_handoff_reviews", [])
+        scope = (strategy, cycle)
+        if supplied == [] and reviews == [] and scope not in expected:
+            continue
+        pair = pairs.get(scope, [])
+        pair_output = pair[0].get("skeptic_output") if len(pair) == 1 else None
+        if (
+            len(pair) != 1
+            or not isinstance(pair_output, dict)
+            # The commit transaction may reconcile other obligation fields.
+            # The accepted handoff reviews themselves must match exactly.
+            or pair_output.get("peer_handoff_reviews", []) != reviews
+            or not isinstance(supplied, list)
+            or not isinstance(reviews, list)
+            or len(supplied) > 12
+            or len(reviews) != len(supplied)
+            or not all(isinstance(item, dict) for item in supplied + reviews)
+            or not all(isinstance(item.get("handoff_id"), str) for item in supplied + reviews)
+        ):
+            unknown += 1
+            continue
+        supplied_by_id = {item["handoff_id"]: item for item in supplied}
+        reviewed_by_id = {item["handoff_id"]: item for item in reviews}
+        prompted = pair[0].get("peer_handoffs_prompted")
+        if (
+            len(supplied_by_id) != len(supplied)
+            or len(reviewed_by_id) != len(reviews)
+            or supplied_by_id.keys() != reviewed_by_id.keys()
+            or not isinstance(prompted, list)
+            or len(prompted) != len(supplied)
+            or not all(
+                isinstance(item, dict) and isinstance(item.get("handoff_id"), str)
+                for item in prompted
+            )
+        ):
+            unknown += 1
+            continue
+        prompted_by_id = {item["handoff_id"]: item for item in prompted}
+        if (
+            len(prompted_by_id) != len(prompted)
+            or prompted_by_id.keys() != supplied_by_id.keys()
+            or not supplied
+        ):
+            unknown += 1
+            continue
+        reconciled[scope] = reconciled.get(scope, 0) + 1
+        for identifier, handoff in supplied_by_id.items():
+            review = reviewed_by_id[identifier]
+            original = prompted_by_id.get(identifier)
+            source, target = handoff.get("source_artifact_id"), handoff.get("target_artifact_id")
+            source_strategy = handoff.get("source_strategy_id")
+            disposition = review.get("disposition")
+            retracted = handoff.get("retracted")
+            if (
+                not isinstance(original, dict)
+                or not isinstance(source, str)
+                or not isinstance(target, str)
+                or not isinstance(source_strategy, str)
+                or source_strategy == strategy
+                or handoff.get("target_strategy_id") != strategy
+                or type(retracted) is not bool
+                or ("retracted" in original and original["retracted"] is not retracted)
+                or disposition not in ("narrow", "accept_for_local_testing", "reject", "unresolved")
+                or any(
+                    original.get(key) != handoff.get(key)
+                    for key in (
+                        "source_artifact_id",
+                        "target_artifact_id",
+                        "source_strategy_id",
+                        "target_strategy_id",
+                        "relation",
+                    )
+                )
+                or len(artifacts.get(source, [])) != 1
+                or len(artifacts.get(target, [])) != 1
+                or artifacts[source][0].get("strategy_id") != source_strategy
+                or artifacts[target][0].get("strategy_id") != strategy
+            ):
+                conflicts.add(identifier)
+                unknown += 1
+                continue
+            identity = (source, target, strategy, disposition, retracted)
+            if identifier in dispositions and dispositions[identifier] != identity:
+                conflicts.add(identifier)
+            dispositions[identifier] = identity
+
+    # A missing or empty counterpart must never erase saved peer-bearing history.
+    missing_scopes = {scope for scope in expected if reconciled.get(scope) != 1}
+    unknown += len(missing_scopes)
+    for scope in missing_scopes:
+        for pair in pairs[scope]:
+            output = pair.get("skeptic_output")
+            for items in (
+                pair.get("peer_handoffs_prompted"),
+                output.get("peer_handoff_reviews") if isinstance(output, dict) else None,
+            ):
+                if isinstance(items, list):
+                    for handoff in items:
+                        if isinstance(handoff, dict) and isinstance(handoff.get("handoff_id"), str):
+                            conflicts.add(handoff["handoff_id"])
+    accepted = [value for key, value in dispositions.items() if key not in conflicts]
+    active = [value[3] for value in accepted if not value[4]]
+    useful = sum(item in ("narrow", "accept_for_local_testing") for item in active)
+    known = complete and unknown == 0 and not conflicts
+    return {
+        "status": "observed" if known else "incomplete",
+        "model_reported_useful_known_subtotal": useful,
+        "model_reported_useful_total": useful if known else None,
+        "rejected_known_subtotal": active.count("reject"),
+        "unresolved_known_subtotal": active.count("unresolved"),
+        "withdrawn_at_review_known_subtotal": sum(value[4] for value in accepted),
+        "unverified_review_observations": unknown,
+        "unreconciled_peer_pair_count": len(missing_scopes),
+        "conflicting_handoff_identities": len(conflicts),
+        "qualification": (
+            "Distinct historical wire-supplied handoffs accepted for local testing or "
+            "narrowed by a model review; not independent benefit or current validity."
+        ),
+    }
+
+
 def passage_development(
     record: dict[str, Any],
     row: dict[str, Any],
@@ -431,6 +621,8 @@ def project(
     analyzed_wire_bytes = 0
     skipped_wire_attempts = expansion_skips
     entries: list[dict[str, Any]] = []
+    verified_peer_reviews: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    unverified_peer_reviews = 0
     groups: dict[tuple[str, str | None, int | None], list[dict[str, Any]]] = {}
     role_groups: dict[str, list[dict[str, Any]]] = {}
     strategy_groups: dict[str | None, list[dict[str, Any]]] = {}
@@ -483,6 +675,7 @@ def project(
             audits.get((identifier, digest)) if identifier and isinstance(digest, str) else None
         )
         units = None
+        verified_wire = False
         if (
             expanded is not None
             and receipt == "confirmed"
@@ -491,6 +684,11 @@ def project(
             size = expanded.get("request_body_bytes")
             if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
                 analyzed_wire_bytes += size
+                verified_wire = (
+                    hashlib.sha256(_json(expanded["request_body"]).encode("utf-8")).hexdigest()
+                    == digest
+                    and _wire_bytes(expanded["request_body"]) == size
+                )
                 units = _units(expanded["request_body"], size)
                 if units is not None and not simulated:
                     entry["passage_development"] = passage_development(
@@ -498,6 +696,19 @@ def project(
                     )
             else:
                 skipped_wire_attempts += 1
+        if role == "skeptic" and row.get("status") == "completed":
+            if (
+                verified_wire
+                and expanded is not None
+                and expanded.get("status") == "provider_response_received"
+                and not simulated
+                and receipt == "confirmed"
+                and not row.get("observability_conflict")
+                and row.get("attempt_status") not in ("not_dispatched", "preparing", "reserved")
+            ):
+                verified_peer_reviews.append((row, expanded["request_body"]))
+            else:
+                unverified_peer_reviews += 1
         if units is None or role == "unknown" or strategy is None:
             uncertain_history.add(scope)
         if units is not None:
@@ -644,6 +855,12 @@ def project(
             for kind in ("confirmed", "uncertain", "simulated")
         },
         "source_coverage": source_metrics,
+        "peer_transfer_counts": peer_transfer_counts(
+            record,
+            verified_peer_reviews,
+            complete=complete,
+            unverified_reviews=unverified_peer_reviews,
+        ),
         "recorded_research_changes": changes,
         "advisory": {
             "state": "insufficient_independent_evidence",
