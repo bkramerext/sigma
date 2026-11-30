@@ -7,6 +7,7 @@ Public cases are development cases; genuinely held-out inputs stay private.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 from typing import Any
 
 from sigma import rq_benchmarks
@@ -56,7 +57,7 @@ def public_case() -> dict[str, Any]:
 
 def _compatible(rows: list[list[int]], indices: Sequence[int]) -> bool:
     ordered = sorted(indices, key=lambda index: (rows[index][0], rows[index][1], index))
-    return all(rows[a][1] <= rows[b][0] for a, b in zip(ordered, ordered[1:]))
+    return all(rows[a][1] <= rows[b][0] for a, b in pairwise(ordered))
 
 
 def evaluate_certificate(case: dict[str, Any], certificate: dict[str, Any]) -> dict[str, Any]:
