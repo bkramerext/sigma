@@ -1,5 +1,6 @@
 """Question-specific context and peer isolation tests."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -9,12 +10,13 @@ import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 from provider_replay import synthetic_transport
 from research_sessions_part1 import (
+    execution_tool_fixture,
     investigation,
     provider_response,
     setup,
@@ -569,6 +571,215 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(audit["request_body_sha256"], hashlib.sha256(wire).hexdigest())
             self.assertEqual(audit["context_retrieval_outcomes"][0]["source_digest"], digest)
             self.assertEqual(member.read_bytes(), before)
+
+
+class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
+    """Saved worker boundaries, independent of the separate admission registry."""
+
+    async def _start_saved(self, path, view, strategy, credential):
+        sessions.save_limits(
+            str(path),
+            {
+                **sessions.NEW_DEFAULT_LIMITS,
+                "research_rounds": 1,
+                "turns_per_round": 1,
+                "model_calls": 2,
+                "maximum_input_tokens_per_session": 600_000,
+                "maximum_estimated_cost_usd": 10.0,
+            },
+        )
+
+        async def defer_worker(*_args):
+            return None
+
+        with patch.object(sessions, "_worker", new=defer_worker):
+            started = await sessions.start_session(
+                str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+            )
+        await asyncio.sleep(0)
+        return sessions._read(str(path), started["id"])
+
+    async def test_marked_role_wire_denies_optional_retrieval_and_runtime_probe(self):
+        # Marker shape here is a guard-boundary fixture, not registry admission.
+        for marked in (False, True):
+            with self.subTest(marked=marked), TemporaryDirectory() as directory:
+                path = Path(directory) / "external-role.sigma"
+                view, strategy, credential, config = await setup(path)
+                contexts = []
+
+                async def handler(request):
+                    payload = json.loads(request.content)
+                    self.assertEqual(payload["text"]["format"]["name"], "research_investigator")
+                    contexts.append(json.loads(payload["input"]))
+                    return httpx.Response(200, json=provider_response(investigation(1)))
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                            "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                        },
+                    ),
+                    synthetic_transport(credential, config, handler),
+                ):
+                    record = await self._start_saved(path, view, strategy, credential)
+                    self.assertEqual(record["research_context_version"], 3)
+                    if marked:
+                        record["matched_arm_admission"] = {"version": "rq-bounded-arm-v1"}
+                    record["status"] = "running"
+                    sessions._save(str(path), record)
+                    with (
+                        patch.object(
+                            sessions, "_service_optional_role_evidence", new_callable=AsyncMock
+                        ) as retrieval,
+                        patch.object(
+                            sessions,
+                            "execution_capabilities",
+                            return_value=execution_tool_fixture(True),
+                        ) as probe,
+                    ):
+                        result = await sessions._portfolio_role_call(
+                            record["id"],
+                            str(path),
+                            strategy.id,
+                            "investigator",
+                            1,
+                            asyncio.Semaphore(1),
+                            asyncio.Lock(),
+                        )
+                    self.assertIs(result, True)
+                    self.assertEqual(len(contexts), 1)
+                    context = contexts[0]
+                    if marked:
+                        retrieval.assert_not_awaited()
+                        probe.assert_not_called()
+                        self.assertEqual(
+                            context["external_evidence_acquisition"]["status"], "unavailable"
+                        )
+                        self.assertEqual(
+                            {tool["request_field"] for tool in context["execution_tools"]},
+                            {"python_code", "sage_code"},
+                        )
+                        self.assertTrue(
+                            all(not tool["available"] for tool in context["execution_tools"])
+                        )
+                    else:
+                        retrieval.assert_awaited_once()
+                        probe.assert_called_once()
+                        self.assertNotIn("external_evidence_acquisition", context)
+                        self.assertTrue(context["execution_tools"][0]["available"])
+
+    async def test_marked_saved_proposals_never_execute_or_invent_result(self):
+        for marker in ({"version": "rq-bounded-arm-v1"}, None, {"version": "unknown"}):
+            for runtime in ("python", "sage"):
+                with self.subTest(marker=marker, runtime=runtime), TemporaryDirectory() as directory:
+                    path = Path(directory) / "external-computation.sigma"
+                    view, strategy, credential, config = await setup(path)
+
+                    def forbidden(_request):
+                        raise AssertionError("Unexpected provider request")
+
+                    with synthetic_transport(credential, config, forbidden):
+                        record = await self._start_saved(path, view, strategy, credential)
+                        record["matched_arm_admission"] = marker
+                        record["status"] = "running"
+                        output = {**investigation(1), runtime + "_code": "print(2 + 2)"}
+                        branch = record["strategy_runs"][0]
+                        branch.update(cycle=1, status="running", pending_investigation=output)
+                        identifier = str(uuid4())
+                        record["steps"].append(
+                            {
+                                "id": identifier,
+                                "strategy_id": strategy.id,
+                                "role": "investigator",
+                                "cycle": 1,
+                                "status": "completed",
+                                "output": deepcopy(output),
+                            }
+                        )
+                        sessions._save(str(path), record)
+                        with (
+                            patch.object(sessions, "find_session_execution") as lookup,
+                            patch.object(
+                                sessions, "execute_research_code", new_callable=AsyncMock
+                            ) as run,
+                        ):
+                            for _ in range(2):
+                                await sessions._execute_pending_python(
+                                    record["id"], str(path), strategy.id, 1, asyncio.Lock()
+                                )
+                            lookup.assert_not_called()
+                            run.assert_not_awaited()
+                        saved = sessions._read(str(path), record["id"])
+                    step = next(item for item in saved["steps"] if item["id"] == identifier)
+                    self.assertEqual(step["output"], output)
+                    self.assertEqual(saved["strategy_runs"][0]["pending_investigation"], output)
+                    self.assertNotIn(runtime + "_execution", output)
+                    self.assertIn("bounded_arm_execution_unavailable", step)
+                    self.assertEqual(
+                        sum(event["kind"].endswith(".unavailable") for event in saved["events"]),
+                        1,
+                    )
+
+    async def test_worker_external_compilers_are_fenced_before_invocation(self):
+        variants = ("ordinary", "marked", "upload", "compiler", "malformed")
+        for variant in variants:
+            with self.subTest(variant=variant), TemporaryDirectory() as directory:
+                path = Path(directory) / "external-worker.sigma"
+                view, strategy, credential, config = await setup(path)
+
+                def forbidden(_request):
+                    raise AssertionError("Unexpected provider request")
+
+                with synthetic_transport(credential, config, forbidden):
+                    record = await self._start_saved(path, view, strategy, credential)
+                    if variant != "ordinary":
+                        record["matched_arm_admission"] = (
+                            None if variant == "malformed" else {"version": "rq-bounded-arm-v1"}
+                        )
+                    if variant == "upload":
+                        record["uploaded_project_evidence"] = [{"id": "pending-source"}]
+                    if variant == "compiler":
+                        record["reference_compilation"]["status"] = "pending"
+                    self.assertEqual(record["status"], "queued")
+                    sessions._save(str(path), record)
+                    with (
+                        patch.object(
+                            sessions, "_ensure_supplied_evidence_compilation",
+                            new_callable=AsyncMock,
+                            return_value=True,
+                        ) as upload,
+                        patch.object(
+                            sessions, "_ensure_reference_compilation",
+                            new_callable=AsyncMock, return_value=True,
+                        ) as compiler,
+                        patch.object(
+                            sessions, "_ensure_mandatory_dispatch_preflight",
+                            new_callable=AsyncMock, return_value=True,
+                        ),
+                        patch.object(
+                            sessions, "_portfolio_worker", new_callable=AsyncMock
+                        ) as portfolio,
+                    ):
+                        await sessions._worker(record["id"], str(path))
+                    saved = sessions._read(str(path), record["id"])
+                if variant == "ordinary":
+                    upload.assert_awaited_once()
+                    compiler.assert_awaited_once()
+                    portfolio.assert_awaited_once()
+                else:
+                    upload.assert_not_awaited()
+                    compiler.assert_not_awaited()
+                    if variant == "marked":
+                        portfolio.assert_awaited_once()
+                    else:
+                        portfolio.assert_not_awaited()
+                        self.assertEqual(saved["status"], "paused")
+                        self.assertIn("Bounded arm external work denied", saved["message"])
+                        self.assertEqual(saved["calls_used"], 0)
+                        self.assertFalse(saved["steps"])
 
 
 if __name__ == "__main__":

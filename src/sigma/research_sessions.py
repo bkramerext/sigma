@@ -15444,6 +15444,56 @@ def _portfolio_has_pending_reservation(
     )
 
 
+# These are deny-only external-work fences. RED's admission and registry
+# validation is the sole authority for starting/resuming a marked arm.
+# Presence, including a malformed marker, never enables unsupported work.
+def _bounded_arm_external_guard(record: dict[str, Any]) -> bool:
+    return "matched_arm_admission" in record
+
+
+def _bounded_arm_external_marker_invalid(record: dict[str, Any]) -> bool:
+    marker = record.get("matched_arm_admission")
+    return _bounded_arm_external_guard(record) and (
+        not isinstance(marker, dict) or marker.get("version") != "rq-bounded-arm-v1"
+    )
+
+
+def _bounded_arm_disabled_tools() -> list[dict[str, Any]]:
+    # Do not probe Docker images or runtime configuration in a marked arm.
+    return [
+        {
+            "name": name,
+            "available": False,
+            "request_field": request_field,
+            "result_field": result_field,
+            "unavailable_reason": (
+                "Bounded experiment arms do not authorize unaccounted computation."
+            ),
+        }
+        for name, request_field, result_field in (
+            ("Scientific Python", "python_code", "python_execution"),
+            ("SageMath", "sage_code", "sage_execution"),
+        )
+    ]
+
+
+def _bounded_arm_compiler_block_reason(record: dict[str, Any]) -> str | None:
+    if not _bounded_arm_external_guard(record):
+        return None
+    if _bounded_arm_external_marker_invalid(record) or not record.get("strategy_runs"):
+        return "Bounded arm external work denied: malformed marker or unsupported legacy session."
+    if record.get("uploaded_project_evidence") or record.get("supplied_evidence_compilation"):
+        return "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
+    compilation = record.get("reference_compilation")
+    if (
+        not isinstance(compilation, dict)
+        or compilation.get("status") not in ("disabled", "not_needed")
+        or compilation.get("attempts") != []
+    ):
+        return "Bounded arm external work denied: reference compilation is unsupported."
+    return None
+
+
 async def _service_optional_role_evidence(
     path: str,
     session_id: str,
@@ -15477,6 +15527,8 @@ async def _portfolio_role_call(
         initial = _read(path, session_id)
         if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
             return False
+        if _bounded_arm_external_marker_invalid(initial):
+            raise ProjectError("Malformed bounded arm marker; external work denied before preflight.")
         initial_branch = next(
             item for item in initial["strategy_runs"] if item["strategy_id"] == strategy_id
         )
@@ -15513,7 +15565,11 @@ async def _portfolio_role_call(
     pending_reopening = adaptive_schedule_enabled(
         record_for_preflight
     ) and adaptive_reopening_pending(preflight_branch, role, cycle)
-    if record_for_preflight.get("research_context_version") == 3 and not pending_reopening:
+    if (
+        record_for_preflight.get("research_context_version") == 3
+        and not pending_reopening
+        and not _bounded_arm_external_guard(record_for_preflight)
+    ):
         await _service_optional_role_evidence(
             path, session_id, strategy_id, role, cycle, state_lock
         )
@@ -15538,7 +15594,11 @@ async def _portfolio_role_call(
         from sigma.research_curation_service import service_optional_curation
 
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock)
-    tools = await asyncio.to_thread(execution_capabilities)
+    tools = (
+        _bounded_arm_disabled_tools()
+        if _bounded_arm_external_guard(record_for_preflight)
+        else await asyncio.to_thread(execution_capabilities)
+    )
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
     async with _portfolio_global_gate(session_id):
@@ -15621,7 +15681,14 @@ async def _portfolio_role_call(
                 )
                 if clipped_prior_attempts:
                     context["retry_after_clipped_response"] = True
-                context["execution_tools"] = tools
+                if _bounded_arm_external_guard(record):
+                    context["execution_tools"] = _bounded_arm_disabled_tools()
+                    context["external_evidence_acquisition"] = {
+                        "status": "unavailable",
+                        "reason": "Bounded experiment arms do not authorize new external retrieval.",
+                    }
+                else:
+                    context["execution_tools"] = tools
                 human_guidance = _guidance_for_target(record, strategy_id, role)
                 context["human_guidance"] = human_guidance
                 guidance_group = _manifest_source_group(
@@ -16724,6 +16791,35 @@ async def _execute_pending_python(
             or not output.get(code_field)
             or output.get(result_field) is not None
         ):
+            return
+        if _bounded_arm_external_guard(record):
+            # Preserve the proposal, not an invented failed or successful execution.
+            # Re-entering after restart must not create a computation reservation.
+            step = next(
+                (
+                    item
+                    for item in reversed(record["steps"])
+                    if item.get("strategy_id") == strategy_id
+                    and item.get("role") == "investigator"
+                    and item.get("cycle") == cycle
+                ),
+                None,
+            )
+            if step is None:
+                raise ProjectError("Bounded arm computation proposal has no saved Investigator step.")
+            if "bounded_arm_execution_unavailable" not in step:
+                step["bounded_arm_execution_unavailable"] = {
+                    "runtime": runtime_name,
+                    "reason": "Unaccounted computation is unsupported in bounded experiment arms.",
+                }
+                branch["current_action"] = "Skeptic"
+                _event(
+                    record,
+                    runtime_name + ".unavailable",
+                    f"{tool} proposal retained without execution: bounded experiment arm.",
+                    "investigator",
+                )
+                _save(path, record)
             return
         code = output[code_field]
         saved_execution = find_session_execution(
@@ -21678,6 +21774,29 @@ async def _worker(session_id: str, path: str) -> None:
                 return
         if not await _await_session_execution_slot(session_id, path):
             return
+        # Decide from the saved record after waiting for admission. Marked
+        # arms skip both compiler services entirely, never granting IO from
+        # a status string. Ordinary sessions retain their original routes.
+        async with _session_state_lock(session_id):
+            initial = _read(path, session_id)
+            if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+                return
+            external_block = _bounded_arm_compiler_block_reason(initial)
+            if external_block:
+                initial["status"] = "paused"
+                initial["current_action"] = "Paused · bounded arm external work"
+                initial["message"] = external_block
+                initial["stopped_at"] = initial.get("stopped_at") or _now()
+                initial["updated_at"] = _now()
+                for branch in initial.get("strategy_runs", []):
+                    if branch.get("status") in {"queued", "running"}:
+                        branch["status"] = "paused"
+                        branch["current_action"] = "Paused"
+                        branch["reason"] = external_block
+                _event(initial, "research.bounded_arm_external_work_denied", external_block)
+                _save(path, initial)
+                return
+            bounded_external = _bounded_arm_external_guard(initial)
         # All newly started sessions use the branch-aware path, including a
         # one-strategy session. The legacy worker below remains only for
         # persisted records created before per-strategy state existed.
@@ -21685,11 +21804,13 @@ async def _worker(session_id: str, path: str) -> None:
             # Settle Source Material before paid compilation. Missing content
             # is advisory; corrupted checkpoints and oversized verified inputs
             # still prevent dispatch.
-            if not await _ensure_supplied_evidence_compilation(session_id, path):
+            if not bounded_external and not await _ensure_supplied_evidence_compilation(
+                session_id, path
+            ):
                 return
             if not await _ensure_mandatory_dispatch_preflight(session_id, path):
                 return
-            if not await _ensure_reference_compilation(session_id, path):
+            if not bounded_external and not await _ensure_reference_compilation(session_id, path):
                 return
             # Keep this gate after the final settled compilation attempt,
             # before any Investigator wave, including after worker restarts.
