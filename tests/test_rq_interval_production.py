@@ -760,7 +760,16 @@ class PublicPilotPreflightTests(unittest.TestCase):
                 completed.append(slot["slot_id"])
             with self.assertRaises(ValueError):
                 pilot.validate_fixture_slot(
-                    plan, plan["sha256"], **{**args, "completed_slot_ids": completed}
+                    plan,
+                    plan["sha256"],
+                    baseline_admission=baseline,
+                    queued_admission=baseline,
+                    case=case,
+                    fixture_sha256=fixture_sha,
+                    consent=consent,
+                    completed_slot_ids=completed,
+                    slot_id=plan["slots"][0]["slot_id"],
+                    transport_mode="mock_fixture_only",
                 )
         for key, value in (
             ("problem", "Foreign facts"),
