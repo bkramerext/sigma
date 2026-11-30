@@ -40,8 +40,14 @@ def _mark_unknown(record: dict[str, Any], attempt: dict[str, Any]) -> None:
     ledger = record.get("hard_budget_ledger")
     if isinstance(ledger, dict):
         try:
+            prior_blocker = ledger.get("blocked_reason")
             mark_unknown(ledger, call_id=attempt["request_id"])
-            abandon_unknown_curation(ledger, call_id=attempt["request_id"])
+            if prior_blocker not in {None, "Provider call outcome or usage is unknown"}:
+                # mark_unknown records delivery uncertainty; it must not
+                # replace an earlier, stronger integrity or usage-bound error.
+                ledger["blocked_reason"] = prior_blocker
+            else:
+                abandon_unknown_curation(ledger, call_id=attempt["request_id"])
         except BudgetExceeded:
             # Never clear unrelated role or integrity blockers.
             if not ledger.get("blocked_reason"):

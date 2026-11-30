@@ -21,6 +21,7 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import chat, research_curation_service, research_sessions
+from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
 from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_obligation_attention import dispatch_projection, project_attention
 
@@ -181,8 +182,69 @@ class AttentionTests(unittest.TestCase):
             project_attention([row("a")], active_limit=0)
 
 
+class CurationRecoveryTests(unittest.TestCase):
+    def test_restart_abandons_only_auxiliary_liability_and_preserves_integrity_errors(self):
+        for other_blocker in ("role_unknown", "integrity_error", None):
+            with self.subTest(other_blocker=other_blocker):
+                ledger = new_ledger(
+                    call_limit=8,
+                    input_token_limit=100_000,
+                    output_tokens_per_call=1024,
+                    cost_limit_usd=1,
+                    input_price_per_million=1,
+                    output_price_per_million=2,
+                )
+                auxiliary = reserve_before_dispatch(ledger, call_id="aux", request_body=b"test")
+                auxiliary["purpose"] = "obligation_curation"
+                if other_blocker == "role_unknown":
+                    reserve_before_dispatch(
+                        ledger, call_id="role", request_body=b"role", allow_concurrent=True
+                    )
+                    mark_unknown(ledger, call_id="role")
+                elif other_blocker == "integrity_error":
+                    ledger["blocked_reason"] = "Prior usage-bound violation"
+                before = totals(ledger)
+                record = {
+                    "hard_budget_ledger": ledger,
+                    "obligation_curation_attempts": [
+                        {
+                            "request_id": "aux",
+                            "status": "running",
+                            "attempt_status": "dispatched_unknown",
+                        }
+                    ],
+                }
+                research_curation_service.recover_interrupted_curation(record)
+                after = totals(ledger)
+                attempt = record["obligation_curation_attempts"][0]
+                self.assertEqual(attempt["status"], "fallback")
+                self.assertEqual(attempt["attempt_status"], "unknown")
+                self.assertEqual(
+                    before["cost_usd_used_or_reserved"], after["cost_usd_used_or_reserved"]
+                )
+                self.assertEqual(
+                    before["calls_including_unknown"], after["calls_including_unknown"]
+                )
+                if other_blocker is None:
+                    self.assertIsNone(ledger["blocked_reason"])
+                    self.assertEqual(auxiliary["status"], "unknown_curation_abandoned")
+                else:
+                    self.assertEqual(ledger["blocked_reason"], before["blocked_reason"])
+                checkpoint = deepcopy(record)
+                research_curation_service.recover_interrupted_curation(record)
+                self.assertEqual(record, checkpoint)
+
+
 class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
     async def test_auxiliary_model_call_is_metered_and_applied_in_real_session(self):
+        await self._run_auxiliary_case("valid")
+
+    async def test_auxiliary_rejection_invalid_response_and_unknown_delivery(self):
+        for scenario in ("invalid", "quota", "timeout"):
+            with self.subTest(scenario=scenario):
+                await self._run_auxiliary_case(scenario)
+
+    async def _run_auxiliary_case(self, scenario):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "curation.sigma"
             view, strategy, credential, config = await setup(path)
@@ -209,6 +271,10 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 context = json.loads(payload["input"])
                 if name == "administrative_obligation_curation":
                     auxiliary_requests.append(context)
+                    if scenario == "quota":
+                        return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
+                    if scenario == "timeout":
+                        raise httpx.ReadTimeout("fixture delivery uncertain", request=request)
                     candidate = next(
                         item for item in context["obligations"] if item["obligation_id"] == "o00"
                     )
@@ -217,7 +283,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         "groups": [],
                         "attention": [
                             {
-                                "operation": "prioritize",
+                                "operation": "addressed" if scenario == "invalid" else "prioritize",
                                 "obligation_id": "o00",
                                 "exact_text": candidate["text"],
                                 "rationale": "Consider the older feasible research requirement.",
@@ -296,16 +362,34 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 saved = research_sessions._read(str(path), session["id"])
             self.assertEqual(len(auxiliary_requests), 1)
             attempt = saved["obligation_curation_attempts"][0]
-            self.assertEqual(attempt["status"], "completed")
-            self.assertEqual(attempt["attempt_status"], "settled")
-            self.assertEqual(attempt["token_usage"]["input_tokens"], 120)
+            self.assertEqual(attempt["status"], "completed" if scenario == "valid" else "fallback")
+            expected_attempt = {
+                "valid": "settled",
+                "invalid": "settled",
+                "quota": "rejected",
+                "timeout": "unknown",
+            }[scenario]
+            self.assertEqual(attempt["attempt_status"], expected_attempt)
+            if scenario in {"valid", "invalid"}:
+                self.assertEqual(attempt["token_usage"]["input_tokens"], 120)
+            else:
+                self.assertNotIn("token_usage", attempt)
             reservation = next(
                 item
                 for item in saved["hard_budget_ledger"]["calls"]
                 if item["call_id"] == attempt["request_id"]
             )
             self.assertEqual(reservation["purpose"], "obligation_curation")
-            self.assertEqual(reservation["status"], "settled")
+            expected_reservation = (
+                "unknown_curation_abandoned" if scenario == "timeout" else expected_attempt
+            )
+            self.assertEqual(reservation["status"], expected_reservation)
+            if scenario == "timeout":
+                self.assertGreater(reservation["cost_bound_usd"], 0)
+                self.assertGreater(reservation["output_token_reservation"], 0)
+                self.assertIsNone(saved["hard_budget_ledger"]["blocked_reason"])
+            if scenario == "quota":
+                self.assertEqual(reservation["cost_bound_usd"], 0)
             self.assertEqual(saved["prior_session_obligations"], ledger)
             first = next(context for role, context in requests if role == "investigator")
             second = next(
@@ -314,10 +398,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 if role == "investigator" and context["cycle"] == 2
             )
             self.assertNotIn("o00", {item["obligation_id"] for item in first["obligation_ledger"]})
-            self.assertIn("o00", {item["obligation_id"] for item in second["obligation_ledger"]})
+            second_ids = {item["obligation_id"] for item in second["obligation_ledger"]}
+            self.assertEqual("o00" in second_ids, scenario == "valid")
             self.assertEqual(
                 second["context_manifest"]["obligation_attention"]["curation_source"],
-                "validated_auxiliary",
+                "validated_auxiliary" if scenario == "valid" else "deterministic_fallback",
             )
 
     async def test_attention_opt_in_changes_actual_wire_not_frozen_scientific_history(self):
