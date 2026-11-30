@@ -3,7 +3,8 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, overload
 
 import httpx
@@ -181,6 +182,89 @@ def _response_text(raw: Any, model: str) -> str:
     return result
 
 
+def build_response_payload(
+    *,
+    speaker: Speaker,
+    messages: list[dict[str, Any]],
+    model: str,
+    reasoning_effort: str,
+    mode: str,
+    repeated_text: str = "",
+    research_objective: str = "",
+    supervisor_latched: bool = False,
+    session_supervision: bool = False,
+    process_guidance_codes: bool = False,
+    instructions_override: str | None = None,
+    output_cap: int = MAX_OUTPUT_TOKENS,
+) -> dict[str, Any]:
+    """Build the same provider envelope for reservation and transport."""
+    transcript = _transcript(messages, speaker)
+    if research_objective.strip():
+        transcript = f"Research Objective:\n{research_objective.strip()}\n\n{transcript}"
+    elif speaker == "supervisor":
+        raise ProjectError("Supervisor requires the research objective.")
+    if speaker == "supervisor":
+        transcript = (
+            f"Previous breakthrough milestone active: {supervisor_latched}.\n\n" + transcript
+        )
+    payload: dict[str, Any] = {
+        "model": model,
+        "store": False,
+        "max_output_tokens": output_cap,
+        "reasoning": {"effort": reasoning_effort},
+        "instructions": (
+            session_supervisor.INSTRUCTIONS
+            + (session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if process_guidance_codes else "")
+            if session_supervision
+            else (instructions_override or INSTRUCTIONS[speaker])
+        ),
+        "input": [
+            {
+                "role": "user",
+                "content": (
+                    f"{repeated_text.strip()}\n\n{transcript}"
+                    if repeated_text.strip()
+                    else transcript
+                ),
+            }
+        ],
+    }
+    if mode == "chatgpt":
+        payload.pop("max_output_tokens")
+        payload["stream"] = True
+    return payload
+
+
+@dataclass(frozen=True)
+class ReservedSupervisorWire:
+    """Exact API-key request identity supplied by the session reservation owner."""
+
+    sha256: str
+    byte_count: int
+    output_cap: int
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "ReservedSupervisorWire":
+        body = response_body(payload)
+        cap = payload.get("max_output_tokens")
+        if type(cap) is not int or not 1 <= cap <= MAX_OUTPUT_TOKENS:
+            raise ProjectError("Invalid reserved Supervisor output cap.")
+        return cls(hashlib.sha256(body).hexdigest(), len(body), cap)
+
+
+def require_local_supervisor_wire_transport() -> None:
+    """Reject alternate credential/worker paths before resolving a connection."""
+    from sigma import personal_browser
+
+    if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
+        raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
+
+
+def response_body(payload: dict[str, Any]) -> bytes:
+    """Use HTTPX's own JSON encoding; send these exact bytes on the strict path."""
+    return httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
+
+
 @overload
 async def respond(
     *,
@@ -198,6 +282,8 @@ async def respond(
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
+    reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[True],
 ) -> dict[str, Any]: ...
 
@@ -219,6 +305,8 @@ async def respond(
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
+    reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[False] = False,
 ) -> str: ...
 
@@ -239,6 +327,8 @@ async def respond(
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
+    reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: bool = False,
 ) -> str | dict[str, Any]:
     """Generate one bounded agent turn and account hosted sponsored usage."""
@@ -266,6 +356,21 @@ async def respond(
     if external_session_billing and (not session_supervision or not return_raw_response):
         raise ProjectError("Externally metered calls are permitted only for Session supervision.")
 
+    if (reserved_wire is None) != (before_reserved_dispatch is None):
+        raise ProjectError("Reserved Supervisor transport requires a dispatch fence.")
+    if reserved_wire is not None and (
+        not isinstance(reserved_wire, ReservedSupervisorWire)
+        or not external_session_billing
+        or expected_mode != "api_key"
+        or type(reserved_wire.output_cap) is not int
+        or not 1 <= reserved_wire.output_cap <= MAX_OUTPUT_TOKENS
+        or type(reserved_wire.byte_count) is not int
+        or reserved_wire.byte_count <= 0
+    ):
+        raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
+    if reserved_wire is not None:
+        require_local_supervisor_wire_transport()
+
     credential = await auth_context()
     if session_supervision and (
         credential["mode"] != expected_mode
@@ -281,50 +386,47 @@ async def respond(
         validate_pair(model, reasoning_effort)
     except ValueError as exc:
         raise ProjectError(str(exc)) from exc
-    discovery = await models(context=credential)
-    if discovery["connection"].get("status") != "connected":
-        raise ProjectError(discovery["connection"].get("guidance", "AI connection unavailable."))
-    if not any(
-        item["id"] == model and item["availability"] == "available" for item in discovery["models"]
-    ):
-        raise ProjectError("The selected model is unavailable to this AI account.")
+    if reserved_wire is not None:
+        if is_personal or credential["mode"] != "api_key":
+            raise ProjectError("Reserved Supervisor wire cannot change provider transport.")
+    else:
+        discovery = await models(context=credential)
+        if discovery["connection"].get("status") != "connected":
+            raise ProjectError(
+                discovery["connection"].get("guidance", "AI connection unavailable.")
+            )
+        if not any(
+            item["id"] == model and item["availability"] == "available"
+            for item in discovery["models"]
+        ):
+            raise ProjectError("The selected model is unavailable to this AI account.")
     if cloud_workspaces.enabled() and not is_personal and not cloud_credential(credential):
         raise ProjectError("Sponsored chat is not configured for this account.")
 
-    transcript = _transcript(messages, speaker)
-    if research_objective.strip():
-        transcript = f"Research Objective:\n{research_objective.strip()}\n\n{transcript}"
-    elif speaker == "supervisor":
-        raise ProjectError("Supervisor requires the research objective.")
-    if speaker == "supervisor":
-        transcript = (
-            f"Previous breakthrough milestone active: {supervisor_latched}.\n\n" + transcript
-        )
-    payload: dict[str, Any] = {
-        "model": model,
-        "store": False,
-        "max_output_tokens": MAX_OUTPUT_TOKENS,
-        "reasoning": {"effort": reasoning_effort},
-        "instructions": (
-            session_supervisor.INSTRUCTIONS
-            + (session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS if process_guidance_codes else "")
-            if session_supervision
-            else (instructions_override or INSTRUCTIONS[speaker])
-        ),
-        "input": [
-            {
-                "role": "user",
-                "content": (
-                    f"{repeated_text.strip()}\n\n{transcript}"
-                    if repeated_text.strip()
-                    else transcript
-                ),
-            }
-        ],
-    }
-    if credential["mode"] == "chatgpt":
-        payload.pop("max_output_tokens")
-        payload["stream"] = True
+    payload = build_response_payload(
+        speaker=speaker,
+        messages=messages,
+        model=model,
+        reasoning_effort=reasoning_effort,
+        mode=credential["mode"],
+        repeated_text=repeated_text,
+        research_objective=research_objective,
+        supervisor_latched=supervisor_latched,
+        session_supervision=session_supervision,
+        process_guidance_codes=process_guidance_codes,
+        instructions_override=instructions_override,
+        output_cap=reserved_wire.output_cap if reserved_wire is not None else MAX_OUTPUT_TOKENS,
+    )
+    exact_body: bytes | None = None
+    if reserved_wire is not None:
+        exact_body = response_body(payload)
+        if ReservedSupervisorWire.from_payload(payload) != reserved_wire:
+            raise ProjectError(
+                "Reserved Supervisor request does not match the exact provider wire."
+            )
+    stream_body: dict[str, Any] = (
+        {"content": exact_body} if exact_body is not None else {"json": payload}
+    )
     guard = hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest()
     attempt = None
     text = ""
@@ -343,14 +445,23 @@ async def respond(
             )
         if attempt is not None:
             attempt.dispatched = True
-        personal_raw = await model_dispatch.private_response_if_selected(
-            credential, payload, timeout_seconds=TIMEOUT_SECONDS
+        personal_raw = (
+            None
+            if exact_body is not None
+            else await model_dispatch.private_response_if_selected(
+                credential, payload, timeout_seconds=TIMEOUT_SECONDS
+            )
         )
         if personal_raw is not None:
             response_data = personal_raw
             if not return_raw_response:
                 text = _response_text(personal_raw, model)
         else:
+            if before_reserved_dispatch is not None:
+                # After credential/payload validation, fence this exact request
+                # against the owner's current authoritative saved reservation.
+                require_local_supervisor_wire_transport()
+                await before_reserved_dispatch(credential)
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(
@@ -363,13 +474,14 @@ async def respond(
                     "https://api.openai.com/v1/responses",
                     headers={
                         "Authorization": "Bearer " + credential["token"],
+                        **({"Content-Type": "application/json"} if exact_body is not None else {}),
                         **(
                             {"Accept": "text/event-stream"}
                             if credential["mode"] == "chatgpt"
                             else {}
                         ),
                     },
-                    json=payload,
+                    **stream_body,
                 ) as response,
             ):
                 if credential["mode"] == "chatgpt" and response.status_code == 200:
