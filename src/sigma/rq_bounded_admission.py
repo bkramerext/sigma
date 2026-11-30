@@ -26,6 +26,7 @@ from sigma.projects import ProjectError, local_projects_root
 from sigma.research_method_sources import methodology_digest
 from sigma.rq_benchmarks import freeze
 
+
 class BoundedDispatchDenied(ProjectError):
     """A bounded role was refused before starting provider transport."""
 
@@ -130,8 +131,7 @@ def validate_marker(marker: Any) -> dict[str, Any]:
     if marker["mode"] != "api_key" or marker["funding_source"] != "api_key":
         raise ProjectError("Bounded arms require local API-key funding")
     if any(
-        not isinstance(marker[key], str) or not marker[key]
-        for key in ("model", "reasoning_effort")
+        not isinstance(marker[key], str) or not marker[key] for key in ("model", "reasoning_effort")
     ):
         raise ProjectError("Invalid bounded arm model or effort")
     strategies = marker["strategy_ids"]
@@ -195,11 +195,7 @@ def _locked_registry(*, create: bool = False) -> Iterator[Path | None]:
     fd = os.open(directory / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or info.st_mode & 0o077
-        ):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ProjectError("Bounded arm registry lock is invalid")
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield directory
@@ -290,7 +286,13 @@ def register_arm(marker: dict[str, Any], *, credential_digest: str) -> None:
             previous = entry["marker"]
             if any(
                 previous[key] == marker[key]
-                for key in ("slot_id", "project_id", "project_path", "session_id", "idempotency_key")
+                for key in (
+                    "slot_id",
+                    "project_id",
+                    "project_path",
+                    "session_id",
+                    "idempotency_key",
+                )
             ):
                 raise ProjectError("Bounded arm slot or project is already registered")
         _write_entry(
@@ -371,7 +373,9 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
     )
 
 
-def validate_credential(marker: dict[str, Any], token: str, identity: str) -> None:
+def validate_credential(
+    marker: dict[str, Any], token: str, identity: str, *, require_claim: bool = True
+) -> None:
     """Check actual transport credential against the independently frozen private slot."""
     if hashlib.sha256(identity.encode()).hexdigest() != marker["identity_hash"]:
         raise ProjectError("Bounded arm credential identity changed")
@@ -381,7 +385,7 @@ def validate_credential(marker: dict[str, Any], token: str, identity: str) -> No
         entry = _read_entry(directory / (marker["slot_id"] + ".json"))
         if (
             entry["marker"] != marker
-            or not entry["claimed"]
+            or (require_claim and not entry["claimed"])
             or entry["credential_digest"] != credential_fingerprint(token)
         ):
             raise ProjectError("Bounded arm private credential changed")
@@ -464,9 +468,11 @@ def validate_saved_arm(
     return marker
 
 
-def validate_execution_record(record: dict[str, Any], path: str) -> dict[str, Any] | None:
+def validate_execution_record(record: dict[str, Any], path: str | None) -> dict[str, Any] | None:
     """Fence stripped markers on registered local projects as well as marked records."""
     if KEY in record:
+        if not isinstance(path, str):
+            raise ProjectError("Bounded arm path is missing")
         return validate_saved_arm(record, path)
     try:
         local_projects_root()
@@ -515,7 +521,12 @@ def strict_budget_options(marker: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_wire_reservation(
-    record: dict[str, Any], call_id: str | None, wire: bytes, output_cap: int
+    record: dict[str, Any],
+    call_id: str | None,
+    wire: bytes,
+    output_cap: int,
+    *,
+    purpose: str = "role",
 ) -> None:
     """Require the exact durable reservation before a bounded role request."""
     ledger = record["hard_budget_ledger"]
@@ -526,7 +537,7 @@ def validate_wire_reservation(
         or not isinstance(call_id, str)
         or len(calls) != 1
         or calls[0].get("status") != "reserved"
-        or calls[0].get("purpose") != "role"
+        or calls[0].get("purpose") != purpose
         or calls[0].get("request_body_bytes") != len(wire)
         or type(output_cap) is not int
         or output_cap <= 0
@@ -535,3 +546,57 @@ def validate_wire_reservation(
         or calls[0].get("request_body_sha256") != hashlib.sha256(wire).hexdigest()
     ):
         raise BoundedDispatchDenied("Bounded role wire does not have an exact active reservation")
+
+
+def marker_from_preview(
+    record: dict[str, Any], *, slot_id: str, manifest_digest: str
+) -> dict[str, Any]:
+    """Freeze a reviewed, provider-free production preview for a distinct slot.
+
+    This helper does not register or claim anything. The caller must retain
+    the independently reviewed manifest and use the actual local registry.
+    """
+    ledger = record.get("hard_budget_ledger")
+    if (
+        record.get("status") != "queued"
+        or record.get("calls_used") != 0
+        or record.get("steps") != []
+        or record.get("artifacts") != []
+        or KEY in record
+        or not isinstance(ledger, dict)
+        or ledger.get("calls") != []
+        or ledger.get("strict_output_cap") is not True
+    ):
+        raise ProjectError("Expected an unused bounded production preview")
+    limits = {key: ledger[key] for key in (*_INTEGER_LIMITS, *_AMOUNT_LIMITS)}
+    if "total_output_token_limit" in ledger:
+        limits["total_output_token_limit"] = ledger["total_output_token_limit"]
+    marker = freeze_marker(
+        {
+            **{
+                key: record[key]
+                for key in (
+                    "project_id",
+                    "project_path",
+                    "idempotency_key",
+                    "model",
+                    "reasoning_effort",
+                    "identity_hash",
+                    "mode",
+                    "funding_source",
+                    "deadline_at",
+                    "guard_state_hash",
+                    "strategy_ids",
+                )
+            },
+            "session_id": record["id"],
+            "slot_id": slot_id,
+            "manifest_digest": manifest_digest,
+            "source_digest": record["research_method_sources"]["sha256"],
+            "settings_digest": freeze({"settings": record["session_settings"]}),
+            "controls_digest": admission_controls_digest(record),
+            "limits": limits,
+        }
+    )
+    validate_record(marker, record, record["project_path"])
+    return marker
