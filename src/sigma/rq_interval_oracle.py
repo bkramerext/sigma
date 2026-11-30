@@ -6,6 +6,7 @@ Public cases are development cases; genuinely held-out inputs stay private.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from itertools import pairwise
 from typing import Any
@@ -115,4 +116,90 @@ def evaluate_certificate(case: dict[str, Any], certificate: dict[str, Any]) -> d
         "expected_prefix_optima": exact,
         "passed": feasible and weight == optimum == exact[-1] and prefix == exact,
         "qualification": "Finite instance verification only; not a general proof or live RQ score.",
+    }
+
+
+CERTIFICATE_PREFIX = "Weighted interval certificate: "
+MAX_CERTIFICATE_BYTES = 8192
+
+
+def assess_saved_finding(
+    case: dict[str, Any], record: dict[str, Any], finding_id: str
+) -> dict[str, Any]:
+    """Evaluate only an explicitly encoded certificate in committed role evidence.
+
+    This is a passive binding to saved output, not authentication of a run or
+    evidence that its initial project matched the benchmark manifest. Missing
+    certificates are unknown; invalid certificates do not earn an advance.
+    """
+    from sigma.research_iteration import CONTRACT_VERSION
+
+    output = rq_benchmarks.replay_output(record)
+    findings = [row for row in record["artifacts"] if row["id"] == finding_id]
+    if len(findings) != 1:
+        raise ValueError("Missing or ambiguous finding identity")
+    finding = findings[0]
+    checkpoint = finding.get("iteration_checkpoint")
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("contract_version") != CONTRACT_VERSION
+        or finding.get("session_id") != record.get("id")
+        or finding.get("project_id") != record.get("project_id")
+        or finding.get("strategy_id") not in record.get("strategy_ids", [])
+        or type(finding.get("strategy_cycle")) is not int
+        or finding["strategy_cycle"] < 1
+    ):
+        raise ValueError("Finding is not a scoped committed paired result")
+    pair = [
+        step
+        for step in record["steps"]
+        if isinstance(step, dict)
+        and step.get("status") == "completed"
+        and step.get("strategy_id") == finding["strategy_id"]
+        and step.get("cycle") == finding["strategy_cycle"]
+        and step.get("role") in {"investigator", "skeptic"}
+    ]
+    if [step["role"] for step in pair] != ["investigator", "skeptic"] or [
+        step["id"] for step in pair
+    ] != [checkpoint.get("investigator_step_id"), checkpoint.get("skeptic_step_id")]:
+        raise ValueError("Finding does not identify one ordered accepted pair")
+    investigator, skeptic = pair
+    role_output = investigator.get("output")
+    saved_output = finding.get("investigator_output")
+    if not isinstance(role_output, dict) or not isinstance(saved_output, dict):
+        raise ValueError("Accepted Investigator evidence is missing")
+    claim = role_output.get("claim")
+    if not isinstance(claim, str) or claim != saved_output.get("claim") or claim != finding.get(
+        "claim_or_question"
+    ):
+        raise ValueError("Certificate claim differs from accepted evidence")
+    if freeze_case(case["id"], case["intervals"]) != case:
+        raise ValueError("Case digest or conventions changed")
+    envelope = {
+        "version": VERSION,
+        "case_sha256": case["sha256"],
+        "finding_id": finding_id,
+        "investigator_step_id": investigator["id"],
+        "skeptic_step_id": skeptic["id"],
+        "reviewed_output_sha256": rq_benchmarks.freeze(output),
+        "qualification": "Finite certificate check only; independent scientific review required.",
+    }
+    if finding.get("retracted_by_artifact_ids") or finding.get(
+        "coordinator_decision"
+    ) == "stop_retracted_claim":
+        return {**envelope, "status": "retracted", "verification": None}
+    if not claim.startswith(CERTIFICATE_PREFIX):
+        return {**envelope, "status": "not_supplied", "verification": None}
+    raw = claim[len(CERTIFICATE_PREFIX) :]
+    if len(raw.encode("utf-8")) > MAX_CERTIFICATE_BYTES:
+        return {**envelope, "status": "invalid_certificate", "verification": None}
+    try:
+        certificate = json.loads(raw)
+        verification = evaluate_certificate(case, certificate)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return {**envelope, "status": "invalid_certificate", "verification": None}
+    return {
+        **envelope,
+        "status": "passed" if verification["passed"] else "failed",
+        "verification": verification,
     }

@@ -1,9 +1,16 @@
 """Public exact-oracle controls, not live research results."""
 
+import json
 import unittest
 from copy import deepcopy
 
-from sigma.rq_interval_oracle import evaluate_certificate, freeze_case, public_case
+from sigma.rq_interval_oracle import (
+    CERTIFICATE_PREFIX,
+    assess_saved_finding,
+    evaluate_certificate,
+    freeze_case,
+    public_case,
+)
 
 
 def certificate(case, selected, optimum, prefix):
@@ -41,6 +48,83 @@ class IntervalOracleTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         overlap = certificate(case, [0, 2], 4, [0, 2, 4, 4])
         self.assertFalse(evaluate_certificate(case, overlap)["feasible"])
+
+    def test_certificate_must_come_from_unique_committed_role_pair(self):
+        case = freeze_case("touching", [(0, 1, 2), (1, 2, 2), (0, 2, 4)])
+        valid = certificate(case, [0, 1], 4, [0, 2, 4, 4])
+        claim = CERTIFICATE_PREFIX + json.dumps(valid)
+        record = {
+            "id": "session",
+            "project_id": "project",
+            "strategy_ids": ["strategy"],
+            "artifacts": [
+                {
+                    "id": "finding",
+                    "session_id": "session",
+                    "project_id": "project",
+                    "strategy_id": "strategy",
+                    "strategy_cycle": 1,
+                    "claim_or_question": claim,
+                    "investigator_output": {"claim": claim},
+                    "iteration_checkpoint": {
+                        "contract_version": "paired-v1",
+                        "investigator_step_id": "i",
+                        "skeptic_step_id": "s",
+                    },
+                }
+            ],
+            "steps": [
+                {
+                    "id": "i",
+                    "role": "investigator",
+                    "status": "completed",
+                    "cycle": 1,
+                    "strategy_id": "strategy",
+                    "output": {"claim": claim},
+                },
+                {
+                    "id": "s",
+                    "role": "skeptic",
+                    "status": "completed",
+                    "cycle": 1,
+                    "strategy_id": "strategy",
+                    "output": {"response": "Assess the finite claim."},
+                },
+            ],
+        }
+        verified = assess_saved_finding(case, record, "finding")
+        self.assertEqual(verified["status"], "passed")
+        self.assertEqual(verified["investigator_step_id"], "i")
+        spoof = deepcopy(record)
+        spoof["artifacts"][0]["investigator_output"]["claim"] = "Unrelated statement"
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, spoof, "finding")
+        foreign = deepcopy(record)
+        foreign["steps"][0]["strategy_id"] = "other"
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, foreign, "finding")
+        duplicate = deepcopy(record)
+        duplicate["steps"].append({**duplicate["steps"][0], "id": "duplicate"})
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, duplicate, "finding")
+        retracted = deepcopy(record)
+        retracted["artifacts"][0]["retracted_by_artifact_ids"] = ["new-finding"]
+        self.assertEqual(assess_saved_finding(case, retracted, "finding")["status"], "retracted")
+        for text, expected in (
+            ("Unrelated statement", "not_supplied"),
+            (CERTIFICATE_PREFIX + "{not json", "invalid_certificate"),
+            (
+                CERTIFICATE_PREFIX + json.dumps(certificate(case, [2], 4, [0, 0, 4, 4])),
+                "failed",
+            ),
+        ):
+            candidate = deepcopy(record)
+            candidate["artifacts"][0]["claim_or_question"] = text
+            candidate["artifacts"][0]["investigator_output"]["claim"] = text
+            candidate["steps"][0]["output"]["claim"] = text
+            result = assess_saved_finding(case, candidate, "finding")
+            self.assertEqual(result["status"], expected)
+            self.assertNotEqual(result["reviewed_output_sha256"], verified["reviewed_output_sha256"])
 
     def test_invalid_identity_and_malformed_indices_rejected(self):
         case = freeze_case("zero-weight", [(0, 1, 0), (1, 2, 0)])
