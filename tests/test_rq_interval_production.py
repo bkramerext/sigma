@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -18,6 +19,7 @@ from research_sessions_part1 import (
     wait_for,
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+from test_research_obligation_attention import row
 
 from sigma import chat, global_research_settings, rq_case_oracles
 from sigma import research_sessions as sessions
@@ -262,8 +264,8 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                     output = investigation(cycle) if role == "investigator" else skeptic(cycle)
                     if role == "investigator":
                         certificate = {"case_sha256": case["sha256"], "witness": witness}
-                        output["claim"] = (
-                            rq_case_oracles.CERTIFICATE_PREFIX + json.dumps(certificate)
+                        output["claim"] = rq_case_oracles.CERTIFICATE_PREFIX + json.dumps(
+                            certificate
                         )
                         output["method"] = question
                         output["assumptions"] = ["Complete finite transition list"]
@@ -339,10 +341,256 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                     for artifact in saved["artifacts"]
                 ]
                 self.assertEqual(requests[2], (2, "investigator", repeated))
-                expected = alternative if arm == "iteration_schedule" and not productive else repeated
+                expected = (
+                    alternative if arm == "iteration_schedule" and not productive else repeated
+                )
                 self.assertEqual(requests[4], (3, "investigator", expected))
                 outcomes[arm] = (requests, reports)
         return outcomes["paired_control"], outcomes["iteration_schedule"]
+
+
+class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_critical_obligation_and_new_peer_evidence_change_scientific_result(self):
+        # Matched synthetic profiles: both may succeed. A deterministic fixture
+        # must not manufacture a treatment advantage when the baseline works.
+        for profile in ("paired_control", "combined_deterministic"):
+            with self.subTest(profile=profile):
+                reports, first, second, critical_id, _ = await self._exercise(profile)
+                self.assertEqual([item["status"] for item in reports], ["not_supplied", "passed"])
+                self.assertFalse(first["other_strategy_evidence"])
+                self.assertIn(
+                    critical_id, {item["obligation_id"] for item in second["obligation_ledger"]}
+                )
+                if profile == "combined_deterministic":
+                    self.assertNotIn(
+                        "admin", {item["obligation_id"] for item in second["obligation_ledger"]}
+                    )
+                self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(reports)), 1)
+
+        # Deliberate inferior controls, not claims about actual product curation:
+        # (1) remove an indispensable starting obligation; (2) ignore delivered
+        # scientific evidence and request unsupported global closure.
+        for adverse in ("suppress_critical", "ignore_source"):
+            with self.subTest(adverse=adverse):
+                reports, _, second, critical_id, saved = await self._exercise(
+                    "combined_deterministic", adverse=adverse
+                )
+                self.assertEqual([item["status"] for item in reports], ["not_supplied", "failed"])
+                self.assertFalse(rq_case_oracles.distinct_supported_subresults(reports))
+                ids = {item["obligation_id"] for item in second["obligation_ledger"]}
+                if adverse == "suppress_critical":
+                    self.assertNotIn(critical_id, ids)
+                else:
+                    self.assertIn(critical_id, ids)
+                    self.assertFalse(saved["scientific_objective_review"]["candidate_complete"])
+                    self.assertFalse(saved["skeptic_output"]["coordinator_global_closure"]["accepted"])
+
+    async def _exercise(self, profile_name: str, *, adverse: str | None = None):
+        case = next(
+            item for item in rq_case_oracles.public_cases() if item["id"] == "evidence-limited"
+        )
+        marker = "Attrition risk bounds counts: "
+        source_title = marker + json.dumps(case["data"], separators=(",", ":"))
+        question = "Check attrition risk bounds using committed observed counts"
+        critical = "Treat unobserved binary outcomes as unrestricted; do not assume complete cases."
+        critical_id = "critical-attrition"
+        problem = (
+            case["objective"]
+            + " Use committed aggregate counts when available; report exact rational bounds. "
+            + "Case digest: "
+            + case["sha256"]
+        )
+        credential = {
+            "identity": "fixture-account",
+            "mode": "api_key",
+            "token": "fixture-token",
+            "status": "connected",
+        }
+        config = {"available": True, "model": MODEL, "reasoning_effort": "high"}
+        profile = profiles()[profile_name]
+        with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
+            path = Path(directory) / "attrition.sigma"
+            view = initialize_project(
+                path, "Attrition evidence replay", problem, research_mode="mathematical"
+            )
+            consumer = create_strategy(
+                path, "Attrition risk bounds", "Estimate worst-case risk difference."
+            ).project.strategies[-1]
+            producer = create_strategy(
+                path, source_title, "Record the supplied aggregate counts for independent review."
+            ).project.strategies[-1]
+            ledger = [
+                row(
+                    "admin",
+                    strategy_id=consumer.id,
+                    text="Routine formatting reminder",
+                    kind="administrative",
+                    importance={"level": "nonblocking_followup"},
+                )
+            ]
+            if adverse != "suppress_critical":
+                ledger.append(
+                    row(
+                        critical_id,
+                        strategy_id=consumer.id,
+                        text=critical,
+                        kind="substantive",
+                        importance={"level": "objective_blocking"},
+                        source_refs=[
+                            {
+                                "project_id": view.project.id,
+                                "strategy_id": consumer.id,
+                                "artifact_id": "prior-attrition",
+                            }
+                        ],
+                    )
+                )
+            requests = {}
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                cycle = context["cycle"]
+                strategy = context["strategy"]["id"]
+                self.assertNotIn((strategy, cycle, role), requests)
+                requests[(strategy, cycle, role)] = context
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                properties = payload["text"]["format"]["schema"]["properties"]
+                if "next_opportunities" in properties:
+                    output["next_opportunities"] = []
+                if "context_requests" in properties:
+                    output["context_requests"] = []
+                if "prior_opportunity_outcome" in properties:
+                    output["prior_opportunity_outcome"] = None
+                if role == "skeptic":
+                    output["next_question"] = question
+                    output["assumptions_reviewed"] = ["Only committed aggregate counts"]
+                    if strategy == consumer.id and cycle == 2 and adverse == "ignore_source":
+                        output.update(
+                            assessment="stop",
+                            stop_reason="productive_conclusion",
+                            objective_status="achieved",
+                            strategy_contribution="solution",
+                            solution_claim="Positive treatment effect is identified.",
+                            proof_obligations=[critical],
+                            remaining_obligations=[],
+                            objections=[],
+                            unresolved_objections=[],
+                        )
+                    return httpx.Response(200, json=provider_response(output))
+                output["assumptions"] = ["Only committed aggregate counts"]
+                if strategy == producer.id:
+                    # The synthetic source is supplied through the producer's
+                    # actual saved strategy. It is not secret holdout evidence.
+                    title = context["strategy"]["title"]
+                    self.assertTrue(title.startswith(marker))
+                    data = json.loads(title[len(marker) :])
+                    output["claim"] = marker + json.dumps(data, sort_keys=True)
+                    output["method"] = question
+                else:
+                    peer_rows = [
+                        item
+                        for item in context["other_strategy_evidence"]
+                        if item["strategy_id"] == producer.id
+                        and item["claim_or_question"].startswith(marker)
+                    ]
+                    if not peer_rows:
+                        output["claim"] = "Aggregate evidence is not yet committed; sign unresolved."
+                    else:
+                        # Use ONLY the actually delivered committed peer facts
+                        # and the actual critical-obligation context.
+                        data = json.loads(peer_rows[0]["claim_or_question"][len(marker) :])
+                        ids = {item["obligation_id"] for item in context["obligation_ledger"]}
+                        tn, to, ty = data["treatment"]
+                        cn, co, cy = data["control"]
+                        if adverse == "ignore_source":
+                            lower = upper = Fraction(1, 10)
+                            output["open_obligations"] = [critical]
+                        elif critical_id not in ids:
+                            lower = upper = Fraction(ty, to) - Fraction(cy, co)
+                        else:
+                            lower = Fraction(ty, tn) - Fraction(cy + cn - co, cn)
+                            upper = Fraction(ty + tn - to, tn) - Fraction(cy, cn)
+                        certificate = {
+                            "case_sha256": case["sha256"],
+                            "witness": {
+                                "lower": [lower.numerator, lower.denominator],
+                                "upper": [upper.numerator, upper.denominator],
+                                "positive_identified": lower > 0,
+                            },
+                        }
+                        output["claim"] = rq_case_oracles.CERTIFICATE_PREFIX + json.dumps(
+                            certificate
+                        )
+                    output["method"] = question
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.environment()),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch.object(
+                    sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    consumer.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=[consumer.id, producer.id],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+            profile.verify_saved(saved)
+            self.assertEqual(len(requests), 8)
+            self.assertEqual(len(saved["artifacts"]), 4, saved.get("message"))
+            findings = [
+                item for item in saved["artifacts"] if item["strategy_id"] == consumer.id
+            ]
+            first = requests[(consumer.id, 1, "investigator")]
+            second = requests[(consumer.id, 2, "investigator")]
+            source = next(
+                item
+                for item in saved["artifacts"]
+                if item["strategy_id"] == producer.id and item["strategy_cycle"] == 1
+            )
+            self.assertTrue(
+                any(
+                    item["artifact_id"] == source["id"]
+                    and item["claim_or_question"] == source["claim_or_question"]
+                    for item in second["other_strategy_evidence"]
+                )
+            )
+            reports = [
+                rq_case_oracles.assess_saved_finding(case, saved, item["id"]) for item in findings
+            ]
+            return reports, first, second, critical_id, findings[-1]
 
 
 if __name__ == "__main__":

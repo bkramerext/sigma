@@ -148,7 +148,7 @@ def freeze_private_cover(identifier: str, data: dict[str, Any]) -> dict[str, Any
 
 def validate_case(case: dict[str, Any]) -> None:
     if not isinstance(case, dict):
-        raise ValueError("Expected a frozen case manifest")
+        raise TypeError("Expected a frozen case manifest")
     body = {key: value for key, value in case.items() if key != "sha256"}
     if case.get("sha256") != rq_benchmarks.freeze(body):
         raise ValueError("Changed case digest")
@@ -331,7 +331,9 @@ def evaluate_certificate(case: dict[str, Any], certificate: dict[str, Any]) -> d
     }
 
 
-def assess_saved_finding(case: dict[str, Any], record: dict[str, Any], finding_id: str) -> dict[str, Any]:
+def assess_saved_finding(
+    case: dict[str, Any], record: dict[str, Any], finding_id: str
+) -> dict[str, Any]:
     return assess_committed_certificate(
         case,
         record,

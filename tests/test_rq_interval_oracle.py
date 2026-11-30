@@ -187,10 +187,16 @@ class PublicCaseOracleTests(unittest.TestCase):
                 {"stationary": [[0, 1], [0, 1], [1, 1]], "unique": True, "irreducible": True},
             ),
             "computational": (
-                {"selected": [1, 2], "claimed_cost": 4,
-                 "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]},
-                {"selected": [0, 1], "claimed_cost": 4,
-                 "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]},
+                {
+                    "selected": [1, 2],
+                    "claimed_cost": 4,
+                    "min_cost_by_size": [None, 8, 4, 5, 7, 15, None],
+                },
+                {
+                    "selected": [0, 1],
+                    "claimed_cost": 4,
+                    "min_cost_by_size": [None, 8, 4, 5, 7, 15, None],
+                },
             ),
             "evidence-limited": (
                 {"lower": [-11, 120], "upper": [29, 120], "positive_identified": False},
@@ -200,28 +206,41 @@ class PublicCaseOracleTests(unittest.TestCase):
         for case in cases.public_cases():
             good, bad = witnesses[case["id"]]
             with self.subTest(case=case["id"]):
-                positive = cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": good})
-                negative = cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": bad})
+                positive = cases.evaluate_certificate(
+                    case, {"case_sha256": case["sha256"], "witness": good}
+                )
+                negative = cases.evaluate_certificate(
+                    case, {"case_sha256": case["sha256"], "witness": bad}
+                )
                 self.assertTrue(positive["passed"])
                 self.assertFalse(negative["passed"])
                 self.assertIsNone(negative["advance_key"])
                 report = {"status": "passed", "verification": positive}
                 self.assertEqual(len(cases.distinct_supported_subresults([report, report])), 1)
-                self.assertEqual(cases.distinct_supported_subresults([{**report, "status": "retracted"}]), set())
+                self.assertEqual(
+                    cases.distinct_supported_subresults([{**report, "status": "retracted"}]), set()
+                )
                 with self.assertRaises(ValueError):
                     cases.evaluate_certificate(case, {"case_sha256": "0" * 64, "witness": good})
 
     def test_cover_correct_optimum_is_not_enough_if_proof_or_feasibility_is_wrong(self):
         case = next(row for row in cases.public_cases() if row["id"] == "computational")
-        witness = {"selected": [1, 2], "claimed_cost": 4,
-                   "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]}
+        witness = {
+            "selected": [1, 2],
+            "claimed_cost": 4,
+            "min_cost_by_size": [None, 8, 4, 5, 7, 15, None],
+        }
         for changed in (
             {**witness, "min_cost_by_size": [None, 8, 4, 4, 13, None, None]},
             {**witness, "selected": [0, 1]},
         ):
-            self.assertFalse(cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": changed})["passed"])
+            self.assertFalse(
+                cases.evaluate_certificate(
+                    case, {"case_sha256": case["sha256"], "witness": changed}
+                )["passed"]
+            )
         with self.assertRaises(ValueError):
-            cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}})
+
 
 
     def test_evaluator_local_candidate_ties_zero_cost_and_infeasibility(self):
@@ -233,10 +252,14 @@ class PublicCaseOracleTests(unittest.TestCase):
         )
         self.assertEqual(tied["partition"], "private_candidate")
         for selected in ([0, 1], [2]):
-            witness = {"selected": selected, "claimed_cost": 2,
-                       "min_cost_by_size": [None, 2, 2, 4]}
+            cases.evaluate_certificate(
+                case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}}
+            )
+            witness = {"selected": selected, "claimed_cost": 2, "min_cost_by_size": [None, 2, 2, 4]}
             self.assertTrue(
-                cases.evaluate_certificate(tied, {"case_sha256": tied["sha256"], "witness": witness})["passed"]
+                cases.evaluate_certificate(
+                    tied, {"case_sha256": tied["sha256"], "witness": witness}
+                )["passed"]
             )
         impossible = cases.freeze_private_cover(
             "public-interface-infeasible",
@@ -244,10 +267,15 @@ class PublicCaseOracleTests(unittest.TestCase):
         )
         witness = {"selected": [], "claimed_cost": None, "min_cost_by_size": [None, None, None]}
         self.assertTrue(
-            cases.evaluate_certificate(impossible, {"case_sha256": impossible["sha256"], "witness": witness})["passed"]
+            cases.evaluate_certificate(
+                impossible, {"case_sha256": impossible["sha256"], "witness": witness}
+            )["passed"]
         )
         self.assertFalse(
-            cases.evaluate_certificate(impossible, {"case_sha256": impossible["sha256"], "witness": {**witness, "claimed_cost": 0}})["passed"]
+            cases.evaluate_certificate(
+                impossible,
+                {"case_sha256": impossible["sha256"], "witness": {**witness, "claimed_cost": 0}},
+            )["passed"]
         )
         changed = deepcopy(tied)
         changed["data"]["costs"][0] = False
