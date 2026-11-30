@@ -86,6 +86,9 @@ from sigma.research_adaptive_schedule import (
     after_pair as adaptive_schedule_after_pair,
 )
 from sigma.research_adaptive_schedule import (
+    diagnostics as adaptive_schedule_diagnostics,
+)
+from sigma.research_adaptive_schedule import (
     enabled as adaptive_schedule_enabled,
 )
 from sigma.research_adaptive_schedule import (
@@ -5597,6 +5600,12 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
                 + str(continuation.get("reason") or "unknown reason")
                 + " Review the saved work before starting another provider request."
             )
+        elif record.get("termination_reason_code") == "adaptive_dependencies_parked":
+            result["next_step_guidance"] = (
+                "Saved research is deferred, not resolved. Supply changed authorized evidence "
+                "or targeted Investigator guidance and resume within the saved limits. "
+                "Resuming an unchanged blocked direction does not dispatch another research pair."
+            )
         elif record.get("status") == "failed":
             result["next_step_guidance"] = (
                 "Review the saved activity and confirm provider usage or billing before continuing. "
@@ -5777,6 +5786,8 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
     ):
         assessments = _strategy_assessments(record)
     result["strategy_assessments"] = assessments
+    if adaptive_schedule_enabled(record):
+        result["adaptive_schedule_diagnostics"] = adaptive_schedule_diagnostics(record)
     return result
 
 
@@ -17641,8 +17652,11 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     )
                     record["stopped_at"] = _now()
                     record["updated_at"] = _now()
+                    record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
+                    record["terminal_reason"] = record["message"]
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
+                    record["portfolio_decision"] = _portfolio_decision(record)
                     _event(record, "iteration.portfolio_parked", record["message"])
                     _save(path, record)
                     return

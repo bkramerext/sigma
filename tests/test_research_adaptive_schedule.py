@@ -22,6 +22,7 @@ from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_schedule import (
     after_pair,
+    diagnostics,
     evidence_reopening,
     human_reopening,
     intentionally_deferred,
@@ -184,6 +185,39 @@ class ScheduleTests(unittest.TestCase):
         )
 
 
+    def test_diagnostics_preserves_actual_pairs_and_unused_caps(self):
+        record = {
+            "status": "paused",
+            "cycle_limit": 3,
+            "call_limit": 12,
+            "calls_used": 7,
+            "obligation_curation_attempts": [{"attempt_status": "unknown"}],
+            "strategy_runs": [
+                {
+                    "strategy_id": "a",
+                    "status": "ended",
+                    "artifacts": ["one"],
+                    "adaptive_schedule": {"state": "parked"},
+                },
+                {
+                    "strategy_id": "b",
+                    "status": "ended",
+                    "artifacts": ["two", "three"],
+                    "adaptive_schedule": {"state": "exhausted"},
+                },
+            ],
+        }
+        result = diagnostics(record)
+        self.assertEqual(result["completed_pairs"], 3)
+        self.assertEqual(result["pair_ceiling"], 6)
+        self.assertEqual(result["attempts_used"], 7)
+        self.assertEqual(result["remaining_attempt_slots"], 5)
+        self.assertEqual(result["auxiliary_attempts"], 1)
+        self.assertEqual([row["lifecycle"] for row in result["strategies"]], ["parked", "exhausted"])
+        self.assertIsNone(result["hard_budget"])
+        self.assertFalse(result["redistribution"])
+
+
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_parked_session_resumes_with_fresh_targeted_guidance(self):
         with TemporaryDirectory() as directory:
@@ -270,6 +304,12 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 parked = sessions._read(str(path), session_id)
                 self.assertEqual(parked["status"], "paused")
                 self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
+                public = sessions.get_session(str(path), session_id)
+                report = public["adaptive_schedule_diagnostics"]
+                self.assertEqual(report["completed_pairs"], 1)
+                self.assertEqual(report["pair_ceiling"], 3)
+                self.assertEqual(report["strategies"][0]["lifecycle"], "parked")
+                self.assertIn("deferred, not resolved", public["next_step_guidance"])
                 self.assertEqual(parked["strategy_runs"][0]["adaptive_schedule"]["state"], "parked")
                 self.assertEqual(
                     [(role, cycle) for role, cycle, _ in calls],

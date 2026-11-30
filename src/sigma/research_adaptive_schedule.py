@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from sigma.research_budget import totals
 from sigma.research_iteration import ReopeningCondition
 
 VERSION = "adaptive-schedule-v1"
@@ -286,3 +287,61 @@ def recheck_reopened_dispatch(
             "rejected_preview_fingerprints": expected,
         }
     return {**decision, "state": "parked", "repark_reason": "unknown_reopening_basis"}
+
+
+def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Read-only execution accounting, independent of scientific assessment."""
+    pair_cap = int(record.get("cycle_limit", 0))
+    call_cap = int(record.get("call_limit", 0))
+    used = int(record.get("calls_used", 0))
+    branches = []
+    for branch in record.get("strategy_runs", []):
+        decision = branch.get("adaptive_schedule") or {}
+        state = branch.get("status")
+        if state == "ended" and decision.get("state") in {"parked", "exhausted", "budget_exhausted"}:
+            state = decision["state"]
+        pairs = len(branch.get("artifacts", []))
+        branches.append(
+            {
+                "strategy_id": branch["strategy_id"],
+                "lifecycle": state,
+                "completed_pairs": pairs,
+                "pair_ceiling": pair_cap,
+                "unused_pair_slots": max(0, pair_cap - pairs),
+                "reason": branch.get("reason"),
+                "decision": decision.get("state"),
+                "reopening": decision.get("reopening"),
+                "reopening_reason": decision.get("reopening_reason"),
+                "repark_reason": decision.get("repark_reason"),
+            }
+        )
+    ledger = record.get("hard_budget_ledger")
+    hard = None
+    if isinstance(ledger, dict):
+        entries = ledger["calls"]
+        hard = {
+            **totals(ledger),
+            "settled_calls": sum(row["status"] == "settled" for row in entries),
+            "rejected_calls": sum(row["status"] == "rejected" for row in entries),
+            "reserved_calls": sum(row["status"] == "reserved" for row in entries),
+            "unknown_calls": sum(
+                row["status"] in {"unknown", "unknown_curation_abandoned"} for row in entries
+            ),
+            "call_ceiling": ledger["call_limit"],
+            "cost_ceiling_usd": ledger["cost_limit_usd"],
+        }
+    return {
+        "version": VERSION,
+        "portfolio_lifecycle": record.get("status"),
+        "termination_reason": record.get("termination_reason_code"),
+        "completed_pairs": sum(row["completed_pairs"] for row in branches),
+        "pair_ceiling": pair_cap * len(branches),
+        "attempts_used": used,
+        "attempt_ceiling": call_cap,
+        "remaining_attempt_slots": max(0, call_cap - used),
+        "auxiliary_attempts": len(record.get("obligation_curation_attempts", [])),
+        "hard_budget": hard,
+        "redistribution": False,
+        "strategies": branches,
+        "qualification": "Ceilings are not completion targets; deferred is not resolved.",
+    }
