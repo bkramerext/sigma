@@ -24,7 +24,7 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, project_transfer, projects, research_sessions
+from sigma import chat, project_transfer, projects, research_sessions, session_log
 from sigma.research_adaptive_iteration import (
     AdaptivePolicy,
     IterationObservation,
@@ -1156,6 +1156,170 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     [step["iteration_dispatch"] for step in restored["steps"]],
                     [step["iteration_dispatch"] for step in final["steps"]],
                 )
+
+
+    async def test_api_start_and_resume_preserve_frozen_research_profile(self):
+        """Exercise the actual browser-origin HTTP routes and real paired worker."""
+        from sigma.api import app
+        from sigma.rq_architecture_profiles import profiles
+
+        for arm, changed_arm in (
+            ("paired_control", "combined_deterministic_v2"),
+            ("combined_deterministic_v2", "paired_control"),
+        ):
+            with self.subTest(arm=arm), TemporaryDirectory() as directory:
+                path = Path(directory) / "api-profile.sigma"
+                view, strategy, credential, config = await setup(path)
+                limits = research_sessions.save_limits(
+                    str(path),
+                    {
+                        **research_sessions.NEW_DEFAULT_LIMITS,
+                        "research_rounds": 1,
+                        "turns_per_round": 2,
+                        "model_calls": 4,
+                        "maximum_input_tokens_per_session": 600_000,
+                        "maximum_estimated_cost_usd": 10.0,
+                    },
+                )
+                profile = profiles()[arm]
+                original_save = research_sessions._save
+                images = []
+                requests = []
+                expected = [
+                    ("investigator", 1),
+                    ("skeptic", 1),
+                    ("investigator", 2),
+                    ("skeptic", 2),
+                ]
+                next_question = "Evaluate a distinct finite recurrence boundary."
+
+                def save_then_interrupt(project_path, record):
+                    original_save(project_path, record)
+                    if (
+                        not images
+                        and record["status"] == "running"
+                        and record["strategy_runs"][0].get("pending_investigation") is not None
+                    ):
+                        images.append(research_sessions._read(str(path), record["id"]))
+                        raise asyncio.CancelledError
+
+                async def handler(request):
+                    if str(request.url) != "https://api.openai.com/v1/responses":
+                        raise ReplayMismatch("Unexpected provider endpoint")
+                    payload = json.loads(request.content)
+                    context = json.loads(payload["input"])
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    cycle = context["cycle"]
+                    if (
+                        len(requests) >= len(expected)
+                        or (role, cycle) != expected[len(requests)]
+                        or context["strategy"]["id"] != strategy.id
+                        or payload["model"] != config["model"]
+                        or (cycle == 2 and context["question"] != next_question)
+                    ):
+                        raise ReplayMismatch("Unexpected, duplicate or changed role request")
+                    self.assertEqual("adaptive_iteration" in context, profile.iteration)
+                    requests.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                    if profile.iteration:
+                        output["next_opportunities"] = []
+                    if profile.targeted:
+                        output["context_requests"] = []
+                    if role == "skeptic":
+                        if profile.iteration:
+                            output["prior_opportunity_outcome"] = None
+                        output["next_question"] = next_question if cycle == 1 else ""
+                    return httpx.Response(200, json=provider_response(output))
+
+                start_body = {
+                    "path": str(path),
+                    "strategy_id": strategy.id,
+                    "idempotency_key": str(uuid4()),
+                    "expected_project_id": view.project.id,
+                    "expected_binding": credential["identity"],
+                    "expected_limits": limits,
+                }
+                route = "/api/projects/research-sessions"
+                try:
+                    with (
+                        patch.dict(os.environ, profile.experiment_environment()),
+                        synthetic_transport(credential, config, handler),
+                        patch.object(research_sessions, "_save", side_effect=save_then_interrupt),
+                    ):
+                        async with REAL_CLIENT(
+                            transport=httpx.ASGITransport(app=app),
+                            base_url="http://testserver",
+                            headers={"Origin": "http://localhost:5173"},
+                        ) as client:
+                            denied = await client.post(
+                                route + "/start",
+                                json=start_body,
+                                headers={"Origin": "https://untrusted.invalid"},
+                            )
+                            self.assertEqual(denied.status_code, 403)
+                            self.assertEqual(requests, [])
+                            response = await client.post(route + "/start", json=start_body)
+                            self.assertEqual(response.status_code, 200, response.text)
+                            session_id = response.json()["id"]
+                            await wait_for(path, session_id)
+                            self.assertEqual(len(images), 1)
+                            crash = images[0]
+                            profile.verify_saved(crash)
+                            self.assertEqual(len(requests), 1)
+                            self.assertEqual(len(crash["steps"]), 1)
+                            self.assertEqual(crash["steps"][0]["status"], "completed")
+                            original_save(str(path), crash)
+                            recovered = research_sessions._recover(
+                                research_sessions._read(str(path), session_id)
+                            )
+                            self.assertEqual(recovered["status"], "paused")
+                            self.assertEqual(
+                                recovered["hard_budget_ledger"], crash["hard_budget_ledger"]
+                            )
+                            os.environ.update(profiles()[changed_arm].experiment_environment())
+                            resumed = await client.post(
+                                f"{route}/{session_id}/control",
+                                json={"path": str(path), "action": "resume"},
+                            )
+                            self.assertEqual(resumed.status_code, 200, resumed.text)
+                            self.assertEqual(resumed.json()["id"], session_id)
+                            await wait_for(path, session_id)
+                            response = await client.get(
+                                f"{route}/{session_id}", params={"path": str(path)}
+                            )
+                            self.assertEqual(response.status_code, 200, response.text)
+                            self.assertEqual(response.json()["status"], "ended")
+                            self.assertEqual(response.json()["calls_used"], 4)
+                            final = research_sessions._read(str(path), session_id)
+
+                    profile.verify_saved(final)
+                    self.assertEqual(final["status"], "ended", final.get("message"))
+                    self.assertEqual(final["project_id"], view.project.id)
+                    self.assertEqual(final["id"], session_id)
+                    self.assertEqual(
+                        final.get("iteration_policy_config"), crash.get("iteration_policy_config")
+                    )
+                    self.assertEqual([(role, cycle) for role, cycle, _ in requests], expected)
+                    self.assertEqual(final["calls_used"], 4)
+                    self.assertEqual(len(final["artifacts"]), 2)
+                    self.assertEqual(final["steps"][:1], crash["steps"])
+                    before, after = crash["hard_budget_ledger"], final["hard_budget_ledger"]
+                    self.assertEqual(after["calls"][:1], before["calls"])
+                    for key in ("call_limit", "input_token_limit", "cost_limit_usd"):
+                        self.assertEqual(after[key], before[key])
+                    self.assertEqual(len(after["calls"]), 4)
+                    self.assertTrue(all(row["status"] == "settled" for row in after["calls"]))
+                    self.assertEqual(len({row["call_id"] for row in after["calls"]}), 4)
+                    self.assertEqual(
+                        [
+                            row["provider_input_audit"]["request_body_sha256"]
+                            for row in final["steps"]
+                        ],
+                        [digest for _, _, digest in requests],
+                    )
+                    self.assertEqual(len({row["id"] for row in final["artifacts"]}), 2)
+                finally:
+                    await asyncio.to_thread(session_log.flush)
 
 
 if __name__ == "__main__":
