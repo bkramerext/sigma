@@ -123,25 +123,11 @@ CERTIFICATE_PREFIX = "Weighted interval certificate: "
 MAX_CERTIFICATE_BYTES = 8192
 
 
-def assess_committed_certificate(
-    case: dict[str, Any],
-    record: dict[str, Any],
-    finding_id: str,
-    *,
-    prefix: str,
-    version: str,
-    validate_case: Callable[[dict[str, Any]], None],
-    evaluate: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
-) -> dict[str, Any]:
-    """Evaluate only an explicitly encoded certificate in committed role evidence.
-
-    This is a passive binding to saved output, not authentication of a run or
-    evidence that its initial project matched the benchmark manifest. Missing
-    certificates are unknown; invalid certificates do not earn an advance.
-    """
+def _committed_pair(
+    record: dict[str, Any], finding_id: str
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]:
     from sigma.research_iteration import CONTRACT_VERSION
 
-    output = rq_benchmarks.replay_output(record)
     findings = [row for row in record["artifacts"] if row["id"] == finding_id]
     if len(findings) != 1:
         raise ValueError("Missing or ambiguous finding identity")
@@ -179,8 +165,22 @@ def assess_committed_certificate(
     saved_review = finding.get("skeptic_output")
     if not isinstance(review_output, dict) or not isinstance(saved_review, dict):
         raise TypeError("Accepted Skeptic evidence is missing")
-    if review_output.get("response") != saved_review.get("response"):
-        raise ValueError("Committed Skeptic response differs from accepted evidence")
+    # The production coordinator reconciles these process fields after the
+    # accepted step is saved. Compare original values where it retains them.
+    reconciled = {
+        "assessment": "model_assessment",
+        "stop_reason": "model_stop_reason",
+        "remaining_obligations": "model_remaining_obligations",
+    }
+    for key in review_output.keys() | saved_review.keys() | reconciled.keys():
+        if key.startswith("coordinator_") or key in reconciled.values() or key == "next_question":
+            continue
+        original = reconciled.get(key, key)
+        actual = saved_review.get(original, saved_review.get(key))
+        if review_output.get(key) != actual:
+            raise ValueError("Committed Skeptic scientific fields differ from accepted evidence")
+    if role_output != saved_output:
+        raise ValueError("Committed Investigator fields differ from accepted evidence")
     claim = role_output.get("claim")
     if (
         not isinstance(claim, str)
@@ -188,6 +188,79 @@ def assess_committed_certificate(
         or claim != finding.get("claim_or_question")
     ):
         raise ValueError("Certificate claim differs from accepted evidence")
+    return finding, investigator, skeptic, claim
+
+
+def _retraction_ids(review: dict[str, Any]) -> list[str]:
+    identifiers = review.get("retracted_cross_strategy_source_artifact_ids", [])
+    if (
+        not isinstance(identifiers, list)
+        or any(not isinstance(identifier, str) or not identifier for identifier in identifiers)
+        or len(set(identifiers)) != len(identifiers)
+    ):
+        raise ValueError("Malformed saved retraction references")
+    return identifiers
+
+
+def _withdrawn(record: dict[str, Any], finding: dict[str, Any], skeptic: dict[str, Any]) -> bool:
+    # The provider validator restricts retractions to earlier own-strategy
+    # evidence (research_sessions._validate_role_output). Verify that scope
+    # and the committed pair here as well; no foreign or uncommitted verdict.
+    identifier = finding["id"]
+    sources = set()
+    for row in record["artifacts"]:
+        review = row.get("skeptic_output")
+        if isinstance(review, dict) and identifier in _retraction_ids(review):
+            source, _, accepted, _ = _committed_pair(record, row["id"])
+            if (
+                identifier not in _retraction_ids(accepted["output"])
+                or source["strategy_id"] != finding["strategy_id"]
+                or source["strategy_cycle"] <= finding["strategy_cycle"]
+                or type(source.get("sequence")) is not int
+                or type(finding.get("sequence")) is not int
+                or source["sequence"] <= finding["sequence"]
+            ):
+                raise ValueError("Retraction is not an accepted later own-strategy finding")
+            sources.add(row["id"])
+    backlinks = finding.get("retracted_by_artifact_ids", [])
+    if (
+        not isinstance(backlinks, list)
+        or any(not isinstance(item, str) for item in backlinks)
+        or not set(backlinks) <= sources
+    ):
+        raise ValueError("Unbound saved retraction backlink")
+    raw = skeptic["output"]
+    decision = finding.get("coordinator_decision")
+    if decision == "stop_retracted_claim" and (
+        finding["iteration_checkpoint"].get("decision") != decision
+        or raw.get("stop_reason") != "claim_retracted"
+    ):
+        raise ValueError("Unbound retraction stop decision")
+    return (
+        bool(sources)
+        or raw.get("objective_retracted") is True
+        or decision == "stop_retracted_claim"
+    )
+
+
+def assess_committed_certificate(
+    case: dict[str, Any],
+    record: dict[str, Any],
+    finding_id: str,
+    *,
+    prefix: str,
+    version: str,
+    validate_case: Callable[[dict[str, Any]], None],
+    evaluate: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Evaluate only an explicitly encoded certificate in committed role evidence.
+
+    This is a passive binding to saved output, not authentication of a run or
+    evidence that its initial project matched the benchmark manifest. Missing
+    certificates are unknown; invalid certificates do not earn an advance.
+    """
+    output = rq_benchmarks.replay_output(record)
+    finding, investigator, skeptic, claim = _committed_pair(record, finding_id)
     validate_case(case)
     envelope = {
         "version": version,
@@ -198,17 +271,7 @@ def assess_committed_certificate(
         "reviewed_output_sha256": rq_benchmarks.freeze(output),
         "qualification": "Finite certificate check only; independent scientific review required.",
     }
-    retracted = any(
-        isinstance(row.get("skeptic_output"), dict)
-        and finding_id
-        in row["skeptic_output"].get("retracted_cross_strategy_source_artifact_ids", [])
-        for row in record["artifacts"]
-    )
-    if (
-        retracted
-        or finding.get("retracted_by_artifact_ids")
-        or finding.get("coordinator_decision") == "stop_retracted_claim"
-    ):
+    if _withdrawn(record, finding, skeptic):
         return {**envelope, "status": "retracted", "verification": None}
     if not claim.startswith(prefix):
         return {**envelope, "status": "not_supplied", "verification": None}

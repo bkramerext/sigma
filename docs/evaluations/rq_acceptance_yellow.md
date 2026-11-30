@@ -181,6 +181,8 @@ Local GitHub DNS and pinned Ruff are unavailable. Actual author-side CI evidence
 
 - `fa73cf867014a817c189944a6fe4860fa42e0fd8`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46363736043/job/141664502313): production 5/5 and oracle/order 9/9 passed. All eight SIGMA shards and PDF, all browser groups and aggregate passed. Ruff format passed; lint B023 closure capture only. Corrective batch binds the adverse flag and addresses the Coordinator's private reencoding and report trust findings; new exact-head results pending.
 
+- `d1dc0d650b5e6849c3665e30d31c11b0a43fff2c`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46364939931/job/141668356957): production 5/5 and oracle/order 10/10 passed, full core/browser/Ruff PASS. RED found a remaining accepted-pair trust boundary for later withdrawals and scientific review fields. Corrective batch compares accepted scientific fields while allowing documented coordinator reconciliation, verifies the later same-strategy committed pair and scope, and rejects unbound retraction references. Fresh exact-head CI/re-review pending.
+
 These are provider-free results, not observed research effectiveness. No criterion is declared fully MET merely because its fixture passed.
 
 | Criterion | Scoped engineering evidence / next gate | Initial disposition |

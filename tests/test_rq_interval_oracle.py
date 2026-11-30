@@ -66,6 +66,7 @@ class IntervalOracleTests(unittest.TestCase):
                     "project_id": "project",
                     "strategy_id": "strategy",
                     "strategy_cycle": 1,
+                    "sequence": 1,
                     "claim_or_question": claim,
                     "investigator_output": {"claim": claim},
                     "skeptic_output": {"response": "Assess the finite claim."},
@@ -114,9 +115,20 @@ class IntervalOracleTests(unittest.TestCase):
         duplicate["steps"].append({**duplicate["steps"][0], "id": "duplicate"})
         with self.assertRaises(ValueError):
             assess_saved_finding(case, duplicate, "finding")
+        for field, value in (
+            ("proof_obligations", ["Unproved premise"]),
+            ("objective_retracted", True),
+            ("retracted_cross_strategy_source_artifact_ids", ["other"]),
+            ("model_remaining_obligations", ["Unproved premise"]),
+        ):
+            changed = deepcopy(record)
+            changed["artifacts"][0]["skeptic_output"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                assess_saved_finding(case, changed, "finding")
         retracted = deepcopy(record)
         retracted["artifacts"][0]["retracted_by_artifact_ids"] = ["new-finding"]
-        self.assertEqual(assess_saved_finding(case, retracted, "finding")["status"], "retracted")
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, retracted, "finding")
         later_retraction = deepcopy(record)
         later_retraction["artifacts"].append(
             {
@@ -126,9 +138,50 @@ class IntervalOracleTests(unittest.TestCase):
                 },
             }
         )
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, later_retraction, "finding")
+
+        # A real later own-strategy pair can withdraw the earlier claim.
+        withdrawal = deepcopy(record["artifacts"][0])
+        withdrawal.update(
+            id="withdrawal",
+            sequence=2,
+            strategy_cycle=2,
+            iteration_checkpoint={
+                "contract_version": "paired-v1",
+                "investigator_step_id": "i2",
+                "skeptic_step_id": "s2",
+            },
+        )
+        withdrawal["skeptic_output"]["retracted_cross_strategy_source_artifact_ids"] = ["finding"]
+        later_retraction["artifacts"][-1] = withdrawal
+        later_retraction["steps"].extend(
+            [
+                {**record["steps"][0], "id": "i2", "cycle": 2},
+                {
+                    **record["steps"][1],
+                    "id": "s2",
+                    "cycle": 2,
+                    "output": deepcopy(withdrawal["skeptic_output"]),
+                },
+            ]
+        )
         self.assertEqual(
             assess_saved_finding(case, later_retraction, "finding")["status"], "retracted"
         )
+        for field, value in (
+            ("session_id", "foreign"),
+            ("strategy_id", "foreign"),
+            ("sequence", 1),
+        ):
+            changed = deepcopy(later_retraction)
+            changed["artifacts"][-1][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                assess_saved_finding(case, changed, "finding")
+        changed = deepcopy(later_retraction)
+        changed["steps"][-1]["output"]["retracted_cross_strategy_source_artifact_ids"] = []
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, changed, "finding")
         # The case-specific evaluator must recompute from the exact saved
         # pair, not accept a report claiming a pass. Retraction is checked
         # against the whole current record, not just the selected finding.
@@ -148,13 +201,9 @@ class IntervalOracleTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             cases.distinct_supported_subresults(cut, candidate, [forged])
-        withdrawn = deepcopy(candidate)
-        withdrawn["artifacts"].append(
-            {
-                "id": "withdrawal",
-                "skeptic_output": {"retracted_cross_strategy_source_artifact_ids": ["finding"]},
-            }
-        )
+        withdrawn = deepcopy(later_retraction)
+        withdrawn["artifacts"][0] = deepcopy(candidate["artifacts"][0])
+        withdrawn["steps"][0] = deepcopy(candidate["steps"][0])
         self.assertFalse(cases.distinct_supported_subresults(cut, withdrawn, ["finding"]))
         for text, expected in (
             ("Unrelated statement", "not_supplied"),
