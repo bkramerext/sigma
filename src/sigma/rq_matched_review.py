@@ -39,7 +39,7 @@ def make_packet(
     )
     # Opaque identifier and randomized packet order use a separate private
     # reviewer seed. This is blinding, not an authenticated identity.
-    blind_id = hashlib.sha256(f'{protocol["reviewer_seed"]}:{run["sha256"]}'.encode()).hexdigest()
+    blind_id = hashlib.sha256(f"{protocol['reviewer_seed']}:{run['sha256']}".encode()).hexdigest()
     rq.replay_output(result)  # Reject ambiguous evidence identities.
     findings = [
         {
@@ -106,7 +106,10 @@ def bind_review(
         admission=admission,
         result=result,
     )
-    if expected != envelope or reviewer_packet_sha256 != expected["private_binding"]["packet_sha256"]:
+    if (
+        expected != envelope
+        or reviewer_packet_sha256 != expected["private_binding"]["packet_sha256"]
+    ):
         raise ValueError("Changed packet or saved output")
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         raise ValueError("An independent human reviewer identity is required")
@@ -203,15 +206,15 @@ def compare_runs(
         )
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
-        eligible = count is not None and not run["budget_exceeded"]
+        eligible = not run["budget_exceeded"]
         observed[slot] = {
             "status": run["status"],
             "budget_exceeded": run["budget_exceeded"],
             "reviewed_contributions": count,
             "dimensions": evaluation["dimensions"],
             "usage": usage,
-            "per_million_tokens": count * 1_000_000 / tokens if eligible and tokens else None,
-            "per_accounted_dollar": count / cost if eligible and cost else None,
+            "per_million_tokens": count * 1_000_000 / tokens if count is not None and eligible and tokens else None,
+            "per_accounted_dollar": count / cost if count is not None and eligible and cost else None,
         }
     rows = [
         {"arm": arm, "seed": seed, **observed.get((arm, seed), {"status": "missing"})}

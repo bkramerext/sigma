@@ -200,9 +200,9 @@ def freeze_protocol(
         "starting_state_sha256": starting_state_sha256,
         "access_sha256": access_sha256,
         "controls_sha256": rq.freeze(controls),
-        "initial_questions_sha256": rq.freeze({
-            "questions": [row["current_question"] for row in admission["strategy_runs"]]
-        }),
+        "initial_questions_sha256": rq.freeze(
+            {"questions": [row["current_question"] for row in admission["strategy_runs"]]}
+        ),
         "external_state_access_verified": False,
         "arms": {name: profiles()[name].environment() for name in arms},
         "seeds": sorted(seeds),
@@ -428,8 +428,7 @@ def bind_saved_run(
     output_overruns = [
         row["call_id"]
         for row in result["hard_budget_ledger"]["calls"]
-        if row["status"] == "settled"
-        and row["output_tokens"] > budget["output_tokens_per_call"]
+        if row["status"] == "settled" and row["output_tokens"] > budget["output_tokens_per_call"]
     ]
     elapsed = None
     try:

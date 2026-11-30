@@ -190,7 +190,6 @@ class MatchedRunTests(unittest.TestCase):
                 result=result,
             )
 
-
     def test_blind_review_binding_and_missing_trials(self):
         admission = self.admission()
         protocol = self.protocol(admission)
@@ -259,9 +258,10 @@ class MatchedRunTests(unittest.TestCase):
         trial = {
             "envelope": envelope,
             "assessments": assessments,
-            **{key: kwargs[key] for key in (
-                "reviewer_packet_sha256", "reviewer_id", "admission", "result"
-            )},
+            **{
+                key: kwargs[key]
+                for key in ("reviewer_packet_sha256", "reviewer_id", "admission", "result")
+            },
         }
         report = compare_runs(protocol, protocol["sha256"], [trial])
         self.assertEqual({row["status"] for row in report["runs"]}, {"ended", "missing"})
