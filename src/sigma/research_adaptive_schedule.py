@@ -450,7 +450,11 @@ def recheck_reopened_dispatch(
         expected = set(decision.get("reopening_intervention_ids", []))
         if scope_matches and expected and expected <= supplied:
             return None
-        return {**deepcopy(decision), "state": "parked", "repark_reason": "guidance_not_in_final_wire"}
+        return {
+            **deepcopy(decision),
+            "state": "parked",
+            "repark_reason": "guidance_not_in_final_wire",
+        }
     if reason == "matching_dependency_available_in_final_context_preview":
         condition = decision["reopening"]
         expected = decision.get("reopening_condition_fingerprints", [])

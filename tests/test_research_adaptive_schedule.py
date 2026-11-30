@@ -2548,7 +2548,8 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                                 origin = next(
                                     row
                                     for row in changed["steps"]
-                                    if row["id"] == target["iteration_checkpoint"]["skeptic_step_id"]
+                                    if row["id"]
+                                    == target["iteration_checkpoint"]["skeptic_step_id"]
                                 )
                                 changed["steps"].append({**origin, "id": str(uuid4())})
                         else:

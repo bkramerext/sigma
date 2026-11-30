@@ -13884,9 +13884,9 @@ def _restore_requested_peers(
             provenance = audit.get("evidence_provenance", {})
             metadata = provenance.get("historical_omission_metadata", {})
             previous_target = metadata.get("peer_retrieval_lineage", {}).get(target_id)
-            current_target = peer_retrieval_lineage(
-                record, current["strategy_id"], [target]
-            ).get(target_id)
+            current_target = peer_retrieval_lineage(record, current["strategy_id"], [target]).get(
+                target_id
+            )
             if (
                 not isinstance(previous_target, dict)
                 or not isinstance(current_target, dict)
