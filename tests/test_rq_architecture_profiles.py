@@ -34,6 +34,7 @@ from sigma.rq_matched_runs import (
     OVERHEAD_VERSION,
     VERSION,
     VERSION_V2,
+    VERSION_V3,
     account_experiment_usage,
     bind_saved_run,
     freeze_protocol,
@@ -206,6 +207,26 @@ class MatchedRunTests(unittest.TestCase):
         bound = bind_onp_order(protocol, order, order["sha256"], "blocked")
         self.assertEqual([row["block"] for row in bound["blocks"]], [3, 2, 4, 1])
         self.assertFalse(bound["confirmatory_eligible"])
+        self.assertEqual(protocol["version"], VERSION_V3)
+        self.assertEqual(
+            protocol["verification_dependency_version"],
+            {"paired_control": None, "combined_deterministic_v2": "verification-result-v1"},
+        )
+        historical = {key: value for key, value in protocol.items() if key != "sha256"}
+        historical["version"] = VERSION_V2
+        historical.pop("verification_dependency_version")
+        historical["sha256"] = rq.freeze(historical)
+        self.assertEqual(
+            bind_onp_order(historical, order, order["sha256"], "blocked")["blocks"],
+            bound["blocks"],
+        )
+        changed_protocol = deepcopy(protocol)
+        changed_protocol["verification_dependency_version"]["combined_deterministic_v2"] = None
+        changed_protocol["sha256"] = rq.freeze(
+            {key: value for key, value in changed_protocol.items() if key != "sha256"}
+        )
+        with self.assertRaises(ValueError):
+            bind_onp_order(changed_protocol, order, order["sha256"], "blocked")
         with self.assertRaises(ValueError):
             bind_onp_order(protocol, order, order["sha256"], "pre_stagnation")
         with self.assertRaises(ValueError):
@@ -227,6 +248,7 @@ class MatchedRunTests(unittest.TestCase):
         legacy = {key: value for key, value in protocol.items() if key != "sha256"}
         legacy["version"] = VERSION
         legacy.pop("iteration_repeat_matching")
+        legacy.pop("verification_dependency_version")
         legacy["sha256"] = rq.freeze(legacy)
         with self.assertRaises(ValueError):
             bind_onp_order(legacy, order, order["sha256"], "blocked")
@@ -284,7 +306,10 @@ class MatchedRunTests(unittest.TestCase):
             _, configuration = invoke(
                 "arm-config", {**common, "arm": "iteration", "seed": 3}, "arm.json"
             )
+            self.assertEqual(protocol["version"], VERSION_V3)
             self.assertEqual(configuration["iteration_repeat_matching"], 1)
+            self.assertIn("verification_dependency_version", configuration)
+            self.assertIsNone(configuration["verification_dependency_version"])
             baseline_path, baseline = invoke(
                 "comparator-plan",
                 {
@@ -518,7 +543,20 @@ class MatchedRunTests(unittest.TestCase):
             legacy["sha256"], "1444fa8685ebb5d1e1169e1969e94213dd97f4f29e9f2816a41be5ce2877fb7d"
         )
         self.assertNotIn("iteration_repeat_matching", legacy)
-        protocol = self.protocol(admission)
+        historical = {key: value for key, value in legacy.items() if key != "sha256"}
+        historical["version"] = VERSION_V2
+        historical["iteration_repeat_matching"] = {"paired_control": None, "iteration": 1}
+        protocol = freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+            version=VERSION_V2,
+        )
+        self.assertEqual(protocol, {**historical, "sha256": rq.freeze(historical)})
         self.assertEqual(protocol["version"], VERSION_V2)
         self.assertEqual(
             protocol["iteration_repeat_matching"], {"paired_control": None, "iteration": 1}

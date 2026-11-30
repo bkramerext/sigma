@@ -21,6 +21,9 @@ from sigma.rq_architecture_profiles import profiles
 
 VERSION = "rq-matched-run-v1"
 VERSION_V2 = "rq-matched-run-v2"
+VERSION_V3 = "rq-matched-run-v3"
+# Pin this protocol revision to the production verification-result-v1 contract.
+VERIFICATION_VERSION_V3 = "verification-result-v1"
 TERMINAL = frozenset(("ended", "failed", "stopped", "completed", "paused"))
 _BUDGET_FIELDS = (
     "version",
@@ -164,6 +167,23 @@ def _controls(record: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def expected_verification_versions(arms: list[str]) -> dict[str, str | None]:
+    """V3 uses the adaptive revision-1 and attention-v2 production admission rule."""
+    roster = profiles()
+    return {
+        arm: VERIFICATION_VERSION_V3 if roster[arm].iteration and roster[arm].attention_v2 else None
+        for arm in arms
+    }
+
+
+def _verify_verification_version(record: dict[str, Any], expected: str | None) -> None:
+    if expected is None:
+        if "verification_dependency_version" in record:
+            raise ValueError("Unexpected frozen verification dependency version")
+    elif record.get("verification_dependency_version") != expected:
+        raise ValueError("Missing or changed frozen verification dependency version")
+
+
 def freeze_protocol(
     admission: dict[str, Any],
     *,
@@ -173,7 +193,7 @@ def freeze_protocol(
     arms: list[str],
     seeds: list[int],
     reviewer_seed: int,
-    version: str = VERSION_V2,
+    version: str = VERSION_V3,
 ) -> dict[str, Any]:
     """Freeze a trusted, pre-dispatch production admission and trial inventory.
 
@@ -182,7 +202,7 @@ def freeze_protocol(
     eligible; a self-generated digest cannot authorize real trials.
     """
     if (
-        version not in (VERSION, VERSION_V2)
+        version not in (VERSION, VERSION_V2, VERSION_V3)
         or not all(_digest(value) for value in (case_sha256, starting_state_sha256, access_sha256))
         or not isinstance(arms, list)
         or len(arms) < 2
@@ -213,10 +233,26 @@ def freeze_protocol(
         "reviewer_seed": reviewer_seed,
         "confirmatory_eligible": False,
     }
-    if version == VERSION_V2:
+    if version in (VERSION_V2, VERSION_V3):
         body["iteration_repeat_matching"] = {
             name: 1 if profiles()[name].iteration else None for name in arms
         }
+    if version == VERSION_V3:
+        config = admission.get("iteration_policy_config")
+        attention = admission.get("obligation_attention")
+        expected = (
+            VERIFICATION_VERSION_V3
+            if (
+                admission.get("iteration_policy_version") == "adaptive-v1"
+                and isinstance(config, dict)
+                and config.get("repeat_matching") == 1
+                and isinstance(attention, dict)
+                and attention.get("version") == "attention-v2"
+            )
+            else None
+        )
+        _verify_verification_version(admission, expected)
+        body["verification_dependency_version"] = expected_verification_versions(arms)
     return {**body, "sha256": rq.freeze(body)}
 
 
@@ -879,12 +915,16 @@ def bind_saved_run(
             or frozen.get("candidate_limit") != 6
             or frozen.get("repeat_limit") != 1
             or (
-                protocol["version"] == VERSION_V2
+                protocol["version"] in (VERSION_V2, VERSION_V3)
                 and frozen.get("repeat_matching") != protocol["iteration_repeat_matching"][arm]
             )
             or frozen != result.get("iteration_policy_config")
         ):
             raise ValueError("Saved adaptive thresholds differ from the frozen arm")
+    if protocol["version"] == VERSION_V3:
+        expected = protocol["verification_dependency_version"][arm]
+        _verify_verification_version(admission, expected)
+        _verify_verification_version(result, expected)
     if (
         not isinstance(admission.get("id"), str)
         or not admission["id"]
@@ -939,4 +979,6 @@ def bind_saved_run(
         "process_diagnostics": _process_diagnostics(result),
         "confirmatory_eligible": False,
     }
+    if protocol["version"] == VERSION_V3:
+        body["verification_dependency_version"] = protocol["verification_dependency_version"][arm]
     return {**body, "sha256": rq.freeze(body)}

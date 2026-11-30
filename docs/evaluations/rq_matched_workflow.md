@@ -30,13 +30,21 @@ uv run --locked --no-sync python -m sigma.rq_matched_workflow comparator-replay 
 
 Register spec fields: admission (actual captured queued saved-record JSON),
 case_sha256, starting_state_sha256, access_sha256, arms (profile names), seeds
-(integer list), reviewer_seed. Registration pins new adaptive revision 1;
-historical protocol v1 can still be reconstructed by existing APIs. The
+(integer list), reviewer_seed. New registration uses rq-matched-run-v3:
+adaptive revision 1 plus a per-arm verification_dependency_version map.
+Only combined adaptive attention-v2 arms pin verification-result-v1; every
+other arm requires the field to be absent from admission and terminal result.
+The saved arm must match the pin exactly. Historical v1/v2 protocols and
+digests can still be reconstructed by the existing APIs, but neither version
+pins this verification behavior; do not use them to qualify new comparisons.
+The
 operator must capture actual queued admissions and terminal raw records
 without modifying them. No command synthesizes an admission.
 
 Additional commands use the same --spec and --out flags: arm-config takes
-arm and seed; onp-order takes order (path), expected_order_sha256 and stage.
+arm and seed (v3 includes the required verification marker or null);
+onp-order takes order (path), expected_order_sha256 and stage. Historical
+v2 and current v3 bind the same canonical ONP order without changing its digest.
 The latter binds the independently retained exploratory order to the frozen
 stage snapshot and block numbers 1..4, with the exact paired/v2 arms.
 Review-export takes trials (each with local envelope, admission and result
