@@ -607,10 +607,10 @@ class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
                 view, strategy, credential, config = await setup(path)
                 contexts = []
 
-                async def handler(request):
+                async def handler(request, captured=contexts):
                     payload = json.loads(request.content)
                     self.assertEqual(payload["text"]["format"]["name"], "research_investigator")
-                    contexts.append(json.loads(payload["input"]))
+                    captured.append(json.loads(payload["input"]))
                     return httpx.Response(200, json=provider_response(investigation(1)))
 
                 with (
@@ -674,7 +674,10 @@ class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_marked_saved_proposals_never_execute_or_invent_result(self):
         for marker in ({"version": "rq-bounded-arm-v1"}, None, {"version": "unknown"}):
             for runtime in ("python", "sage"):
-                with self.subTest(marker=marker, runtime=runtime), TemporaryDirectory() as directory:
+                with (
+                    self.subTest(marker=marker, runtime=runtime),
+                    TemporaryDirectory() as directory,
+                ):
                     path = Path(directory) / "external-computation.sigma"
                     view, strategy, credential, config = await setup(path)
 
@@ -747,16 +750,19 @@ class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
                     sessions._save(str(path), record)
                     with (
                         patch.object(
-                            sessions, "_ensure_supplied_evidence_compilation",
+                            sessions,
+                            "_ensure_supplied_evidence_compilation",
                             new_callable=AsyncMock,
                             return_value=True,
                         ) as upload,
                         patch.object(
-                            sessions, "_ensure_reference_compilation",
+                            sessions,
+                            "_ensure_reference_compilation",
                             new_callable=AsyncMock, return_value=True,
                         ) as compiler,
                         patch.object(
-                            sessions, "_ensure_mandatory_dispatch_preflight",
+                            sessions,
+                            "_ensure_mandatory_dispatch_preflight",
                             new_callable=AsyncMock, return_value=True,
                         ),
                         patch.object(

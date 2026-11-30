@@ -15483,7 +15483,9 @@ def _bounded_arm_compiler_block_reason(record: dict[str, Any]) -> str | None:
     if _bounded_arm_external_marker_invalid(record) or not record.get("strategy_runs"):
         return "Bounded arm external work denied: malformed marker or unsupported legacy session."
     if record.get("uploaded_project_evidence") or record.get("supplied_evidence_compilation"):
-        return "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
+        return (
+            "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
+        )
     compilation = record.get("reference_compilation")
     if (
         not isinstance(compilation, dict)
@@ -15528,7 +15530,9 @@ async def _portfolio_role_call(
         if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
             return False
         if _bounded_arm_external_marker_invalid(initial):
-            raise ProjectError("Malformed bounded arm marker; external work denied before preflight.")
+            raise ProjectError(
+                "Malformed bounded arm marker; external work denied before preflight."
+            )
         initial_branch = next(
             item for item in initial["strategy_runs"] if item["strategy_id"] == strategy_id
         )
@@ -16829,7 +16833,9 @@ async def _execute_pending_python(
                 None,
             )
             if step is None:
-                raise ProjectError("Bounded arm computation proposal has no saved Investigator step.")
+                raise ProjectError(
+                    "Bounded arm computation proposal has no saved Investigator step."
+                )
             if "bounded_arm_execution_unavailable" not in step:
                 step["bounded_arm_execution_unavailable"] = {
                     "runtime": runtime_name,
@@ -21768,6 +21774,79 @@ async def _await_session_execution_slot(session_id: str, path: str) -> bool:
         await asyncio.sleep(0.5)
 
 
+async def _prepare_worker_external_work(
+    session_id: str, path: str
+) -> Literal["blocked", "portfolio", "legacy"]:
+    """Preserve compiler checks while fencing unsupported marked-arm IO."""
+    # Decide from the saved record after waiting for admission. Marked
+    # arms skip both compiler services entirely, never granting IO from
+    # a status string. Ordinary sessions retain their original routes.
+    async with _session_state_lock(session_id):
+        initial = _read(path, session_id)
+        if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+            return "blocked"
+        external_block = _bounded_arm_compiler_block_reason(initial)
+        if external_block:
+            initial["status"] = "paused"
+            initial["current_action"] = "Paused · bounded arm external work"
+            initial["message"] = external_block
+            initial["stopped_at"] = initial.get("stopped_at") or _now()
+            initial["updated_at"] = _now()
+            for branch in initial.get("strategy_runs", []):
+                if branch.get("status") in {"queued", "running"}:
+                    branch["status"] = "paused"
+                    branch["current_action"] = "Paused"
+                    branch["reason"] = external_block
+            _event(initial, "research.bounded_arm_external_work_denied", external_block)
+            _save(path, initial)
+            return "blocked"
+        bounded_external = _bounded_arm_external_guard(initial)
+    # All newly started sessions use the branch-aware path, including a
+    # one-strategy session. The legacy worker below remains only for
+    # persisted records created before per-strategy state existed.
+    if initial.get("strategy_runs"):
+        # Settle Source Material before paid compilation. Missing content
+        # is advisory; corrupted checkpoints and oversized verified inputs
+        # still prevent dispatch.
+        if not bounded_external and not await _ensure_supplied_evidence_compilation(
+            session_id, path
+        ):
+            return "blocked"
+        if not await _ensure_mandatory_dispatch_preflight(session_id, path):
+            return "blocked"
+        if not bounded_external and not await _ensure_reference_compilation(session_id, path):
+            return "blocked"
+        # Keep this gate after the final settled compilation attempt,
+        # before any Investigator wave, including after worker restarts.
+        async with _session_state_lock(session_id):
+            latest = _read(path, session_id)
+            blocked = _strict_compilation_block_reason(latest)
+            if blocked:
+                if latest["status"] not in {
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
+                }:
+                    latest["status"] = "paused"
+                    latest["current_action"] = "Paused · reference compilation required"
+                    latest["message"] = blocked
+                    latest["stopped_at"] = latest.get("stopped_at") or _now()
+                    for branch in latest.get("strategy_runs", []):
+                        if branch.get("status") in {"queued", "running"}:
+                            branch["status"] = "paused"
+                            branch["current_action"] = "Paused · reference compilation"
+                            branch["reason"] = blocked
+                    latest["outcome"] = _outcome(latest)
+                    latest["updated_at"] = _now()
+                    _event(latest, "references.compilation.acceptance_blocked", blocked)
+                    _save(path, latest)
+                return "blocked"
+        return "portfolio"
+    return "legacy"
+
+
 async def _worker(session_id: str, path: str) -> None:
     worker_lock = _worker_lock_path(path, session_id)
     worker_fd = os.open(worker_lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -21797,72 +21876,10 @@ async def _worker(session_id: str, path: str) -> None:
                 return
         if not await _await_session_execution_slot(session_id, path):
             return
-        # Decide from the saved record after waiting for admission. Marked
-        # arms skip both compiler services entirely, never granting IO from
-        # a status string. Ordinary sessions retain their original routes.
-        async with _session_state_lock(session_id):
-            initial = _read(path, session_id)
-            if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
-                return
-            external_block = _bounded_arm_compiler_block_reason(initial)
-            if external_block:
-                initial["status"] = "paused"
-                initial["current_action"] = "Paused · bounded arm external work"
-                initial["message"] = external_block
-                initial["stopped_at"] = initial.get("stopped_at") or _now()
-                initial["updated_at"] = _now()
-                for branch in initial.get("strategy_runs", []):
-                    if branch.get("status") in {"queued", "running"}:
-                        branch["status"] = "paused"
-                        branch["current_action"] = "Paused"
-                        branch["reason"] = external_block
-                _event(initial, "research.bounded_arm_external_work_denied", external_block)
-                _save(path, initial)
-                return
-            bounded_external = _bounded_arm_external_guard(initial)
-        # All newly started sessions use the branch-aware path, including a
-        # one-strategy session. The legacy worker below remains only for
-        # persisted records created before per-strategy state existed.
-        if initial.get("strategy_runs"):
-            # Settle Source Material before paid compilation. Missing content
-            # is advisory; corrupted checkpoints and oversized verified inputs
-            # still prevent dispatch.
-            if not bounded_external and not await _ensure_supplied_evidence_compilation(
-                session_id, path
-            ):
-                return
-            if not await _ensure_mandatory_dispatch_preflight(session_id, path):
-                return
-            if not bounded_external and not await _ensure_reference_compilation(session_id, path):
-                return
-            # Keep this gate after the final settled compilation attempt,
-            # before any Investigator wave, including after worker restarts.
-            async with _session_state_lock(session_id):
-                latest = _read(path, session_id)
-                blocked = _strict_compilation_block_reason(latest)
-                if blocked:
-                    if latest["status"] not in {
-                        "paused",
-                        "stopped",
-                        "ended",
-                        "completed",
-                        "failed",
-                    }:
-                        latest["status"] = "paused"
-                        latest["current_action"] = "Paused · reference compilation required"
-                        latest["message"] = blocked
-                        latest["stopped_at"] = latest.get("stopped_at") or _now()
-                        for branch in latest.get("strategy_runs", []):
-                            if branch.get("status") in {"queued", "running"}:
-                                branch["status"] = "paused"
-                                branch["current_action"] = "Paused · reference compilation"
-                                branch["reason"] = blocked
-                        latest["outcome"] = _outcome(latest)
-                        latest["updated_at"] = _now()
-                        _event(latest, "references.compilation.acceptance_blocked", blocked)
-                        _save(path, latest)
-                    return
+        route = await _prepare_worker_external_work(session_id, path)
+        if route == "portfolio":
             await _portfolio_worker(session_id, path)
+        if route != "legacy":
             return
         while True:
             record = _read(path, session_id)
