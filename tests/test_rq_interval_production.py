@@ -246,7 +246,7 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                 requests = []
                 premature = abandon and arm == "iteration_schedule"
 
-                async def handler(request, requests=requests):
+                async def handler(request, requests=requests, premature=premature):
                     payload = json.loads(request.content)
                     context = json.loads(payload["input"])
                     role = payload["text"]["format"]["name"].removeprefix("research_")
