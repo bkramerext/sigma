@@ -86,7 +86,9 @@ def public_cases() -> list[dict[str, Any]]:
 
 
 def validate_case(case: dict[str, Any]) -> None:
-    if case not in public_cases():
+    if not isinstance(case, dict) or case.get("sha256") != rq_benchmarks.freeze(
+        {key: value for key, value in case.items() if key != "sha256"}
+    ) or case not in public_cases():
         raise ValueError("Unknown or changed public development manifest")
 
 
