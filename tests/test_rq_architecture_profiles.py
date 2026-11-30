@@ -161,9 +161,22 @@ class MatchedRunTests(unittest.TestCase):
             seeds=[1, 2, 3, 4],
             reviewer_seed=5,
         )
+        # Pinned canonical YELLOW order for these two synthetic digests.
+        slots = [
+            ("blocked", 3, 1),
+            ("pre_stagnation", 4, 0),
+            ("blocked", 2, 0),
+            ("pre_stagnation", 2, 0),
+            ("blocked", 4, 0),
+            ("blocked", 1, 1),
+            ("pre_stagnation", 3, 1),
+            ("pre_stagnation", 1, 1),
+        ]
+        arms = ["paired_control", "combined_deterministic_v2"]
         body = {
             "version": "rq-onp-order-v1",
             "phase": "exploratory",
+            "seed": 99620261129,
             "planning_only": True,
             "held_out": False,
             "confirmatory_eligible": False,
@@ -171,26 +184,41 @@ class MatchedRunTests(unittest.TestCase):
             "blocks": [
                 {
                     "stage": stage,
-                    "snapshot_sha256": digest,
+                    "snapshot_sha256": ("e" if stage == "blocked" else "a") * 64,
                     "block": block,
-                    "arms": (
-                        ["paired_control", "combined_deterministic_v2"]
-                        if block % 2
-                        else ["combined_deterministic_v2", "paired_control"]
-                    ),
+                    "arms": [arms[first], arms[1 - first]],
                 }
-                for stage, digest in (("blocked", "e" * 64), ("pre_stagnation", "a" * 64))
-                for block in (3, 1, 4, 2)
+                for stage, block, first in slots
             ],
         }
         order = {**body, "sha256": rq.freeze(body)}
         bound = bind_onp_order(protocol, order, order["sha256"], "blocked")
-        self.assertEqual([row["block"] for row in bound["blocks"]], [3, 1, 4, 2])
+        self.assertEqual([row["block"] for row in bound["blocks"]], [3, 2, 4, 1])
         self.assertFalse(bound["confirmatory_eligible"])
         with self.assertRaises(ValueError):
             bind_onp_order(protocol, order, order["sha256"], "pre_stagnation")
         with self.assertRaises(ValueError):
             bind_onp_order(protocol, order, "0" * 64, "blocked")
+        changed = deepcopy(body)
+        changed["blocks"].reverse()
+        for invalid in ({**body, "seed": 0}, changed):
+            digest = rq.freeze(invalid)
+            with self.assertRaises(ValueError):
+                bind_onp_order(protocol, {**invalid, "sha256": digest}, digest, "blocked")
+        for bad_digest in ("invalid", oracles.public_cases()[0]["sha256"]):
+            invalid = deepcopy(body)
+            for row in invalid["blocks"]:
+                if row["stage"] == "pre_stagnation":
+                    row["snapshot_sha256"] = bad_digest
+            digest = rq.freeze(invalid)
+            with self.assertRaises(ValueError):
+                bind_onp_order(protocol, {**invalid, "sha256": digest}, digest, "blocked")
+        legacy = {key: value for key, value in protocol.items() if key != "sha256"}
+        legacy["version"] = VERSION
+        legacy.pop("iteration_repeat_matching")
+        legacy["sha256"] = rq.freeze(legacy)
+        with self.assertRaises(ValueError):
+            bind_onp_order(legacy, order, order["sha256"], "blocked")
 
     def test_local_offline_workflow_register_packet_compare_and_reject_overwrite(self):
         with TemporaryDirectory() as directory:
@@ -258,10 +286,48 @@ class MatchedRunTests(unittest.TestCase):
                         }
                     ],
                 },
-                "visible.json"
+                "visible.json",
             )
             self.assertEqual(visible, [envelope["packet"]])
             self.assertNotIn("private_binding", visible[0])
+            another_admission = deepcopy(admission)
+            another_admission["id"] = "another-run"
+            another_result = deepcopy(result)
+            another_result["id"] = another_admission["id"]
+            another_admission_path = write("another-admission.json", another_admission)
+            another_result_path = write("another-result.json", another_result)
+            another_packet, _ = invoke(
+                "packet",
+                {
+                    **common,
+                    "arm": "paired_control",
+                    "seed": 3,
+                    "admission": another_admission_path,
+                    "result": another_result_path,
+                },
+                "another-packet.json",
+            )
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "review-export",
+                    {
+                        **common,
+                        "trials": [
+                            {
+                                "envelope": str(packet_path),
+                                "admission": admission_path,
+                                "result": result_path,
+                            },
+                            {
+                                "envelope": str(another_packet),
+                                "admission": another_admission_path,
+                                "result": another_result_path,
+                            },
+                        ],
+                    },
+                    "duplicate.json",
+                )
+            self.assertFalse((root / "duplicate.json").exists())
             report_spec = {
                 **common,
                 "trials": [

@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from sigma import rq_benchmarks as rq
+from sigma.rq_case_oracles import public_cases
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_matched_comparator import (
     freeze_comparator,
@@ -21,7 +23,7 @@ from sigma.rq_matched_comparator import (
     scientific_starting_input,
 )
 from sigma.rq_matched_review import compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import freeze_protocol
+from sigma.rq_matched_runs import VERSION_V2, freeze_protocol
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 
@@ -48,55 +50,83 @@ def bind_onp_order(
 ) -> dict[str, Any]:
     """Bind an independently registered exploratory order, never authorize execution."""
     if (
-        order.get("sha256") != expected_order_sha256
-        or rq.freeze({key: value for key, value in order.items() if key != "sha256"})
-        != expected_order_sha256
-        or order.get("version") != "rq-onp-order-v1"
-        or order.get("phase") != "exploratory"
-        or order.get("planning_only") is not True
-        or order.get("held_out") is not False
-        or order.get("confirmatory_eligible") is not False
-        or stage not in ("pre_stagnation", "blocked")
+        stage not in ("pre_stagnation", "blocked")
+        or protocol.get("version") != VERSION_V2
+        or protocol.get("iteration_repeat_matching")
+        != {"paired_control": None, "combined_deterministic_v2": 1}
+        or protocol.get("sha256")
+        != rq.freeze({key: value for key, value in protocol.items() if key != "sha256"})
     ):
-        raise ValueError("Invalid exploratory ONP order")
-    blocks = order["blocks"]
-    arms = {"paired_control", "combined_deterministic_v2"}
-    if (
-        not isinstance(blocks, list)
-        or len(blocks) != 8
-        or order.get("arm_count") != 16
-        or {row["stage"] for row in blocks} != {"blocked", "pre_stagnation"}
-    ):
+        raise ValueError("Invalid exploratory protocol")
+    blocks = order.get("blocks")
+    if not isinstance(blocks, list) or len(blocks) != 8:
         raise ValueError("Incomplete exploratory order")
-    snapshots = set()
+    snapshots: dict[str, str] = {}
     for label in ("blocked", "pre_stagnation"):
-        group = [row for row in blocks if row["stage"] == label]
-        hashes = {row["snapshot_sha256"] for row in group}
+        group = [row for row in blocks if isinstance(row, dict) and row.get("stage") == label]
+        if len(group) != 4:
+            raise ValueError("Incomplete exploratory stage")
+        digest = group[0].get("snapshot_sha256")
         if (
-            len(group) != 4
-            or {row["block"] for row in group} != {1, 2, 3, 4}
-            or len(hashes) != 1
-            or any(len(row["arms"]) != 2 or set(row["arms"]) != arms for row in group)
-            or sum(row["arms"][0] == "paired_control" for row in group) != 2
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)
+            or any(row.get("snapshot_sha256") != digest for row in group)
         ):
-            raise ValueError("Invalid exploratory block or counterbalance")
-        snapshots.update(hashes)
-    if len(snapshots) != 2:
-        raise ValueError("Exploratory stages require distinct snapshots")
-    rows = [row for row in blocks if row["stage"] == stage]
-    if (
-        len(rows) != 4
-        or {row["block"] for row in rows} != set(protocol["seeds"])
-        or protocol["seeds"] != [1, 2, 3, 4]
-        or set(protocol["arms"]) != arms
-        or any(
-            set(row["arms"]) != arms
-            or len(row["arms"]) != 2
-            or row["snapshot_sha256"] != protocol["starting_state_sha256"]
-            for row in rows
+            raise ValueError("Invalid historical snapshot digest")
+        snapshots[label] = digest
+    if len(set(snapshots.values())) != 2 or {
+        row["sha256"] for row in public_cases()
+    }.intersection(snapshots.values()):
+        raise ValueError("Distinct nonpublic historical snapshots required")
+
+    # Exact pinned YELLOW rq-onp-order-v1 contract. Rebuild the entire order
+    # rather than accepting arbitrary rehashed stage/arm arrangements.
+    seed = 99620261129
+
+    def rank(*fields: object) -> str:
+        return sha256(
+            "|".join(str(field) for field in ("rq-trial-order-v1", seed, *fields)).encode()
+        ).hexdigest()
+
+    arm_order = ("paired_control", "combined_deterministic_v2")
+    canonical: list[dict[str, Any]] = []
+    for label, digest in sorted(snapshots.items()):
+        first = int(rank("onp", "exploratory", label, digest, "first"), 16) % 2
+        for block in range(4):
+            index = (first + block) % 2
+            canonical.append(
+                {
+                    "stage": label,
+                    "snapshot_sha256": digest,
+                    "block": block + 1,
+                    "arms": [arm_order[index], arm_order[1 - index]],
+                }
+            )
+    canonical.sort(
+        key=lambda row: rank(
+            "onp", "exploratory", row["stage"], row["snapshot_sha256"], row["block"]
         )
+    )
+    expected = {
+        "version": "rq-onp-order-v1",
+        "phase": "exploratory",
+        "seed": seed,
+        "blocks": canonical,
+        "arm_count": 16,
+        "planning_only": True,
+        "held_out": False,
+        "confirmatory_eligible": False,
+    }
+    if (
+        rq.freeze(expected) != expected_order_sha256
+        or order != {**expected, "sha256": expected_order_sha256}
+        or protocol["seeds"] != [1, 2, 3, 4]
+        or set(protocol["arms"]) != set(arm_order)
+        or snapshots[stage] != protocol["starting_state_sha256"]
     ):
-        raise ValueError("ONP order differs from frozen stage controls")
+        raise ValueError("ONP order differs from canonical frozen stage controls")
+    rows = [row for row in canonical if row["stage"] == stage]
     body = {
         "protocol_sha256": protocol["sha256"],
         "order_sha256": expected_order_sha256,
@@ -147,6 +177,9 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
         )
     if action == "review-export":
         envelopes = []
+        slots: set[tuple[str, int]] = set()
+        run_ids: set[str] = set()
+        output_digests: set[str] = set()
         for row in spec["trials"]:
             envelope = _load(row["envelope"])
             run = envelope["private_binding"]["run"]
@@ -160,6 +193,16 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             )
             if rebuilt != envelope:
                 raise ValueError("Unmatched review packet")
+            slot = (run["arm"], run["seed"])
+            if (
+                slot in slots
+                or run["run_id"] in run_ids
+                or run["saved_output_sha256"] in output_digests
+            ):
+                raise ValueError("Duplicate review trial")
+            slots.add(slot)
+            run_ids.add(run["run_id"])
+            output_digests.add(run["saved_output_sha256"])
             envelopes.append(rebuilt)
         return ordered_packets(envelopes)
     if action == "packet":

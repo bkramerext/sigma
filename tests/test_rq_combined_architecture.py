@@ -555,9 +555,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     research_curation_service,
                     "models",
                     new=AsyncMock(
-                        return_value={
-                            "models": [{"id": "gpt-6-luna", "availability": "available"}]
-                        }
+                        return_value={"models": [{"id": "gpt-6-luna", "availability": "available"}]}
                     ),
                 ),
             ):
@@ -681,8 +679,42 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIsNone(usage["reported_total_tokens"])
                     self.assertFalse(usage["settled_receipts_complete"])
-                    self.assertEqual(usage["known_input_tokens"], (16 + len(attempts)) * 120)
-                    self.assertEqual(usage["known_output_tokens"], (16 + len(attempts)) * 80)
+                    receipts = saved["hard_budget_ledger"]["calls"]
+                    research = [row for row in receipts if row.get("purpose") in (None, "research")]
+                    supervisor = [row for row in receipts if row.get("purpose") == "supervisor"]
+                    compiler = [
+                        row
+                        for row in receipts
+                        if row.get("purpose") in ("compiler", "reference_compiler")
+                    ]
+                    self.assertEqual(len(research), 16)
+                    self.assertEqual(len(supervisor), 8)
+                    self.assertEqual(compiler, [])
+                    self.assertEqual(len(receipts), len(research) + len(supervisor) + len(attempts))
+                    for receipt in research:
+                        self.assertEqual(receipt["status"], "settled")
+                        self.assertEqual(receipt["input_tokens"], 120)
+                        self.assertEqual(receipt["output_tokens"], 80)
+                    for receipt in supervisor:
+                        self.assertEqual(receipt["status"], "settled")
+                        self.assertEqual(receipt["input_tokens"], 7)
+                        self.assertEqual(receipt["output_tokens"], 2)
+                    groups = usage["by_role"]
+                    for role in ("investigator", "skeptic"):
+                        self.assertEqual(groups[role]["attempts"], 8)
+                        self.assertEqual(groups[role]["settled_tokens"], 8 * 200)
+                    self.assertEqual(groups["supervisor"]["attempts"], len(supervisor))
+                    self.assertEqual(groups["supervisor"]["settled_tokens"], len(supervisor) * 9)
+                    self.assertEqual(
+                        groups["obligation_curation"]["settled_tokens"], len(attempts) * 200
+                    )
+                    self.assertNotIn("reference_compiler", groups)
+                    self.assertEqual(
+                        usage["known_input_tokens"], (16 + len(attempts)) * 120 + 8 * 7
+                    )
+                    self.assertEqual(
+                        usage["known_output_tokens"], (16 + len(attempts)) * 80 + 8 * 2
+                    )
                 else:
                     self.assertEqual(auxiliary_requests, [])
             if restart:
