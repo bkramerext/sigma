@@ -8019,26 +8019,18 @@ def _funding_source_for(credential: Mapping[str, Any]) -> str:
     return "sponsored_chatgpt" if _is_sponsored_credential(credential) else "personal_chatgpt"
 
 
-async def _bounded_arm_credential(
-    marker: dict[str, Any], *, require_claim: bool = True
-) -> Any:
+async def _bounded_arm_credential(marker: dict[str, Any], *, require_claim: bool = True) -> Any:
     """Resolve a local API key without account refresh or model discovery."""
     from sigma import chatgpt_auth, personal_browser
     from sigma.openai_connection import AuthContext
 
-    if (
-        cloud_workspaces.enabled()
-        or cloud_research.billing_enabled()
-        or personal_browser.enabled()
-    ):
+    if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
         raise ProjectError("Bounded arm permits only direct local API-key transport")
     preferences = await chatgpt_auth.preferences()
     if preferences.get("mode") != "api_key":
         raise ProjectError("Bounded arm requires API-key mode")
     token = os.environ.get("OPENAI_API_KEY", "").strip()
-    rq_bounded_admission.validate_credential(
-        marker, token, "api_key", require_claim=require_claim
-    )
+    rq_bounded_admission.validate_credential(marker, token, "api_key", require_claim=require_claim)
     return AuthContext(token=token, mode="api_key", status="connected", identity="api_key")
 
 
@@ -8386,7 +8378,9 @@ async def start_session(
                 if preview_only:
                     raise ProjectError("Bounded preview requires an unused project")
                 if arm_marker is not None:
-                    rq_bounded_admission.validate_saved_arm(existing, view.path, check_deadline=False)
+                    rq_bounded_admission.validate_saved_arm(
+                        existing, view.path, check_deadline=False
+                    )
                 return _public(_recover(existing))
             if arm_marker is not None and records:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
@@ -10160,7 +10154,10 @@ async def _call_provider(
     if arm_marker is not None:
         try:
             latest = _read(record["project_path"], record["id"])
-            if rq_bounded_admission.validate_saved_arm(latest, record["project_path"]) != arm_marker:
+            if (
+                rq_bounded_admission.validate_saved_arm(latest, record["project_path"])
+                != arm_marker
+            ):
                 raise ProjectError("Bounded arm changed before role transport")
             if latest.get("status") not in {"queued", "running"}:
                 raise ProjectError("Bounded arm stopped before role transport")

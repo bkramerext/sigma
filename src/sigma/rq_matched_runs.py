@@ -418,9 +418,8 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
                 "reference_compiler",
             )
             or role in ("investigator", "skeptic")
-            and purpose not in (
-                ("role",) if "matched_arm_admission" in record else (None, "research")
-            )
+            and purpose
+            not in (("role",) if "matched_arm_admission" in record else (None, "research"))
             or role == "supervisor"
             and purpose != "supervisor"
             or role == "obligation_curation"
