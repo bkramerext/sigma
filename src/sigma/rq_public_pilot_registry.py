@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, uuid5
 
 from sigma import rq_benchmarks as rq
 from sigma import rq_bounded_admission as bounded
@@ -23,11 +23,12 @@ from sigma.rq_matched_runs import _controls
 
 VERSION = "rq-public-pilot-registry-bridge-v2"
 PROJECTION_VERSION = "rq-logical-physical-projection-v1"
+SLOT_NAMESPACE = uuid5(NAMESPACE_URL, "https://github.com/bkramerext/sigma/rq-public-pilot-registry")
 
 
 def _slot_uuid(slot: dict[str, Any]) -> str:
     # The original complete 256-bit slot ID remains bound in the bridge.
-    return str(UUID(hex=slot["slot_id"][:32], version=5))
+    return str(uuid5(SLOT_NAMESPACE, slot["slot_id"]))
 
 
 def _strict_limits(record: dict[str, Any]) -> dict[str, Any]:

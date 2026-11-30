@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import test_rq_architecture_profiles as matched_profiles
 
@@ -146,6 +146,14 @@ class PublicRegistryBridgeTests(unittest.TestCase):
                         **args,
                     )
                 self.assertEqual(len({r["registry_marker"]["slot_id"] for r in frozen["slots"]}), 4)
+                namespace = uuid5(
+                    NAMESPACE_URL, "https://github.com/bkramerext/sigma/rq-public-pilot-registry"
+                )
+                for row in frozen["slots"]:
+                    self.assertEqual(
+                        row["registry_marker"]["slot_id"],
+                        str(uuid5(namespace, row["pilot_slot_id"])),
+                    )
                 first = plan["slots"][0]["slot_id"]
                 altered = deepcopy(queued)
                 altered[first]["hard_budget_ledger"]["total_output_token_limit"] += 1
