@@ -161,3 +161,24 @@ reviewer cost remains separately recorded and its price basis unverified.
 Known saved provider response IDs (including audit response IDs) fence external
 receipt reuse across all submitted trials. Missing saved response identities
 leave disjointness unverified, even if the supplied external inventory is complete.
+
+### Optional external request-cap evidence (v2 inventory)
+
+The existing compare command also accepts rq-recorded-overhead-v2. A retained
+provider request may supply request_body (exact UTF-8 JSON text) and
+request_body_sha256 (SHA-256 of those exact bytes). The evaluator validates
+the digest and observes the positive integer max_output_tokens field of a
+Responses-style request. Duplicate JSON fields and nonfinite JSON constants
+are rejected as ambiguous or invalid.
+Unsupported or missing caps remain unknown, but independently observable
+input-byte bounds and minimum input liability are still checked. It reuses
+the frozen treatment ledger reservation helper on an empty ledger to
+identify a request that could never fit even in an empty arm. A requested cap
+above the frozen ceiling, reported usage above the request cap, or an unknown
+hold below the reconstructed reservation disqualifies session comparison.
+Reviewer resources remain separate. Raw requests never appear in the report;
+only observed cap values, missing counts and violations do. Historical v1
+inventories retain their previous interpretation. This is a post-hoc audit
+of independently retained evidence, NOT verification of actual pre-dispatch
+ordering, concurrent combined headroom, non-provider tool computation or
+custody. The complete combined enforcement gate remains false.
