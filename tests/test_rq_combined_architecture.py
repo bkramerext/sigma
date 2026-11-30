@@ -211,7 +211,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await wait_for(path, started["id"])
                 if restart:
-                    self.assertEqual(len(crash_images), 1, "Expected committed parked-pair boundary")
+                    self.assertEqual(
+                        len(crash_images), 1, "Expected committed parked-pair boundary"
+                    )
                     crash_snapshot = crash_images[0]
                     self.assertEqual(len(requests), 6)
                     preserved = [row["id"] for row in crash_snapshot["artifacts"]]
