@@ -32,6 +32,7 @@ from sigma import (
     research_context_access,
     research_curation_service,
     research_supplied_evidence,
+    session_log,
 )
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, create_strategy
@@ -2031,52 +2032,58 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         control = profiles()["paired_control"]
         observations = []
         with TemporaryDirectory() as directory:
-            for version in ("legacy-v1", "paired-v1"):
-                path = Path(directory) / f"compiled-{version}.sigma"
-                with patch.dict(
-                    os.environ,
-                    {
-                        **control.experiment_environment(),
-                        "SIGMA_RESEARCH_ITERATION_CONTRACT": version,
-                    },
-                ):
-                    await verify_compilation(path, multiple_strategies=True)
-                saved = sessions._all(str(path))[0]
-                self.assertEqual(saved["iteration_contract_version"], version)
-                self.assertEqual(len(saved["strategy_runs"]), 2)
-                self.assertEqual(len(saved["artifacts"]), 4)
-                self.assertEqual(saved["calls_used"], 8)
-                stage = saved["reference_compilation"]
-                self.assertEqual(stage["status"], "completed")
-                self.assertEqual(len(stage["attempts"]), 1)
-                self.assertEqual(
-                    saved["outcome"]["source_material"]["compilation"]["guidance"],
-                    stage["guidance"],
-                )
-                titles = {
-                    row["strategy_id"]: row["strategy_title"] for row in saved["strategy_runs"]
-                }
-                outcomes = sorted(
-                    (
-                        titles[row["strategy_id"]],
-                        row["strategy_cycle"],
-                        row["claim_or_question"],
-                        row["method"],
-                        row["coordinator_decision"],
-                        row["next_question"],
-                    )
-                    for row in saved["artifacts"]
-                )
-                observations.append(
-                    (
+            try:
+                for version in ("legacy-v1", "paired-v1"):
+                    path = Path(directory) / f"compiled-{version}.sigma"
+                    with patch.dict(
+                        os.environ,
+                        {
+                            **control.experiment_environment(),
+                            "SIGMA_RESEARCH_ITERATION_CONTRACT": version,
+                        },
+                    ):
+                        await verify_compilation(path, multiple_strategies=True)
+                    saved = sessions._all(str(path))[0]
+                    self.assertEqual(saved["iteration_contract_version"], version)
+                    self.assertEqual(len(saved["strategy_runs"]), 2)
+                    self.assertEqual(len(saved["artifacts"]), 4)
+                    self.assertEqual(saved["calls_used"], 8)
+                    stage = saved["reference_compilation"]
+                    self.assertEqual(stage["status"], "completed")
+                    self.assertEqual(len(stage["attempts"]), 1)
+                    self.assertEqual(
+                        saved["outcome"]["source_material"]["compilation"]["guidance"],
                         stage["guidance"],
-                        stage["guidance_sha256"],
-                        stage["selected_source_ids"],
-                        stage["omitted_source_ids"],
-                        stage["token_usage"],
-                        outcomes,
                     )
-                )
+                    titles = {
+                        row["strategy_id"]: row["strategy_title"] for row in saved["strategy_runs"]
+                    }
+                    outcomes = sorted(
+                        (
+                            titles[row["strategy_id"]],
+                            row["strategy_cycle"],
+                            row["claim_or_question"],
+                            row["method"],
+                            row["coordinator_decision"],
+                            row["next_question"],
+                        )
+                        for row in saved["artifacts"]
+                    )
+                    observations.append(
+                        (
+                            stage["guidance"],
+                            stage["guidance_sha256"],
+                            stage["selected_source_ids"],
+                            stage["omitted_source_ids"],
+                            stage["token_usage"],
+                            outcomes,
+                        )
+                    )
+            finally:
+                # wait_for() settles the research worker, but diagnostic writes
+                # are independent daemon queues. Drain them before deleting the
+                # temporary project, even if a parity assertion fails.
+                await asyncio.to_thread(session_log.flush)
         self.assertEqual(observations[0], observations[1])
 
     async def test_attributable_peer_reopens_after_result_budget_changes(self):
