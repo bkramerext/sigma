@@ -209,6 +209,36 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                 and row["cycle"] == 2
             )
             self.assertEqual(step["provider_input_audit"]["request_body_bytes"], len(encoded))
+            # Reconcile the full actual dispatch inventory, not the initial ranked list.
+            for accepted in saved["steps"]:
+                key = (accepted["strategy_id"], accepted["role"], accepted["cycle"])
+                actual, body = requests[key]
+                audit = accepted["provider_input_audit"]
+                self.assertEqual(audit["request_body_bytes"], len(body))
+                self.assertEqual(audit["request_body_sha256"], hashlib.sha256(body).hexdigest())
+                self.assertEqual(accepted["token_usage"]["input_tokens"], 120)
+                self.assertEqual(accepted["token_usage"]["output_tokens"], 80)
+                self.assertEqual(
+                    audit["final_context_access"],
+                    actual["context_manifest"]["final_evidence_selection"],
+                )
+                self.assertLessEqual(len(body), sessions._agent_wire_guard_bytes(saved))
+                inventory = audit["final_dispatch_inventory"].get("other_strategy_evidence", {})
+                entries = inventory.get("entries", {})
+                for identifier, source in actual["evidence_catalog"]["peer"].items():
+                    self.assertEqual(
+                        entries[identifier]["status"],
+                        "conflicted" if source["conflicted"] else source["availability"],
+                    )
+                    self.assertNotEqual(entries[identifier]["status"], "omitted")
+                if accepted["role"] == "skeptic":
+                    self.assertEqual(
+                        actual["current_peer_access"]["status"], "complete_saved_output_supplied"
+                    )
+                    self.assertEqual(
+                        actual["investigator_output"]["assumptions"],
+                        [f"Assumption {accepted['cycle']}"],
+                    )
 
     async def test_requested_oversized_saved_history_delivered_as_incomplete_extract(self):
         """Exercise an actual role request against a saved >48KB historical artifact."""
@@ -273,9 +303,9 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
             before = member.read_bytes()
             projected = {key: original[key] for key in _HISTORY_FIELDS if key in original}
             projected["retrieval_requested"] = True
-            encoded_original = json.dumps(
-                projected, ensure_ascii=False, sort_keys=True
-            ).encode("utf-8")
+            encoded_original = json.dumps(projected, ensure_ascii=False, sort_keys=True).encode(
+                "utf-8"
+            )
             self.assertGreater(len(encoded_original), 48_000)
             digest = hashlib.sha256(encoded_original).hexdigest()
             sessions.save_limits(
