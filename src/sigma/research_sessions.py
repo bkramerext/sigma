@@ -199,6 +199,10 @@ MAX_CONTEXT_OMISSION_POINTERS = 32
 MAX_CONTEXT_MANIFEST_BYTES = 12_000
 MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY = 24
 MAX_PRIOR_OBLIGATION_CONTEXT_BYTES = 64_000
+# An opt-in attention session freezes a larger pool, not a larger model prompt.
+# Preserve the independent hard role-wire and session record guards.
+MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY = 512
+MAX_ATTENTION_PRIOR_OBLIGATION_BYTES = 1_000_000
 MAX_OBLIGATION_SOURCE_ARTIFACTS = 32
 MAX_RESEARCH_RESPONSE_BYTES = 8_000_000
 MAX_SESSION_INTERVENTIONS = 24
@@ -8149,6 +8153,11 @@ async def start_session(
                 record["strategy_ids"],
                 diagnostics=cloud_research.billing_enabled(),
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
+                attention_snapshot=(
+                    attention_version == ATTENTION_VERSION
+                    and paired_scheduler
+                    and not frozen_session_settings.get("brainstorm_mode")
+                ),
             )
             # Historical obligations are bounded for provider context, not for
             # research admission. Omitted IDs/counts remain frozen in the session
@@ -18780,6 +18789,7 @@ def _prior_session_obligations_index(
     *,
     diagnostics: bool = False,
     legacy_wire: bool = False,
+    attention_snapshot: bool = False,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -18789,6 +18799,17 @@ def _prior_session_obligations_index(
     dict[str, list[dict[str, str]]],
 ]:
     """Freeze scoped unresolved obligations from completed history for this session."""
+    attention_snapshot = attention_snapshot and not legacy_wire
+    count_limit = (
+        MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY
+        if attention_snapshot
+        else MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY
+    )
+    byte_limit = (
+        MAX_ATTENTION_PRIOR_OBLIGATION_BYTES
+        if attention_snapshot
+        else MAX_PRIOR_OBLIGATION_CONTEXT_BYTES
+    )
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, [], {}, {}, {}
     selected: list[dict[str, Any]] = []
@@ -18833,6 +18854,7 @@ def _prior_session_obligations_index(
         unresolved = [
             item for item in ledger if item.get("status") in obligation_lifecycle.OPEN_STATES
         ]
+        wanted: set[str] = set()
         if not legacy_wire:
             # Retain the already-supported prerequisite rows before dependents.
             # If the bounded snapshot omits one, it remains visibly unavailable.
@@ -18853,10 +18875,35 @@ def _prior_session_obligations_index(
             ]
         else:
             prerequisites = []
-        unresolved.sort(
-            key=lambda item: (item.get("source_artifact_count", 0), item.get("obligation_id", "")),
-            reverse=True,
-        )
+        order = {item["obligation_id"]: index for index, item in enumerate(ledger)}
+        if attention_snapshot:
+            # Reserve room for each strategy rather than filling the entire
+            # historical pool with the first branch. Admission priorities are
+            # separate from the chronological ordering used by dispatch.
+            branch_byte_limit = byte_limit // max(1, len(set(strategy_ids)))
+            selected_before = len(selected)
+
+            def priority(item: dict[str, Any]) -> tuple[bool, int]:
+                importance = item.get("importance")
+                protected = (
+                    item["obligation_id"] in wanted
+                    or not item.get("text_complete", True)
+                    or isinstance(importance, dict)
+                    and importance.get("level") == "objective_blocking"
+                )
+                return not protected, -order[item["obligation_id"]]
+
+            unresolved.sort(key=priority)
+        else:
+            branch_byte_limit = byte_limit
+            selected_before = 0
+            unresolved.sort(
+                key=lambda item: (
+                    item.get("source_artifact_count", 0),
+                    item.get("obligation_id", ""),
+                ),
+                reverse=True,
+            )
         for obligation in [*prerequisites, *unresolved]:
             compact = {
                 "obligation_id": obligation["obligation_id"],
@@ -18926,7 +18973,7 @@ def _prior_session_obligations_index(
             )
             if (
                 len([item for item in selected if item.get("strategy_id") == strategy_id])
-                >= MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY
+                >= count_limit
             ):
                 omitted_count += 1
                 omitted_ids.append(compact["obligation_id"])
@@ -18940,16 +18987,19 @@ def _prior_session_obligations_index(
                         }
                     )
                 continue
-            if _json_bytes([*selected, compact]) > MAX_PRIOR_OBLIGATION_CONTEXT_BYTES:
+            if _json_bytes([*selected[selected_before:], compact]) > branch_byte_limit:
                 # Keep every obligation's full text and scope when repeated
                 # provenance pointers, rather than the obligations themselves,
                 # are what exceed the frozen context budget. The complete
                 # references remain in their durable source artifacts; this
                 # snapshot keeps the first and latest pointers and records how
                 # many intermediate pointers were compacted.
-                selected = [_compact_prior_obligation_references(item) for item in selected]
+                selected[selected_before:] = [
+                    _compact_prior_obligation_references(item)
+                    for item in selected[selected_before:]
+                ]
                 compact = _compact_prior_obligation_references(compact)
-            if _json_bytes([*selected, compact]) > MAX_PRIOR_OBLIGATION_CONTEXT_BYTES:
+            if _json_bytes([*selected[selected_before:], compact]) > branch_byte_limit:
                 omitted_count += 1
                 omitted_ids.append(compact["obligation_id"])
                 omitted_by_strategy[strategy_id] = omitted_by_strategy.get(strategy_id, 0) + 1
@@ -18963,6 +19013,10 @@ def _prior_session_obligations_index(
                     )
                 continue
             selected.append(compact)
+        if attention_snapshot:
+            selected[selected_before:] = sorted(
+                selected[selected_before:], key=lambda item: order[item["obligation_id"]]
+            )
     if diagnostics:
         try:
             from sigma.sponsor_diagnostics import record as write_diagnostic

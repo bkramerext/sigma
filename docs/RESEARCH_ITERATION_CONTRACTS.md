@@ -124,3 +124,13 @@ by this initial projection. The synthetic 199-row case and production wire
 fixture are not empirical quality evidence. Model-assisted grouping, durable
 administrative operations, source reopening and full historical retrieval remain
 outstanding.
+
+The opt-in historical snapshot now has a distinct saved-pool ceiling of 512
+rows per strategy and approximately 1 MB total shared evenly across strategies.
+It prioritizes critical items and dependencies before routine history, restores
+chronological ordering before dispatch, and retains existing omission accounting.
+Legacy snapshots keep their original 24-row and 64 KB limits. The larger
+snapshot is not itself model context: the attention policy and hard wire guard
+still apply. A synthetic 199-row snapshot test checks this distinction. Routine
+dependency deferral is reversible when the prerequisite receives an
+accepted exact-wire disposition; critical obligations remain visible.

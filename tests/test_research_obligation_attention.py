@@ -146,6 +146,32 @@ class AttentionTests(unittest.TestCase):
         ledger[0]["status"] = "unresolved"
         self.assertNotIn("dependent", project_attention(ledger).active_ids)
 
+    def test_history_snapshot_retains_199_rows_before_attention_projection(self):
+        ledger = [row(f"o{n}") for n in range(1, 200)]
+        ledger[0]["importance"] = {"level": "objective_blocking"}
+        with (
+            patch.object(research_sessions, "_all", return_value=[]),
+            patch.object(research_sessions, "_obligation_ledger", return_value=(ledger, 0, [])),
+        ):
+            legacy, legacy_omitted, *_ = research_sessions._prior_session_obligations_index(
+                "/unused", "current", ["strategy"]
+            )
+            frozen, omitted, *_ = research_sessions._prior_session_obligations_index(
+                "/unused", "current", ["strategy"], attention_snapshot=True
+            )
+        self.assertEqual(len(legacy), 24)
+        self.assertEqual(legacy_omitted, 175)
+        self.assertEqual(len(frozen), 199)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(
+            [item["obligation_id"] for item in frozen],
+            [item["obligation_id"] for item in ledger],
+        )
+        selected, omitted_ids, _ = dispatch_projection(frozen, active_limit=48)
+        self.assertEqual(len(selected), 48)
+        self.assertEqual(len(omitted_ids), 151)
+        self.assertIn("o1", {item["obligation_id"] for item in selected})
+
     def test_invalid_identity_or_cap_rejected(self):
         with self.assertRaises(ValueError):
             project_attention([row("same"), row("same")])
