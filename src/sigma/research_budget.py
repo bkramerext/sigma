@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 LEDGER_VERSION = 1
@@ -12,6 +13,47 @@ class BudgetExceeded(ValueError):
     """A provider request would exceed a research arm's frozen budget."""
 
 
+def _strict_budget(ledger: dict[str, Any]) -> bool:
+    """Validate opt-in immutable limits; old ledgers have no strict marker."""
+    if "strict_output_cap" not in ledger:
+        if "total_output_token_limit" in ledger or "strict_integrity_error" in ledger:
+            raise BudgetExceeded("Strict budget fields require strict output enforcement")
+        return False
+    if ledger["strict_output_cap"] is not True:
+        raise BudgetExceeded("Invalid strict budget marker")
+    limits = ["call_limit", "input_token_limit", "output_tokens_per_call"]
+    if "total_output_token_limit" in ledger:
+        limits.append("total_output_token_limit")
+    if any(type(ledger.get(key)) is not int or ledger[key] <= 0 for key in limits):
+        raise BudgetExceeded("Strict budget limits must be positive whole numbers")
+    if not _finite_amount(ledger.get("cost_limit_usd")) or ledger["cost_limit_usd"] <= 0:
+        raise BudgetExceeded("Strict budget cost ceiling must be finite and positive")
+    if not all(
+        _finite_amount(ledger.get(key))
+        for key in ("input_price_per_million", "output_price_per_million")
+    ):
+        raise BudgetExceeded("Strict budget rates must be finite and nonnegative")
+    return True
+
+
+def _finite_amount(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and value >= 0 and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _strict_integrity_failure(ledger: dict[str, Any], reason: str) -> None:
+    """A later unknown sibling must never erase an earlier integrity failure."""
+    ledger.setdefault("strict_integrity_error", reason)
+    ledger["blocked_reason"] = ledger["strict_integrity_error"]
+
+
+def _assert_integrity_recoverable(ledger: dict[str, Any]) -> None:
+    if "strict_integrity_error" in ledger:
+        raise BudgetExceeded("Strict budget integrity failure cannot authorize further dispatch")
+
+
 def increase_call_limit(ledger: dict[str, Any], new_limit: int) -> tuple[int, int]:
     """Audibly extend only the call ceiling; token and cost ceilings stay fixed."""
     if ledger.get("version") != LEDGER_VERSION:
@@ -19,6 +61,8 @@ def increase_call_limit(ledger: dict[str, Any], new_limit: int) -> tuple[int, in
     if type(new_limit) is not int or new_limit < int(ledger.get("call_limit", 0)):
         raise BudgetExceeded("Research call limit can only be increased by an integer")
     old_limit = int(ledger["call_limit"])
+    if _strict_budget(ledger) and new_limit != old_limit:
+        raise BudgetExceeded("Strict research budget call ceiling is frozen")
     ledger["call_limit"] = new_limit
     return old_limit, new_limit
 
@@ -35,6 +79,7 @@ def authorize_independent_review_after_unknown(
     """
     if ledger.get("version") != LEDGER_VERSION:
         raise BudgetExceeded("Research budget ledger version is invalid")
+    _assert_integrity_recoverable(ledger)
     if ledger.get("blocked_reason") != "Provider call outcome or usage is unknown":
         raise BudgetExceeded("The blocked research ledger is not eligible for review recovery")
     calls = ledger.get("calls")
@@ -63,6 +108,7 @@ def authorize_supervisor_recovery_after_unknown(ledger: dict[str, Any], *, call_
     """
     if ledger.get("version") != LEDGER_VERSION:
         raise BudgetExceeded("Research budget ledger version is invalid")
+    _assert_integrity_recoverable(ledger)
     calls = ledger.get("calls")
     if not isinstance(calls, list):
         raise BudgetExceeded("Saved supervisor reservations are invalid")
@@ -97,6 +143,7 @@ def authorize_reference_compiler_recovery_after_unknown(
     """
     if ledger.get("version") != LEDGER_VERSION or not isinstance(call_id, str) or not call_id:
         raise BudgetExceeded("Saved compiler recovery identity or ledger version is invalid")
+    _assert_integrity_recoverable(ledger)
     calls = ledger.get("calls")
     if not isinstance(calls, list):
         raise BudgetExceeded("Saved compiler budget calls are invalid")
@@ -136,12 +183,18 @@ def new_ledger(
     cost_limit_usd: float,
     input_price_per_million: float,
     output_price_per_million: float,
+    strict_output_cap: bool = False,
+    total_output_token_limit: int | None = None,
 ) -> dict[str, Any]:
+    if type(strict_output_cap) is not bool or (
+        not strict_output_cap and total_output_token_limit is not None
+    ):
+        raise BudgetExceeded("Invalid strict budget configuration")
     if min(call_limit, input_token_limit, output_tokens_per_call) < 1:
         raise ValueError("Research budget limits must be positive")
     if min(cost_limit_usd, input_price_per_million, output_price_per_million) < 0:
         raise ValueError("Research budget prices and cost limit cannot be negative")
-    return {
+    ledger: dict[str, Any] = {
         "version": LEDGER_VERSION,
         "call_limit": call_limit,
         "input_token_limit": input_token_limit,
@@ -152,6 +205,12 @@ def new_ledger(
         "calls": [],
         "blocked_reason": None,
     }
+    if strict_output_cap:
+        ledger["strict_output_cap"] = True
+        if total_output_token_limit is not None:
+            ledger["total_output_token_limit"] = total_output_token_limit
+        _strict_budget(ledger)
+    return ledger
 
 
 def _call_bounds(ledger: dict[str, Any]) -> tuple[int, int, float, int]:
@@ -188,6 +247,8 @@ def reserve_before_dispatch(
     """
     if ledger.get("version") != LEDGER_VERSION:
         raise BudgetExceeded("Research budget ledger version is invalid")
+    strict = _strict_budget(ledger)
+    _assert_integrity_recoverable(ledger)
     if ledger.get("blocked_reason"):
         raise BudgetExceeded("Research arm is blocked by an unknown or invalid provider call")
     if not allow_concurrent and any(item.get("status") == "reserved" for item in ledger["calls"]):
@@ -202,12 +263,31 @@ def reserve_before_dispatch(
     )
     if type(output_reservation) is not int or output_reservation < 1:
         raise BudgetExceeded("Research output reservation must be a positive whole number")
-    used_input, _used_output, used_cost, calls = _call_bounds(ledger)
+    used_input, used_output, used_cost, calls = _call_bounds(ledger)
+    if strict:
+        if output_reservation > ledger["output_tokens_per_call"]:
+            raise BudgetExceeded("Strict research per-call output ceiling would be exceeded")
+        if (
+            "total_output_token_limit" in ledger
+            and used_output + output_reservation > ledger["total_output_token_limit"]
+        ):
+            raise BudgetExceeded("Strict research cumulative output ceiling would be exceeded")
+        if not _finite_amount(used_cost) or any(
+            type(value) is not int or value < 0 for value in (used_input, used_output)
+        ):
+            raise BudgetExceeded("Invalid strict budget liability")
     if calls + 1 > int(ledger["call_limit"]):
         raise BudgetExceeded("Research arm call limit would be exceeded")
     if used_input + input_token_bound > int(ledger["input_token_limit"]):
         raise BudgetExceeded("Research arm cumulative input-token limit would be exceeded")
-    call_cost_bound = _cost_bound(ledger, input_token_bound, output_reservation)
+    try:
+        call_cost_bound = _cost_bound(ledger, input_token_bound, output_reservation)
+    except OverflowError as exc:
+        if not strict:
+            raise
+        raise BudgetExceeded("Invalid strict budget reservation cost") from exc
+    if strict and not _finite_amount(call_cost_bound):
+        raise BudgetExceeded("Invalid strict budget reservation cost")
     if used_cost + call_cost_bound > float(ledger["cost_limit_usd"]):
         remaining = max(0.0, float(ledger["cost_limit_usd"]) - used_cost)
         raise BudgetExceeded(
@@ -252,6 +332,16 @@ def settle_after_response(
     item = next((entry for entry in ledger["calls"] if entry["call_id"] == call_id), None)
     if item is None or item["status"] != "reserved":
         raise BudgetExceeded("Research call has no unsettled pre-dispatch reservation")
+    if _strict_budget(ledger):
+        _settle_strict_response(
+            ledger,
+            item,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            input_price_per_million=input_price_per_million,
+            output_price_per_million=output_price_per_million,
+        )
+        return
     if (
         type(input_tokens) is not int
         or type(output_tokens) is not int
@@ -292,6 +382,63 @@ def settle_after_response(
     )
 
 
+def _settle_strict_response(
+    ledger: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    input_price_per_million: float | None,
+    output_price_per_million: float | None,
+) -> None:
+    """Retain known usage even on overrun; fence admission, not accounting."""
+    if any(type(value) is not int or value < 0 for value in (input_tokens, output_tokens)):
+        item["status"] = "unknown"
+        reason = "Strict budget provider usage is invalid"
+        _strict_integrity_failure(ledger, reason)
+        raise BudgetExceeded(reason)
+    prices = dict(ledger)
+    rate_mismatch = False
+    for key, reported in (
+        ("input_price_per_million", input_price_per_million),
+        ("output_price_per_million", output_price_per_million),
+    ):
+        if reported is not None and (
+            not _finite_amount(reported) or reported != ledger[key]
+        ):
+            rate_mismatch = True
+            if _finite_amount(reported):
+                prices[key] = max(ledger[key], reported)
+    try:
+        cost = _cost_bound(prices, input_tokens, output_tokens)
+    except OverflowError:
+        cost = math.inf
+    if not _finite_amount(cost):
+        item.update(
+            status="unknown",
+            reported_input_tokens=input_tokens,
+            reported_output_tokens=output_tokens,
+        )
+        reason = "Strict budget provider charge cannot be represented"
+        _strict_integrity_failure(ledger, reason)
+        raise BudgetExceeded(reason)
+    item.update(
+        status="settled",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_bound_usd=cost,
+    )
+    if (
+        input_tokens > item["input_token_bound"]
+        or output_tokens > item["output_token_reservation"]
+        or output_tokens > ledger["output_tokens_per_call"]
+        or rate_mismatch
+    ):
+        reason = "Strict budget provider usage or rates exceeded the frozen reservation"
+        _strict_integrity_failure(ledger, reason)
+        raise BudgetExceeded(reason)
+
+
 def cancel_before_dispatch(ledger: dict[str, Any], *, call_id: str) -> None:
     """Release a reservation only when the transport definitely was not invoked."""
     index = next((i for i, item in enumerate(ledger["calls"]) if item["call_id"] == call_id), None)
@@ -307,7 +454,10 @@ def mark_unknown(ledger: dict[str, Any], *, call_id: str) -> None:
         raise BudgetExceeded("Unknown research call has no pre-dispatch reservation")
     if item["status"] == "reserved":
         item["status"] = "unknown"
-        ledger["blocked_reason"] = "Provider call outcome or usage is unknown"
+        if "strict_integrity_error" in ledger:
+            ledger["blocked_reason"] = ledger["strict_integrity_error"]
+        else:
+            ledger["blocked_reason"] = "Provider call outcome or usage is unknown"
 
 
 def settle_rejected(ledger: dict[str, Any], *, call_id: str) -> None:
@@ -387,6 +537,7 @@ def budget_diagnostics(ledger: dict[str, Any]) -> dict[str, Any]:
 
 def abandon_unknown_curation(ledger: dict[str, Any], *, call_id: str) -> None:
     """Retain full auxiliary liability without clearing another unknown call."""
+    _assert_integrity_recoverable(ledger)
     calls = ledger.get("calls", [])
     matches = [item for item in calls if item.get("call_id") == call_id]
     if (
