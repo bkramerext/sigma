@@ -192,9 +192,10 @@ def new_ledger(
         raise BudgetExceeded("Invalid strict budget configuration")
     if not strict_output_cap and min(call_limit, input_token_limit, output_tokens_per_call) < 1:
         raise ValueError("Research budget limits must be positive")
-    if not strict_output_cap and min(
-        cost_limit_usd, input_price_per_million, output_price_per_million
-    ) < 0:
+    if (
+        not strict_output_cap
+        and min(cost_limit_usd, input_price_per_million, output_price_per_million) < 0
+    ):
         raise ValueError("Research budget prices and cost limit cannot be negative")
     ledger: dict[str, Any] = {
         "version": LEDGER_VERSION,
@@ -247,7 +248,8 @@ def _validate_strict_calls(ledger: dict[str, Any]) -> None:
             not isinstance(identifier, str)
             or not identifier
             or identifier in seen
-            or status not in (
+            or status
+            not in (
                 "reserved",
                 "settled",
                 "rejected",
