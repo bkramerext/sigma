@@ -1646,7 +1646,6 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     len({row["id"] for row in saved["artifacts"]}), len(saved["artifacts"])
                 )
 
-
     async def test_global_gate_shared_by_legacy_and_adaptive_sessions(self):
         """Two simultaneous real sessions share one process-wide dispatch cap."""
         with TemporaryDirectory() as directory:
@@ -1729,9 +1728,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                         )
                     started.append((profile, path, result["id"], lanes))
                 await asyncio.wait_for(
-                    asyncio.gather(
-                        *(wait_for(path, sid) for _, path, sid, _ in started)
-                    ),
+                    asyncio.gather(*(wait_for(path, sid) for _, path, sid, _ in started)),
                     timeout=45,
                 )
                 for profile, path, sid, lanes in started:
@@ -1741,9 +1738,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(saved["calls_used"], 4)
                     self.assertEqual(saved["supervisor_ceiling_calls"], 0)
                     self.assertEqual(len(saved["artifacts"]), 2)
-                    self.assertEqual(
-                        {row["strategy_id"] for row in saved["artifacts"]}, set(lanes)
-                    )
+                    self.assertEqual({row["strategy_id"] for row in saved["artifacts"]}, set(lanes))
                     ledger = saved["hard_budget_ledger"]
                     self.assertEqual(len(ledger["calls"]), 4)
                     self.assertTrue(all(row["status"] == "settled" for row in ledger["calls"]))
@@ -1751,6 +1746,146 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active, 0)
             self.assertEqual(set(roles), set(ownership))
             self.assertTrue(all(seq == ["investigator", "skeptic"] for seq in roles.values()))
+
+    async def test_combined_wire_recovery_at_all_pair_boundaries(self):
+        """Full frozen combined profile, actual HTTP validation, durable crash image."""
+        for phase in ("predispatch", "investigator", "skeptic", "decision", "commit"):
+            with self.subTest(phase=phase):
+                await self._exercise_combined_boundary(phase)
+
+    async def _exercise_combined_boundary(self, phase):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined-boundary.sigma"
+            view, strategy, credential, config = await setup(path)
+            self.configure(path, cap=2)
+            profile = profiles()["combined_deterministic"]
+            original_save = sessions._save
+            images = []
+            requests = []
+            next_question = "Evaluate a distinct finite recurrence boundary."
+            expected = [
+                ("investigator", 1),
+                ("skeptic", 1),
+                ("investigator", 2),
+                ("skeptic", 2),
+            ]
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if images or record["status"] != "running":
+                    return
+                branch = record["strategy_runs"][0]
+                hit = (
+                    phase == "predispatch"
+                    and not record["steps"]
+                    or phase == "investigator"
+                    and branch.get("pending_investigation") is not None
+                    or phase == "skeptic"
+                    and branch.get("pending_skeptic") is not None
+                    or phase == "decision"
+                    and branch.get("pending_iteration_proposal") is not None
+                    or phase == "commit"
+                    and len(record["artifacts"]) == 1
+                )
+                if hit:
+                    images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                if (
+                    len(requests) >= len(expected)
+                    or (role, cycle) != expected[len(requests)]
+                    or context["strategy"]["id"] != strategy.id
+                    or cycle == 2
+                    and context["question"] != next_question
+                ):
+                    raise ReplayMismatch("Unexpected, duplicated or redirected role")
+                requests.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = next_question if cycle == 1 else ""
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                started = await sessions.start_session(
+                    str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                )
+                session_id = started["id"]
+                await wait_for(path, session_id)
+                self.assertEqual(len(images), 1, phase)
+                crash = images[0]
+                profile.verify_saved(crash)
+                accepted_count = {
+                    "predispatch": 0,
+                    "investigator": 1,
+                    "skeptic": 2,
+                    "decision": 2,
+                    "commit": 2,
+                }[phase]
+                self.assertEqual(len(requests), accepted_count)
+                self.assertEqual(len(crash["steps"]), accepted_count)
+                self.assertTrue(all(row["status"] == "completed" for row in crash["steps"]))
+                self.assertEqual(len(crash["artifacts"]), int(phase == "commit"))
+                original_save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                self.assertEqual(recovered["status"], "paused")
+                self.assertEqual(recovered["hard_budget_ledger"], crash["hard_budget_ledger"])
+                os.environ.update(profiles()["paired_control"].environment())
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual([(role, cycle) for role, cycle, _ in requests], expected)
+            self.assertEqual(final["calls_used"], 4)
+            self.assertEqual(len(final["artifacts"]), 2)
+            self.assertEqual(final["steps"][:accepted_count], crash["steps"])
+            self.assertEqual(final["artifacts"][: len(crash["artifacts"])], crash["artifacts"])
+            self.assertEqual(
+                final["hard_budget_ledger"]["calls"][:accepted_count],
+                crash["hard_budget_ledger"]["calls"],
+            )
+            self.assertEqual(
+                [row["provider_input_audit"]["request_body_sha256"] for row in final["steps"]],
+                [digest for _, _, digest in requests],
+            )
+            self.assertEqual(len({row["id"] for row in final["steps"]}), 4)
+            self.assertEqual(len({row["id"] for row in final["artifacts"]}), 2)
+            self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 4)
+            self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+            if phase == "decision":
+                pending = crash["strategy_runs"][0]["pending_iteration_proposal"]
+                self.assertEqual(final["artifacts"][0]["iteration_checkpoint"]["proposal"], pending)
+
+            imported = Path(directory) / "roundtrip.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = sessions._all(str(imported))[0]
+            profile.verify_saved(restored)
+            self.assertEqual(restored["hard_budget_ledger"], final["hard_budget_ledger"])
+            self.assertEqual(
+                [row["iteration_checkpoint"] for row in restored["artifacts"]],
+                [row["iteration_checkpoint"] for row in final["artifacts"]],
+            )
+            self.assertEqual(
+                [row["iteration_dispatch"] for row in restored["steps"]],
+                [row["iteration_dispatch"] for row in final["steps"]],
+            )
 
 
 if __name__ == "__main__":

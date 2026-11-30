@@ -240,3 +240,21 @@ and temporary storage are O(V+E), assuming amortized constant-time hash access;
 cycles terminate via the visited set. This statement is specific to that
 traversal, not all semantic consolidation or context assembly. No optimization
 or broader policy redesign follows from the bound alone.
+
+### Recovery and peer evidence constraints
+
+The combined-profile fault matrix exercises the actual provider wire at
+predispatch, accepted Investigator, accepted Skeptic, persisted proposal and
+committed-pair boundaries, then restores the pre-cancellation durable image,
+changes process defaults, resumes and checks exact accepted prefixes, request
+hashes, unique IDs, ledger settlements and export/import. Existing external
+three-lane and human reopening cases cover park and reactivation boundaries.
+This does not substitute for accepted auxiliary/evidence service faults.
+
+A peer request is authorized by the origin-role wire's visible or explicitly
+omitted artifact IDs and the matching saved lineage digest. A guessed future
+artifact ID or a changed digest must not bypass that fence. A newly committed
+peer artifact has a different identity from an old blocked dependency; treating
+it as an equivalent prerequisite requires an explicit attributable relationship,
+not a general relaxation of peer permissions. The exact peer reopening case
+remains a distinct acceptance question.

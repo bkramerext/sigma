@@ -189,7 +189,6 @@ class IterationContractTests(unittest.TestCase):
                     )
                 )
 
-
     def test_child_module_dependency_direction(self):
         """Policy/projection modules cannot acquire orchestration or provider authority."""
         root = Path(__file__).resolve().parents[1] / "src/sigma"
