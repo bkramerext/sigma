@@ -12,11 +12,12 @@ import math
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime
+from hashlib import sha256
 from typing import Any, TypeGuard, cast
 
 from sigma import rq_benchmarks as rq
 from sigma import session_observability as obs
-from sigma.research_budget import totals
+from sigma.research_budget import BudgetExceeded, new_ledger, reserve_before_dispatch, totals
 from sigma.rq_architecture_profiles import profiles
 
 VERSION = "rq-matched-run-v1"
@@ -488,6 +489,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
 
 
 OVERHEAD_VERSION = "rq-recorded-overhead-v1"
+OVERHEAD_VERSION_V2 = "rq-recorded-overhead-v2"
 _OVERHEAD_PURPOSES = ("retrieval", "tool", "synthesis", "independent_review")
 
 
@@ -535,6 +537,67 @@ def saved_response_identities(record: dict[str, Any]) -> tuple[set[str], bool]:
     return identities, complete and not gap and ledger_ids == observed_calls
 
 
+def _recorded_external_request(
+    row: dict[str, Any], budget: dict[str, Any]
+) -> tuple[int | None, bool]:
+    """Audit a retained Responses request, not historical dispatch or aggregate admission."""
+    body, digest = row.get("request_body"), row.get("request_body_sha256")
+    if body is None and digest is None:
+        return None, False
+    if not isinstance(body, str) or not _digest(digest):
+        raise ValueError("Malformed external request evidence")
+    raw = body.encode("utf-8")
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("Changed external request evidence")
+    try:
+        request = json.loads(body)
+    except ValueError as exc:
+        raise ValueError("Malformed external request body") from exc
+    if not isinstance(request, dict):
+        raise ValueError("Malformed external request body")
+    cap = request.get("max_output_tokens")
+    if not _integer(cap) or cap < 1:
+        return None, False
+    if row["purpose"] == "independent_review":
+        # Reviewer resources are outside the frozen treatment cap.
+        return cap, False
+    exceeded = cap > budget["output_tokens_per_call"]
+    # Reuse the actual reservation formula on an empty ledger. Even an empty
+    # arm could not admit this request if this check fails. It cannot establish
+    # the state of the shared arm immediately before historical dispatch.
+    empty = new_ledger(
+        call_limit=budget["call_limit"],
+        input_token_limit=budget["input_token_limit"],
+        output_tokens_per_call=budget["output_tokens_per_call"],
+        cost_limit_usd=budget["cost_limit_usd"],
+        input_price_per_million=budget["input_price_per_million"],
+        output_price_per_million=budget["output_price_per_million"],
+    )
+    try:
+        reservation = reserve_before_dispatch(
+            empty,
+            call_id=row["call_id"],
+            request_body=raw,
+            output_token_reservation=cap,
+        )
+    except BudgetExceeded:
+        return cap, True
+    if row["status"] in ("settled", "rejected"):
+        exceeded = (
+            exceeded
+            or row["input_tokens"] > reservation["input_token_bound"]
+            or row["output_tokens"] > cap
+        )
+    else:
+        exceeded = (
+            exceeded
+            or row["input_token_bound"] < reservation["input_token_bound"]
+            or row["output_token_reservation"] < cap
+            or row["cost_bound_usd"] + 1e-9 < reservation["cost_bound_usd"]
+        )
+    return cap, exceeded
+
+
 def account_experiment_usage(
     result: dict[str, Any],
     run: dict[str, Any],
@@ -571,7 +634,7 @@ def account_experiment_usage(
                 "review_sha256",
                 "categories",
             }
-            or recorded["version"] != OVERHEAD_VERSION
+            or recorded["version"] not in (OVERHEAD_VERSION, OVERHEAD_VERSION_V2)
             or recorded["run_sha256"] != run["sha256"]
             or recorded["packet_sha256"] != packet_sha256
             or recorded["review_sha256"] != review_sha256
@@ -582,6 +645,10 @@ def account_experiment_usage(
         categories = recorded["categories"]
     elif expected_sha256 is not None:
         raise ValueError("Missing registered overhead inventory")
+    request_evidence_enabled = (
+        recorded is not None and recorded["version"] == OVERHEAD_VERSION_V2
+    )
+    external_request_cap_exceeded = False
     overhead: dict[str, Any] = {}
     treatment_calls: list[dict[str, Any]] = []
     external_ids: list[str] = []
@@ -600,6 +667,9 @@ def account_experiment_usage(
             raise ValueError("Malformed overhead inventory category")
         calls = category["calls"]
         complete = category["inventory_status"] == "complete"
+        observed_request_caps: list[int] = []
+        request_cap_missing = 0
+        request_cap_violations = 0
         for row in calls:
             if not isinstance(row, dict):
                 raise TypeError("Malformed external call")
@@ -665,6 +735,15 @@ def account_experiment_usage(
                 ) / 1_000_000
                 if row["cost_bound_usd"] + 1e-9 < minimum:
                     raise ValueError("External treatment cost below frozen equivalent-cost floor")
+            if request_evidence_enabled:
+                cap, violation = _recorded_external_request(row, budget)
+                if cap is None:
+                    request_cap_missing += 1
+                else:
+                    observed_request_caps.append(cap)
+                if violation:
+                    request_cap_violations += 1
+                    external_request_cap_exceeded = True
         overhead[purpose] = {
             **_purpose_totals(calls),
             "equivalent_cost_basis": (
@@ -674,6 +753,18 @@ def account_experiment_usage(
             ),
             "inventory_status": category["inventory_status"],
             "recorded_receipts_complete": complete,
+            "recorded_request_caps": (
+                {
+                    "observed": sorted(observed_request_caps),
+                    "missing": request_cap_missing,
+                    "violations": request_cap_violations,
+                    "inventory_complete": (
+                        category["inventory_status"] == "complete" and not request_cap_missing
+                    ),
+                }
+                if request_evidence_enabled
+                else None
+            ),
         }
         if purpose != "independent_review":
             treatment_calls.extend(calls)
@@ -711,7 +802,9 @@ def account_experiment_usage(
         },
         "external_by_purpose": overhead,
         "treatment_known_and_held": treatment,
-        "treatment_budget_exceeded": exceeded or run["budget_exceeded"],
+        "treatment_budget_exceeded": (
+            exceeded or external_request_cap_exceeded or run["budget_exceeded"]
+        ),
         "recorded_treatment_tokens": (
             treatment["known_input_tokens"] + treatment["known_output_tokens"]
             if treatment_complete
@@ -736,6 +829,9 @@ def account_experiment_usage(
         "receipt_disjointness_verified": False,
         "total_experiment_usage_complete": False,
         "combined_pre_dispatch_cap_verified": False,
+        "external_request_cap_evidence_version": (
+            OVERHEAD_VERSION_V2 if request_evidence_enabled else None
+        ),
         "qualification": (
             "Recorded settlements and held liabilities only; external receipt custody, "
             "local tool cost and combined pre-dispatch enforcement are not established. "

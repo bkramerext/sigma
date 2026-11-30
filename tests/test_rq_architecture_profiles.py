@@ -32,6 +32,7 @@ from sigma.rq_matched_comparator import (
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import (
     OVERHEAD_VERSION,
+    OVERHEAD_VERSION_V2,
     VERSION,
     VERSION_V2,
     VERSION_V3,
@@ -755,6 +756,107 @@ class MatchedRunTests(unittest.TestCase):
         self.assertFalse(
             account(changed)["external_by_purpose"]["synthesis"]["recorded_receipts_complete"]
         )
+
+    def test_external_request_caps_detect_hidden_overreservation(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        result["status"] = "ended"
+        run = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        receipt = {"id": "synthesis-response", "usage": {"input_tokens": 12, "output_tokens": 4}}
+        recorded: dict[str, Any] = {
+            "version": OVERHEAD_VERSION_V2,
+            "run_sha256": run["sha256"],
+            "packet_sha256": "a" * 64,
+            "review_sha256": "b" * 64,
+            "categories": {
+                key: {"inventory_status": "complete", "calls": []}
+                for key in ("retrieval", "tool", "synthesis", "independent_review")
+            },
+        }
+
+        def account(inventory):
+            return account_experiment_usage(
+                result,
+                run,
+                packet_sha256="a" * 64,
+                review_sha256="b" * 64,
+                recorded=inventory,
+                expected_sha256=rq.freeze(inventory),
+            )
+
+        def request(cap, text="fixture"):
+            body = json.dumps({"input": text, "max_output_tokens": cap})
+            return {
+                "request_body": body,
+                "request_body_sha256": hashlib.sha256(body.encode()).hexdigest(),
+            }
+
+        row = {
+            "call_id": "synthesis-call",
+            "purpose": "synthesis",
+            "status": "settled",
+            "input_tokens": 12,
+            "output_tokens": 4,
+            "cost_bound_usd": 0.001,
+            "receipt": receipt,
+            "receipt_sha256": rq.freeze(receipt),
+        }
+        recorded["categories"]["synthesis"]["calls"] = [row]
+        missing = account(recorded)
+        self.assertFalse(missing["treatment_budget_exceeded"])
+        self.assertFalse(missing["combined_pre_dispatch_cap_verified"])
+        self.assertEqual(
+            missing["external_by_purpose"]["synthesis"]["recorded_request_caps"]["missing"], 1
+        )
+        for cap, text, expected_exceeded in (
+            (4000, "fixture", False),
+            (4001, "fixture", True),
+            (3, "fixture", True),
+            (4000, "x" * 100_000, True),
+        ):
+            with self.subTest(cap=cap, length=len(text)):
+                row.update(request(cap, text))
+                accounted = account(recorded)
+                self.assertEqual(accounted["treatment_budget_exceeded"], expected_exceeded)
+                caps = accounted["external_by_purpose"]["synthesis"]["recorded_request_caps"]
+                self.assertEqual(caps["observed"], [cap])
+                self.assertEqual(caps["violations"], int(expected_exceeded))
+                self.assertTrue(caps["inventory_complete"])
+                self.assertFalse(accounted["combined_pre_dispatch_cap_verified"])
+                self.assertNotIn("request_body", json.dumps(accounted))
+        row.update(request(4000))
+        row["request_body_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "Changed external request"):
+            account(recorded)
+        row.update(request(4001))
+        historical = deepcopy(recorded)
+        historical["version"] = OVERHEAD_VERSION
+        legacy = account(historical)
+        self.assertFalse(legacy["treatment_budget_exceeded"])
+        self.assertIsNone(legacy["external_by_purpose"]["synthesis"]["recorded_request_caps"])
+
+        # Unknown holds must cover the exact retained request reservation.
+        held = {
+            "call_id": "held-tool",
+            "purpose": "tool",
+            "status": "unknown",
+            "input_token_bound": 90,
+            "output_token_reservation": 40,
+            "cost_bound_usd": 0.05,
+            **request(40),
+        }
+        recorded["categories"]["synthesis"]["calls"] = []
+        recorded["categories"]["tool"]["calls"] = [held]
+        self.assertTrue(account(recorded)["treatment_budget_exceeded"])
+        self.assertEqual(account(recorded)["treatment_known_and_held"]["held_input_tokens"], 90)
 
     def test_external_receipt_cannot_reuse_saved_response_identity(self):
         admission = self.admission()
