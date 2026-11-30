@@ -118,6 +118,23 @@ def reopening_eligible(
     return not (isinstance(hard, dict) and hard.get("blocked_reason"))
 
 
+def _fresh_reopening_state(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """Retain the parked dependency and rejected previews, not the last attempt's basis."""
+    return {
+        key: value
+        for key, value in decision.items()
+        if key
+        not in {
+            "question",
+            "reopening_reason",
+            "reopening_intervention_ids",
+            "reopening_condition_fingerprints",
+            "reopening_qualification",
+            "repark_reason",
+        }
+    }
+
+
 def human_reopening(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
@@ -141,7 +158,7 @@ def human_reopening(
     if not fresh:
         return None
     return {
-        **decision,
+        **_fresh_reopening_state(decision),
         "state": "reopened",
         "reopening_reason": "fresh_targeted_human_guidance",
         "reopening_intervention_ids": sorted(set(fresh)),
@@ -206,7 +223,7 @@ def evidence_reopening(
     if fingerprints == decision.get("rejected_preview_fingerprints"):
         return None
     return {
-        **decision,
+        **_fresh_reopening_state(decision),
         "state": "reopened",
         "question": question,
         "reopening_reason": "matching_dependency_available_in_final_context_preview",
@@ -228,6 +245,18 @@ def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
     )
 
 
+def reopening_pending(branch: Mapping[str, Any], role: str, cycle: int | None) -> bool:
+    """The first reopened role must pass final-wire validation before optional work."""
+    decision = branch.get("adaptive_schedule")
+    return (
+        role == "investigator"
+        and type(cycle) is int
+        and isinstance(decision, dict)
+        and decision.get("state") == "reopened"
+        and cycle == decision.get("cycle", -1) + 1
+    )
+
+
 def recheck_reopened_dispatch(
     branch: Mapping[str, Any], context: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -238,10 +267,8 @@ def recheck_reopened_dispatch(
     zero-progress scheduler loop. Fresh human direction remains possible.
     """
     decision = branch.get("adaptive_schedule")
-    if (
-        not isinstance(decision, dict)
-        or decision.get("state") != "reopened"
-        or context.get("cycle") != decision.get("cycle", -1) + 1
+    if not isinstance(decision, dict) or not reopening_pending(
+        branch, "investigator", context.get("cycle")
     ):
         return None
     strategy = context.get("strategy")
