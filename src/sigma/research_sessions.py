@@ -8004,7 +8004,9 @@ def _funding_source_for(credential: Mapping[str, Any]) -> str:
     return "sponsored_chatgpt" if _is_sponsored_credential(credential) else "personal_chatgpt"
 
 
-async def _bounded_arm_credential(marker: dict[str, Any]) -> Any:
+async def _bounded_arm_credential(
+    marker: dict[str, Any], *, require_claim: bool = True
+) -> Any:
     """Resolve a local API key without account refresh or model discovery."""
     from sigma import chatgpt_auth, personal_browser
     from sigma.openai_connection import AuthContext
@@ -8019,12 +8021,20 @@ async def _bounded_arm_credential(marker: dict[str, Any]) -> Any:
     if preferences.get("mode") != "api_key":
         raise ProjectError("Bounded arm requires API-key mode")
     token = os.environ.get("OPENAI_API_KEY", "").strip()
-    rq_bounded_admission.validate_credential(marker, token, "api_key")
+    rq_bounded_admission.validate_credential(
+        marker, token, "api_key", require_claim=require_claim
+    )
     return AuthContext(token=token, mode="api_key", status="connected", identity="api_key")
 
 
 def _bounded_arm_configuration(marker: dict[str, Any]) -> dict[str, Any]:
+    from sigma.model_catalog import validate_pair
+
     model = marker["model"]
+    try:
+        validate_pair(model, marker["reasoning_effort"])
+    except ValueError as exc:
+        raise ProjectError("Invalid bounded arm model/effort pair") from exc
     if model not in TOKEN_PRICES_PER_MILLION or model not in MODEL_OUTPUT_LIMITS:
         raise ProjectError("Bounded arm model lacks reviewed limits and pricing")
     return {
@@ -8033,6 +8043,62 @@ def _bounded_arm_configuration(marker: dict[str, Any]) -> dict[str, Any]:
         "reasoning_effort": marker["reasoning_effort"],
         "message": "Frozen bounded-arm model",
     }
+
+
+async def preview_bounded_arm(
+    path: str,
+    strategy_id: str,
+    idempotency_key: str,
+    expected_project_id: str,
+    *,
+    session_id: str,
+    model: str,
+    reasoning_effort: str,
+    deadline_at: str,
+    session_settings: dict[str, Any],
+    strategy_ids: list[str] | None = None,
+    expected_limits: dict[str, Any] | None = None,
+    total_output_token_limit: int | None = None,
+) -> dict[str, Any]:
+    """Construct the real queued admission without claiming, saving or dispatching.
+
+    Local backend operator/fixture API only; no browser route and no provider
+    credential or discovery request. Explicit registry registration follows
+    independent review of this preview. The actual start reconstructs it.
+    """
+    try:
+        if str(UUID(session_id)) != session_id or str(UUID(idempotency_key)) != idempotency_key:
+            raise ValueError
+        deadline = datetime.fromisoformat(deadline_at)
+        if deadline.utcoffset() != UTC.utcoffset(None) or deadline <= datetime.now(UTC):
+            raise ValueError
+        if total_output_token_limit is not None and (
+            type(total_output_token_limit) is not int or total_output_token_limit <= 0
+        ):
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ProjectError("Invalid bounded preview identity, deadline or output ceiling") from exc
+    return await start_session(
+        path,
+        strategy_id,
+        idempotency_key,
+        expected_project_id,
+        "api_key",
+        expected_limits=expected_limits,
+        strategy_ids=strategy_ids,
+        session_settings=session_settings,
+        _bounded_preview={
+            "session_id": session_id,
+            "model": model,
+            "reasoning_effort": reasoning_effort,
+            "deadline_at": deadline_at,
+            "limits": (
+                {"total_output_token_limit": total_output_token_limit}
+                if total_output_token_limit is not None
+                else {}
+            ),
+        },
+    )
 
 
 async def start_session(
@@ -8047,11 +8113,17 @@ async def start_session(
     browser_presence_required: bool = False,
     session_settings: dict[str, Any] | None = None,
     matched_arm_slot: str | None = None,
+    *,
+    _bounded_preview: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from sigma import project_collaboration
     from sigma.memory_guard import require_capacity
 
-    require_capacity()
+    preview_only = _bounded_preview is not None
+    if preview_only and matched_arm_slot is not None:
+        raise ProjectError("A bounded preview cannot claim a registered slot")
+    if not preview_only:
+        require_capacity()
     frozen_session_settings = _session_configuration(session_settings)
     iteration_contract = os.environ.get("SIGMA_RESEARCH_ITERATION_CONTRACT", CONTRACT_VERSION)
     if iteration_contract not in (CONTRACT_VERSION, LEGACY_VERSION):
@@ -8097,10 +8169,27 @@ async def start_session(
     # Large owner-only and collaborative bundles must not block unrelated
     # API requests while their frozen research inputs are decoded.
     view, guard = await asyncio.to_thread(_snapshot, path)
-    arm_marker = rq_bounded_admission.start_registration(
-        view.path, view.project.id, matched_arm_slot
-    )
-    await asyncio.to_thread(project_collaboration.register_owner, view)
+    arm_marker = rq_bounded_admission.start_registration(view.path, view.project.id, matched_arm_slot)
+    if preview_only:
+        from sigma import personal_browser
+        from sigma.projects import local_projects_root
+
+        if (
+            not Path(view.path).is_relative_to(local_projects_root())
+            or cloud_workspaces.enabled()
+            or cloud_research.billing_enabled()
+            or personal_browser.enabled()
+        ):
+            raise ProjectError("Bounded preview requires a private local project")
+        assert _bounded_preview is not None
+        arm_marker = {
+            **_bounded_preview,
+            "idempotency_key": idempotency_key,
+            "strategy_ids": list(dict.fromkeys(strategy_ids or [strategy_id])),
+            "guard_state_hash": _project_guard_state(view.project),
+        }
+    else:
+        await asyncio.to_thread(project_collaboration.register_owner, view)
     if (
         browser_presence_required
         and not research_preferences.allow_unattended_background_execution()
@@ -8116,6 +8205,8 @@ async def start_session(
     # Reuse the admission snapshot for idempotency and frozen methodology
     # discovery. The later locked read still checks the authoritative records.
     initial_records = await asyncio.to_thread(_all, view.path)
+    if arm_marker is not None and initial_records and preview_only:
+        raise ProjectError("Bounded preview requires an isolated single-session project")
     existing = next(
         (record for record in initial_records if record.get("idempotency_key") == idempotency_key),
         None,
@@ -8180,8 +8271,8 @@ async def start_session(
             raise ProjectError("Unsupported or changed bounded-arm admission inputs")
         # Activation remains explicitly fenced until all independent transport
         # and external-work ports are integrated and tested together.
-        rq_bounded_admission.require_integrated_ports()
-        rq_bounded_admission.claim_arm(arm_marker)
+        if not preview_only:
+            rq_bounded_admission.require_integrated_ports()
     if cloud_research.billing_enabled():
         try:
             cloud_research.reconcile_all_orphaned_jobs()
@@ -8190,11 +8281,14 @@ async def start_session(
     # Provider preflight may suspend on remote I/O. Never hold an exclusive
     # project flock across awaits: concurrent endpoints can block the event loop.
     _session_start_limits(get_limits(view.path), expected_limits, flat=session_settings is not None)
-    credential = (
-        await _bounded_arm_credential(arm_marker)
-        if arm_marker is not None
-        else await auth_context()
-    )
+    if preview_only:
+        from sigma.openai_connection import AuthContext
+
+        credential = AuthContext(token="", mode="api_key", status="connected", identity="api_key")
+    elif arm_marker is not None:
+        credential = await _bounded_arm_credential(arm_marker, require_claim=False)
+    else:
+        credential = await auth_context()
     if credential["identity"] != expected_binding:
         raise ProjectError(
             "AI account or billing mode changed; review the connection before starting"
@@ -8219,6 +8313,8 @@ async def start_session(
         initial_records,
         fetch_content=arm_marker is None,
     )
+    if arm_marker is not None and prefetched_method_sources.get("sources") != []:
+        raise ProjectError("Bounded arm requires an empty external methodology roster")
     async with _manager_lock:
         with _project_manager_lock(view.path):
             # The session is created from the preflight's frozen research inputs.
@@ -8228,6 +8324,11 @@ async def start_session(
             locked_view, _locked_guard = _snapshot(view.path)
             if locked_view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed during research preflight")
+            if arm_marker is not None and (
+                _project_guard_state(locked_view.project) != arm_marker["guard_state_hash"]
+                or project_evidence.has_enabled_evidence(view.path)
+            ):
+                raise ProjectError("Bounded project inputs changed during admission")
             if (
                 browser_presence_required
                 and not research_preferences.allow_unattended_background_execution()
@@ -8265,6 +8366,10 @@ async def start_session(
                     raise ProjectError(
                         "Idempotency key is already bound to a different research request"
                     )
+                if preview_only:
+                    raise ProjectError("Bounded preview requires an unused project")
+                if arm_marker is not None:
+                    rq_bounded_admission.validate_saved_arm(existing, view.path, check_deadline=False)
                 return _public(_recover(existing))
             if arm_marker is not None and records:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
@@ -8304,6 +8409,15 @@ async def start_session(
                     "A cumulative input-token ceiling requires API-key billing, a maximum estimated session cost, and a model with a reviewed price."
                 )
             price = TOKEN_PRICES_PER_MILLION.get(config["model"])
+            if arm_marker is not None and (
+                price is None
+                or runtime_limits["session_duration_minutes"] is None
+                or limits.get("maximum_input_tokens_per_session") is None
+                or not limits.get("maximum_estimated_cost_usd")
+                or datetime.fromisoformat(arm_marker["deadline_at"])
+                > datetime.now(UTC) + timedelta(minutes=runtime_limits["session_duration_minutes"])
+            ):
+                raise ProjectError("Bounded arm requires explicit finite resource ceilings")
             # New sessions use independent, complete pair slots. All historical
             # records retain their original shared call_limit and cycle.
             paired_scheduler = limits.get("scheduler_version") == 2
@@ -8532,14 +8646,20 @@ async def start_session(
             # Historical obligations are bounded for provider context, not for
             # research admission. Omitted IDs/counts remain frozen in the session
             # and are disclosed to every agent in its context manifest.
-            record["session_number"] = _allocate_session_number(view.path, records)
-            reservation = project_collaboration.reserve_execution_run(
-                view.path,
-                "session",
-                record["id"],
-                record["session_number"] - 1,
-                model=config["model"],
-                thinking=config["reasoning_effort"],
+            record["session_number"] = (
+                1 if preview_only else _allocate_session_number(view.path, records)
+            )
+            reservation = (
+                None
+                if preview_only
+                else project_collaboration.reserve_execution_run(
+                    view.path,
+                    "session",
+                    record["id"],
+                    record["session_number"] - 1,
+                    model=config["model"],
+                    thinking=config["reasoning_effort"],
+                )
             )
             if reservation is not None:
                 record["session_number"] = reservation["number"]
@@ -8710,8 +8830,14 @@ async def start_session(
             ) = _prior_session_failures_index(view.path, record["id"])
             if arm_marker is not None:
                 record["deadline_at"] = arm_marker["deadline_at"]
-                record[rq_bounded_admission.KEY] = arm_marker
+                if preview_only:
+                    return deepcopy(record)
                 rq_bounded_admission.validate_record(arm_marker, record, view.path)
+                rq_bounded_admission.claim_arm(arm_marker)
+                rq_bounded_admission.validate_credential(
+                    arm_marker, credential["token"], credential["identity"]
+                )
+                record[rq_bounded_admission.KEY] = arm_marker
             record["observability_clock"] = session_observability.new_clock(record["started_at"])
             _event(record, "queued", record["message"])
             if cloud_research.billing_enabled():
