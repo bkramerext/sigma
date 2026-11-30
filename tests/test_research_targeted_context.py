@@ -758,12 +758,14 @@ class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(
                             sessions,
                             "_ensure_reference_compilation",
-                            new_callable=AsyncMock, return_value=True,
+                            new_callable=AsyncMock,
+                            return_value=True,
                         ) as compiler,
                         patch.object(
                             sessions,
                             "_ensure_mandatory_dispatch_preflight",
-                            new_callable=AsyncMock, return_value=True,
+                            new_callable=AsyncMock,
+                            return_value=True,
                         ),
                         patch.object(
                             sessions, "_portfolio_worker", new_callable=AsyncMock
