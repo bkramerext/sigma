@@ -5997,7 +5997,7 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         record["updated_at"] = _now()
         from sigma.research_curation_service import recover_interrupted_curation
 
-        recover_interrupted_curation(record)
+        recover_interrupted_curation(record, now=_now)
         _refresh_token_accounting(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
@@ -15535,9 +15535,32 @@ async def _portfolio_role_call(
             f"{str(exc).strip() or 'preflight timed out'}"[:500]
         ) from exc
     if role == "investigator" and not pending_reopening:
+        from sigma.research_curation_port import CurationPort
         from sigma.research_curation_service import service_optional_curation
 
-        await service_optional_curation(path, session_id, strategy_id, cycle, state_lock)
+        port = CurationPort(
+            read=_read,
+            save=_save,
+            auth=auth_context,
+            gate=_portfolio_global_gate,
+            context=_portfolio_context,
+            request_payload=_role_request_payload,
+            serialize=_serialized_role_request,
+            guard=_assert_safe_role_request,
+            funding_source=_funding_source_for,
+            stop_requested=_stop_advisory_requested,
+            timeout=_call_timeout_seconds,
+            model_prices=TOKEN_PRICES_PER_MILLION.get,
+            output_ceiling=MODEL_OUTPUT_LIMITS.get,
+            now=_now,
+            usage=_usage,
+            estimate_cost=_estimate_cost,
+            reserve_cost=lambda record, context, role, estimated: _reserve_cost(
+                record, context, role, estimate=estimated
+            ),
+            refresh_accounting=_refresh_token_accounting,
+        )
+        await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
     tools = await asyncio.to_thread(execution_capabilities)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
