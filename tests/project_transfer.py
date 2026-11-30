@@ -190,7 +190,9 @@ def test_bounded_arm_archive_cannot_be_published_as_executable_copy() -> None:
         # An ordinary paused session still imports through the same public path.
         (origin / member).write_text(json.dumps(record))
         ordinary = root / "ordinary.sigma"
-        project_transfer.import_project(json.loads(project_transfer.export_project(origin)), ordinary)
+        project_transfer.import_project(
+            json.loads(project_transfer.export_project(origin)), ordinary
+        )
         sessions = list((ordinary / "research-sessions").glob("*.json"))
         assert len(sessions) == 1
         imported = json.loads(sessions[0].read_bytes())
