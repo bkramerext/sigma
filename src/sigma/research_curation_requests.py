@@ -1,0 +1,309 @@
+"""Bounded administrative curation request and result contracts (#979).
+
+This is a provider-independent adapter contract, not an inference transport.
+A caller must separately authorize, reserve, persist, dispatch and settle
+each auxiliary request. No model response is a scientific disposition.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sigma.obligation_lifecycle import OPEN_STATES
+from sigma.research_obligation_attention import project_attention
+from sigma.research_obligation_curation import (
+    AliasProposal,
+    ledger_revision,
+    validate_curation,
+)
+
+VERSION = "curation-request-v1"
+INSTRUCTIONS = (
+    "Review only the supplied scoped obligations for administrative attention. "
+    "Propose grouping only if the propositions have the same scope, assumptions, "
+    "dependencies and evidence basis. Prefer consequential feasible requirements; "
+    "deprioritize only explicitly nonblocking work. Quote the exact obligation text "
+    "and give a reason. Do not solve, close, withdraw, verify or rewrite a scientific "
+    "requirement. Uncertain obligations remain distinct. Return the given revision."
+)
+
+
+class AttentionProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    operation: Literal["prioritize", "deprioritize"]
+    obligation_id: str = Field(min_length=1, max_length=128)
+    exact_text: str = Field(min_length=1, max_length=1600)
+    rationale: str = Field(min_length=8, max_length=600)
+
+
+class AdministrativeResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    base_revision: str = Field(pattern="^[0-9a-f]{64}$")
+    groups: list[AliasProposal] = Field(max_length=12)
+    attention: list[AttentionProposal] = Field(max_length=24)
+
+
+@dataclass(frozen=True, slots=True)
+class RequestPolicy:
+    enabled: bool = False
+    maximum_calls: int = 2
+    minimum_changed_rows: int = 8
+    minimum_cycle_gap: int = 3
+    maximum_rows: int = 24
+    maximum_payload_bytes: int = 24_000
+    output_token_bound: int = 1024
+
+    def __post_init__(self) -> None:
+        bounds = (
+            (self.maximum_calls, 1, 8),
+            (self.minimum_changed_rows, 1, 64),
+            (self.minimum_cycle_gap, 1, 32),
+            (self.maximum_rows, 2, 64),
+            (self.maximum_payload_bytes, 2048, 64_000),
+            (self.output_token_bound, 256, 4096),
+        )
+        if type(self.enabled) is not bool or any(
+            type(value) is not int or not lower <= value <= upper
+            for value, lower, upper in bounds
+        ):
+            raise ValueError("Invalid administrative curation request policy")
+
+
+def _encoded(value: Any) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_encoded(value)).hexdigest()
+
+
+def _candidate(row: Mapping[str, Any]) -> dict[str, Any]:
+    importance = row.get("importance")
+    return {
+        "obligation_id": row["obligation_id"],
+        "text": row["text"],
+        "status": row.get("status"),
+        "kind": row.get("kind"),
+        "importance": importance.get("level") if isinstance(importance, dict) else None,
+        "scope_assumptions": row.get("scope_assumptions", []),
+        "depends_on": row.get("depends_on", []),
+        "basis_artifact_ids": row.get("basis_artifact_ids", []),
+        "basis_step_ids": row.get("basis_step_ids", []),
+    }
+
+
+def _schema() -> dict[str, Any]:
+    schema = AdministrativeResult.model_json_schema()
+
+    def normalize(node: Any) -> None:
+        if isinstance(node, dict):
+            node.pop("default", None)
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                node["required"] = list(properties)
+                node["additionalProperties"] = False
+            for value in node.values():
+                normalize(value)
+        elif isinstance(node, list):
+            for value in node:
+                normalize(value)
+
+    normalize(schema)
+    return schema
+
+
+def prepare_request(
+    ledger: Sequence[Mapping[str, Any]],
+    *,
+    policy: RequestPolicy,
+    strategy_id: str,
+    cycle: int,
+    objective: str,
+    question: str,
+    active_limit: int,
+    model: str,
+    effort: str,
+    mode: str,
+    attempts: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Return a bounded plan or a reason to use deterministic attention.
+
+    Prior attempts include reserved/unknown delivery, not just successful calls.
+    A stable scientific-candidate fingerprint ignores repeated source-pointer
+    churn, whereas the exact ledger revision guards acceptance of any result.
+    """
+    if not policy.enabled:
+        return {"status": "fallback", "reason": "disabled"}
+    if cycle < 2 or mode not in {"api_key", "chatgpt"} or not model or not effort:
+        return {"status": "fallback", "reason": "unsupported_or_initial_slot"}
+    previous = [item for item in attempts if item.get("strategy_id") == strategy_id]
+    if len(previous) >= policy.maximum_calls:
+        return {"status": "fallback", "reason": "call_limit"}
+    if previous and cycle - int(previous[-1]["cycle"]) < policy.minimum_cycle_gap:
+        return {"status": "fallback", "reason": "frequency_limit"}
+    projection = project_attention(ledger, active_limit=active_limit)
+    protected = {item.obligation_id for item in projection.entries if item.reason == "protected"}
+    candidates = [
+        _candidate(row)
+        for row in ledger
+        if row.get("status") in OPEN_STATES
+        and row["obligation_id"] not in protected
+        and row.get("text_complete") is True
+        and isinstance(row.get("text"), str)
+        and 0 < len(row["text"]) <= 1600
+    ]
+    if len(candidates) <= active_limit:
+        return {"status": "fallback", "reason": "no_attention_pressure"}
+    fingerprints = {row["obligation_id"]: _digest(row) for row in candidates}
+    old = previous[-1].get("candidate_fingerprints", {}) if previous else {}
+    if not isinstance(old, dict):
+        return {"status": "fallback", "reason": "invalid_attempt_history"}
+    changed = {
+        identifier
+        for identifier in fingerprints.keys() | old.keys()
+        if fingerprints.get(identifier) != old.get(identifier)
+    }
+    if len(changed) < policy.minimum_changed_rows:
+        return {"status": "fallback", "reason": "insufficient_delta"}
+    revision = ledger_revision(ledger)
+    # Prefer newly changed rows, then existing pressure. Keep whole notes.
+    candidates.sort(key=lambda row: (row["obligation_id"] not in changed, row["obligation_id"]))
+    selected: list[dict[str, Any]] = []
+    body: dict[str, Any] = {}
+
+    def payload(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "model": model,
+            "store": False,
+            "reasoning": {"effort": effort},
+            "instructions": INSTRUCTIONS,
+            "input": _encoded(
+                {
+                    "base_revision": revision,
+                    "strategy_id": strategy_id,
+                    "objective": objective[:2000],
+                    "current_question": question[:1000],
+                    "obligations": rows,
+                }
+            ).decode("utf-8"),
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "administrative_obligation_curation",
+                    "strict": True,
+                    "schema": _schema(),
+                }
+            },
+        }
+        if mode == "chatgpt":
+            result["stream"] = True
+        else:
+            result["max_output_tokens"] = policy.output_token_bound
+        return result
+
+    for row in candidates[: policy.maximum_rows]:
+        trial = payload([*selected, row])
+        if len(_encoded(trial)) <= policy.maximum_payload_bytes:
+            selected.append(row)
+            body = trial
+    if len(selected) < 2:
+        return {"status": "fallback", "reason": "payload_limit"}
+    ids = [row["obligation_id"] for row in selected]
+    request_id = _digest(
+        {
+            "version": VERSION,
+            "strategy_id": strategy_id,
+            "cycle": cycle,
+            "revision": revision,
+            "payload": body,
+        }
+    )
+    return {
+        "status": "prepared",
+        "version": VERSION,
+        "request_id": request_id,
+        "strategy_id": strategy_id,
+        "cycle": cycle,
+        "base_revision": revision,
+        "candidate_fingerprints": fingerprints,
+        "supplied_ids": ids,
+        "payload": body,
+        "payload_bytes": len(_encoded(body)),
+        "requested_output_bound": policy.output_token_bound,
+        "mode": mode,
+        "model": model,
+        "effort": effort,
+    }
+
+
+def validate_result(
+    ledger: Sequence[Mapping[str, Any]],
+    plan: Mapping[str, Any],
+    raw: Mapping[str, Any],
+    *,
+    active_limit: int,
+) -> dict[str, Any]:
+    """Atomically accept a grounded administrative delta or reject it in full."""
+    result = AdministrativeResult.model_validate(raw)
+    if (
+        plan.get("status") != "prepared"
+        or result.base_revision != plan.get("base_revision")
+        or result.base_revision != ledger_revision(ledger)
+    ):
+        raise ValueError("Stale administrative curation result")
+    supplied = set(plan["supplied_ids"])
+    by_id = {row["obligation_id"]: row for row in ledger}
+    if not supplied <= by_id.keys():
+        raise ValueError("Unknown supplied obligation")
+    projection = project_attention(ledger, active_limit=active_limit)
+    protected = {item.obligation_id for item in projection.entries if item.reason == "protected"}
+    grouped = {identifier for group in result.groups for identifier in group.obligation_ids}
+    if not grouped <= supplied:
+        raise ValueError("Group references an unsupplied obligation")
+    checkpoint = validate_curation(
+        ledger,
+        {
+            "base_revision": result.base_revision,
+            "operations": [group.model_dump() for group in result.groups],
+        },
+    )
+    seen: set[str] = set()
+    attention = []
+    for operation in result.attention:
+        identifier = operation.obligation_id
+        if (
+            identifier not in supplied
+            or identifier in grouped
+            or identifier in protected
+            or identifier in seen
+        ):
+            raise ValueError("Invalid administrative attention target")
+        row = by_id[identifier]
+        if row.get("text") != operation.exact_text or row.get("text_complete") is not True:
+            raise ValueError("Administrative attention proposal lacks exact supplied text")
+        importance = row.get("importance")
+        if operation.operation == "deprioritize" and not (
+            isinstance(importance, dict) and importance.get("level") == "nonblocking_followup"
+        ):
+            raise ValueError("Deprioritization requires explicit nonblocking qualification")
+        seen.add(identifier)
+        attention.append(operation.model_dump())
+    attention.sort(key=lambda item: item["obligation_id"])
+    delta = {
+        "version": VERSION,
+        "request_id": plan["request_id"],
+        "base_revision": result.base_revision,
+        "group_checkpoint": checkpoint,
+        "attention": attention,
+    }
+    return {**delta, "operation_id": _digest(delta)}
