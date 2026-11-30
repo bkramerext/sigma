@@ -39,6 +39,24 @@ class EvidenceDependencyTests(unittest.TestCase):
         self.assertNotEqual(first["dependency_key"], peer["dependency_key"])
         self.assertTrue(blocked_outcome(first))
 
+    def test_final_portfolio_context_resolves_strategy_without_cross_scope(self):
+        record = {
+            "project_id": "project",
+            "id": "session",
+            "strategy_runs": [{"strategy_id": "a"}, {"strategy_id": "b"}],
+        }
+        for strategy in ("a", "foreign"):
+            row = {
+                "kind": "external_evidence",
+                "target": "https://example.org/source",
+                "request_id": "request",
+                "status": "missing",
+            }
+            annotate_final_outcomes(
+                record, {"strategy": {"id": strategy}, "context_retrieval_results": [row]}
+            )
+            self.assertEqual("dependency_key" in row, strategy == "a")
+
     def test_changed_result_and_final_omission(self):
         first = self.outcome()
         delivered = self.outcome(status="available", passage_ids=["passage-a"], source_digest="a")

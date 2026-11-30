@@ -1074,8 +1074,11 @@ async def service_optional_role_evidence(
             if not request_is_current(current, request):
                 return
             key = dependency_key(project_id, session_id, strategy_id, "external_evidence", target)
+            slot = _optional_role_slot(current, strategy_id, role, cycle)
+            if slot is None:
+                return
             saved_lookup = research_source_quality.lookup_saved_passages(
-                branch_record, query=target, limit=2, byte_limit=8000
+                slot, query=target, limit=2, byte_limit=8000
             )
             condition = acquisition_condition(authority, saved_lookup)
             decision, prior = acquisition_decision(

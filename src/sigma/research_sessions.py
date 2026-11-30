@@ -13667,9 +13667,7 @@ def _portfolio_context(
     if targeted:
         supplied_peer_ids = {artifact["id"] for artifact in peer_artifacts}
         omitted_peer_ids = [
-            item["id"]
-            for item in eligible_peers
-            if item["id"] not in supplied_peer_ids
+            item["id"] for item in eligible_peers if item["id"] not in supplied_peer_ids
         ][:MAX_CONTEXT_OMISSION_POINTERS]
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
@@ -13921,9 +13919,7 @@ def _select_peer_artifacts(
         mandatory_ids = {
             identifier
             for identifier in mandatory_ids
-            if any(
-                row.get("id") == identifier and relevance(row) > 0 for row in artifacts
-            )
+            if any(row.get("id") == identifier and relevance(row) > 0 for row in artifacts)
         }
     else:
         mandatory_ids.update(
