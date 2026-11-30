@@ -72,8 +72,7 @@ class RequestPolicy:
             (self.output_token_bound, 256, 4096),
         )
         if type(self.enabled) is not bool or any(
-            type(value) is not int or not lower <= value <= upper
-            for value, lower, upper in bounds
+            type(value) is not int or not lower <= value <= upper for value, lower, upper in bounds
         ):
             raise ValueError("Invalid administrative curation request policy")
 
@@ -353,9 +352,7 @@ def restore_delta(
     ):
         raise ValueError("Administrative curation supplied identity mismatch")
     by_id = {row["obligation_id"]: row for row in ledger}
-    if any(
-        row != _candidate(by_id[row["obligation_id"]]) for row in wire["obligations"]
-    ):
+    if any(row != _candidate(by_id[row["obligation_id"]]) for row in wire["obligations"]):
         raise ValueError("Administrative curation supplied text mismatch")
     validated = validate_result(ledger, plan, raw, active_limit=active_limit)
     if validated != delta:

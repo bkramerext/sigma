@@ -61,9 +61,7 @@ class CurationRequestTests(unittest.TestCase):
         changed[0]["source_refs"].append(
             {"project_id": "p", "strategy_id": "s", "artifact_id": "new-pointer"}
         )
-        self.assertEqual(
-            plan(changed, cycle=7, attempts=[attempt])["reason"], "insufficient_delta"
-        )
+        self.assertEqual(plan(changed, cycle=7, attempts=[attempt])["reason"], "insufficient_delta")
         changed[0]["text"] += " under the additional condition"
         changed[1]["text"] += " in the finite case"
         self.assertEqual(plan(changed, cycle=7, attempts=[attempt])["status"], "prepared")
@@ -137,7 +135,9 @@ class CurationRequestTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate_result(
-                    rows, request, {**raw, "attention": [action, {**action, **invalid}]},
+                    rows,
+                    request,
+                    {**raw, "attention": [action, {**action, **invalid}]},
                     active_limit=5,
                 )
         changed = deepcopy(rows)

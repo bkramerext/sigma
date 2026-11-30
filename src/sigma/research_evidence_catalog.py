@@ -45,6 +45,7 @@ class EvidenceContext(dict[str, Any]):
         self.candidates: dict[Category, list[str]] = {}
         self.original_obligations: list[dict[str, Any]] = []
         self.obligation_curation_checkpoint: dict[str, Any] | None = None
+        self.obligation_curation_ledger: list[dict[str, Any]] = []
         self.omission_metadata: dict[str, Any] = {}
 
     def remember(self, category: Category, rows: list[Any], key: str = "id") -> None:

@@ -336,3 +336,20 @@ def totals(ledger: dict[str, Any]) -> dict[str, Any]:
         "cost_usd_used_or_reserved": round(cost_bound, 9),
         "blocked_reason": ledger.get("blocked_reason"),
     }
+
+
+def abandon_unknown_curation(ledger: dict[str, Any], *, call_id: str) -> None:
+    """Retain full auxiliary liability without clearing another unknown call."""
+    calls = ledger.get("calls", [])
+    matches = [item for item in calls if item.get("call_id") == call_id]
+    if (
+        ledger.get("version") != LEDGER_VERSION
+        or len(matches) != 1
+        or matches[0].get("purpose") != "obligation_curation"
+        or matches[0].get("status") != "unknown"
+        or ledger.get("blocked_reason") != "Provider call outcome or usage is unknown"
+    ):
+        raise BudgetExceeded("Unknown curation reservation is not eligible for abandonment")
+    matches[0]["status"] = "unknown_curation_abandoned"
+    if not any(item.get("status") == "unknown" for item in calls):
+        ledger["blocked_reason"] = None

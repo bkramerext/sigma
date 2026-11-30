@@ -4949,6 +4949,13 @@ def _refresh_token_accounting(record: dict[str, Any]) -> None:
             steps.append({"status": "completed", "token_usage": usage})
         elif review.get("attempt_status") != "not_dispatched":
             steps.append({"status": "interrupted"})
+    for attempt in record.get("obligation_curation_attempts", []):
+        if not isinstance(attempt, dict):
+            continue
+        if attempt.get("attempt_status") == "settled":
+            steps.append({"status": "completed", "token_usage": attempt.get("token_usage")})
+        elif attempt.get("attempt_status") in {"unknown", "dispatched_unknown"}:
+            steps.append({"status": "interrupted"})
     # A provider can complete and report billable tokens even when the
     # returned answer fails a local content/acknowledgment check. Include
     # these securely metered failed attempts, but never infer token usage
@@ -5825,6 +5832,9 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         session_observability.invalidate_open_clock(record)
         record["status"] = "paused"
         record["updated_at"] = _now()
+        from sigma.research_curation_service import recover_interrupted_curation
+
+        recover_interrupted_curation(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
                 continue
@@ -8191,6 +8201,13 @@ async def start_session(
                         record["obligation_attention"] = {
                             "version": attention_version,
                             "active_limit": attention_limit,
+                            "model_curation_enabled": os.environ.get(
+                                "SIGMA_OBLIGATION_MODEL_CURATION", "false"
+                            ).lower() == "true",
+                            "model": os.environ.get(
+                                "SIGMA_OBLIGATION_CURATION_MODEL", "gpt-6-luna"
+                            ),
+                            "effort": os.environ.get("SIGMA_OBLIGATION_CURATION_EFFORT", "low"),
                         }
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
@@ -10396,7 +10413,10 @@ def _agent_context(
     )
     attention_diagnostic = None
     curation_checkpoint = None
+    curation_ledger: list[dict[str, Any]] = []
     if attention_enabled and isinstance(attention_config, dict):
+        if attention_config.get("model_curation_enabled") is True:
+            curation_ledger = deepcopy(obligations)
         curation_checkpoint = deterministic_curation(obligations)
         prioritized_ids: frozenset[str] = frozenset()
         deprioritized_ids: frozenset[str] = frozenset()
@@ -10870,6 +10890,7 @@ def _agent_context(
         else prior_session_findings,
     )
     dispatch.original_obligations = original_obligations
+    dispatch.obligation_curation_ledger = curation_ledger
     dispatch.obligation_curation_checkpoint = curation_checkpoint
     dispatch.omission_metadata = {
         key: deepcopy(value) for key, value in manifest.items() if key.startswith("omitted_")
@@ -14824,6 +14845,10 @@ async def _portfolio_role_call(
             "Selected model is no longer available; session paused before a new call: "
             f"{str(exc).strip() or 'preflight timed out'}"[:500]
         ) from exc
+    if role == "investigator":
+        from sigma.research_curation_service import service_optional_curation
+
+        await service_optional_curation(path, session_id, strategy_id, cycle, state_lock)
     tools = await asyncio.to_thread(execution_capabilities)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
