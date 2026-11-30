@@ -7,12 +7,15 @@ All mutation helpers run under the session state lock.
 
 from __future__ import annotations
 
+import json
 import os
-from copy import deepcopy
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sigma import cloud_research
 from sigma.research_budget import (
+    INPUT_TOKEN_OVERHEAD_PER_CALL,
     BudgetExceeded,
     abandon_unknown_curation,
     cancel_before_dispatch,
@@ -21,22 +24,72 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
+from sigma.research_curation_port import Usage, WaveQuote
 from sigma.research_curation_transport import Liability
 
 
+@dataclass(frozen=True, slots=True)
+class FundingHeadroom:
+    """Detached preview inputs, not a second ledger or reservation authority."""
+
+    hard_budget_snapshot: bytes | None
+    active_count: int
+    calls_used: int
+    call_limit: int
+    total_token_limit: int | None
+    tokens_used: int | None
+    tokens_reserved: int | None
+    maximum_estimated_cost_usd: float | None
+    cost_status: str | None
+    estimated_cost_usd: float | None
+    estimated_cost_reserved_usd: float | None
+
+    def __post_init__(self) -> None:
+        if (
+            any(
+                type(value) is not int or value < 0
+                for value in (self.active_count, self.calls_used, self.call_limit)
+            )
+            or (
+                self.hard_budget_snapshot is not None
+                and type(self.hard_budget_snapshot) is not bytes
+            )
+        ):
+            raise ValueError("Invalid curation headroom snapshot")
+
+    @classmethod
+    def capture(cls, record: Mapping[str, Any], *, active_count: int) -> FundingHeadroom:
+        hard = record.get("hard_budget_ledger")
+        return cls(
+            json.dumps(hard).encode("utf-8") if isinstance(hard, dict) else None,
+            active_count,
+            record["calls_used"],
+            record["call_limit"],
+            record.get("total_token_limit"),
+            record.get("tokens_used"),
+            record.get("tokens_reserved"),
+            record.get("maximum_estimated_cost_usd"),
+            record.get("cost_status"),
+            record.get("estimated_cost_usd"),
+            record.get("estimated_cost_reserved_usd"),
+        )
+
+
 def check_headroom(
-    record: dict[str, Any],
+    headroom: FundingHeadroom,
     *,
     encoded: bytes,
     call_id: str,
     quote: Liability,
     hosted: bool,
+    wave_quote: Callable[[int, bool], WaveQuote],
 ) -> None:
-    """Reserve room for the next runnable research wave before auxiliary work."""
-    from sigma import research_sessions as sessions
-
-    hard = record.get("hard_budget_ledger")
-    preview = deepcopy(hard) if isinstance(hard, dict) else None
+    """Reserve preview room without mutating the authoritative session."""
+    preview = (
+        json.loads(headroom.hard_budget_snapshot)
+        if headroom.hard_budget_snapshot is not None
+        else None
+    )
     if preview is not None:
         reserve_before_dispatch(
             preview,
@@ -45,61 +98,48 @@ def check_headroom(
             output_token_reservation=quote.output_bound,
             allow_concurrent=True,
         )
-    active = [
-        branch
-        for branch in record["strategy_runs"]
-        if branch.get("status") in {"queued", "running"}
-    ]
-    if record["calls_used"] + 1 + 2 * len(active) > record["call_limit"]:
+    if headroom.calls_used + 1 + 2 * headroom.active_count > headroom.call_limit:
         raise BudgetExceeded("Auxiliary call would consume next research pair capacity")
     next_cost = 0.0
     next_liability = 0.0
     next_tokens = 0
-    for index, branch in enumerate(active):
-        role = "skeptic" if branch.get("pending_investigation") else "investigator"
-        cycle = branch["cycle"] + int(role == "investigator")
-        context = sessions._portfolio_context(record, branch, role, cycle)
-        payload = sessions._role_request_payload(record, role, context)
-        wire = sessions._serialized_role_request(payload)
-        ceiling = sessions.MODEL_OUTPUT_LIMITS[record["model"]]
-        estimate = (
-            ceiling
-            if preview is not None
-            else min(ceiling, max(1, int(record.get("output_token_limit") or 4000)))
-        )
-        next_tokens += len(wire) + 8192 + estimate
+    for index in range(headroom.active_count):
+        wave = wave_quote(index, preview is None)
+        if not isinstance(wave, WaveQuote):
+            raise TypeError("Expected a typed research wave quote")
+        if preview is not None and wave.token_bound != (
+            len(wave.wire) + INPUT_TOKEN_OVERHEAD_PER_CALL + wave.output_ceiling
+        ):
+            raise ValueError("Hard-budget preview requires full output liability")
+        next_tokens += wave.token_bound
         if preview is not None:
             reserve_before_dispatch(
                 preview,
                 call_id=f"curation-preview-{index}",
-                request_body=wire,
-                output_token_reservation=ceiling,
+                request_body=wave.wire,
+                output_token_reservation=wave.output_ceiling,
                 allow_concurrent=True,
             )
-        cost = sessions._reserve_cost(record, context, role, estimate=preview is None)
-        liability = sessions._reserve_cost(record, context, role, estimate=False)
-        if cost is None or liability is None:
-            raise BudgetExceeded("Research wave cannot be priced")
-        next_cost += cost
-        next_liability += liability
-    token_limit = record.get("total_token_limit")
+        next_cost += wave.cost
+        next_liability += wave.liability
+    token_limit = headroom.total_token_limit
     # The local hard ledger separately enforces cumulative input and cost.
     # The hosted aggregate guard includes both input and output.
     if hosted and (
         type(token_limit) is not int
-        or int(record.get("tokens_used") or 0)
-        + int(record.get("tokens_reserved") or 0)
+        or int(headroom.tokens_used or 0)
+        + int(headroom.tokens_reserved or 0)
         + quote.token_hold
         + next_tokens
         > token_limit
     ):
         raise BudgetExceeded("Auxiliary and next research wave exceed token capacity")
-    cost_limit = record.get("maximum_estimated_cost_usd")
+    cost_limit = headroom.maximum_estimated_cost_usd
     if cost_limit is not None and (
-        record.get("cost_status") != "available"
-        or not isinstance(record.get("estimated_cost_usd"), (int, float))
-        or float(record["estimated_cost_usd"])
-        + float(record.get("estimated_cost_reserved_usd") or 0)
+        headroom.cost_status != "available"
+        or not isinstance(headroom.estimated_cost_usd, (int, float))
+        or float(headroom.estimated_cost_usd)
+        + float(headroom.estimated_cost_reserved_usd or 0)
         + quote.cost_hold
         + next_cost
         > float(cost_limit)
@@ -176,16 +216,17 @@ def release_not_dispatched(record: dict[str, Any], attempt: dict[str, Any]) -> N
     attempt.update({"status": "fallback", "attempt_status": "not_dispatched"})
 
 
-def retain_unknown(record: dict[str, Any], attempt: dict[str, Any]) -> None:
+def retain_unknown(
+    record: dict[str, Any], attempt: dict[str, Any], *, now: Callable[[], str]
+) -> None:
     """Retain the full liability; abandon only the auxiliary dispatch gate."""
-    from sigma import research_sessions as sessions
 
     attempt.update(
         {
             "status": "fallback",
             "attempt_status": "unknown",
             "reason": "uncertain_delivery_or_usage",
-            "finished_at": sessions._now(),
+            "finished_at": now(),
         }
     )
     hard = record.get("hard_budget_ledger")
@@ -206,15 +247,16 @@ def settle(
     record: dict[str, Any],
     attempt: dict[str, Any],
     *,
-    usage: dict[str, int | None] | None,
+    usage: Usage | None,
     rejected: bool,
     prices: dict[str, float],
+    now: Callable[[], str],
+    estimate_cost: Callable[[str, Usage], float | None],
 ) -> bool:
     """Settle reported usage or known rejection; return whether result may apply."""
-    from sigma import research_sessions as sessions
 
     identifier = attempt["request_id"]
-    estimate = sessions._estimate_cost(attempt["model"], usage) if usage is not None else None
+    estimate = estimate_cost(attempt["model"], usage) if usage is not None else None
     if attempt.get("hosted"):
         try:
             if rejected:
@@ -231,7 +273,7 @@ def settle(
                 cloud_research.mark_call_unknown(record["id"], identifier)
         except cloud_research.CloudResearchUnavailable:
             attempt["cloud_settlement_status"] = "unknown"
-            retain_unknown(record, attempt)
+            retain_unknown(record, attempt, now=now)
             return False
     hard = record.get("hard_budget_ledger")
     if rejected:
@@ -243,7 +285,7 @@ def settle(
         )
         return False
     if usage is None or estimate is None:
-        retain_unknown(record, attempt)
+        retain_unknown(record, attempt, now=now)
         return False
     if isinstance(hard, dict):
         try:
@@ -256,7 +298,7 @@ def settle(
                 output_price_per_million=prices["output"],
             )
         except BudgetExceeded:
-            retain_unknown(record, attempt)
+            retain_unknown(record, attempt, now=now)
             return False
     _release_local_hold(record, attempt)
     if attempt["metered_cost"] and record.get("cost_status") == "available":

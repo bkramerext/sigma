@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any
 
 from sigma import cloud_research, cloud_workspaces
@@ -16,19 +17,21 @@ from sigma.openai_connection import models
 from sigma.projects import ProjectError
 from sigma.research_budget import BudgetExceeded
 from sigma.research_curation_funding import (
+    FundingHeadroom,
     check_headroom,
     release_not_dispatched,
     reserve_local,
     retain_unknown,
     settle,
 )
+from sigma.research_curation_port import CurationPort
 from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
 from sigma.research_curation_transport import dispatch, liability, same_binding
 from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION
 
 
-def recover_interrupted_curation(record: dict[str, Any]) -> None:
+def recover_interrupted_curation(record: dict[str, Any], *, now: Callable[[], str]) -> None:
     """Worker recovery never repeats a saved auxiliary request."""
     for attempt in record.get("obligation_curation_attempts", []):
         if not isinstance(attempt, dict):
@@ -42,9 +45,9 @@ def recover_interrupted_curation(record: dict[str, Any]) -> None:
                 release_not_dispatched(record, attempt)
                 attempt["reason"] = "restart_before_dispatch"
             except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
-                retain_unknown(record, attempt)
+                retain_unknown(record, attempt, now=now)
         elif attempt.get("attempt_status") == "dispatched_unknown":
-            retain_unknown(record, attempt)
+            retain_unknown(record, attempt, now=now)
 
 
 def _current_slot(record: dict[str, Any], strategy_id: str, cycle: int) -> dict[str, Any] | None:
@@ -74,9 +77,8 @@ def _decision(record: dict[str, Any], strategy_id: str, cycle: int, reason: str)
 
 
 def _prepare(
-    record: dict[str, Any], strategy_id: str, cycle: int
+    record: dict[str, Any], strategy_id: str, cycle: int, port: CurationPort
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    from sigma import research_sessions as sessions
 
     config = record["obligation_attention"]
     branch = _current_slot(record, strategy_id, cycle)
@@ -88,7 +90,7 @@ def _prepare(
     ):
         return [], {"status": "fallback", "reason": "already_attempted"}
     policy = RequestPolicy(**config.get("request_policy", {"enabled": True}))
-    context = sessions._portfolio_context(record, branch, "investigator", cycle)
+    context = port.context(record, branch, "investigator", cycle)
     if not isinstance(context, EvidenceContext):
         return [], {"status": "fallback", "reason": "context_unavailable"}
     ledger = context.obligation_curation_ledger
@@ -110,12 +112,17 @@ def _prepare(
 
 
 async def service_optional_curation(
-    path: str, session_id: str, strategy_id: str, cycle: int, state_lock: asyncio.Lock
+    path: str,
+    session_id: str,
+    strategy_id: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+    *,
+    port: CurationPort,
 ) -> None:
     """Bounded optional inference before the next Investigator slot."""
-    from sigma import research_sessions as sessions
 
-    initial = sessions._read(path, session_id)
+    initial = port.read(path, session_id)
     config = initial.get("obligation_attention")
     if not isinstance(config, dict) or cycle < 2:
         return
@@ -125,9 +132,9 @@ async def service_optional_curation(
 
     async def skip(reason: str) -> None:
         async with state_lock:
-            latest = sessions._read(path, session_id)
+            latest = port.read(path, session_id)
             _decision(latest, strategy_id, cycle, reason)
-            sessions._save(path, latest)
+            port.save(path, latest)
 
     if config.get("model_curation_enabled") is not True:
         if strict:
@@ -142,8 +149,8 @@ async def service_optional_curation(
     if not isinstance(model, str) or not isinstance(effort, str):
         await skip("invalid_model_configuration")
         return
-    prices = sessions.TOKEN_PRICES_PER_MILLION.get(model)
-    ceiling = sessions.MODEL_OUTPUT_LIMITS.get(model)
+    prices = port.model_prices(model)
+    ceiling = port.output_ceiling(model)
     if not prices or ceiling is None:
         await skip("unknown_model_liability")
         return
@@ -151,13 +158,13 @@ async def service_optional_curation(
         validate_pair(model, effort)
         # A meaningful delta must exist before any model preflight.
         async with state_lock:
-            record = sessions._read(path, session_id)
-            _, prepared = _prepare(record, strategy_id, cycle)
+            record = port.read(path, session_id)
+            _, prepared = _prepare(record, strategy_id, cycle, port)
             if prepared["status"] != "prepared":
                 _decision(record, strategy_id, cycle, prepared["reason"])
-                sessions._save(path, record)
+                port.save(path, record)
                 return
-        credential = await asyncio.wait_for(sessions.auth_context(), timeout=20)
+        credential = await asyncio.wait_for(port.auth(), timeout=20)
         discovery = await asyncio.wait_for(models(context=credential), timeout=20)
         if not any(
             item.get("id") == model and item.get("availability") == "available"
@@ -179,18 +186,18 @@ async def service_optional_curation(
         await skip("preflight_unavailable")
         return
 
-    async with sessions._portfolio_global_gate(session_id):
+    async with port.gate(session_id):
         async with state_lock:
-            record = sessions._read(path, session_id)
+            record = port.read(path, session_id)
             if (
                 credential.get("mode") != record.get("mode")
                 or not same_binding(credential, credential, identity_hash=record["identity_hash"])
-                or sessions._funding_source_for(credential) != record.get("funding_source")
-                or sessions._stop_advisory_requested(record, path)
-                or sessions._call_timeout_seconds(record) < 2
+                or port.funding_source(credential) != record.get("funding_source")
+                or port.stop_requested(record, path)
+                or port.timeout(record) < 2
             ):
                 _decision(record, strategy_id, cycle, "connection_or_slot_unavailable")
-                sessions._save(path, record)
+                port.save(path, record)
                 return
             hard = record.get("hard_budget_ledger")
             if isinstance(hard, dict) and (
@@ -198,17 +205,17 @@ async def service_optional_curation(
                 or prices["output"] > hard["output_price_per_million"]
             ):
                 _decision(record, strategy_id, cycle, "auxiliary_price_exceeds_frozen_rates")
-                sessions._save(path, record)
+                port.save(path, record)
                 return
             try:
-                _, plan = _prepare(record, strategy_id, cycle)
+                _, plan = _prepare(record, strategy_id, cycle, port)
                 if plan["status"] != "prepared":
                     _decision(record, strategy_id, cycle, plan["reason"])
-                    sessions._save(path, record)
+                    port.save(path, record)
                     return
                 payload = plan["payload"]
-                sessions._assert_safe_role_request(payload, credential.get("token"))
-                encoded = sessions._serialized_role_request(payload)
+                port.guard(payload, credential.get("token"))
+                encoded = port.serialize(payload)
                 policy = RequestPolicy(**config.get("request_policy", {"enabled": True}))
                 if len(encoded) > policy.maximum_payload_bytes:
                     raise BudgetExceeded("Auxiliary payload limit")
@@ -220,7 +227,21 @@ async def service_optional_curation(
                     mode=record["mode"],
                     prices=prices,
                 )
-                check_headroom(record, encoded=encoded, call_id=call_id, quote=quote, hosted=hosted)
+                active = [
+                    branch
+                    for branch in record["strategy_runs"]
+                    if branch.get("status") in {"queued", "running"}
+                ]
+                check_headroom(
+                    FundingHeadroom.capture(record, active_count=len(active)),
+                    encoded=encoded,
+                    call_id=call_id,
+                    quote=quote,
+                    hosted=hosted,
+                    wave_quote=lambda index, estimated: port.quote_wave(
+                        record, active[index], estimated=estimated
+                    ),
+                )
                 attempt = {
                     "request_id": call_id,
                     "strategy_id": strategy_id,
@@ -229,7 +250,7 @@ async def service_optional_curation(
                     "attempt_status": "preparing",
                     "plan": plan,
                     **({"request_body_bytes": len(encoded)} if strict else {}),
-                    "started_at": sessions._now(),
+                    "started_at": port.now(),
                     "model": model,
                     "hosted": hosted,
                     "metered_cost": record.get("cost_status") == "available",
@@ -249,9 +270,9 @@ async def service_optional_curation(
                 cloud_research.CloudResearchUnavailable,
             ):
                 _decision(record, strategy_id, cycle, "budget_or_context_unavailable")
-                sessions._save(path, record)
+                port.save(path, record)
                 return
-            sessions._save(path, record)
+            port.save(path, record)
             if hosted:
                 try:
                     cloud_research.reserve_call(
@@ -264,32 +285,32 @@ async def service_optional_curation(
                 except cloud_research.CloudResearchUnavailable:
                     release_not_dispatched(record, attempt)
                     attempt["reason"] = "hosted_reservation_refused"
-                    attempt["finished_at"] = sessions._now()
-                    sessions._save(path, record)
+                    attempt["finished_at"] = port.now()
+                    port.save(path, record)
                     return
             # The persisted fence precedes any provider I/O, including RPC.
             attempt["attempt_status"] = "dispatched_unknown"
-            sessions._save(path, record)
+            port.save(path, record)
 
         raw = None
         rejected = False
         transport_invoked = False
         transport_failure = None
         try:
-            fresh = await asyncio.wait_for(sessions.auth_context(), timeout=20)
+            fresh = await asyncio.wait_for(port.auth(), timeout=20)
             if (
                 not same_binding(credential, fresh, identity_hash=record["identity_hash"])
-                or sessions._funding_source_for(fresh) != attempt["funding_provenance"]
+                or port.funding_source(fresh) != attempt["funding_provenance"]
             ):
                 transport_failure = "connection_changed"
                 return
             # Personal RPC is selected only by the existing dispatch binding;
             # a failed worker request cannot fall back to sponsored transport.
             async with state_lock:
-                current = sessions._read(path, session_id)
+                current = port.read(path, session_id)
                 if _current_slot(
                     current, strategy_id, cycle
-                ) is None or sessions._stop_advisory_requested(current, path):
+                ) is None or port.stop_requested(current, path):
                     transport_failure = "slot_superseded_before_transport"
                     return
             transport_invoked = True
@@ -298,7 +319,7 @@ async def service_optional_curation(
                 payload,
                 encoded,
                 request_id=call_id,
-                timeout=min(60.0, sessions._call_timeout_seconds(record)),
+                timeout=min(60.0, port.timeout(record)),
             )
         except asyncio.CancelledError:
             if not strict:
@@ -313,14 +334,14 @@ async def service_optional_curation(
             transport_failure = type(exc).__name__
         finally:
             async with state_lock:
-                latest = sessions._read(path, session_id)
+                latest = port.read(path, session_id)
                 saved = next(
                     row
                     for row in latest["obligation_curation_attempts"]
                     if row["request_id"] == call_id
                 )
-                usage = sessions._usage(raw)
-                saved["finished_at"] = sessions._now()
+                usage = port.usage(raw)
+                saved["finished_at"] = port.now()
                 if transport_failure is not None:
                     saved["failure_type"] = transport_failure
                 if not transport_invoked:
@@ -330,8 +351,16 @@ async def service_optional_curation(
                         release_not_dispatched(latest, saved)
                         saved["reason"] = "cancelled_before_transport"
                     except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
-                        retain_unknown(latest, saved)
-                elif settle(latest, saved, usage=usage, rejected=rejected, prices=prices):
+                        retain_unknown(latest, saved, now=port.now)
+                elif settle(
+                    latest,
+                    saved,
+                    usage=usage,
+                    rejected=rejected,
+                    prices=prices,
+                    now=port.now,
+                    estimate_cost=port.estimate_cost,
+                ):
                     try:
                         if raw is None or raw.get("status") != "completed":
                             raise ValueError("Incomplete administrative response")
@@ -346,13 +375,13 @@ async def service_optional_curation(
                         response = json.loads(texts[0])
                         if not isinstance(response, dict):
                             raise TypeError("Expected an administrative object")
-                        sessions._assert_safe_role_request(response, credential.get("token"))
+                        port.guard(response, credential.get("token"))
                         # Rebuild the actual current scientific ledger, not merely
                         # the captured preflight copy, before accepting the delta.
                         current_branch = _current_slot(latest, strategy_id, cycle)
                         if current_branch is None:
                             raise ValueError("Administrative research slot changed")
-                        current = sessions._portfolio_context(
+                        current = port.context(
                             latest, current_branch, "investigator", cycle
                         )
                         if not isinstance(current, EvidenceContext):
@@ -382,5 +411,5 @@ async def service_optional_curation(
                     if strict and transport_failure == "CancelledError"
                     else saved.get("reason", "fallback"),
                 )
-                sessions._refresh_token_accounting(latest)
-                sessions._save(path, latest)
+                port.refresh_accounting(latest)
+                port.save(path, latest)

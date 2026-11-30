@@ -6,6 +6,7 @@ import json
 import os
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -266,7 +267,7 @@ class CurationRecoveryTests(unittest.TestCase):
         reserve_local(record, attempt, b"fixture", Liability(8199, 1024, 9223, 0.02))
         self.assertEqual(record["calls_used"], 1)
         self.assertGreater(record["tokens_reserved"], 0)
-        research_curation_service.recover_interrupted_curation(record)
+        research_curation_service.recover_interrupted_curation(record, now=research_sessions._now)
         self.assertEqual(record["calls_used"], 0)
         self.assertEqual(record["tokens_reserved"], 0)
         self.assertEqual(record["estimated_cost_reserved_usd"], 0.0)
@@ -274,7 +275,7 @@ class CurationRecoveryTests(unittest.TestCase):
         self.assertEqual(attempt["attempt_status"], "not_dispatched")
         self.assertEqual(attempt["reason"], "restart_before_dispatch")
         recovered = deepcopy(record)
-        research_curation_service.recover_interrupted_curation(record)
+        research_curation_service.recover_interrupted_curation(record, now=research_sessions._now)
         self.assertEqual(record, recovered)
 
     def test_restart_abandons_only_auxiliary_liability_and_preserves_integrity_errors(self):
@@ -308,7 +309,9 @@ class CurationRecoveryTests(unittest.TestCase):
                         }
                     ],
                 }
-                research_curation_service.recover_interrupted_curation(record)
+                research_curation_service.recover_interrupted_curation(
+                    record, now=research_sessions._now
+                )
                 after = totals(ledger)
                 attempt = record["obligation_curation_attempts"][0]
                 self.assertEqual(attempt["status"], "fallback")
@@ -325,7 +328,9 @@ class CurationRecoveryTests(unittest.TestCase):
                 else:
                     self.assertEqual(ledger["blocked_reason"], before["blocked_reason"])
                 checkpoint = deepcopy(record)
-                research_curation_service.recover_interrupted_curation(record)
+                research_curation_service.recover_interrupted_curation(
+                    record, now=research_sessions._now
+                )
                 self.assertEqual(record, checkpoint)
 
 
@@ -630,7 +635,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             projection_audits = []
             selected_model = "gpt-6-astra" if scenario == "expensive_model" else "gpt-6-luna"
 
-            async def service(path, session_id, strategy_id, cycle, state_lock):
+            async def service(path, session_id, strategy_id, cycle, state_lock, *, port):
                 if scenario == "changed_binding" and cycle == 2:
                     # The role keeps its existing binding. Change only the
                     # auxiliary's fresh pre-transport connection, after reserve.
@@ -640,14 +645,18 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         "mode": "chatgpt",
                         "token": "other-fixture-token",
                     }
-                    with patch.object(
-                        research_sessions,
-                        "auth_context",
-                        new=AsyncMock(side_effect=[credential, changed]),
-                    ):
-                        await original_service(path, session_id, strategy_id, cycle, state_lock)
+                    await original_service(
+                        path,
+                        session_id,
+                        strategy_id,
+                        cycle,
+                        state_lock,
+                        port=replace(port, auth=AsyncMock(side_effect=[credential, changed])),
+                    )
                 else:
-                    await original_service(path, session_id, strategy_id, cycle, state_lock)
+                    await original_service(
+                        path, session_id, strategy_id, cycle, state_lock, port=port
+                    )
                 if (
                     (legacy_resume or v2_restart)
                     and not projection_restart
