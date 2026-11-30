@@ -165,9 +165,12 @@ iteration+schedule; negative control deliberately omits a transition,
 not a favorable arm-labeled outcome. No candidate code or live provider
 calls. The duplicate count is an oracle diagnostic, not RQ evidence.
 
-Local GitHub DNS and pinned Ruff are unavailable. Tests authored, not
-yet executed at this initial handoff; exact PR CI and independent RED
-review pending. Do not infer pass or MET from these statements.
+Local GitHub DNS and pinned Ruff are unavailable. Actual author-side CI evidence:
+
+- `9c12bf5200c13dc12591257a7d4014d2691ece63`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46362404812/job/141660291482): oracle 8/8 and production 3/3 passed. All other functional shards/PDF and browser verification passed except Pyright in shard 4; Ruff failed.
+- `f4b845bf89542a155b826b621fbd8dc0e81792f4`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46363051491/job/141662354329): production 4/4 passed, including the attrition peer-evidence/critical-obligation test and its two deliberately inferior controls. Oracle parsing failed due to a displaced assertion in the formatter correction; Pyright reports the same syntax/scope issue; Ruff also reports three format changes. Browser verification passed. All other functional shards/PDF passed. The corrective batch restores the full assertion, formats the new fixture, and adds deliberate premature abandonment and frozen trial order tests. New exact-head execution and RED review remain pending.
+
+These are provider-free results, not observed research effectiveness. No criterion is declared fully MET merely because its fixture passed.
 
 | Criterion | Scoped engineering evidence / next gate | Initial disposition |
 |---|---|---|
@@ -175,7 +178,7 @@ review pending. Do not infer pass or MET from these statements.
 | RQ01 | Public manifest/oracles and evaluator-local computational input; actual ONP materialization and genuine independently held-out corpus blocked. | UNMET |
 | RQ02 | Calibration floor/ceiling gate, no authorized real comparators. | UNVERIFIED |
 | RQ03 | Exact cut, rank/stationarity, cover and attrition certificates; accepted-pair binding, duplicate/retraction/adverse controls; expert novelty/significance still independent. | UNVERIFIED pending CI/review |
-| RQ04 | Existing interval production comparator and new decision-dependent negative/positive route tests; broader critical obligation, newly available evidence and closure consequences must be integrated with RED and evaluated against predefined scientific oracles. | UNMET |
+| RQ04 | Actual production interval/cut comparisons and evidence-dependent attrition test (4/4 at f4b845bf); critical obligation retained, committed peer counts lead to valid bounds, adverse suppression/ignoring evidence fail oracle, unsupported closure rejected. Explicit premature-abandonment case newly authored; exact-head CI and peer review pending. | UNVERIFIED |
 | RQ05 | Proposed paired control vs combined, separate ablations and simpler comparator; RED's actual frozen manifest/transport and live gate pending. | UNVERIFIED |
 | RQ06 | Proposed numeric caps, trial inventory, stop and missingness policy; actual approval and execution unavailable. | UNVERIFIED |
 | RQ07 | Existing blinded packet/rubric; RED shared transport and independent reviewers required. | UNVERIFIED |
