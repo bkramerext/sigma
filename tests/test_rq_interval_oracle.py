@@ -1,8 +1,11 @@
 """Public exact-oracle controls, not live research results."""
 
+import hashlib
 import json
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sigma import rq_case_oracles as cases
 from sigma.rq_interval_oracle import (
@@ -12,7 +15,8 @@ from sigma.rq_interval_oracle import (
     freeze_case,
     public_case,
 )
-from sigma.rq_trial_order import freeze_trial_order
+from sigma.rq_onp_audit import VERSION, audit_ledger, audit_private
+from sigma.rq_trial_order import freeze_onp_order, freeze_trial_order
 
 
 def certificate(case, selected, optimum, prefix):
@@ -426,6 +430,106 @@ class TrialOrderTests(unittest.TestCase):
             freeze_trial_order("pilot", {**pilot, "computational": pilot["onp"]})
         with self.assertRaises(ValueError):
             freeze_trial_order("pilot", {"onp": pilot["onp"]})
+
+
+class OnpAuditTests(unittest.TestCase):
+    def test_matched_projection_uses_actual_scoped_curation_and_protects_originals(self):
+        def row(identifier, text, **extra):
+            return {
+                "obligation_id": identifier,
+                "text": text,
+                "text_complete": True,
+                "status": "unresolved",
+                "source_refs": [{"project_id": "p", "strategy_id": "s"}],
+                **extra,
+            }
+
+        ledger = [
+            row("critical", "Prove the necessary boundary", importance={"level": "objective_blocking"}),
+            row("a", "Prove x > 0", scope_assumptions=["x is real"]),
+            row("b", "Prove x is positive", scope_assumptions=["x is real"]),
+            row("c", "Prove x > 0", scope_assumptions=["x is real"]),
+            row("distinct", "Prove x > 0", scope_assumptions=["x is integer"]),
+            row("unknown", "Unknown requirement", status="unknown", source_refs=[]),
+            row("admin", "Format notes", kind="administrative", importance={"level": "nonblocking_followup"}),
+        ]
+        original = deepcopy(ledger)
+        result = audit_ledger(ledger, project_id="p", strategy_id="s", active_limit=3)
+        self.assertEqual(ledger, original)
+        self.assertEqual(result["reference_aliases"], 2)
+        self.assertEqual(result["unknown_scope_rows"], 1)
+        self.assertEqual(result["unknown_status_rows"], 1)
+        arms = {arm["arm"]: arm for arm in result["arms"]}
+        self.assertEqual(arms["attention-v1/deterministic-on"]["aliases"], 1)
+        self.assertEqual(arms["attention-v2/deterministic-on"]["aliases"], 2)
+        self.assertEqual(arms["attention-v2/deterministic-off"]["aliases"], 0)
+        self.assertGreater(arms["legacy_capacity_matched"]["protected_rows_missing"], 0)
+        for name, arm in arms.items():
+            if name.startswith("attention"):
+                self.assertEqual(arm["protected_rows_missing"], 0)
+            self.assertIsNone(arm["full_provider_request_bytes"])
+        self.assertFalse(result["confirmatory_eligible"])
+        foreign = deepcopy(ledger)
+        foreign[0]["source_refs"][0]["strategy_id"] = "other"
+        with self.assertRaises(ValueError):
+            audit_ledger(foreign, project_id="p", strategy_id="s")
+        with self.assertRaises(ValueError):
+            audit_ledger([ledger[0], ledger[0]], project_id="p", strategy_id="s")
+
+    def test_private_file_digest_scope_and_no_raw_text_in_report(self):
+        with TemporaryDirectory() as directory:
+            snapshot = Path(directory) / "source.json"
+            ledger = Path(directory) / "ledger.json"
+            snapshot.write_bytes(b"PRIVATE SOURCE")
+            source_sha = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+            envelope = {
+                "version": VERSION,
+                "snapshot_sha256": source_sha,
+                "session_id": "PRIVATE SESSION",
+                "project_id": "p",
+                "strategy_id": "s",
+                "cycle": 3,
+                "role": "investigator",
+                "omitted_before_extraction": 2,
+                "ledger": [
+                    {
+                        "obligation_id": "PRIVATE ID",
+                        "text": "PRIVATE TEXT",
+                        "text_complete": True,
+                        "status": "unresolved",
+                        "source_refs": [{"project_id": "p", "strategy_id": "s"}],
+                    }
+                ],
+            }
+            ledger.write_text(json.dumps(envelope), encoding="utf-8")
+            digest = hashlib.sha256(ledger.read_bytes()).hexdigest()
+            result = audit_private(snapshot, source_sha, ledger, digest)
+            self.assertEqual(result["omitted_before_extraction"], 2)
+            self.assertTrue(result["snapshot_bytes_verified"])
+            self.assertFalse(result["extraction_verified"])
+            self.assertNotIn("PRIVATE", json.dumps(result))
+            snapshot.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                audit_private(snapshot, source_sha, ledger, digest)
+
+    def test_onp_order_preserves_original_pilot_and_v2_treatment(self):
+        snapshots = {"pre_stagnation": "1" * 64, "blocked": "2" * 64}
+        for phase, repeats, arm in (
+            ("calibration", 2, "unaided_single_model"),
+            ("exploratory", 4, "combined_deterministic_v2"),
+        ):
+            order = freeze_onp_order(phase, snapshots)
+            self.assertEqual(order["arm_count"], 4 * repeats)
+            self.assertFalse(order["held_out"])
+            self.assertFalse(order["confirmatory_eligible"])
+            for stage in snapshots:
+                blocks = [row for row in order["blocks"] if row["stage"] == stage]
+                self.assertEqual(len(blocks), repeats)
+                self.assertEqual(
+                    sum(row["arms"] == ["paired_control", arm] for row in blocks), repeats // 2
+                )
+        with self.assertRaises(ValueError):
+            freeze_onp_order("exploratory", {"pre_stagnation": "1" * 64, "blocked": "1" * 64})
 
 
 if __name__ == "__main__":
