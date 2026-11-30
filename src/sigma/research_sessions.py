@@ -4665,6 +4665,15 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             else ""
         )
         + (
+            " For a blocked adaptive opportunity requiring a new related result from a known peer, "
+            "use peer_artifact with target followup:<exact previously visible peer artifact ID>. "
+            "Only a later accepted same-peer result explicitly relating to your blocked pair "
+            "can satisfy this request. The result remains unverified peer work."
+            if context.get("adaptive_iteration", {}).get("version") == ADAPTIVE_POLICY_VERSION
+            and "targeted_peer_selection" in context.get("context_manifest", {})
+            else ""
+        )
+        + (
             " Derived history notes may use {$sigma_text: Nn}; resolve each exact "
             "reference through dispatch_note_text_pool. Attribution stays with its row. "
             "This is text reuse, not verification or a new citation permission."
@@ -13707,6 +13716,198 @@ def _restore_requested_peers(
 ) -> None:
     """Require exact persisted origin-slot lineage and a matching current original."""
     lineage = peer_retrieval_lineage(record, strategy_id, peer_candidates)
+
+    def accepted_peer_wire(step: dict[str, Any]) -> dict[str, Any] | None:
+        audit = step.get("provider_input_audit")
+        if (
+            step.get("status") != "completed"
+            or not isinstance(audit, dict)
+            or audit.get("kind") != "exact_provider_request_body"
+            or audit.get("status") != "provider_response_received"
+        ):
+            return None
+        decoded = dict(audit)
+        decoded.pop("request_body", None)
+        _expand_role_input_audit(decoded)
+        body = decoded.get("request_body")
+        if not isinstance(body, dict):
+            return None
+        schema = body.get("text")
+        if not isinstance(schema, dict) or not isinstance(schema.get("format"), dict):
+            return None
+        if schema["format"].get("name") != f"research_{step.get('role')}":
+            return None
+        value = body.get("input")
+        if isinstance(value, list) and len(value) == 1:
+            message = value[0]
+            value = (
+                message.get("content")
+                if isinstance(message, dict) and message.get("role") == "user"
+                else None
+            )
+        try:
+            supplied = json.loads(value) if isinstance(value, str) else {}
+        except ValueError:
+            return None
+        if (
+            not isinstance(supplied, dict)
+            or not isinstance(supplied.get("strategy"), dict)
+            or supplied["strategy"].get("id") != step.get("strategy_id")
+            or supplied.get("cycle") != step.get("cycle")
+        ):
+            return None
+        return supplied
+
+    def followup_identifier(
+        result: dict[str, Any],
+        origin: dict[str, Any] | None,
+        previous: dict[str, Any],
+    ) -> str | None:
+        # A follow-up selector is explicit, never a fallback for an exact ID.
+        anchor = result["target"].removeprefix("followup:")
+        if (
+            not adaptive_schedule_enabled(record)
+            or not targeted_context_enabled(record)
+            or anchor not in previous
+            or previous[anchor] != lineage.get(anchor)
+            or not lineage[anchor].get("digest")
+            or origin is None
+            or not isinstance(origin.get("provider_input_audit"), dict)
+            or origin["provider_input_audit"].get("status") != "provider_response_received"
+            or not isinstance(origin.get("output"), dict)
+            or {"kind": "peer_artifact", "target": result["target"]}
+            not in origin["output"].get("context_requests", [])
+        ):
+            return None
+        origin_slots = [
+            step
+            for step in record.get("steps", [])
+            if step.get("strategy_id") == strategy_id
+            and step.get("role") == result["requested_by"]
+            and step.get("cycle") == result["origin_cycle"]
+            and step.get("status") == "completed"
+        ]
+        if len(origin_slots) != 1 or accepted_peer_wire(origin) is None:
+            return None
+        artifacts = record["artifacts"]
+        targets = [
+            row
+            for row in artifacts
+            if row.get("strategy_id") == strategy_id
+            and row.get("strategy_cycle") == result["origin_cycle"]
+            and row.get("session_id") == record["id"]
+            and row.get("project_id") == record["project_id"]
+        ]
+        anchors = [row for row in peer_candidates if row.get("id") == anchor]
+        if len(targets) != 1 or len(anchors) != 1:
+            return None
+        target, anchor_row = targets[0], anchors[0]
+        target_id = target["id"]
+        if (
+            sum(row.get("id") == target_id for row in artifacts) != 1
+            or target.get("retracted_by_artifact_ids")
+            or target.get("coordinator_decision") == "stop_retracted_claim"
+            or target.get("skeptic_output", {}).get("objective_retracted") is True
+            or target.get("adaptive_schedule", {}).get("state") != "parked"
+            or origin.get("id")
+            != target.get("iteration_checkpoint", {}).get(f"{result['requested_by']}_step_id")
+        ):
+            return None
+        # The source must be later than the blocked pair, have an accepted
+        # Skeptic explicitly linking that exact pair, and have seen it on wire.
+        for candidate in reversed(peer_candidates):
+            identifier = candidate.get("id")
+            if not isinstance(identifier, str):
+                continue
+            current = lineage.get(identifier, {})
+            if (
+                not current.get("digest")
+                or current.get("strategy_id") != lineage[anchor]["strategy_id"]
+                or candidate.get("skeptic_output", {}).get("objective_retracted") is True
+                or candidate.get("coordinator_decision") == "stop_retracted_claim"
+                or type(candidate.get("sequence")) is not int
+                or candidate["sequence"] <= max(target["sequence"], anchor_row["sequence"])
+                or any(
+                    identifier
+                    in row.get("skeptic_output", {}).get(
+                        "retracted_cross_strategy_source_artifact_ids", []
+                    )
+                    for row in peer_candidates
+                    if row.get("strategy_id") == current["strategy_id"]
+                    and row.get("sequence", 0) > candidate["sequence"]
+                )
+            ):
+                continue
+            output = candidate.get("skeptic_output", {})
+            if not any(
+                relation.get("strategy_id") == strategy_id
+                and relation.get("artifact_id") == target_id
+                and relation.get("relation") in {"supports", "contradicts", "complements"}
+                and isinstance(relation.get("rationale"), str)
+                and relation["rationale"].strip()
+                for relation in output.get("cross_strategy_relations", [])
+                if isinstance(relation, dict)
+            ):
+                continue
+            step_id = candidate.get("iteration_checkpoint", {}).get("skeptic_step_id")
+            steps = [
+                step
+                for step in record.get("steps", [])
+                if isinstance(step_id, str) and step.get("id") == step_id
+            ]
+            if len(steps) != 1:
+                continue
+            step = steps[0]
+            audit = step.get("provider_input_audit")
+            accepted = step.get("output")
+            if (
+                step.get("role") != "skeptic"
+                or step.get("strategy_id") != current["strategy_id"]
+                or step.get("cycle") != candidate.get("strategy_cycle")
+                or not isinstance(accepted, dict)
+                # Commit reconciliation may add obligation fields. The exact
+                # accepted attribution and withdrawal fields cannot change.
+                or any(
+                    accepted.get(field) != output.get(field)
+                    for field in (
+                        "cross_strategy_relations",
+                        "retracted_cross_strategy_source_artifact_ids",
+                        "objective_retracted",
+                    )
+                )
+                or not isinstance(audit, dict)
+            ):
+                continue
+            supplied = accepted_peer_wire(step)
+            if supplied is None:
+                continue
+            provenance = audit.get("evidence_provenance", {})
+            metadata = provenance.get("historical_omission_metadata", {})
+            previous_target = metadata.get("peer_retrieval_lineage", {}).get(target_id)
+            current_target = peer_retrieval_lineage(record, current["strategy_id"], [target]).get(
+                target_id
+            )
+            if (
+                not isinstance(previous_target, dict)
+                or not isinstance(current_target, dict)
+                or not current_target.get("digest")
+                or previous_target != current_target
+            ):
+                continue
+            matches = [
+                row
+                for row in supplied.get("other_strategy_evidence", [])
+                if isinstance(row, dict) and row.get("artifact_id") == target_id
+            ]
+            if (
+                len(matches) == 1
+                and matches[0].get("strategy_id") == strategy_id
+                and matches[0].get("source_session_id") == record["id"]
+                and matches[0].get("evidence_availability") != "pointer_only_original_not_supplied"
+            ):
+                return identifier
+        return None
+
     remaining = 96_000
     for result in context.get("context_retrieval_results", []):
         if result.get("status") != "peer_lineage_not_checked":
@@ -13755,7 +13956,20 @@ def _restore_requested_peers(
                         for key, value in stored.items()
                         if isinstance(key, str) and key in visible
                     }
-        restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
+        if result["target"].startswith("followup:"):
+            identifier = followup_identifier(result, origin, previous_lineage)
+            if identifier is None:
+                result["status"] = "peer_followup_unavailable"
+                continue
+            # Preserve the selector in the stable dependency key, and use the
+            # validated new artifact only for the existing exact restoration.
+            resolved = {**result, "target": identifier}
+            restored = requested_peer_argument(
+                resolved, {identifier: lineage[identifier]}, lineage, peer_candidates
+            )
+            result.update({key: value for key, value in resolved.items() if key != "target"})
+        else:
+            restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
         if restored is not None:
             size = _json_bytes(restored)
             if size > remaining:

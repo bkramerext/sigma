@@ -7,6 +7,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -37,6 +38,7 @@ from sigma import (
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_adaptive_schedule import (
+    ReopeningAdmission,
     after_pair,
     diagnostics,
     evidence_reopening,
@@ -44,6 +46,7 @@ from sigma.research_adaptive_schedule import (
     intentionally_deferred,
     parked_portfolio_disposition,
     recheck_reopened_dispatch,
+    reopening_admission,
     reopening_pending,
 )
 from sigma.research_budget import (
@@ -270,6 +273,54 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(
             evidence_reopening(record, branch, {**context, "cycle": 1}, time_remaining=True)
         )
+
+    def test_scheduler_admission_and_proposals_are_detached(self):
+        decision = after_pair(
+            checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=4, guidance_ids=[]
+        )
+        decision["rejected_preview_fingerprints"] = ["prior"]
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+        }
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+            "strategy_runs": [branch],
+        }
+        before = json.dumps(record, sort_keys=True)
+        admission = reopening_admission(record, branch, time_remaining=True)
+        self.assertTrue(admission.eligible())
+        with self.assertRaises(FrozenInstanceError):
+            admission.remaining_calls = 0  # type: ignore[misc]
+        with self.assertRaises(ValueError):
+            ReopeningAdmission(True, True, False, False, True, False, True, 2, True, True)
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        guidance = [{"intervention_id": "new", "text": "Fresh direction"}]
+        reopened = human_reopening(record, branch, guidance, time_remaining=True)
+        assert reopened is not None
+        reopened["reopening"]["description"] = "different"
+        reopened["basis_step_ids"].append("foreign")
+        reopened["rejected_preview_fingerprints"].append("unseen")
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        queued = {**branch, "status": "queued", "adaptive_schedule": reopened}
+        queued_before = json.dumps(queued, sort_keys=True)
+        reparked = recheck_reopened_dispatch(queued, {"strategy": {"id": "a"}, "cycle": 2})
+        assert reparked is not None
+        reparked["reopening"]["description"] = "another"
+        reparked["observed_guidance_ids"].append("different")
+        self.assertEqual(json.dumps(queued, sort_keys=True), queued_before)
+        report = diagnostics(record)
+        report["strategies"][0]["reopening"]["description"] = "unowned"
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        record["calls_used"] = 6
+        self.assertTrue(admission.eligible())
+        self.assertFalse(reopening_admission(record, branch, time_remaining=True).eligible())
 
     def test_diagnostics_preserves_actual_pairs_and_unused_caps(self):
         record = {
@@ -2260,6 +2311,275 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             for step in final["steps"]:
                 slot = (step["strategy_id"], step["role"], step["cycle"])
                 self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[slot][1])
+
+    async def test_new_attributable_peer_result_reopens_parked_pair(self):
+        """A later accepted peer result, not a guessed ID or another summary, reopens."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "peer-followup.sigma"
+            view, first, credential, config = await setup(path)
+            peer = create_strategy(
+                path, "Peer recurrence", "Check the independent finite recurrence boundary."
+            ).project.strategies[-1]
+            self.configure(path, cap=3)
+            profile = profiles()["combined_deterministic_v2"]
+            question = "Check the finite recurrence boundary with a new peer result."
+            peer_question = "Derive a distinct independent finite recurrence consequence."
+            seen = {}
+            selector = None
+            target_id = None
+            blocked = None
+            crash_images = []
+            session_id = ""
+            original_save = sessions._save
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if (
+                    not crash_images
+                    and record["status"] == "running"
+                    and len(record["artifacts"]) == 5
+                    and record["strategy_runs"][0].get("adaptive_schedule", {}).get("state")
+                    == "reopened"
+                ):
+                    crash_images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                nonlocal selector, target_id, blocked
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                lane = context["strategy"]["id"]
+                cycle = context["cycle"]
+                slot = (lane, role, cycle)
+                self.assertIn(lane, (first.id, peer.id))
+                self.assertNotIn(slot, seen)
+                if role == "skeptic":
+                    self.assertIn((lane, "investigator", cycle), seen)
+                seen[slot] = hashlib.sha256(request.content).hexdigest()
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "investigator":
+                    output["claim"] = "A finite recurrence boundary has an independent test."
+                    output["method"] = "Check the finite recurrence boundary."
+                    if lane == first.id and cycle == 2:
+                        anchor = next(
+                            row
+                            for row in context["other_strategy_evidence"]
+                            if row["strategy_id"] == peer.id
+                        )
+                        selector = "followup:" + anchor["artifact_id"]
+                        output["context_requests"] = [{"kind": "peer_artifact", "target": selector}]
+                        self.assertIn("followup:", payload["instructions"])
+                    elif lane == first.id and cycle == 3:
+                        self.assertEqual(context["question"], question)
+                        matches = [
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == selector
+                        ]
+                        self.assertTrue(matches)
+                        saved = sessions._read(str(path), session_id)
+                        new = next(
+                            row
+                            for row in saved["artifacts"]
+                            if row["strategy_id"] == peer.id and row["strategy_cycle"] == 3
+                        )
+                        self.assertTrue(
+                            all(
+                                row["dependency_outcome"] == "delivered"
+                                and row["artifact_id"] == new["id"]
+                                and row["source_strategy_id"] == peer.id
+                                and row["source_digest"]
+                                for row in matches
+                            )
+                        )
+                        supplied = next(
+                            row
+                            for row in context["other_strategy_evidence"]
+                            if row["artifact_id"] == new["id"]
+                        )
+                        self.assertEqual(
+                            supplied["investigator_output"], new["investigator_output"]
+                        )
+                        self.assertEqual(supplied["skeptic_output"], new["skeptic_output"])
+                        self.assertEqual(
+                            supplied["approval_status"],
+                            "peer_work_not_researcher_approved_transfer",
+                        )
+                else:
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = ""
+                    if cycle == 1 or (lane == peer.id and cycle == 2):
+                        next_question = peer_question if cycle == 2 else question
+                        output["next_question"] = next_question
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "deepen",
+                                "question": next_question,
+                                "reason": "Independent finite test of the recurrence boundary.",
+                                "expected_progress": "Check a distinct finite consequence.",
+                                "dependency_request_id": None,
+                            }
+                        ]
+                    elif lane == first.id and cycle == 2:
+                        result = next(
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == selector
+                        )
+                        self.assertEqual(result["status"], "peer_followup_unavailable")
+                        output["context_requests"] = [{"kind": "peer_artifact", "target": selector}]
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "integrate",
+                                "question": question,
+                                "reason": "A new attributable peer result is required.",
+                                "expected_progress": "Check the related finite argument.",
+                                "dependency_request_id": result["request_id"],
+                            }
+                        ]
+                    elif lane == peer.id and cycle == 3:
+                        saved = sessions._read(str(path), session_id)
+                        blocked = json.loads(json.dumps(saved["strategy_runs"][0]))
+                        self.assertEqual(blocked["adaptive_schedule"]["state"], "parked")
+                        target = next(
+                            row
+                            for row in saved["artifacts"]
+                            if row["strategy_id"] == first.id and row["strategy_cycle"] == 2
+                        )
+                        target_id = target["id"]
+                        self.assertIn(
+                            target_id,
+                            [row["artifact_id"] for row in context["other_strategy_evidence"]],
+                        )
+                        output["cross_strategy_relations"] = [
+                            {
+                                "strategy_id": first.id,
+                                "artifact_id": target_id,
+                                "relation": "complements",
+                                "rationale": "An independent finite test of the blocked recurrence.",
+                            }
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            async def defer_worker(*_args):
+                return None
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                with patch.object(sessions, "_worker", new=defer_worker):
+                    started = await sessions.start_session(
+                        str(path),
+                        first.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        strategy_ids=[first.id, peer.id],
+                    )
+                session_id = started["id"]
+                worker = asyncio.create_task(sessions._worker(session_id, str(path)))
+                sessions._tasks[session_id] = worker
+                await wait_for(path, session_id)
+                observed = sessions._read(str(path), session_id)
+                self.assertEqual(
+                    len(crash_images),
+                    1,
+                    (
+                        observed["status"],
+                        observed.get("message"),
+                        list(seen),
+                        [
+                            (row.get("status"), row.get("reason"), row.get("adaptive_schedule"))
+                            for row in observed["strategy_runs"]
+                        ],
+                    ),
+                )
+                crash = crash_images[0]
+                self.assertEqual(len(seen), 10)
+                self.assertIsNotNone(blocked)
+                for variant in (
+                    "unchanged",
+                    "unrelated",
+                    "foreign",
+                    "retracted",
+                    "corrupt",
+                    "stale_target",
+                    "target_retracted",
+                    "duplicate_origin",
+                    "stopped",
+                ):
+                    with self.subTest(variant=variant):
+                        changed = json.loads(json.dumps(crash))
+                        changed["strategy_runs"][0] = json.loads(json.dumps(blocked))
+                        candidate = next(
+                            row
+                            for row in changed["artifacts"]
+                            if row["strategy_id"] == peer.id and row["strategy_cycle"] == 3
+                        )
+                        if variant == "unchanged":
+                            changed["artifacts"].remove(candidate)
+                        elif variant == "unrelated":
+                            candidate["skeptic_output"]["cross_strategy_relations"] = []
+                        elif variant == "foreign":
+                            candidate["project_id"] = str(uuid4())
+                        elif variant == "retracted":
+                            candidate["retracted_by_artifact_ids"] = [str(uuid4())]
+                        elif variant == "corrupt":
+                            step = next(
+                                row
+                                for row in changed["steps"]
+                                if row["id"] == candidate["iteration_checkpoint"]["skeptic_step_id"]
+                            )
+                            step["provider_input_audit"]["request_body_compressed"] = "invalid"
+                        elif variant in ("stale_target", "target_retracted", "duplicate_origin"):
+                            target = next(
+                                row for row in changed["artifacts"] if row["id"] == target_id
+                            )
+                            if variant == "stale_target":
+                                target["investigator_output"]["claim"] += " Changed."
+                            elif variant == "target_retracted":
+                                target["skeptic_output"]["objective_retracted"] = True
+                            else:
+                                origin = next(
+                                    row
+                                    for row in changed["steps"]
+                                    if row["id"]
+                                    == target["iteration_checkpoint"]["skeptic_step_id"]
+                                )
+                                changed["steps"].append({**origin, "id": str(uuid4())})
+                        else:
+                            changed["status"] = "stopped"
+                        sessions._reconsider_parked_strategies(changed)
+                        self.assertEqual(
+                            changed["strategy_runs"][0]["adaptive_schedule"]["state"], "parked"
+                        )
+                original_save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                self.assertEqual(recovered["status"], "paused")
+                self.assertEqual(recovered["hard_budget_ledger"], crash["hard_budget_ledger"])
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual(len(seen), 12)
+            self.assertEqual(len(final["artifacts"]), 6)
+            self.assertEqual(final["artifacts"][:5], crash["artifacts"])
+            self.assertEqual(
+                final["hard_budget_ledger"]["calls"][:10],
+                crash["hard_budget_ledger"]["calls"],
+            )
+            self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 12)
+            self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+            for step in final["steps"]:
+                slot = (step["strategy_id"], step["role"], step["cycle"])
+                self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[slot])
 
 
 async def create_parked_browser_fixture(path):
