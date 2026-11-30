@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from sigma.research_context_access import history_relevance, relevance_terms
@@ -22,33 +24,73 @@ def targeted_context_enabled(record: Mapping[str, Any]) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PeerSelectionScope:
+    project_id: str
+    session_id: str
+    allowed_strategy_ids: frozenset[str]
+    unique_artifact_ids: frozenset[str]
+
+    def __post_init__(self) -> None:
+        if not all(
+            isinstance(value, str) and value for value in (self.project_id, self.session_id)
+        ):
+            raise ValueError("Invalid peer selection scope")
+        for identifiers in (self.allowed_strategy_ids, self.unique_artifact_ids):
+            if not isinstance(identifiers, frozenset) or not all(
+                isinstance(value, str) and value for value in identifiers
+            ):
+                raise ValueError("Invalid peer selection identities")
+
+
+def peer_selection_scope(
+    record: Mapping[str, Any], receiving_strategy: str
+) -> PeerSelectionScope | None:
+    """Adapt the saved record to identity-only, immutable selection authority."""
+    project = record.get("project_id")
+    session = record.get("id")
+    if not isinstance(project, str) or not project or not isinstance(session, str) or not session:
+        return None
+    if not isinstance(receiving_strategy, str) or not receiving_strategy:
+        return None
+    allowed = frozenset(
+        item["strategy_id"]
+        for item in record.get("strategy_runs", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("strategy_id"), str)
+        and item["strategy_id"]
+    ) - {receiving_strategy}
+    counts = Counter(
+        row["id"]
+        for row in record.get("artifacts", [])
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    )
+    return PeerSelectionScope(
+        project, session, allowed, frozenset(key for key, count in counts.items() if count == 1)
+    )
+
+
+def select_peer_rows(scope: PeerSelectionScope, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Selection receives no session record and returns detached wire copies."""
+    return [
+        deepcopy(row)
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and row["id"] in scope.unique_artifact_ids
+        and isinstance(row.get("strategy_id"), str)
+        and row["strategy_id"] in scope.allowed_strategy_ids
+        and row.get("project_id") == scope.project_id
+        and row.get("session_id") == scope.session_id
+    ]
+
+
 def targeted_peer_candidates(
     record: Mapping[str, Any], receiving_strategy: str, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Reject foreign or ambiguous saved artifacts before ranking them."""
-    project = record.get("project_id")
-    session = record.get("id")
-    if not isinstance(project, str) or not isinstance(session, str):
-        return []
-    allowed = {
-        item.get("strategy_id")
-        for item in record.get("strategy_runs", [])
-        if isinstance(item, dict) and isinstance(item.get("strategy_id"), str)
-    } - {receiving_strategy}
-    counts = Counter(
-        row["id"]
-        for row in record.get("artifacts", [])
-        if isinstance(row, dict) and isinstance(row.get("id"), str)
-    )
-    return [
-        row
-        for row in rows
-        if isinstance(row.get("id"), str)
-        and counts[row["id"]] == 1
-        and row.get("strategy_id") in allowed
-        and row.get("project_id") == project
-        and row.get("session_id") == session
-    ]
+    scope = peer_selection_scope(record, receiving_strategy)
+    return select_peer_rows(scope, rows) if scope is not None else []
 
 
 def select_prior_findings(
@@ -99,7 +141,7 @@ def select_prior_findings(
     ]
     selected_ids = {row["id"] for row in selected}
     return (
-        selected,
+        [deepcopy(row) for row in selected],
         [row["id"] for row in eligible if row["id"] not in selected_ids],
         len(rows) - len(eligible),
     )
