@@ -1,0 +1,89 @@
+# Paired research iteration architecture (#977)
+
+## Boundary and ownership
+
+This extraction does not change research decisions or add agents. The existing
+scheduler owns provider execution, budget checks and durable commits. Research
+decisions belong in replaceable pure policies, not in research_sessions.py.
+
+| Responsibility | Existing owner / entry point | Intended consumer |
+|---|---|---|
+| Pair execution | research_sessions._portfolio_strategy_pipeline, _portfolio_role_call_with_recovery, _portfolio_role_call | AcceptedRole / PairObservation; B, E |
+| Continuation | research_sessions._commit_portfolio_review | research_iteration.LegacyPolicy / IterationPolicy; B |
+| Scheduling | _portfolio_worker, _portfolio_run_selected, research_budget | E: lifecycle and limits |
+| Context | _portfolio_context, _agent_context, _role_request_payload; research_context_access, research_context_budget | D: selected question and scoped references |
+| Evidence | research_evidence_catalog, research_supplied_evidence, _complete_pending_python | D: acquisition outcomes |
+| Obligation attention | obligation_lifecycle, project_obligation_ids, _obligation_ledger | C: attention only; existing ledger owns disposition |
+| Knowledge | research_state, research_continuity, saved artifacts | Scoped read-only observations |
+| Supervisor | session_supervisor, _portfolio_supervisor_call | B: process signals |
+| Persistence | _save, _read, _save_unlocked, project_bundle, project_copy | Existing checkpoints; E |
+| Diagnostics | session_observability, research_metrics, rq_experiment_packets | F: actual dispatch and decision evidence |
+
+Before: research_sessions owns both orchestration and coordinate_decision.
+After: research_iteration owns the legacy algorithm and scoped immutable inputs;
+research_sessions adapts existing records and retains scientific and budget
+overrides. No provider, storage or scheduler import in the policy module.
+The read-only research_iteration_checkpoints adapter validates accepted role order,
+identity and output consistency. Its dispatch action identity is stable per
+session/strategy/cycle/role, distinct from the unique provider attempt ID.
+Future contracts must be introduced at actual integration seams, not as facades.
+
+```mermaid
+flowchart TD
+  S[research_sessions orchestration] --> P[research_iteration pure policy]
+  S --> C[existing context services]
+  S --> L[existing ledger and evidence services]
+  S --> B[existing budget and provider controls]
+  S --> W[existing persistence]
+  S --> V[existing Supervisor]
+```
+
+## Checkpoint order
+
+1. New paired standard sessions freeze iteration_contract_version (paired-v1;
+   SIGMA_RESEARCH_ITERATION_CONTRACT=legacy-v1 opts out). Existing sessions
+   lacking the field and Brainstorm retain their prior behavior. Save rejects
+   mutation of the frozen version.
+2. Existing dispatch step and reservation persist before provider I/O. Step
+   metadata includes action cycle, selected question and context artifact IDs;
+   existing session/strategy/role/cycle and step identifiers supply scope.
+3. Accepted role output is saved before coordinator commit. Pair observation
+   binds the accepted step IDs for the same strategy and cycle.
+4. The coordinator reconciles a copy of the accepted review, then persists the
+   scoped policy proposal before applying it. Resume validates and reuses the
+   saved proposal, never rerunning its selection. The existing scientific and
+   budget guards still apply to the final decision. The artifact records both
+   proposal and final decision; consuming the pending proposal and updating
+   the branch cursor share the existing session commit.
+5. Copy/import uses existing record traversal and remapping; nested IDs are
+   exact references, not hashes containing previous project/session IDs.
+
+## Boundary consumers and compatibility
+
+| Contract | Consumer | Compatibility rule |
+|---|---|---|
+| PairObservation, LegacyInput, IterationPolicy | B iteration policy | Accepted roles and scoped immutable inputs; no provider or ledger mutation |
+| ContinuationDecision, CandidateAction, ReopeningCondition | E scheduler; B policy | Proposals cannot close claims; E owns dispatch, lifecycle, and budget gates |
+| dispatch_checkpoint, selected question, artifact references | D context builder | D projects authorized relevant evidence; it cannot mutate the policy or bypass the hard wire guard |
+| LegacyInput.obligations (tuple of scoped review text) | C attention curator, B policy | C will extend this boundary with typed projection and canonical IDs, not replace the authoritative ledger |
+| ReopeningCondition | D evidence service, E scheduler | Stable scoped dependency and fingerprint; an acquisition failure is not scientific refutation |
+
+Before extraction: orchestration directly implements coordinate_decision and reads mutable session state.
+After extraction: orchestration calls the record adapter, which constructs the immutable policy input;
+the pure policy does not import the adapter. The adapter owns serialization and scoped identity
+validation, while the existing scheduler retains final scientific/budget overrides and persistence.
+B–E extend these actual seams as their requirements introduce new behavior. Each extension must
+update this table and tests, not introduce a parallel state store.
+
+## Outstanding acceptance
+
+CandidateAction and ReopeningCondition now provide the first typed attention
+contract; legacy policy emits a scoped candidate when continuing. Additional
+B–E implementation-specific extensions belong to their owning tickets. The CI suite
+now includes real Save As and bundle export/import checks, plus cancellation and
+Resume immediately after persisted predispatch, Investigator, Skeptic, decision,
+and pair commit boundaries, including reconstruction from the pre-cancellation durable image.
+An actual interrupted dispatch fixture verifies retained unknown budget liability on recovery.
+Exact-head test execution must establish their results. No adaptive policy is enabled. No
+research-quality improvement is claimed. B replaces the proposal, not scientific
+validity gates. C–E must not duplicate authoritative scientific state.

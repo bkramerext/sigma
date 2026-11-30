@@ -115,6 +115,18 @@ from sigma.research_evidence_catalog import (
     step_permissions,
 )
 from sigma.research_feedback import ComputationFeedback, validate_feedback
+from sigma.research_iteration import (
+    CONTRACT_VERSION,
+    LEGACY_VERSION,
+    Scope,
+    coordinate_decision,
+)
+from sigma.research_iteration_checkpoints import (
+    accepted_pair,
+    dispatch_checkpoint,
+    proposal_checkpoint,
+    restore_proposal,
+)
 from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
@@ -1359,37 +1371,6 @@ def _validate_limits(raw: dict[str, Any]) -> dict[str, Any]:
     if result["model_calls"] < 2:
         raise ProjectError("Research must allow one Investigator/Skeptic pair")
     return result
-
-
-def coordinate_decision(
-    assessment: str,
-    stop_reason: str,
-    next_question: str,
-    obligations: list[str],
-    cycle: int,
-    cycle_limit: int,
-    calls_used: int,
-    call_limit: int,
-) -> tuple[str, str]:
-    """Choose a concrete next branch; skepticism alone is not a stop signal."""
-    question = next_question.strip() or next(
-        (item.strip() for item in obligations if item.strip()), ""
-    )
-    # A Skeptic that explicitly requests continuation cannot terminate its
-    # strategy just because it used a contradictory stop-reason label.
-    # Preserve the next question, especially for counterexamples to *earlier*
-    # candidate arguments that do not refute the current strategy.
-    if assessment == "stop" and stop_reason == "decisive_counterexample":
-        return "stop_decisive_counterexample", ""
-    if assessment == "stop" and stop_reason == "productive_conclusion":
-        return "stop_productive_conclusion", ""
-    if cycle >= cycle_limit or calls_used >= call_limit:
-        return "stop_budget_exhausted", ""
-    if assessment == "stop" or stop_reason == "no_progress":
-        return ("revise", question) if question else ("stop_no_progress", "")
-    if assessment == "revise":
-        return ("revise", question) if question else ("stop_no_progress", "")
-    return ("continue", question) if question else ("stop_no_progress", "")
 
 
 def _retracted_counterexample(response: str) -> bool:
@@ -5150,6 +5131,8 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
     """A resumed session retains the exact backend build which created it."""
     if previous.get("backend_build_commit") != updated.get("backend_build_commit"):
         raise ProjectError("Research session creation build cannot change")
+    if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
+        raise ProjectError("Research iteration contract version cannot change")
 
 
 def _save_unlocked(path: str, record: dict[str, Any]) -> None:
@@ -7687,6 +7670,9 @@ async def start_session(
 
     require_capacity()
     frozen_session_settings = _session_configuration(session_settings)
+    iteration_contract = os.environ.get("SIGMA_RESEARCH_ITERATION_CONTRACT", CONTRACT_VERSION)
+    if iteration_contract not in (CONTRACT_VERSION, LEGACY_VERSION):
+        raise ProjectError("Unknown research iteration contract version")
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8107,6 +8093,8 @@ async def start_session(
             if paired_scheduler:
                 record["agent_role_policy_version"] = 2
                 record["research_instruction_profile"] = LEAN_INSTRUCTION_PROFILE
+                if not frozen_session_settings.get("brainstorm_mode"):
+                    record["iteration_contract_version"] = iteration_contract
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -14115,6 +14103,11 @@ def _portfolio_decision(record: dict[str, Any]) -> dict[str, Any]:
 def _commit_portfolio_review(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], cycle: int
 ) -> dict[str, Any]:
+    pair = (
+        accepted_pair(record, branch, session_id, cycle)
+        if record.get("iteration_contract_version") == CONTRACT_VERSION
+        else None
+    )
     investigation = branch.pop("pending_investigation")
     output = branch.pop("pending_skeptic")
     _reconcile_skeptic_obligations(record, investigation, output, branch["strategy_id"], cycle)
@@ -14131,16 +14124,20 @@ def _commit_portfolio_review(
         "coordinator.started",
         f"Coordinator is applying {branch['strategy_title']}'s Skeptic review for round {cycle}.",
     )
-    decision, next_question = coordinate_decision(
-        output["assessment"],
-        output["stop_reason"],
-        output["next_question"],
-        output["remaining_obligations"],
-        cycle,
-        record.get("cycle_limit", 3),
-        record["calls_used"],
-        record.get("call_limit", CALL_LIMIT),
-    )
+    if pair is not None:
+        proposal = restore_proposal(pair, branch["pending_iteration_proposal"])
+        decision, next_question = proposal.decision, proposal.question
+    else:
+        decision, next_question = coordinate_decision(
+            output["assessment"],
+            output["stop_reason"],
+            output["next_question"],
+            output["remaining_obligations"],
+            cycle,
+            record.get("cycle_limit", 3),
+            record["calls_used"],
+            record.get("call_limit", CALL_LIMIT),
+        )
     reviewed_argument = _reviewed_argument(investigation, output)
     scientific_review = _scientific_candidate_evaluation(
         record,
@@ -14509,6 +14506,16 @@ def _commit_portfolio_review(
         "rationale": output["contribution_rationale"],
         "basis_artifact_ids": referenced_ids,
     }
+    if pair is not None:
+        artifact["iteration_checkpoint"] = {
+            "contract_version": CONTRACT_VERSION,
+            "policy_version": LEGACY_VERSION,
+            "investigator_step_id": pair.investigator.step_id,
+            "skeptic_step_id": pair.skeptic.step_id,
+            "decision": decision,
+            "next_question": next_question,
+            "proposal": branch.pop("pending_iteration_proposal"),
+        }
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)
     branch["artifacts"].append(artifact_id)
@@ -15043,6 +15050,13 @@ async def _portfolio_role_call(
                 else None,
                 "token_reservation": token_reserve if cloud_research.billing_enabled() else None,
             }
+            if record.get("iteration_contract_version") == CONTRACT_VERSION:
+                step["iteration_dispatch"] = dispatch_checkpoint(
+                    Scope(session_id, strategy_id, cycle),
+                    role,
+                    context["question"],
+                    context["context_artifact_ids"],
+                )
             step["provider_input_audit"] = request_audit
             _record_guidance_delivery(
                 record,
@@ -15931,21 +15945,55 @@ async def _execute_pending_python(
         raise asyncio.CancelledError
 
 
+def _fail_portfolio_review(record: dict[str, Any], branch: dict[str, Any], exc: Exception) -> None:
+    branch["status"] = "failed"
+    branch["current_action"] = "Failed · reviewing evidence"
+    branch["reason"] = str(exc).strip()[:1000] or "Coordinator could not review saved output."
+    branch["pending_skeptic"] = None
+    if "pending_iteration_proposal" in branch:
+        branch["rejected_iteration_proposal"] = branch.pop("pending_iteration_proposal")
+    _event(
+        record,
+        "strategy.failed",
+        f"{branch['strategy_title']}: {branch['reason']}",
+    )
+
+
 def _commit_portfolio_review_safely(
-    record: dict[str, Any], session_id: str, branch: dict[str, Any]
+    record: dict[str, Any], session_id: str, branch: dict[str, Any], path: str
 ) -> None:
+    if record.get("iteration_contract_version") == CONTRACT_VERSION:
+        created = False
+        try:
+            cycle = branch["cycle"]
+            pair = accepted_pair(record, branch, session_id, cycle)
+            if "pending_iteration_proposal" not in branch:
+                # Keep accepted role evidence unchanged until the artifact transaction.
+                output = deepcopy(branch["pending_skeptic"])
+                _reconcile_skeptic_obligations(
+                    record, branch["pending_investigation"], output, branch["strategy_id"], cycle
+                )
+                branch["pending_iteration_proposal"] = proposal_checkpoint(
+                    pair,
+                    output,
+                    record.get("cycle_limit", 3),
+                    record["calls_used"],
+                    record.get("call_limit", CALL_LIMIT),
+                )
+                created = True
+            else:
+                restore_proposal(pair, branch["pending_iteration_proposal"])
+        except (ValueError, TypeError, KeyError, ProjectError) as exc:
+            _fail_portfolio_review(record, branch, exc)
+            return
+        if created:
+            # Storage failure is not a scientific failure. Let the existing
+            # worker recovery handle it, without consuming the accepted pair.
+            _save(path, record)
     try:
         _commit_portfolio_review(record, session_id, branch, branch["cycle"])
     except Exception as exc:  # noqa: BLE001 — malformed coordinator output must not strand peers
-        branch["status"] = "failed"
-        branch["current_action"] = "Failed · reviewing evidence"
-        branch["reason"] = str(exc).strip()[:1000] or "Coordinator could not review saved output."
-        branch["pending_skeptic"] = None
-        _event(
-            record,
-            "strategy.failed",
-            f"{branch['strategy_title']}: {branch['reason']}",
-        )
+        _fail_portfolio_review(record, branch, exc)
 
 
 def _portfolio_failure_message(runs: list[dict[str, Any]]) -> str:
@@ -16927,7 +16975,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 _save(path, record)
             for branch in runs:
                 if branch.get("pending_skeptic") is not None:
-                    _commit_portfolio_review_safely(record, session_id, branch)
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
                     if branch["status"] == "running":
                         branch["status"] = "queued"
                         branch["current_action"] = "Investigator"
@@ -17220,7 +17268,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 return
             for branch in record["strategy_runs"]:
                 if branch.get("pending_skeptic") is not None:
-                    _commit_portfolio_review_safely(record, session_id, branch)
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
             for branch in record["strategy_runs"]:
                 if branch["status"] == "running":
                     if (
