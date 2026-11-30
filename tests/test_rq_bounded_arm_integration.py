@@ -9,23 +9,29 @@ from __future__ import annotations
 
 import json
 import os
+import unittest
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 from bounded_arm_external_fixture import ExternalGuardProbe
 from bounded_arm_relocation_fixture import assert_relocated_arm_denied
-from provider_replay import ReplayMismatch, request_digest, synthetic_transport
-from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
+from provider_replay import ReplayMismatch, deny_network, request_digest, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
+from sigma import global_research_settings, project_types, rq_benchmarks
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as admission
 from sigma.projects import ProjectError
 from sigma.research_budget import totals
+from sigma.rq_architecture_profiles import profiles
 
 Record = dict[str, Any]
 Reader = Callable[[], Record]
@@ -95,19 +101,13 @@ class BoundedWireFixture:
             and row.get("request_body_bytes") == len(request.content)
             and row.get("output_token_reservation") == cap
         ]
-        # The role wire may be attached to the accepted/pending step audit;
-        # Supervisor and curation retain the corresponding request journal.
-        def has_digest(row: Record) -> bool:
-            candidates = [row]
-            for item in record.get("steps", []):
-                if item.get("id") == row["call_id"]:
-                    candidates.append(item.get("provider_input_audit") or {})
-            for item in record.get("obligation_curation_attempts", []):
-                if item.get("request_id") == row["call_id"]:
-                    candidates.append(item)
-            return any(item.get("request_body_sha256") == digest for item in candidates)
-
-        rows = [row for row in rows if has_digest(row)]
+        expected_purpose = "role" if purpose in ("investigator", "skeptic") else purpose
+        rows = [
+            row
+            for row in rows
+            if row.get("request_body_sha256") == digest
+            and row.get("purpose") == expected_purpose
+        ]
         self._require(len(rows) == 1, "No unique persisted exact-wire reservation")
         row = rows[0]
         limits = marker["limits"]
@@ -315,3 +315,116 @@ async def exercise_registered_arm(
         assert validate(read()) == marker
         verify_transport()
     assert not probe.forbidden_routes
+
+
+class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registered_role_supervisor_external_denial_and_restart(self):
+        await self._exercise(crash=True, overrun_purpose=None)
+
+    async def test_registered_role_known_overrun_fences_resume(self):
+        await self._exercise(crash=False, overrun_purpose="investigator")
+
+    async def test_registered_supervisor_known_overrun_fences_resume(self):
+        await self._exercise(crash=False, overrun_purpose="supervisor")
+
+    async def _exercise(self, *, crash: bool, overrun_purpose: str | None) -> None:
+        """Use the actual non-dispatch preview and registry, not a saved-record splice."""
+        profile = profiles()["combined_deterministic_v2"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "bounded.sigma"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profile.experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                deny_network(),
+            ):
+                common = project_types.common_references()["research_standards_references"]
+                mathematical = next(
+                    item for item in project_types.builtin_types() if item.id == "mathematical"
+                )
+                project_types.replace_custom_types(
+                    [],
+                    reference_preferences_update={
+                        "common": {
+                            "research_standards_references": [row["url"] for row in common]
+                        },
+                        mathematical.id: {
+                            "research_standards_references": [
+                                row["url"] for row in mathematical.research_standards_references
+                            ]
+                        },
+                    },
+                )
+                view, strategy, _, config = await setup(path)
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "session_duration_minutes": 10,
+                        "maximum_estimated_cost_usd": 5.0,
+                        "maximum_input_tokens_per_session": 200_000,
+                        "output_tokens_per_call": 4000,
+                    },
+                )
+                settings = {"turn_limit": 1, "supervisor_mode": "none"}
+                session_id, idempotency_key, slot_id = (str(uuid4()) for _ in range(3))
+                preview = await sessions.preview_bounded_arm(
+                    str(path),
+                    strategy.id,
+                    idempotency_key,
+                    view.project.id,
+                    session_id=session_id,
+                    model=config["model"],
+                    reasoning_effort=config["reasoning_effort"],
+                    deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                    session_settings=settings,
+                    total_output_token_limit=16_000,
+                )
+                profile.verify_saved(preview)
+                self.assertFalse(sessions._all(str(path)))
+                self.assertEqual(preview["research_method_sources"]["sources"], [])
+                manifest = {
+                    "fixture_only": True,
+                    "slot_id": slot_id,
+                    "preview_digest": rq_benchmarks.freeze(preview),
+                    "scenario": overrun_purpose or "external_denial_restart",
+                }
+                manifest_digest = rq_benchmarks.freeze(manifest)
+                # Retain the exact independent preview and manifest outside the project.
+                (root / "fixture-manifest.json").write_text(
+                    json.dumps({"preview": preview, "manifest": manifest})
+                )
+                marker = admission.marker_from_preview(
+                    preview, slot_id=slot_id, manifest_digest=manifest_digest
+                )
+                admission.register_arm(
+                    marker,
+                    credential_digest=admission.credential_fingerprint(
+                        "bounded-fixture-only-not-a-real-key"
+                    ),
+                )
+                expected = (
+                    {"investigator"}
+                    if overrun_purpose == "investigator"
+                    else {"investigator", "skeptic", "supervisor"}
+                )
+                await exercise_registered_arm(
+                    marker,
+                    settings,
+                    config,
+                    expected_purposes=expected,
+                    crash=crash,
+                    overrun_purpose=overrun_purpose,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
