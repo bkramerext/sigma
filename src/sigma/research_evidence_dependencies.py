@@ -139,11 +139,17 @@ def blocked_outcome(row: Mapping[str, Any]) -> bool:
 def acquisition_condition(
     authority: tuple[frozenset[str], int] | None, saved_lookup: Mapping[str, Any]
 ) -> str:
-    """Hash relevant trusted access and saved passage identity, not credentials."""
+    """Use the historical missing hash for a lookup with no usable passage."""
+    status = saved_lookup.get("status")
+    # A failed acquisition itself can change missing to inaccessible.
+    # Keep the original missing digest; recognize older inaccessible hashes
+    # separately rather than interpreting a format change as authorization.
+    if status == "inaccessible" and not saved_lookup.get("passages"):
+        status = "missing"
     return _digest(
         [
             [sorted(authority[0]), authority[1]] if authority is not None else None,
-            saved_lookup.get("status"),
+            status,
             [
                 [row.get("id"), row.get("content_sha256"), row.get("extract_sha256")]
                 for row in saved_lookup.get("passages", [])
@@ -153,8 +159,35 @@ def acquisition_condition(
     )
 
 
+def legacy_acquisition_conditions(
+    authority: tuple[frozenset[str], int] | None, saved_lookup: Mapping[str, Any]
+) -> frozenset[str]:
+    """Recognize persisted v1 no-passage failures without changing their bytes."""
+    if saved_lookup.get("status") not in {"missing", "inaccessible"} or saved_lookup.get(
+        "passages"
+    ):
+        return frozenset()
+    return frozenset(
+        {
+            _digest(
+                [
+                    [sorted(authority[0]), authority[1]] if authority is not None else None,
+                    "inaccessible",
+                    [],
+                    saved_lookup.get("source_access"),
+                ]
+            )
+        }
+    )
+
+
 def acquisition_decision(
-    history: list[dict[str, Any]], *, key: str, condition: str, request_id: str
+    history: list[dict[str, Any]],
+    *,
+    key: str,
+    condition: str,
+    request_id: str,
+    legacy_conditions: frozenset[str] = frozenset(),
 ) -> tuple[str, dict[str, Any] | None]:
     """Suppress only a matching scoped known failure; never authorize a retry.
 
@@ -168,7 +201,7 @@ def acquisition_decision(
             for row in reversed(history)
             if isinstance(row, dict)
             and row.get("dependency_key") == key
-            and row.get("acquisition_condition") == condition
+            and row.get("acquisition_condition") in {condition, *legacy_conditions}
         ),
         None,
     )

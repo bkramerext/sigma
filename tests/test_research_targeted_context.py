@@ -5,12 +5,12 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+from provider_replay import synthetic_transport
 from research_sessions_part1 import (
-    REAL_CLIENT,
     investigation,
     provider_response,
     setup,
@@ -126,6 +126,17 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                 path, "Coloring route", "Examine combinatorial coloring."
             ).project.strategies[-1]
             strategies = [first, second, third]
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 2,
+                    "model_calls": 4,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
             topic = {
                 first.id: "spectral determinant",
                 second.id: "spectral determinant",
@@ -158,15 +169,7 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                         "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
                     },
                 ),
-                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
-                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
-                patch(
-                    "sigma.research_sessions.httpx.AsyncClient",
-                    side_effect=lambda **kwargs: REAL_CLIENT(
-                        transport=httpx.MockTransport(handler), **kwargs
-                    ),
-                ),
-                patch.object(sessions, "execution_capabilities", return_value=[]),
+                synthetic_transport(credential, config, handler),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -175,11 +178,12 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                     view.project.id,
                     credential["identity"],
                     strategy_ids=[item.id for item in strategies],
-                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
                 )
                 await wait_for(path, started["id"])
                 saved = sessions._read(str(path), started["id"])
             self.assertEqual(saved["targeted_context_version"], "targeted-v1")
+            self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
             self.assertEqual(len(saved["artifacts"]), 6)
             self.assertEqual(len(requests), 12)
             context, encoded = requests[(first.id, "investigator", 2)]
