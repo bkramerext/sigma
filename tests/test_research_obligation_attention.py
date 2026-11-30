@@ -351,6 +351,14 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
     async def test_frozen_v1_accepted_auxiliary_survives_resume_with_v2_environment(self):
         await self._run_auxiliary_case("valid", legacy_resume=True)
 
+    async def test_frozen_auxiliary_model_price_and_changed_binding_fences(self):
+        for scenario in ("expensive_model", "changed_binding"):
+            with self.subTest(scenario=scenario):
+                await self._run_auxiliary_case(scenario)
+
+    async def test_restart_after_attention_projection_before_role_reservation(self):
+        await self._run_auxiliary_case("valid", v2_restart=True, projection_restart=True)
+
     async def test_v2_settled_and_unknown_auxiliary_restart_without_replay(self):
         for scenario in ("valid", "timeout"):
             with self.subTest(scenario=scenario):
@@ -364,6 +372,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         budget_pressure=False,
         legacy_resume=False,
         v2_restart=False,
+        projection_restart=False,
     ):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "curation.sigma"
@@ -394,14 +403,54 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             resumed = False
             crash_images = []
             original_service = research_curation_service.service_optional_curation
+            original_audit = research_sessions._role_input_audit
+            projection_audits = []
+            selected_model = "gpt-6-astra" if scenario == "expensive_model" else "gpt-6-luna"
 
             async def service(path, session_id, strategy_id, cycle, state_lock):
-                await original_service(path, session_id, strategy_id, cycle, state_lock)
-                if (legacy_resume or v2_restart) and cycle == 2 and not resumed:
+                if scenario == "changed_binding" and cycle == 2:
+                    # The role keeps its existing binding. Change only the
+                    # auxiliary's fresh pre-transport connection, after reserve.
+                    changed = {
+                        **credential,
+                        "identity": "other-fixture-account",
+                        "mode": "chatgpt",
+                        "token": "other-fixture-token",
+                    }
+                    with patch.object(
+                        research_sessions,
+                        "auth_context",
+                        new=AsyncMock(side_effect=[credential, changed]),
+                    ):
+                        await original_service(path, session_id, strategy_id, cycle, state_lock)
+                else:
+                    await original_service(path, session_id, strategy_id, cycle, state_lock)
+                if (
+                    (legacy_resume or v2_restart)
+                    and not projection_restart
+                    and cycle == 2
+                    and not resumed
+                ):
                     if v2_restart:
                         crash_images.append(research_sessions._read(path, session_id))
                     reached.set()
                     await asyncio.Event().wait()
+
+            def capture_projection(record, role, context, credential_token):
+                audit = original_audit(record, role, context, credential_token)
+                if projection_restart and role == "investigator" and context["cycle"] == 2:
+                    projection_audits.append(
+                        (
+                            audit["obligation_curation_checkpoint"],
+                            tuple(item["obligation_id"] for item in context["obligation_ledger"]),
+                        )
+                    )
+                    if not resumed:
+                        crash_images.append(research_sessions._read(str(path), record["id"]))
+                        # Actual final context/audit built; no role reservation
+                        # or provider request has been saved for this slot.
+                        raise asyncio.CancelledError
+                return audit
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -409,6 +458,10 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 context = json.loads(payload["input"])
                 if name == "administrative_obligation_curation":
                     auxiliary_requests.append(context)
+                    self.assertEqual(payload["model"], selected_model)
+                    self.assertEqual(payload["reasoning"], {"effort": "low"})
+                    self.assertLessEqual(len(context["obligations"]), 48 if budget_pressure else 24)
+                    self.assertEqual(payload["max_output_tokens"], 1024)
                     if scenario == "quota":
                         return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
                     if scenario == "timeout":
@@ -461,8 +514,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         "SIGMA_OBLIGATION_MODEL_CURATION": (
                             "false" if scenario == "disabled" else "true"
                         ),
-                        "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-luna",
+                        "SIGMA_OBLIGATION_CURATION_MODEL": selected_model,
                         "SIGMA_OBLIGATION_CURATION_EFFORT": "low",
+                        "SIGMA_CURATION_MINIMUM_CYCLE_GAP": "3",
+                        "SIGMA_CURATION_MAXIMUM_CALLS": "2",
+                        "SIGMA_CURATION_OUTPUT_TOKEN_BOUND": "1024",
                         "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
                     },
                 ),
@@ -474,13 +530,16 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(research_curation_service, "service_optional_curation", service),
                 patch.object(
+                    research_sessions, "_role_input_audit", side_effect=capture_projection
+                ),
+                patch.object(
                     research_curation_service,
                     "models",
                     new=AsyncMock(
                         return_value={
                             "models": [
                                 {
-                                    "id": "gpt-6-luna",
+                                    "id": selected_model,
                                     "availability": (
                                         "unavailable" if scenario == "unavailable" else "available"
                                     ),
@@ -491,7 +550,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                             asyncio.CancelledError if scenario == "cancelled_preflight" else None
                         ),
                     ),
-                ),
+                ) as discover,
                 patch.object(
                     research_sessions,
                     "_prior_session_obligations_index",
@@ -520,10 +579,15 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     session_settings={"turn_limit": 3, "supervisor_mode": "none"},
                 )
                 if legacy_resume or v2_restart:
-                    await asyncio.wait_for(reached.wait(), 15)
-                    paused = await research_sessions.control_session(
-                        str(path), session["id"], "pause"
-                    )
+                    if projection_restart:
+                        paused = await wait_for(path, session["id"])
+                        self.assertEqual(len(projection_audits), 1)
+                        self.assertEqual(len(crash_images[0]["steps"]), 2)
+                    else:
+                        await asyncio.wait_for(reached.wait(), 15)
+                        paused = await research_sessions.control_session(
+                            str(path), session["id"], "pause"
+                        )
                     self.assertEqual(paused["status"], "paused")
                     checkpoint = research_sessions._read(str(path), session["id"])
                     if v2_restart:
@@ -560,7 +624,18 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(requests), 2)
                     resumed = True
                     changed_version = ATTENTION_V2 if legacy_resume else "attention-v1"
-                    with patch.dict(os.environ, {"SIGMA_OBLIGATION_ATTENTION": changed_version}):
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_OBLIGATION_ATTENTION": changed_version,
+                            "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-astra",
+                            "SIGMA_OBLIGATION_CURATION_EFFORT": "high",
+                            "SIGMA_OBLIGATION_MODEL_CURATION": "false",
+                            "SIGMA_CURATION_MINIMUM_CYCLE_GAP": "1",
+                            "SIGMA_CURATION_MAXIMUM_CALLS": "8",
+                            "SIGMA_CURATION_OUTPUT_TOKEN_BOUND": "4096",
+                        },
+                    ):
                         await research_sessions.control_session(str(path), session["id"], "resume")
                         await wait_for(path, session["id"])
                     final = research_sessions._read(str(path), session["id"])
@@ -569,6 +644,13 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         "attention-v1" if legacy_resume else ATTENTION_V2,
                     )
                     self.assertEqual(final["obligation_curation_attempts"], accepted)
+                    self.assertEqual(
+                        final["obligation_attention"], checkpoint["obligation_attention"]
+                    )
+                    if projection_restart:
+                        self.assertEqual(len(projection_audits), 2)
+                        self.assertEqual(projection_audits[0], projection_audits[1])
+                        self.assertIn("o00", projection_audits[1][1])
                     if v2_restart:
                         prefix = checkpoint["hard_budget_ledger"]["calls"]
                         self.assertEqual(
@@ -582,7 +664,33 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     await wait_for(path, session["id"])
                 saved = research_sessions._read(str(path), session["id"])
-            if scenario in {"disabled", "unavailable", "cancelled_preflight", "budget"}:
+            if scenario == "changed_binding":
+                self.assertEqual(auxiliary_requests, [])
+                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(len(requests), 6)
+                attempts = saved["obligation_curation_attempts"]
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(attempts[0]["attempt_status"], "not_dispatched")
+                self.assertEqual(attempts[0]["reason"], "cancelled_before_transport")
+                self.assertEqual(attempts[0]["failure_type"], "connection_changed")
+                self.assertEqual(attempts[0]["funding_provenance"], "api_key")
+                self.assertEqual(saved["funding_source"], "api_key")
+                self.assertFalse(
+                    any(
+                        item.get("purpose") == "obligation_curation"
+                        for item in saved["hard_budget_ledger"]["calls"]
+                    )
+                )
+                self.assertEqual(saved["calls_used"], 6)
+                self.assertEqual(saved["prior_session_obligations"], ledger)
+                return
+            if scenario in {
+                "disabled",
+                "unavailable",
+                "cancelled_preflight",
+                "budget",
+                "expensive_model",
+            }:
                 self.assertEqual(auxiliary_requests, [])
                 self.assertEqual(saved.get("obligation_curation_attempts", []), [])
                 self.assertEqual(saved["prior_session_obligations"], ledger)
@@ -593,6 +701,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     "unavailable": "model_unavailable",
                     "cancelled_preflight": "cancelled_preflight",
                     "budget": "budget_or_context_unavailable",
+                    "expensive_model": "auxiliary_price_exceeds_frozen_rates",
                 }[scenario]
                 self.assertIn(
                     expected_reason,
@@ -611,6 +720,13 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     settled_input += call["input_tokens"]
                 return peak_input
             self.assertEqual(len(auxiliary_requests), 1)
+            # Frequency gate stops cycle 3 before model discovery, not just
+            # before paid transport. Resume keeps the original frozen policy.
+            self.assertEqual(discover.await_count, 1)
+            self.assertIn(
+                {"strategy_id": strategy.id, "cycle": 3, "reason": "frequency_limit"},
+                saved["obligation_curation_decisions"],
+            )
             attempt = saved["obligation_curation_attempts"][0]
             self.assertEqual(attempt["status"], "completed" if scenario == "valid" else "fallback")
             expected_attempt = {
@@ -713,6 +829,33 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 saved["tokens_used"],
             )
+            # Reconcile actual public diagnostics, not only internal helpers,
+            # against all settled and held authoritative hard-budget amounts.
+            public = research_sessions.get_session(str(path), saved["id"])
+            accounting = public["outcome"]["metrics"]["observability"]["purpose_accounting"]
+            self.assertTrue(accounting["ledger_reconciled"], accounting)
+            buckets = accounting["by_purpose"].values()
+            authoritative = totals(saved["hard_budget_ledger"])
+            for token_kind in ("input", "output"):
+                self.assertEqual(
+                    sum(
+                        bucket[f"known_settled_{token_kind}_tokens"]
+                        + bucket[f"known_held_{token_kind}_tokens"]
+                        for bucket in buckets
+                    ),
+                    authoritative[f"{token_kind}_tokens_used_or_reserved"],
+                )
+            self.assertAlmostEqual(
+                sum(
+                    bucket["known_settled_cost_bound_usd"] + bucket["known_held_cost_bound_usd"]
+                    for bucket in buckets
+                ),
+                authoritative["cost_usd_used_or_reserved"],
+                places=8,
+            )
+            self.assertEqual(accounting["by_purpose"]["obligation_curation"], auxiliary)
+            self.assertEqual(public["calls_used"], saved["calls_used"])
+            self.assertEqual(public["tokens_used"], saved["tokens_used"])
             for invalid in (
                 {"purpose": "research"},
                 {"role": "supervisor"},
