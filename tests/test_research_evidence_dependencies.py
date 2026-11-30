@@ -1,7 +1,9 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
 import asyncio
+import hashlib
 import json
+import os
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -10,15 +12,29 @@ from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import project_evidence, research_sessions, research_supplied_evidence
-from sigma.projects import initialize_project
+import httpx
+from provider_replay import ReplayMismatch, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+from sigma import (
+    project_evidence,
+    project_transfer,
+    research_batch,
+    research_sessions,
+    research_source_quality,
+    research_supplied_evidence,
+)
+from sigma.projects import create_strategy, initialize_project
+from sigma.research_adaptive_schedule import diagnostics
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
     annotate_final_outcomes,
     blocked_outcome,
+    dependency_key,
     legacy_acquisition_conditions,
 )
+from sigma.rq_architecture_profiles import profiles
 
 
 class EvidenceDependencyTests(unittest.TestCase):
@@ -414,6 +430,364 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(first, later)
                 self.assertEqual(calls, [url])
+
+
+class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_three_lanes_failed_source_reopens_after_changed_authority(self):
+        uninterrupted = await self._exercise_external_reopening(restart=False)
+        resumed = await self._exercise_external_reopening(restart=True)
+        self.assertEqual(uninterrupted, resumed)
+
+    async def _exercise_external_reopening(self, *, restart):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "external-reopen.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(
+                path, "Productive", "Derive another finite boundary consequence."
+            ).project.strategies[-1]
+            third = create_strategy(
+                path, "Reframe", "Construct an independent finite example."
+            ).project.strategies[-1]
+            lanes = {first.id: "blocked", second.id: "productive", third.id: "reframe"}
+            research_sessions.save_limits(
+                str(path),
+                {
+                    **research_sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 3,
+                    "model_calls": 6,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            profile = profiles()["combined_deterministic_v2"]
+            url = "https://example.invalid/discriminator"
+            alternative = "https://example.invalid/authorized-alternative"
+            source_bytes = b"An exact finite discriminator: a conditional mathematical boundary."
+            request_spec = {"kind": "external_evidence", "target": url}
+            questions = {
+                "blocked": "Evaluate the source's finite discriminator.",
+                "productive": "Derive a fresh boundary consequence from the finite case.",
+                "reframe": "Construct a distinct finite counterexample family.",
+            }
+            seen = {}
+            acquisitions = []
+            crash_images = []
+            original_save = research_sessions._save
+            session_id = ""
+            authority = "SIGMA_OPTIONAL_EVIDENCE_AUTHORITY"
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if (
+                    restart
+                    and not crash_images
+                    and record["status"] == "running"
+                    and len(record["artifacts"]) == 5
+                    and all(step.get("status") != "running" for step in record["steps"])
+                    and record["strategy_runs"][0].get("adaptive_schedule", {}).get("state")
+                    == "reopened"
+                ):
+                    crash_images.append(research_sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
+
+            def fetch(target):
+                if target != url or len(acquisitions) >= 2:
+                    raise ReplayMismatch("Unexpected or repeated external transport")
+                acquisitions.append(target)
+                if len(acquisitions) == 1:
+                    raise ValueError("http_403")
+                return source_bytes, "text/plain", target
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                lane = lanes[context["strategy"]["id"]]
+                cycle = context["cycle"]
+                key = (lane, role, cycle)
+                if (
+                    str(request.url) != "https://api.openai.com/v1/responses"
+                    or role not in {"investigator", "skeptic"}
+                    or cycle not in {1, 2}
+                    or key in seen
+                    or role == "skeptic"
+                    and (lane, "investigator", cycle) not in seen
+                ):
+                    raise ReplayMismatch(f"Unexpected provider slot: {key}")
+                seen[key] = (context, hashlib.sha256(request.content).hexdigest())
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "investigator":
+                    if lane == "blocked" and cycle == 1:
+                        output["context_requests"] = [request_spec]
+                    elif lane == "productive" and cycle == 2:
+                        saved = research_sessions._read(str(path), session_id)
+                        branch = next(
+                            row for row in saved["strategy_runs"] if row["strategy_id"] == first.id
+                        )
+                        parked = branch["adaptive_schedule"]["state"] == "parked"
+                        if not parked or acquisitions != [url]:
+                            raise ReplayMismatch("Blocked lane reopened before authorized evidence")
+                        # Trusted test authority changes only after all initial pairs.
+                        # A different runnable lane now legitimately requests the source.
+                        os.environ[authority] = json.dumps(
+                            {
+                                "project_id": saved["project_id"],
+                                "project_path": saved["project_path"],
+                                "session_id": session_id,
+                                "approved_urls": [url, alternative],
+                                "attempt_limit": 2,
+                                "allow_live": True,
+                            }
+                        )
+                        output["context_requests"] = [request_spec]
+                    if cycle == 2 and context["question"] != questions[lane]:
+                        raise ReplayMismatch(f"Unexpected selected question for {lane}")
+                    if lane == "blocked" and cycle == 2:
+                        delivered = [
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == url
+                        ]
+                        if not delivered or not all(
+                            row["dependency_outcome"] == "delivered" and row.get("passage_ids")
+                            for row in delivered
+                        ):
+                            raise ReplayMismatch(
+                                "Reopened Investigator lacks actual source passage"
+                            )
+                else:
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = ""
+                    if cycle == 1:
+                        dependency = None
+                        if lane == "blocked":
+                            matches = [
+                                row
+                                for row in context["context_retrieval_results"]
+                                if row["target"] == url
+                            ]
+                            if not matches or any(
+                                row["dependency_outcome"] == "delivered" for row in matches
+                            ):
+                                raise ReplayMismatch("Failed initial acquisition was delivered")
+                            dependency = matches[0]["request_id"]
+                            output["context_requests"] = [request_spec]
+                        mode = {"blocked": "acquire", "productive": "deepen", "reframe": "reframe"}
+                        output["next_opportunities"] = [
+                            {
+                                "mode": mode[lane],
+                                "question": questions[lane],
+                                "reason": "Distinct bounded scientific direction.",
+                                "expected_progress": "A concrete finite test.",
+                                "dependency_request_id": dependency,
+                            }
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            async def defer_worker(*_args):
+                return None
+
+            with (
+                patch.dict(os.environ, {**profile.environment(), authority: ""}),
+                synthetic_transport(credential, config, handler),
+                research_supplied_evidence.optional_acquisition_test_transport(fetch),
+                patch.object(
+                    research_supplied_evidence,
+                    "_fetch_url_once",
+                    side_effect=ReplayMismatch("Unexpected live acquisition"),
+                ) as live,
+                patch.object(research_sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                with patch.object(research_sessions, "_worker", new=defer_worker):
+                    started = await research_sessions.start_session(
+                        str(path),
+                        first.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        strategy_ids=list(lanes),
+                    )
+                session_id = started["id"]
+                os.environ[authority] = json.dumps(
+                    {
+                        "project_id": view.project.id,
+                        "project_path": str(path.resolve()),
+                        "session_id": session_id,
+                        "approved_urls": [url],
+                        "attempt_limit": 2,
+                        "allow_live": True,
+                    }
+                )
+                worker = asyncio.create_task(research_sessions._worker(session_id, str(path)))
+                research_sessions._tasks[session_id] = worker
+                await wait_for(path, session_id)
+                if restart:
+                    self.assertEqual(len(crash_images), 1)
+                    crash = crash_images[0]
+                    self.assertEqual(len(seen), 10)
+                    self.assertEqual(acquisitions, [url, url])
+                    self.assertEqual(len(crash["optional_external_evidence"]), 2)
+                    original_save(str(path), crash)
+                    recovered = research_sessions._recover(
+                        research_sessions._read(str(path), session_id)
+                    )
+                    self.assertEqual(recovered["status"], "paused")
+                    self.assertEqual(recovered["hard_budget_ledger"], crash["hard_budget_ledger"])
+                    os.environ.update(profiles()["paired_control"].environment())
+                    await research_sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                final = research_sessions._read(str(path), session_id)
+                live.assert_not_called()
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended", final["message"])
+            self.assertEqual(acquisitions, [url, url])
+            self.assertEqual(len(seen), 12)
+            self.assertEqual(len(final["artifacts"]), 6)
+            self.assertEqual(len({row["id"] for row in final["artifacts"]}), 6)
+            self.assertEqual(final["strategy_ids"], list(lanes))
+            self.assertEqual(final["cycle_limit"], 3)
+            self.assertEqual(final["call_limit"], 18)
+            self.assertEqual(final["supervisor_ceiling_calls"], 0)
+            self.assertEqual(final["calls_used"], 12)
+            self.assertFalse(final["supervisor_reviews"])
+            self.assertEqual(len(final["optional_external_evidence"]), 2)
+            evidence = final["optional_external_evidence"][-1]
+            self.assertEqual(evidence["content_sha256"], hashlib.sha256(source_bytes).hexdigest())
+            raw = project_evidence._read(
+                str(path),
+                f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json",
+            )
+            assert raw is not None
+            ledger = json.loads(raw)
+            self.assertEqual(ledger["attempt_limit"], 2)
+            self.assertEqual(len(ledger["attempts"]), 2)
+            self.assertEqual(ledger["attempts"][0]["status"], "finished")
+            self.assertEqual(ledger["attempts"][0]["source"]["status"], "unavailable")
+            self.assertEqual(ledger["attempts"][1]["source"]["status"], "retrieved")
+            self.assertNotEqual(
+                ledger["attempts"][0]["retry_condition"], ledger["attempts"][1]["retry_condition"]
+            )
+            self.assertEqual(
+                project_evidence._read(str(path), evidence["snapshot_path"]), source_bytes
+            )
+            report = diagnostics(final)
+            self.assertEqual(report["completed_pairs"], 6)
+            self.assertEqual(report["pair_ceiling"], 9)
+            self.assertEqual(report["hard_budget"]["settled_calls"], 12)
+            self.assertEqual(report["hard_budget"]["unknown_calls"], 0)
+            self.assertFalse(report["redistribution"])
+            batch_report = research_batch._report(
+                research_batch._snapshot(
+                    {
+                        "name": "Three-lane research",
+                        "project_path": str(path),
+                        "project_id": final["project_id"],
+                        "session_id": session_id,
+                        "additional_calls": 0,
+                    }
+                )
+            )
+            self.assertEqual(batch_report["accepted_turns"], 12)
+            self.assertEqual(batch_report["target_turns"], 18)
+            self.assertEqual(batch_report["percent_complete"], 66)
+            initial_context = seen[("blocked", "skeptic", 1)][0]
+            reopened_context = seen[("blocked", "investigator", 2)][0]
+            initial = next(
+                row for row in initial_context["context_retrieval_results"] if row["target"] == url
+            )
+            delivered = next(
+                row for row in reopened_context["context_retrieval_results"] if row["target"] == url
+            )
+            self.assertEqual(initial["dependency_key"], delivered["dependency_key"])
+            self.assertNotEqual(
+                initial["condition_fingerprint"], delivered["condition_fingerprint"]
+            )
+            self.assertNotEqual(initial["dependency_outcome"], "delivered")
+            self.assertTrue(delivered["passage_ids"])
+            for (lane, _, _), (context, _) in seen.items():
+                if lane == "reframe":
+                    self.assertFalse(context.get("retrieved_source_passages"))
+            members = project_transfer.decode_bundle(
+                json.loads(project_transfer.export_project(path))
+            )
+            exported = json.loads(members[f"research-sessions/{session_id}.json"])
+            self.assertEqual(
+                exported["optional_external_evidence_requests"],
+                final["optional_external_evidence_requests"],
+            )
+            self.assertEqual(members[evidence["snapshot_path"]], source_bytes)
+            imported = Path(directory) / "imported.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = research_sessions._all(str(imported))[0]
+            self.assertEqual(restored["source_session_id"], session_id)
+            self.assertNotEqual(restored["id"], session_id)
+            self.assertNotEqual(restored["project_id"], final["project_id"])
+            self.assertEqual(
+                restored["optional_external_evidence_requests"],
+                final["optional_external_evidence_requests"],
+            )
+            copied = restored["optional_external_evidence"][-1]
+            self.assertEqual(copied["id"], evidence["id"])
+            self.assertEqual(copied["content_sha256"], evidence["content_sha256"])
+            self.assertEqual(copied["excerpt_sha256"], evidence["excerpt_sha256"])
+            self.assertEqual(
+                copied["snapshot_path"],
+                evidence["snapshot_path"].replace(session_id, restored["id"]),
+            )
+            self.assertEqual(
+                project_evidence._read(str(imported), copied["snapshot_path"]), source_bytes
+            )
+            recovered_passages = research_source_quality.lookup_saved_passages(
+                restored, query=url, limit=2, byte_limit=8000
+            )
+            self.assertEqual(recovered_passages["status"], "available")
+            self.assertEqual(
+                {row["id"] for row in recovered_passages["passages"]},
+                set(delivered["passage_ids"]),
+            )
+            new_key = dependency_key(
+                restored["project_id"], restored["id"], first.id, "external_evidence", url
+            )
+            self.assertNotEqual(new_key, delivered["dependency_key"])
+            first_pair = next(row for row in final["artifacts"] if row["strategy_id"] == first.id)
+            self.assertEqual(first_pair["adaptive_schedule"]["state"], "parked")
+            self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
+            if restart:
+                self.assertEqual(final["artifacts"][:5], crash_images[0]["artifacts"])
+                self.assertEqual(
+                    final["hard_budget_ledger"]["calls"][:10],
+                    crash_images[0]["hard_budget_ledger"]["calls"],
+                )
+            for step in final["steps"]:
+                key = (lanes[step["strategy_id"]], step["role"], step["cycle"])
+                self.assertEqual(step["status"], "completed")
+                self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[key][1])
+            # Compare logical trajectories across independent sessions; exact IDs
+            # and hashes are checked against the actual saved prefix within each.
+            return (
+                sorted(
+                    (lane, role, cycle, value[0]["question"])
+                    for (lane, role, cycle), value in seen.items()
+                ),
+                sorted(
+                    (
+                        lanes[row["strategy_id"]],
+                        row["strategy_cycle"],
+                        row["adaptive_schedule"]["state"],
+                    )
+                    for row in final["artifacts"]
+                ),
+                report["hard_budget"]["calls_including_unknown"],
+                report["hard_budget"]["input_tokens_used_or_reserved"],
+                report["hard_budget"]["output_tokens_used_or_reserved"],
+                report["hard_budget"]["cost_usd_used_or_reserved"],
+            )
 
 
 if __name__ == "__main__":

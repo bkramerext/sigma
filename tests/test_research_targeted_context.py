@@ -1,5 +1,6 @@
 """Question-specific context and peer isolation tests."""
 
+import hashlib
 import json
 import os
 import unittest
@@ -20,6 +21,7 @@ from research_sessions_part1 import (
 
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
+from sigma.research_context_access import _HISTORY_FIELDS
 from sigma.research_targeted_context import select_prior_findings, targeted_peer_candidates
 
 
@@ -207,6 +209,179 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                 and row["cycle"] == 2
             )
             self.assertEqual(step["provider_input_audit"]["request_body_bytes"], len(encoded))
+            # Reconcile the full actual dispatch inventory, not the initial ranked list.
+            for accepted in saved["steps"]:
+                key = (accepted["strategy_id"], accepted["role"], accepted["cycle"])
+                actual, body = requests[key]
+                audit = accepted["provider_input_audit"]
+                self.assertEqual(audit["request_body_bytes"], len(body))
+                self.assertEqual(audit["request_body_sha256"], hashlib.sha256(body).hexdigest())
+                self.assertEqual(accepted["token_usage"]["input_tokens"], 120)
+                self.assertEqual(accepted["token_usage"]["output_tokens"], 80)
+                self.assertEqual(
+                    audit["final_context_access"],
+                    actual["context_manifest"]["final_evidence_selection"],
+                )
+                self.assertLessEqual(len(body), sessions._agent_wire_guard_bytes(saved))
+                inventory = audit["final_dispatch_inventory"].get("other_strategy_evidence", {})
+                entries = inventory.get("entries", {})
+                for identifier, source in actual["evidence_catalog"]["peer"].items():
+                    self.assertEqual(
+                        entries[identifier]["status"],
+                        "conflicted" if source["conflicted"] else source["availability"],
+                    )
+                    self.assertNotEqual(entries[identifier]["status"], "omitted")
+                if accepted["role"] == "skeptic":
+                    self.assertEqual(
+                        actual["current_peer_access"]["status"], "complete_saved_output_supplied"
+                    )
+                    self.assertEqual(
+                        actual["investigator_output"]["assumptions"],
+                        [f"Assumption {accepted['cycle']}"],
+                    )
+
+    async def test_requested_oversized_saved_history_delivered_as_incomplete_extract(self):
+        """Exercise an actual role request against a saved >48KB historical artifact."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "historical.sigma"
+            view, strategy, credential, config = await setup(path)
+            sid, aid, foreign_id = (str(uuid4()) for _ in range(3))
+            foreign = create_strategy(
+                path, "Unrelated route", "Check an independent finite example."
+            ).project.strategies[-1]
+            original = {
+                "id": aid,
+                "session_id": sid,
+                "project_id": view.project.id,
+                "strategy_id": strategy.id,
+                "sequence": 1,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "claim_or_question": "Historical finite positive-product boundary",
+                "method": "Check exact finite integer products.",
+                "assumptions": ["n is a positive integer"],
+                "evidence_status": "unverified",
+                "objections": ["Finite checks do not establish a universal theorem."],
+                "reasoning_steps": [
+                    {
+                        "title": f"Finite block {block}",
+                        "argument": " ".join(
+                            f"For n={n}, n(n+1)={n * (n + 1)} is even and positive."
+                            for n in range(block * 160 + 1, (block + 1) * 160 + 1)
+                        ),
+                    }
+                    for block in range(8)
+                ],
+            }
+            history = {
+                "id": sid,
+                "project_id": view.project.id,
+                "project_path": str(path.resolve()),
+                "session_number": 1,
+                "status": "ended",
+                "strategy_id": strategy.id,
+                "strategy_title": strategy.title,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-02T00:00:00+00:00",
+                "model": config["model"],
+                "reasoning_effort": config["reasoning_effort"],
+                "mode": "api_key",
+                "steps": [],
+                "artifacts": [
+                    original,
+                    {
+                        **original,
+                        "id": foreign_id,
+                        "strategy_id": foreign.id,
+                        "sequence": 2,
+                    },
+                ],
+                "outcome": {},
+            }
+            member = path / "research-sessions" / f"{sid}.json"
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_text(json.dumps(history))
+            before = member.read_bytes()
+            projected = {key: original[key] for key in _HISTORY_FIELDS if key in original}
+            projected["retrieval_requested"] = True
+            encoded_original = json.dumps(projected, ensure_ascii=False, sort_keys=True).encode(
+                "utf-8"
+            )
+            self.assertGreater(len(encoded_original), 48_000)
+            digest = hashlib.sha256(encoded_original).hexdigest()
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 1,
+                    "model_calls": 2,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            requests = {}
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                requests[role] = (context, request.content)
+                if role == "investigator":
+                    output = investigation(1)
+                    output["context_requests"] = [
+                        {"kind": "historical_artifact", "target": aid},
+                        {"kind": "historical_artifact", "target": foreign_id},
+                    ]
+                else:
+                    output = skeptic(1)
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "attention-v2",
+                        "SIGMA_OBLIGATION_MODEL_CURATION": "false",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(set(requests), {"investigator", "skeptic"})
+            context, wire = requests["skeptic"]
+            outcomes = {row["target"]: row for row in context["context_retrieval_results"]}
+            self.assertEqual(outcomes[aid]["status"], "selected_for_dispatch")
+            self.assertEqual(outcomes[aid]["representation"], "bounded_saved_extract")
+            self.assertEqual(outcomes[aid]["source_digest"], digest)
+            self.assertEqual(outcomes[foreign_id]["status"], "not_found_or_inaccessible")
+            row = next(item for item in context["prior_session_findings"] if item["id"] == aid)
+            self.assertEqual(row["retrieval_source_digest"], digest)
+            self.assertIs(row["extract_complete"], False)
+            self.assertEqual(
+                row["evidence_availability"], "incomplete_extract_original_not_supplied"
+            )
+            self.assertEqual(row["assumptions"], original["assumptions"])
+            self.assertEqual(row["objections"], original["objections"])
+            self.assertNotIn(foreign_id, context["evidence_catalog"]["prior"])
+            self.assertEqual(context["evidence_catalog"]["prior"][aid]["availability"], "extract")
+            self.assertLessEqual(len(wire), sessions._agent_wire_guard_bytes(saved))
+            step = next(item for item in saved["steps"] if item["role"] == "skeptic")
+            audit = step["provider_input_audit"]
+            self.assertEqual(audit["request_body_bytes"], len(wire))
+            self.assertEqual(audit["request_body_sha256"], hashlib.sha256(wire).hexdigest())
+            self.assertEqual(audit["context_retrieval_outcomes"][0]["source_digest"], digest)
+            self.assertEqual(member.read_bytes(), before)
 
 
 if __name__ == "__main__":
