@@ -88,6 +88,38 @@ class AdaptivePolicyTests(unittest.TestCase):
             AdaptivePolicy().propose(self.observation([changed], [prior])).selected, changed
         )
 
+    def test_scoped_equivalent_questions_and_negative_controls(self):
+        original = self.candidate("challenge", "Check whether x is bounded")
+        prior = PriorAttempt(
+            original.identity, "answered", "strategy", original.action.question, "same"
+        )
+        equivalent = self.candidate("challenge", "Determine whether x is bounded")
+        alternative = self.candidate("reframe", "Construct a distinct counterexample")
+        observation = self.observation([equivalent, alternative], [prior])
+        # Old frozen policy configuration deliberately retains exact matching.
+        self.assertEqual(AdaptivePolicy().propose(observation).selected, equivalent)
+        policy = AdaptivePolicy(repeat_matching=1)
+        result = policy.propose(observation)
+        self.assertEqual(result.selected, alternative)
+        self.assertEqual(result.reviews[0].disposition, "answered")
+        for question, condition in (
+            ("Determine whether x is not bounded", "same"),
+            ("Determine whether X is bounded", "same"),
+            ("Determine whether x is bounded", "new-source"),
+            ("Determine whether every x is bounded", "same"),
+        ):
+            with self.subTest(question=question, condition=condition):
+                candidate = self.candidate("challenge", question, condition=condition)
+                self.assertEqual(
+                    policy.propose(self.observation([candidate], [prior])).selected, candidate
+                )
+        foreign = PriorAttempt(
+            original.identity, "answered", "another-strategy", original.action.question, "same"
+        )
+        self.assertEqual(
+            policy.propose(self.observation([equivalent], [foreign])).selected, equivalent
+        )
+
     def test_blocked_dependency_defers_and_changed_condition_reopens(self):
         old = ReopeningCondition("source-a", "missing", "Obtain the missing primary source")
         candidate = self.candidate("acquire", "Read source A", dependency=old)
@@ -169,6 +201,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             crash_snapshot = None
             calls = []
             repeated = "Check the same recurrence boundary"
+            paraphrase = "Examine the same recurrence boundary"
             alternative = "Construct an independent counterexample family"
 
             def save_then_interrupt(project_path, record):
@@ -214,8 +247,10 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     output["assumptions_reviewed"] = ["Fixed recurrence assumption"]
                     output["prior_opportunity_outcome"] = None
-                    if cycle <= 2:
+                    if cycle == 1:
                         output["next_question"] = repeated
+                    elif cycle == 2:
+                        output["next_question"] = paraphrase
                     if cycle == 2:
                         previous = context["adaptive_iteration"]["previous_opportunity"]
                         self.assertEqual(previous["question"], repeated)
@@ -274,7 +309,8 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                 adaptive = pending["adaptive"]
                 self.assertEqual(adaptive["selected"]["question"], alternative)
                 self.assertIn("repeated", [row["disposition"] for row in adaptive["reviews"]])
-                self.assertIn(repeated, [row["question"] for row in adaptive["candidates"]])
+                self.assertIn(paraphrase, [row["question"] for row in adaptive["candidates"]])
+                self.assertEqual(adaptive["repeat_matching"], 1)
                 os.environ["SIGMA_RESEARCH_ITERATION_POLICY"] = "legacy-v1"
                 original_propose = AdaptivePolicy.propose
 
@@ -298,6 +334,9 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(final["artifacts"]), 3)
             self.assertEqual(final["artifacts"][1]["iteration_checkpoint"]["proposal"], pending)
             self.assertEqual(final["calls_used"], 9)
+            self.assertEqual(
+                final["artifacts"][1]["skeptic_output"]["next_question"], paraphrase
+            )
 
 
 if __name__ == "__main__":

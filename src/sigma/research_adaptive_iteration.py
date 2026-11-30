@@ -15,6 +15,8 @@ from sigma.research_iteration import CandidateAction, PairObservation, Reopening
 POLICY_VERSION = "adaptive-v1"
 DEFAULT_CANDIDATE_LIMIT = 6
 DEFAULT_REPEAT_LIMIT = 1
+# Saved configurations lacking this field retain exact-text matching.
+CONSERVATIVE_REPEAT_MATCHING = 1
 
 Disposition = Literal["selected", "blocked", "answered", "repeated", "lower_priority"]
 TerminalReason = Literal["objective_reported", "evidence_unavailable", "exhausted"]
@@ -54,14 +56,55 @@ class Opportunity:
         return sha256(text.encode()).hexdigest()
 
 
+def question_equivalence_key(question: str) -> tuple[str, str]:
+    """Only equate a small set of equivalent task frames, not scientific text.
+
+    Preserve the entire case-sensitive proposition, including negation,
+    quantifiers, variables, punctuation and assumptions. No fuzzy similarity,
+    token removal, synonym substitution inside a proposition, or model call.
+    """
+    question = question.strip()
+    for prefix in ("Check whether ", "Determine whether ", "Test whether "):
+        if question.startswith(prefix):
+            return ("whether", question[len(prefix) :])
+    for prefix in ("Check ", "Examine "):
+        if question.startswith(prefix):
+            return ("inspect", question[len(prefix) :])
+    return ("exact", question)
+
+
 @dataclass(frozen=True, slots=True)
 class PriorAttempt:
     identity: str
     outcome: AttemptOutcome
+    strategy_id: str | None = None
+    question: str | None = None
+    condition_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.identity or self.outcome not in ("progress", "stalled", "answered"):
+        if (
+            not isinstance(self.identity, str)
+            or not self.identity.strip()
+            or self.outcome not in ("progress", "stalled", "answered")
+        ):
             raise ValueError("Invalid prior research attempt")
+        metadata = (self.strategy_id, self.question, self.condition_fingerprint)
+        if any(value is not None for value in metadata) and not all(
+            isinstance(value, str) and value.strip() for value in metadata
+        ):
+            raise ValueError("Prior equivalence requires complete scoped provenance")
+
+    def matches(self, item: Opportunity, *, equivalence: bool) -> bool:
+        if self.identity == item.identity:
+            return True
+        return bool(
+            equivalence
+            and self.strategy_id == item.action.scope.strategy_id
+            and self.condition_fingerprint == item.condition_fingerprint
+            and self.question is not None
+            and question_equivalence_key(self.question)
+            == question_equivalence_key(item.action.question)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,12 +167,18 @@ class AdaptivePolicy:
 
     candidate_limit: int = DEFAULT_CANDIDATE_LIMIT
     repeat_limit: int = DEFAULT_REPEAT_LIMIT
+    repeat_matching: int = 0
 
     def __post_init__(self) -> None:
         if type(self.candidate_limit) is not int or not 1 <= self.candidate_limit <= 12:
             raise ValueError("Candidate limit must be between 1 and 12")
         if type(self.repeat_limit) is not int or not 1 <= self.repeat_limit <= 4:
             raise ValueError("Repeat limit must be between 1 and 4")
+        if type(self.repeat_matching) is not int or self.repeat_matching not in (
+            0,
+            CONSERVATIVE_REPEAT_MATCHING,
+        ):
+            raise ValueError("Unknown repeat matching revision")
 
     def propose(self, observation: IterationObservation) -> AdaptiveProposal:
         if len(observation.candidates) > self.candidate_limit:
@@ -148,7 +197,9 @@ class AdaptivePolicy:
         for item in observation.candidates:
             dep = item.action.reopening
             attempts = [
-                prior for prior in observation.prior_attempts if prior.identity == item.identity
+                prior
+                for prior in observation.prior_attempts
+                if prior.matches(item, equivalence=bool(self.repeat_matching))
             ]
             if dep is not None and (dep.dependency_id, dep.condition_fingerprint) in dependencies:
                 rejected[item.candidate_id] = "blocked"

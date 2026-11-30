@@ -93,7 +93,7 @@ validity gates. C–E must not duplicate authoritative scientific state.
 `SIGMA_RESEARCH_ITERATION_POLICY=adaptive-v1` freezes the policy version and
 candidate/repeat limits (6 and 1) on a new paired non-Brainstorm session. The
 normal default remains legacy. The separate policy module consumes immutable
-opportunities and exact scoped prior attempts; the records adapter owns wire
+opportunities and scoped prior attempts; the records adapter owns wire
 suggestions, provenance, and checkpoint serialization. No additional call is
 introduced. Two optional opportunity suggestions per role, with a legacy next
 question and an evidence-linked computational follow-up, fit the six-candidate
@@ -103,9 +103,17 @@ answered/stalled prior opportunity is an attention observation, not proof.
 This initial wiring applies a feasible selected question within the existing
 scientific/budget guards. A terminal proposal is saved for the scheduler ticket
 #981; it does not yet park or shorten the configured protocol. #980 owns durable
-cross-turn evidence dependency fingerprints. Semantic equivalence beyond exact
-scoped question/condition identity, actual provider-wire acceptance, and full
-adaptive recovery/negative cases remain to be verified under #978. Do not claim
+cross-turn evidence dependency fingerprints. New opt-in adaptive sessions freeze repeat_matching=1 in their existing
+iteration_policy_config. Missing repeat_matching means revision 0 (exact
+matching) and keeps historical sessions unchanged. Revision 1 recognizes
+only explicitly equivalent task frames ("Check whether", "Determine whether",
+"Test whether"; "Check", "Examine") with identical case-sensitive proposition
+and condition fingerprint. Accepted prior selection supplies the provenance;
+no fuzzy similarity or claim-level equivalence is inferred. Negation, changed
+variables/quantifiers and changed evidence conditions remain distinct.
+Arbitrary paraphrases are intentionally not classified. This is a conservative
+attention rule, not a scientific disposition. Production-wire and recovery
+coverage must establish behavior at the exact reviewed head. Do not claim
 research-quality improvement from policy fixtures.
 
 

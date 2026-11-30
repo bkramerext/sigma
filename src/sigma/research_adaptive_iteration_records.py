@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sigma.research_adaptive_iteration import (
+    CONSERVATIVE_REPEAT_MATCHING,
     DEFAULT_CANDIDATE_LIMIT,
     DEFAULT_REPEAT_LIMIT,
     POLICY_VERSION,
@@ -43,7 +44,11 @@ class PriorOpportunityOutcome(BaseModel):
 
 
 def policy_config() -> dict[str, int]:
-    return {"candidate_limit": DEFAULT_CANDIDATE_LIMIT, "repeat_limit": DEFAULT_REPEAT_LIMIT}
+    return {
+        "candidate_limit": DEFAULT_CANDIDATE_LIMIT,
+        "repeat_limit": DEFAULT_REPEAT_LIMIT,
+        "repeat_matching": CONSERVATIVE_REPEAT_MATCHING,
+    }
 
 
 def _digest(value: Any) -> str:
@@ -124,13 +129,32 @@ def _attempts(
     record: Mapping[str, Any], branch: Mapping[str, Any], output: Mapping[str, Any]
 ) -> tuple[tuple[PriorAttempt, ...], dict[str, Any] | None]:
     attempts = []
+    previous_selected = None
     for artifact in _local_artifacts(record, branch["strategy_id"]):
         adaptive = ((artifact.get("iteration_checkpoint") or {}).get("proposal") or {}).get(
             "adaptive"
         ) or {}
         attempt = adaptive.get("attempt")
         if isinstance(attempt, dict):
-            attempts.append(PriorAttempt(attempt["identity"], attempt["outcome"]))
+            # Bind semantic matching to the actual previously selected opportunity,
+            # not to a new question or fingerprint asserted by an agent.
+            if (
+                previous_selected
+                and attempt.get("candidate_id") == previous_selected.get("candidate_id")
+                and attempt.get("identity") == previous_selected.get("identity")
+            ):
+                attempts.append(
+                    PriorAttempt(
+                        attempt["identity"],
+                        attempt["outcome"],
+                        branch["strategy_id"],
+                        previous_selected["question"],
+                        previous_selected["condition_fingerprint"],
+                    )
+                )
+            else:
+                attempts.append(PriorAttempt(attempt["identity"], attempt["outcome"]))
+        previous_selected = _selected(artifact)
     reported = output.get("prior_opportunity_outcome")
     previous = _previous_opportunity(record, branch["strategy_id"], branch["current_question"])
     current = None
@@ -144,7 +168,15 @@ def _attempts(
                 "rationale": validated.rationale,
                 "provenance": "skeptic_report_not_independent_verification",
             }
-            attempts.append(PriorAttempt(current["identity"], validated.outcome))
+            attempts.append(
+                PriorAttempt(
+                    current["identity"],
+                    validated.outcome,
+                    branch["strategy_id"],
+                    previous["question"],
+                    previous["condition_fingerprint"],
+                )
+            )
     return tuple(attempts), current
 
 
@@ -285,6 +317,7 @@ def build_checkpoint(
         "policy_version": POLICY_VERSION,
         "candidate_limit": policy.candidate_limit,
         "repeat_limit": policy.repeat_limit,
+        "repeat_matching": policy.repeat_matching,
         "selected": serialize(selected) if selected else None,
         "candidates": [serialize(item) for item in candidates],
         "reviews": [
