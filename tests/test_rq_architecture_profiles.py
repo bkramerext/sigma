@@ -3,9 +3,16 @@
 import unittest
 from copy import deepcopy
 
+from sigma.research_budget import (
+    mark_unknown,
+    new_ledger,
+    reserve_before_dispatch,
+    settle_after_response,
+)
 from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
+from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -62,6 +69,109 @@ class ArchitectureProfileTests(unittest.TestCase):
         controls["hard_budget"]["calls"] += 2
         with self.assertRaises(ValueError):
             validate_matched(left, freeze_arm("combined_deterministic", controls))
+
+
+class MatchedRunTests(unittest.TestCase):
+    def admission(self):
+        return {
+            "id": "fixture-run",
+            "project_id": "fixture-project",
+            "guard_hash": "a" * 64,
+            "guard_state_hash": "b" * 64,
+            "problem": "Prove or refute the finite claim.",
+            "strategy_ids": ["s"],
+            "strategy_runs": [
+                {"strategy_id": "s", "strategy_title": "Test", "strategy_text": "Refute"}
+            ],
+            "model": "fixture",
+            "reasoning_effort": "medium",
+            "identity_hash": "c" * 64,
+            "session_settings": {"brainstorm_mode": False},
+            "scheduler_version": 2,
+            "iteration_contract_version": CONTRACT_VERSION,
+            "research_method_sources": {"sources": []},
+            "duration_limit_minutes": 60,
+            "maximum_input_tokens_per_session": 100000,
+            "maximum_estimated_cost_usd": 5.0,
+            "output_token_limit": 4000,
+            "calls_used": 0,
+            "steps": [],
+            "artifacts": [],
+            "status": "queued",
+            "hard_budget_ledger": new_ledger(
+                call_limit=6,
+                input_token_limit=100000,
+                output_tokens_per_call=4000,
+                cost_limit_usd=5.0,
+                input_price_per_million=1.0,
+                output_price_per_million=10.0,
+            ),
+        }
+
+    def protocol(self, admission):
+        return freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+        )
+
+    def test_exact_saved_run_and_unknown_liability(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        ledger = result["hard_budget_ledger"]
+        reserve_before_dispatch(ledger, call_id="role", request_body=b"role")
+        settle_after_response(ledger, call_id="role", input_tokens=12, output_tokens=4)
+        reserve_before_dispatch(ledger, call_id="auxiliary", request_body=b"curation")
+        mark_unknown(ledger, call_id="auxiliary")
+        result.update(status="failed", calls_used=1)
+        bound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        usage = bound["usage"]
+        self.assertEqual(usage["attempts"], 2)
+        self.assertEqual(usage["known_input_tokens"], 12)
+        self.assertEqual(usage["known_output_tokens"], 4)
+        self.assertIsNone(usage["reported_total_tokens"])
+        self.assertIsNone(usage["accounted_equivalent_cost_usd"])
+        self.assertGreater(usage["held_cost_usd"], 0)
+        self.assertFalse(bound["confirmatory_eligible"])
+        for key, value in (
+            ("model", "different"),
+            ("problem", "changed"),
+            ("strategy_ids", ["other"]),
+            ("research_method_sources", {"sources": ["changed"]}),
+            ("duration_limit_minutes", 61),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bind_saved_run(
+                    protocol,
+                    expected_protocol_sha256=protocol["sha256"],
+                    arm="paired_control",
+                    seed=3,
+                    admission=admission,
+                    result={**result, key: value},
+                )
+        with self.assertRaises(ValueError):
+            self.protocol(result)
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256="0" * 64,
+                arm="paired_control",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
 
 
 if __name__ == "__main__":
