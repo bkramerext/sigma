@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from sigma import rq_benchmarks as rq
 from sigma import rq_case_oracles as oracles
 from sigma.research_budget import (
     mark_unknown,
@@ -26,6 +27,7 @@ from sigma.rq_matched_comparator import (
 )
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import VERSION, VERSION_V2, bind_saved_run, freeze_protocol
+from sigma.rq_matched_workflow import bind_onp_order
 from sigma.rq_matched_workflow import main as workflow_main
 
 
@@ -149,6 +151,41 @@ class MatchedRunTests(unittest.TestCase):
             reviewer_seed=5,
         )
 
+    def test_onp_order_binding_is_planning_only_and_preserves_stage(self):
+        protocol = freeze_protocol(
+            self.admission(),
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "combined_deterministic_v2"],
+            seeds=[1, 2, 3, 4],
+            reviewer_seed=5,
+        )
+        body = {
+            "version": "rq-onp-order-v1",
+            "phase": "exploratory",
+            "planning_only": True,
+            "held_out": False,
+            "confirmatory_eligible": False,
+            "blocks": [
+                {
+                    "stage": "blocked",
+                    "snapshot_sha256": "e" * 64,
+                    "block": block,
+                    "arms": ["paired_control", "combined_deterministic_v2"],
+                }
+                for block in (3, 1, 4, 2)
+            ],
+        }
+        order = {**body, "sha256": rq.freeze(body)}
+        bound = bind_onp_order(protocol, order, order["sha256"], "blocked")
+        self.assertEqual([row["block"] for row in bound["blocks"]], [3, 1, 4, 2])
+        self.assertFalse(bound["confirmatory_eligible"])
+        with self.assertRaises(ValueError):
+            bind_onp_order(protocol, order, order["sha256"], "pre_stagnation")
+        with self.assertRaises(ValueError):
+            bind_onp_order(protocol, order, "0" * 64, "blocked")
+
     def test_local_offline_workflow_register_packet_compare_and_reject_overwrite(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -199,6 +236,15 @@ class MatchedRunTests(unittest.TestCase):
                 },
                 "packet.json",
             )
+            _, configuration = invoke(
+                "arm-config", {**common, "arm": "iteration", "seed": 3}, "arm.json"
+            )
+            self.assertEqual(configuration["iteration_repeat_matching"], 1)
+            _, visible = invoke(
+                "review-export", {**common, "envelopes": [str(packet_path)]}, "visible.json"
+            )
+            self.assertEqual(visible, [envelope["packet"]])
+            self.assertNotIn("private_binding", visible[0])
             report_spec = {
                 **common,
                 "trials": [

@@ -35,6 +35,13 @@ historical protocol v1 can still be reconstructed by existing APIs. The
 operator must capture actual queued admissions and terminal raw records
 without modifying them. No command synthesizes an admission.
 
+Additional commands use the same --spec and --out flags: arm-config takes
+arm and seed; onp-order takes order (path), expected_order_sha256 and stage.
+The latter binds the independently retained exploratory order to the frozen
+stage snapshot and block numbers 1..4, with the exact paired/v2 arms.
+Review-export takes envelopes (local path list) and emits only visible
+packets in opaque order. These commands do not start or authorize runs.
+
 All other specs specify protocol (path) and expected_protocol_sha256
 (independently retained). Packet spec additionally specifies arm, seed,
 admission and result paths. Export only the visible packet from the returned

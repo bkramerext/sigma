@@ -13,12 +13,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+from sigma import rq_benchmarks as rq
+from sigma.rq_architecture_profiles import profiles
 from sigma.rq_matched_comparator import (
     freeze_comparator,
     replay_comparator,
     scientific_starting_input,
 )
-from sigma.rq_matched_review import compare_runs, make_packet
+from sigma.rq_matched_review import compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import freeze_protocol
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
@@ -41,7 +43,49 @@ def _write(path: str, value: Any) -> None:
         stream.write(raw)
 
 
-def execute(action: str, spec: dict[str, Any]) -> dict[str, Any]:
+def bind_onp_order(
+    protocol: dict[str, Any], order: dict[str, Any], expected_order_sha256: str, stage: str
+) -> dict[str, Any]:
+    """Bind an independently registered exploratory order, never authorize execution."""
+    if (
+        order.get("sha256") != expected_order_sha256
+        or rq.freeze({key: value for key, value in order.items() if key != "sha256"})
+        != expected_order_sha256
+        or order.get("version") != "rq-onp-order-v1"
+        or order.get("phase") != "exploratory"
+        or order.get("planning_only") is not True
+        or order.get("held_out") is not False
+        or order.get("confirmatory_eligible") is not False
+        or stage not in ("pre_stagnation", "blocked")
+    ):
+        raise ValueError("Invalid exploratory ONP order")
+    rows = [row for row in order["blocks"] if row["stage"] == stage]
+    arms = {"paired_control", "combined_deterministic_v2"}
+    if (
+        len(rows) != 4
+        or {row["block"] for row in rows} != set(protocol["seeds"])
+        or protocol["seeds"] != [1, 2, 3, 4]
+        or set(protocol["arms"]) != arms
+        or any(
+            set(row["arms"]) != arms
+            or len(row["arms"]) != 2
+            or row["snapshot_sha256"] != protocol["starting_state_sha256"]
+            for row in rows
+        )
+    ):
+        raise ValueError("ONP order differs from frozen stage controls")
+    body = {
+        "protocol_sha256": protocol["sha256"],
+        "order_sha256": expected_order_sha256,
+        "stage": stage,
+        "blocks": rows,
+        "planning_only": True,
+        "confirmatory_eligible": False,
+    }
+    return {**body, "sha256": rq.freeze(body)}
+
+
+def execute(action: str, spec: dict[str, Any]) -> Any:
     """Explicit local JSON operation; every comparison is recomputed."""
     if action == "register":
         return freeze_protocol(
@@ -55,6 +99,39 @@ def execute(action: str, spec: dict[str, Any]) -> dict[str, Any]:
         )
     protocol = _load(spec["protocol"])
     digest = spec["expected_protocol_sha256"]
+    if (
+        protocol.get("sha256") != digest
+        or rq.freeze({key: value for key, value in protocol.items() if key != "sha256"}) != digest
+    ):
+        raise ValueError("Changed registered protocol")
+    if action == "arm-config":
+        arm = spec["arm"]
+        if arm not in protocol["arms"] or spec["seed"] not in protocol["seeds"]:
+            raise ValueError("Unregistered arm or seed")
+        if protocol["arms"][arm] != profiles()[arm].experiment_environment():
+            raise ValueError("Changed architecture configuration")
+        return {
+            "arm": arm,
+            "seed": spec["seed"],
+            "environment": protocol["arms"][arm],
+            "iteration_repeat_matching": protocol.get("iteration_repeat_matching", {}).get(arm),
+            "protocol_sha256": digest,
+            "planning_only": True,
+        }
+    if action == "onp-order":
+        return bind_onp_order(
+            protocol, _load(spec["order"]), spec["expected_order_sha256"], spec["stage"]
+        )
+    if action == "review-export":
+        envelopes = [_load(path) for path in spec["envelopes"]]
+        for envelope in envelopes:
+            binding = envelope["private_binding"]
+            if (
+                binding["run"]["protocol_sha256"] != digest
+                or binding["packet_sha256"] != rq.freeze(envelope["packet"])
+            ):
+                raise ValueError("Unmatched review packet")
+        return ordered_packets(envelopes)
     if action == "packet":
         return make_packet(
             protocol,
@@ -113,7 +190,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=("register", "packet", "compare", "comparator-plan", "comparator-replay"),
+        choices=(
+            "register",
+            "arm-config",
+            "onp-order",
+            "packet",
+            "review-export",
+            "compare",
+            "comparator-plan",
+            "comparator-replay",
+        ),
     )
     parser.add_argument("--spec", required=True, help="Private local JSON operation specification")
     parser.add_argument("--out", required=True, help="New private local output file")
