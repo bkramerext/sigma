@@ -11,6 +11,7 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 from sigma import cloud_research
@@ -178,6 +179,8 @@ def reserve_local(
             allow_concurrent=True,
         )
         reservation["purpose"] = "obligation_curation"
+        if hard.get("strict_output_cap") is True:
+            reservation["request_body_sha256"] = sha256(encoded).hexdigest()
         cost_hold = max(cost_hold, float(reservation["cost_bound_usd"]))
     attempt["token_reservation"] = quote.token_hold
     attempt["cost_reserve"] = cost_hold
@@ -252,6 +255,15 @@ def settle(
     """Settle reported usage or known rejection; return whether result may apply."""
 
     identifier = attempt["request_id"]
+    strict_ledger = record.get("hard_budget_ledger")
+    if isinstance(strict_ledger, dict) and strict_ledger.get("strict_output_cap") is True:
+        if attempt.get("attempt_status") in {"settled", "rejected", "not_dispatched", "unknown"}:
+            return False
+        rows = [row for row in strict_ledger["calls"] if row.get("call_id") == identifier]
+        if len(rows) != 1 or rows[0].get("status") != "reserved":
+            strict_ledger.setdefault("strict_integrity_error", "Bounded curation settlement changed")
+            strict_ledger["blocked_reason"] = strict_ledger["strict_integrity_error"]
+            return False
     estimate = estimate_cost(attempt["model"], usage) if usage is not None else None
     if attempt.get("hosted"):
         try:

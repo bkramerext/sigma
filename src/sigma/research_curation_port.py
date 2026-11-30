@@ -115,9 +115,10 @@ class CurationPort:
     refresh_accounting: Callable[[Record], None]
     validate_arm: Callable[[Record, str], Record] | None = None
     validate_arm_credential: Callable[[Record, str, str], None] | None = None
+    validate_arm_wire: Callable[[Record, str, bytes, int], None] | None = None
 
     def __post_init__(self) -> None:
-        optional = {"validate_arm", "validate_arm_credential"}
+        optional = {"validate_arm", "validate_arm_credential", "validate_arm_wire"}
         if any(
             not callable(getattr(self, field.name))
             and not (field.name in optional and getattr(self, field.name) is None)
@@ -128,7 +129,11 @@ class CurationPort:
     def validated_arm(self, record: Record, path: str) -> Record | None:
         if bounded_arm_cap(record) is None:
             return None
-        if self.validate_arm is None or self.validate_arm_credential is None:
+        if (
+            self.validate_arm is None
+            or self.validate_arm_credential is None
+            or self.validate_arm_wire is None
+        ):
             raise BudgetExceeded("Bounded arm validation capabilities unavailable")
         marker = self.validate_arm(record, path)
         if not isinstance(marker, dict) or marker != record.get("matched_arm_admission"):
@@ -149,6 +154,11 @@ class CurationPort:
         ):
             raise BudgetExceeded("Bounded arm credential validation unavailable")
         self.validate_arm_credential(marker, token, identity)
+
+    def check_arm_wire(self, record: Record, call_id: str, wire: bytes, cap: int) -> None:
+        if self.validate_arm_wire is None:
+            raise BudgetExceeded("Bounded arm wire validation unavailable")
+        self.validate_arm_wire(record, call_id, wire, cap)
 
     def quote_wave(self, record: Record, branch: Record, *, estimated: bool) -> WaveQuote:
         """Project an exact next-role request without lending state to funding policy."""

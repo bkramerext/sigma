@@ -146,6 +146,7 @@ def _own_saved_reservation(
         and saved.get("request_output_cap") == cap
         and reserved.get("status") == "reserved"
         and reserved.get("purpose") == "obligation_curation"
+        and reserved.get("request_body_sha256") == sha256(encoded).hexdigest()
         and reserved.get("request_body_bytes") == len(encoded)
         and reserved.get("input_token_bound") == len(encoded) + INPUT_TOKEN_OVERHEAD_PER_CALL
         and reserved.get("output_token_reservation") == cap
@@ -397,6 +398,7 @@ async def service_optional_curation(
                         transport_failure = "bounded_arm_admission_changed"
                         return
                     port.check_arm_credential(arm_marker, fresh)
+                    port.check_arm_wire(current, call_id, encoded, actual_cap)
                 elif port.validated_arm(current, path) is not None:
                     transport_failure = "bounded_arm_admission_changed"
                     return

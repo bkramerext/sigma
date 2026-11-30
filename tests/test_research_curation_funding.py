@@ -243,6 +243,9 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             "missing_ledger",
             "foreign_model",
             "missing_validator",
+            "missing_wire_validator",
+            "wire_validator_denied",
+            "sibling_fence",
             "changed_marker",
             "changed_digest",
             "missing_reservation",
@@ -336,6 +339,7 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             entry = saved["hard_budget_ledger"]["calls"][0]
             self.assertEqual(entry["output_token_reservation"], 1024)
             self.assertEqual(entry["request_body_bytes"], len(request.content))
+            self.assertEqual(entry["request_body_sha256"], sha256(request.content).hexdigest())
             if scenario == "timeout":
                 raise httpx.ReadTimeout("fixture unknown", request=request)
             result = {
@@ -364,10 +368,22 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                     saved["obligation_curation_attempts"][0]["request_body_sha256"] = "wrong"
                 elif scenario == "missing_reservation":
                     saved["hard_budget_ledger"]["calls"].clear()
+                elif scenario == "sibling_fence":
+                    ledger = saved["hard_budget_ledger"]
+                    ledger["strict_integrity_error"] = "sibling fixture fence"
+                    ledger["blocked_reason"] = ledger["strict_integrity_error"]
             return credential
 
         def fixture_validate_arm(value, path):
             return deepcopy(value["matched_arm_admission"])
+
+        def fixture_validate_wire(value, identifier, wire, cap):
+            if scenario == "wire_validator_denied":
+                raise ProjectError("fixture wire denied")
+            entry = value["hard_budget_ledger"]["calls"][0]
+            self.assertEqual(entry["call_id"], identifier)
+            self.assertEqual(entry["request_body_sha256"], sha256(wire).hexdigest())
+            self.assertEqual(entry["output_token_reservation"], cap)
 
         port = CurationPort(
             read=read,
@@ -390,6 +406,7 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             refresh_accounting=Mock(),
             validate_arm=None if scenario == "missing_validator" else fixture_validate_arm,
             validate_arm_credential=Mock(),
+            validate_arm_wire=None if scenario == "missing_wire_validator" else fixture_validate_wire,
         )
         with (
             patch.object(service.cloud_research, "billing_enabled", return_value=False),
@@ -417,12 +434,16 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 before = deepcopy(saved)
                 service.recover_interrupted_curation(saved, now=port.now)
                 self.assertEqual(saved, before)
-        elif scenario == "changed_marker":
+        elif scenario in ("changed_marker", "wire_validator_denied", "sibling_fence"):
             self.assertEqual(requests, [])
             self.assertEqual(
                 saved["obligation_curation_attempts"][0]["attempt_status"], "not_dispatched"
             )
             self.assertEqual(saved["hard_budget_ledger"]["calls"], [])
+            if scenario == "sibling_fence":
+                self.assertEqual(
+                    saved["hard_budget_ledger"]["blocked_reason"], "sibling fixture fence"
+                )
         elif scenario in ("changed_digest", "missing_reservation"):
             self.assertEqual(requests, [])
             self.assertTrue(saved["hard_budget_ledger"]["strict_integrity_error"])
@@ -501,6 +522,19 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hard["calls"][0]["output_tokens"], 1025)
         self.assertEqual(hard["blocked_reason"], "fixture known overrun")
         self.assertNotIn("delta", auxiliary)
+        checkpoint = deepcopy(saved)
+        self.assertFalse(
+            funding.settle(
+                saved,
+                auxiliary,
+                usage=usage,
+                rejected=False,
+                prices=PRICES,
+                now=lambda: "fixture-time",
+                estimate_cost=lambda *args: 0.00207,
+            )
+        )
+        self.assertEqual(saved, checkpoint)
 
 
 if __name__ == "__main__":
