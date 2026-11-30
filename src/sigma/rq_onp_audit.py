@@ -88,9 +88,7 @@ def audit_ledger(
         assumptions = row.get("scope_assumptions")
         if not isinstance(assumptions, list) or any(not isinstance(x, str) for x in assumptions):
             raise ValueError("Explicit scope assumptions required; do not infer an empty set")
-    scopes = {
-        row["obligation_id"]: _scope_status(row, project_id, strategy_id) for row in ledger
-    }
+    scopes = {row["obligation_id"]: _scope_status(row, project_id, strategy_id) for row in ledger}
     scope_counts = Counter(scopes.values())
     unknown_status = sum(row["status"] == "unknown" for row in ledger)
     incomplete_text = sum(row.get("text_complete") is not True for row in ledger)
