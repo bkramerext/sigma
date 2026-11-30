@@ -567,7 +567,7 @@ class OnpAuditTests(unittest.TestCase):
 
     def test_generated_onp_order_binds_both_registered_stages(self):
         # Public fixture identities only; no historical ONP or live execution.
-        admission = matched_profiles.ArchitectureProfileTests().admission()
+        admission = matched_profiles.MatchedRunTests().admission()
         arms = ["paired_control", "combined_deterministic_v2"]
         for snapshots in (
             {"pre_stagnation": "a" * 64, "blocked": "e" * 64},
