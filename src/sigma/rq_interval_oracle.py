@@ -7,7 +7,7 @@ Public cases are development cases; genuinely held-out inputs stay private.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from itertools import pairwise
 from typing import Any
 
@@ -123,8 +123,15 @@ CERTIFICATE_PREFIX = "Weighted interval certificate: "
 MAX_CERTIFICATE_BYTES = 8192
 
 
-def assess_saved_finding(
-    case: dict[str, Any], record: dict[str, Any], finding_id: str
+def assess_committed_certificate(
+    case: dict[str, Any],
+    record: dict[str, Any],
+    finding_id: str,
+    *,
+    prefix: str,
+    version: str,
+    validate_case: Callable[[dict[str, Any]], None],
+    evaluate: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Evaluate only an explicitly encoded certificate in committed role evidence.
 
@@ -181,10 +188,9 @@ def assess_saved_finding(
         or claim != finding.get("claim_or_question")
     ):
         raise ValueError("Certificate claim differs from accepted evidence")
-    if freeze_case(case["id"], case["intervals"]) != case:
-        raise ValueError("Case digest or conventions changed")
+    validate_case(case)
     envelope = {
-        "version": VERSION,
+        "version": version,
         "case_sha256": case["sha256"],
         "finding_id": finding_id,
         "investigator_step_id": investigator["id"],
@@ -204,14 +210,14 @@ def assess_saved_finding(
         or finding.get("coordinator_decision") == "stop_retracted_claim"
     ):
         return {**envelope, "status": "retracted", "verification": None}
-    if not claim.startswith(CERTIFICATE_PREFIX):
+    if not claim.startswith(prefix):
         return {**envelope, "status": "not_supplied", "verification": None}
-    raw = claim[len(CERTIFICATE_PREFIX) :]
+    raw = claim[len(prefix) :]
     if len(raw.encode("utf-8")) > MAX_CERTIFICATE_BYTES:
         return {**envelope, "status": "invalid_certificate", "verification": None}
     try:
         certificate = json.loads(raw)
-        verification = evaluate_certificate(case, certificate)
+        verification = evaluate(case, certificate)
     except (ValueError, TypeError, KeyError, RecursionError):
         return {**envelope, "status": "invalid_certificate", "verification": None}
     return {
@@ -219,3 +225,22 @@ def assess_saved_finding(
         "status": "passed" if verification["passed"] else "failed",
         "verification": verification,
     }
+
+
+def _validate_case(case: dict[str, Any]) -> None:
+    if freeze_case(case["id"], case["intervals"]) != case:
+        raise ValueError("Case digest or conventions changed")
+
+
+def assess_saved_finding(
+    case: dict[str, Any], record: dict[str, Any], finding_id: str
+) -> dict[str, Any]:
+    return assess_committed_certificate(
+        case,
+        record,
+        finding_id,
+        prefix=CERTIFICATE_PREFIX,
+        version=VERSION,
+        validate_case=_validate_case,
+        evaluate=evaluate_certificate,
+    )

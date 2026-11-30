@@ -4,6 +4,7 @@ import json
 import unittest
 from copy import deepcopy
 
+from sigma import rq_case_oracles as cases
 from sigma.rq_interval_oracle import (
     CERTIFICATE_PREFIX,
     assess_saved_finding,
@@ -160,6 +161,67 @@ class IntervalOracleTests(unittest.TestCase):
             freeze_case("invalid", [(0, 0, 1)])
         with self.assertRaises(ValueError):
             freeze_case("oversize", [(0, 1, 1)] * 17)
+
+
+class PublicCaseOracleTests(unittest.TestCase):
+    def test_four_public_cases_are_digest_bound_and_not_holdouts(self):
+        manifests = cases.public_cases()
+        self.assertEqual(len(manifests), 4)
+        self.assertEqual(len({row["sha256"] for row in manifests}), 4)
+        self.assertTrue(all(row["partition"] == "development" for row in manifests))
+        for case in manifests:
+            cases.validate_case(case)
+            changed = deepcopy(case)
+            changed["objective"] += " changed"
+            with self.assertRaises(ValueError):
+                cases.validate_case(changed)
+
+    def test_independently_checkable_positive_and_adverse_certificates(self):
+        witnesses = {
+            "onp-analog": (
+                {"reachable_cut": [0, 1, 2, 3, 4]},
+                {"reachable_cut": [0, 1, 3, 4]},
+            ),
+            "mathematical": (
+                {"stationary": [[0, 1], [0, 1], [1, 1]], "unique": True, "irreducible": False},
+                {"stationary": [[0, 1], [0, 1], [1, 1]], "unique": True, "irreducible": True},
+            ),
+            "computational": (
+                {"selected": [1, 2], "claimed_cost": 4,
+                 "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]},
+                {"selected": [0, 1], "claimed_cost": 4,
+                 "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]},
+            ),
+            "evidence-limited": (
+                {"lower": [-11, 120], "upper": [29, 120], "positive_identified": False},
+                {"lower": [-11, 120], "upper": [29, 120], "positive_identified": True},
+            ),
+        }
+        for case in cases.public_cases():
+            good, bad = witnesses[case["id"]]
+            with self.subTest(case=case["id"]):
+                positive = cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": good})
+                negative = cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": bad})
+                self.assertTrue(positive["passed"])
+                self.assertFalse(negative["passed"])
+                self.assertIsNone(negative["advance_key"])
+                report = {"status": "passed", "verification": positive}
+                self.assertEqual(len(cases.distinct_supported_subresults([report, report])), 1)
+                self.assertEqual(cases.distinct_supported_subresults([{**report, "status": "retracted"}]), set())
+                with self.assertRaises(ValueError):
+                    cases.evaluate_certificate(case, {"case_sha256": "0" * 64, "witness": good})
+
+    def test_cover_correct_optimum_is_not_enough_if_proof_or_feasibility_is_wrong(self):
+        case = next(row for row in cases.public_cases() if row["id"] == "computational")
+        witness = {"selected": [1, 2], "claimed_cost": 4,
+                   "min_cost_by_size": [None, 8, 4, 5, 7, 15, None]}
+        for changed in (
+            {**witness, "min_cost_by_size": [None, 8, 4, 4, 13, None, None]},
+            {**witness, "selected": [0, 1]},
+        ):
+            self.assertFalse(cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": changed})["passed"])
+        with self.assertRaises(ValueError):
+            cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}})
 
 
 if __name__ == "__main__":
