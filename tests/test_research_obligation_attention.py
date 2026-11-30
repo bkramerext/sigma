@@ -20,7 +20,7 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, research_sessions
+from sigma import chat, research_curation_service, research_sessions
 from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_obligation_attention import dispatch_projection, project_attention
 
@@ -182,6 +182,148 @@ class AttentionTests(unittest.TestCase):
 
 
 class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auxiliary_model_call_is_metered_and_applied_in_real_session(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "curation.sigma"
+            view, strategy, credential, config = await setup(path)
+            ledger = [
+                row(
+                    f"o{n:02}",
+                    strategy_id=strategy.id,
+                    source_refs=[
+                        {
+                            "project_id": view.project.id,
+                            "strategy_id": strategy.id,
+                            "artifact_id": f"source-{n}",
+                        }
+                    ],
+                )
+                for n in range(20)
+            ]
+            requests = []
+            auxiliary_requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                name = payload["text"]["format"]["name"]
+                context = json.loads(payload["input"])
+                if name == "administrative_obligation_curation":
+                    auxiliary_requests.append(context)
+                    candidate = next(
+                        item for item in context["obligations"] if item["obligation_id"] == "o00"
+                    )
+                    output = {
+                        "base_revision": context["base_revision"],
+                        "groups": [],
+                        "attention": [
+                            {
+                                "operation": "prioritize",
+                                "obligation_id": "o00",
+                                "exact_text": candidate["text"],
+                                "rationale": "Consider the older feasible research requirement.",
+                            }
+                        ],
+                    }
+                else:
+                    role = name.removeprefix("research_")
+                    requests.append((role, context))
+                    output = (
+                        investigation(context["cycle"])
+                        if role == "investigator"
+                        else skeptic(context["cycle"])
+                    )
+                return httpx.Response(200, json=provider_response(output))
+
+            limits = {
+                **research_sessions.NEW_DEFAULT_LIMITS,
+                "maximum_estimated_cost_usd": 10.0,
+                "maximum_input_tokens_per_session": 600_000,
+            }
+            research_sessions.save_limits(str(path), limits)
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
+                        "SIGMA_OBLIGATION_ATTENTION_LIMIT": "5",
+                        "SIGMA_OBLIGATION_MODEL_CURATION": "true",
+                        "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-luna",
+                        "SIGMA_OBLIGATION_CURATION_EFFORT": "low",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    research_curation_service,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "models": [{"id": "gpt-6-luna", "availability": "available"}]
+                        }
+                    ),
+                ),
+                patch.object(
+                    research_sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(
+                        return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                    ),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                await wait_for(path, session["id"])
+                saved = research_sessions._read(str(path), session["id"])
+            self.assertEqual(len(auxiliary_requests), 1)
+            attempt = saved["obligation_curation_attempts"][0]
+            self.assertEqual(attempt["status"], "completed")
+            self.assertEqual(attempt["attempt_status"], "settled")
+            self.assertEqual(attempt["token_usage"]["input_tokens"], 120)
+            reservation = next(
+                item
+                for item in saved["hard_budget_ledger"]["calls"]
+                if item["call_id"] == attempt["request_id"]
+            )
+            self.assertEqual(reservation["purpose"], "obligation_curation")
+            self.assertEqual(reservation["status"], "settled")
+            self.assertEqual(saved["prior_session_obligations"], ledger)
+            first = next(context for role, context in requests if role == "investigator")
+            second = next(
+                context
+                for role, context in requests
+                if role == "investigator" and context["cycle"] == 2
+            )
+            self.assertNotIn("o00", {item["obligation_id"] for item in first["obligation_ledger"]})
+            self.assertIn("o00", {item["obligation_id"] for item in second["obligation_ledger"]})
+            self.assertEqual(
+                second["context_manifest"]["obligation_attention"]["curation_source"],
+                "validated_auxiliary",
+            )
+
     async def test_attention_opt_in_changes_actual_wire_not_frozen_scientific_history(self):
         with TemporaryDirectory() as directory:
             counts = {}

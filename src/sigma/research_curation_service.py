@@ -25,7 +25,9 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
+from sigma.projects import ProjectError
 from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
+from sigma.research_evidence_catalog import EvidenceContext
 
 
 def _mark_unknown(record: dict[str, Any], attempt: dict[str, Any]) -> None:
@@ -54,7 +56,7 @@ def recover_interrupted_curation(record: dict[str, Any]) -> None:
 
 
 async def _request(
-    payload: dict[str, Any], token: str, timeout: float
+    encoded: bytes, token: str, timeout: float
 ) -> tuple[dict[str, Any] | None, bool]:
     """Use the same authenticated Responses endpoint, no transport fallback."""
     async with (
@@ -64,7 +66,7 @@ async def _request(
             "POST",
             "https://api.openai.com/v1/responses",
             headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-            json=payload,
+            content=encoded,
         ) as response,
     ):
         if response.status_code in {400, 401, 403, 404, 422, 429}:
@@ -116,8 +118,10 @@ async def service_optional_curation(
     ):
         return
     model, effort = config.get("model"), config.get("effort")
+    if not isinstance(model, str) or not isinstance(effort, str):
+        return
     prices = sessions.TOKEN_PRICES_PER_MILLION.get(model)
-    if not prices or not isinstance(effort, str):
+    if not prices:
         return
     try:
         validate_pair(model, effort)
@@ -167,6 +171,8 @@ async def service_optional_curation(
                 return
             try:
                 context = sessions._portfolio_context(record, branch, "investigator", cycle)
+                if not isinstance(context, EvidenceContext):
+                    return
                 ledger = context.obligation_curation_ledger
                 plan = prepare_request(
                     ledger,
@@ -187,6 +193,14 @@ async def service_optional_curation(
                 sessions._assert_safe_role_request(payload, credential["token"])
                 encoded = sessions._serialized_role_request(payload)
                 if len(encoded) > RequestPolicy().maximum_payload_bytes:
+                    return
+                hold = len(encoded) + 8192 + plan["requested_output_bound"]
+                if (
+                    int(record.get("tokens_used") or 0)
+                    + int(record.get("tokens_reserved") or 0)
+                    + hold
+                    > int(record.get("total_token_limit") or 0)
+                ):
                     return
                 call_id = plan["request_id"]
                 # Preview the auxiliary reservation AND next role request.
@@ -221,7 +235,7 @@ async def service_optional_curation(
                     output_token_reservation=plan["requested_output_bound"],
                     allow_concurrent=True,
                 )
-            except (BudgetExceeded, ValueError, TypeError, KeyError, AttributeError):
+            except (BudgetExceeded, ProjectError, ValueError, TypeError, KeyError, AttributeError):
                 return
             reservation["purpose"] = "obligation_curation"
             attempt = {
@@ -256,7 +270,7 @@ async def service_optional_curation(
                 # Conservative unknown fence: no replay even after connection change.
                 return
             raw, rejected = await _request(
-                payload, credential["token"], min(60.0, sessions._call_timeout_seconds(record))
+                encoded, credential["token"], min(60.0, sessions._call_timeout_seconds(record))
             )
         except asyncio.CancelledError:
             raise
@@ -315,6 +329,8 @@ async def service_optional_curation(
                             if len(texts) != 1:
                                 raise ValueError("Expected a single administrative result")
                             response = json.loads(texts[0])
+                            if not isinstance(response, dict):
+                                raise ValueError("Expected an administrative object")
                             sessions._assert_safe_role_request(response, credential["token"])
                             delta = validate_result(
                                 ledger, plan, response, active_limit=config["active_limit"]
