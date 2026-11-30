@@ -221,6 +221,7 @@ from sigma.research_targeted_context import (
     targeted_context_enabled,
     targeted_peer_candidates,
 )
+from sigma.research_supplied_evidence import EvidenceIOPort
 from sigma.research_tools import capability_guidance, execution_capabilities
 from sigma.research_verification_observations import (
     VERIFICATION_VERSION,
@@ -15459,6 +15460,18 @@ def _portfolio_has_pending_reservation(
     )
 
 
+def _evidence_io_port() -> EvidenceIOPort:
+    """Bind existing storage and authority capabilities at the orchestration boundary."""
+    from sigma import research_supplied_evidence
+
+    return EvidenceIOPort(
+        read=_read,
+        save=_save,
+        current_authority=research_supplied_evidence._optional_authority,
+        resolve_requests=role_retrieval_requests,
+    )
+
+
 async def _service_optional_role_evidence(
     path: str,
     session_id: str,
@@ -15472,7 +15485,9 @@ async def _service_optional_role_evidence(
 
     service = getattr(research_supplied_evidence, "service_optional_role_evidence", None)
     if service is not None:
-        await service(path, session_id, strategy_id, role, cycle, state_lock)
+        await service(
+            path, session_id, strategy_id, role, cycle, state_lock, port=_evidence_io_port()
+        )
 
 
 async def _portfolio_role_call(
@@ -21587,7 +21602,11 @@ async def _ensure_supplied_evidence_compilation(session_id: str, path: str) -> b
             _save(path, record)
         # The potentially slow linked-document request is outside locks.
         compiled = await asyncio.to_thread(
-            research_supplied_evidence.compile_entry, path, source, session_id
+            research_supplied_evidence.compile_entry,
+            path,
+            source,
+            session_id,
+            port=_evidence_io_port(),
         )
         async with _session_state_lock(session_id):
             latest = _read(path, session_id)

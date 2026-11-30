@@ -551,6 +551,7 @@ def test_bounded_optional_acquisition_and_lookup() -> None:
                     str(path),
                     session_id,
                     url,
+                    port=research_sessions._evidence_io_port(),
                     query="evidence",
                     approved_urls=approved,
                     attempt_limit=2,
@@ -668,6 +669,7 @@ def test_optional_failure_retry_and_interruption() -> None:
                     str(path),
                     session_id,
                     url,
+                    port=research_sessions._evidence_io_port(),
                     query="evidence",
                     approved_urls=urls,
                     attempt_limit=4,
@@ -721,6 +723,7 @@ def test_optional_acquisition_pending_is_not_replayed() -> None:
                     str(path),
                     session_id,
                     url,
+                    port=research_sessions._evidence_io_port(),
                     query="evidence",
                     approved_urls=frozenset({url}),
                     attempt_limit=2,
@@ -815,7 +818,12 @@ def test_optional_role_request_authority() -> None:
                         "skeptic",
                         1,
                         asyncio.Lock(),
-                        request_resolver=resolve,
+                        port=research_supplied_evidence.EvidenceIOPort(
+                            read=research_sessions._read,
+                            save=research_sessions._save,
+                            current_authority=research_supplied_evidence._optional_authority,
+                            resolve_requests=resolve,
+                        ),
                         transport=fetch,
                     )
                 )
@@ -928,7 +936,12 @@ def test_optional_role_supersession_blocks_link_follow() -> None:
                     "skeptic",
                     1,
                     asyncio.Lock(),
-                    request_resolver=resolve,
+                    port=research_supplied_evidence.EvidenceIOPort(
+                        read=research_sessions._read,
+                        save=research_sessions._save,
+                        current_authority=research_supplied_evidence._optional_authority,
+                        resolve_requests=resolve,
+                    ),
                     transport=fetch,
                 )
             )
@@ -958,6 +971,7 @@ def test_optional_authority_revocation_blocks_link_follow() -> None:
                 str(path),
                 session_id,
                 url,
+                port=research_sessions._evidence_io_port(),
                 query="evidence",
                 approved_urls=frozenset({url, linked}),
                 attempt_limit=2,
@@ -1018,7 +1032,11 @@ def test_supplied_landing_approved_alternatives() -> None:
             patch.dict("os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": ""}),
         ):
             result = research_supplied_evidence.compile_entry(
-                str(path), entry, session_id, alternative_transport=fetch
+                str(path),
+                entry,
+                session_id,
+                alternative_transport=fetch,
+                port=research_sessions._evidence_io_port(),
             )
             assert result["status"] == "unavailable"
             assert not calls
@@ -1026,7 +1044,11 @@ def test_supplied_landing_approved_alternatives() -> None:
                 "os.environ", {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
             ):
                 result = research_supplied_evidence.compile_entry(
-                    str(path), entry, session_id, alternative_transport=fetch
+                    str(path),
+                    entry,
+                    session_id,
+                    alternative_transport=fetch,
+                    port=research_sessions._evidence_io_port(),
                 )
                 assert result["status"] == "unavailable"  # mandatory root unchanged
                 alternatives = result["approved_alternative_discovery"]
@@ -1047,7 +1069,11 @@ def test_supplied_landing_approved_alternatives() -> None:
                     == "noscript_static_fallback"
                 )
                 again = research_supplied_evidence.compile_entry(
-                    str(path), entry, session_id, alternative_transport=fetch
+                    str(path),
+                    entry,
+                    session_id,
+                    alternative_transport=fetch,
+                    port=research_sessions._evidence_io_port(),
                 )
                 assert again["approved_alternative_discovery"] == alternatives
                 assert calls == [denied, useful]

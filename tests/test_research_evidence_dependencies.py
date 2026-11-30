@@ -163,6 +163,28 @@ class EvidenceDependencyTests(unittest.TestCase):
                         )
                 self.assertEqual(actual, expected)
 
+    def test_supplied_evidence_io_port_has_no_reverse_dependency(self):
+        root = Path(__file__).resolve().parents[1] / "src/sigma"
+        tree = ast.parse((root / "research_supplied_evidence.py").read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotIn("research_sessions", node.module or "")
+                self.assertNotIn("research_context_access", node.module or "")
+                self.assertFalse(
+                    {"research_sessions", "research_context_access"}
+                    & {alias.name for alias in node.names}
+                )
+            elif isinstance(node, ast.Import):
+                self.assertFalse(
+                    any(
+                        name in alias.name
+                        for alias in node.names
+                        for name in ("research_sessions", "research_context_access")
+                    )
+                )
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                self.assertNotIn(node.func.id, {"import_module", "find_spec", "__import__"})
+
     def test_typed_facts_reject_mutable_and_incomplete_proposals(self):
         record = {"project_id": "project", "id": "session", "strategy_id": "a"}
         context = {"strategy": {"id": "a"}}
@@ -215,6 +237,40 @@ class EvidenceDependencyTests(unittest.TestCase):
 
 
 class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_evidence_io_port_frozen_and_missing_resolver_fails_closed(self):
+        saved = {"project_id": "project", "id": "session"}
+        with (
+            patch.object(
+                research_supplied_evidence, "_optional_role_slot", return_value=saved
+            ),
+            patch.object(research_supplied_evidence, "acquire_external_evidence") as acquire,
+        ):
+            def read(path, identifier):
+                return deepcopy(saved)
+
+            def save(path, record):
+                self.fail("Missing resolver must not write session state")
+
+            def authority(path, identifier, record):
+                return frozenset({"https://example.org/source"}), 2
+
+            port = research_supplied_evidence.EvidenceIOPort(read, save, authority, None)
+            with self.assertRaises(FrozenInstanceError):
+                port.resolve_requests = lambda *args: []  # type: ignore[misc]
+            with self.assertRaises(ValueError):
+                research_supplied_evidence.EvidenceIOPort(
+                    None, save, authority, None  # type: ignore[arg-type]
+                )
+            with self.assertRaises(ValueError):
+                research_supplied_evidence.EvidenceIOPort(
+                    read, save, authority, []  # type: ignore[arg-type]
+                )
+            await research_supplied_evidence.service_optional_role_evidence(
+                "/fixture", "session", "strategy", "investigator", 1, asyncio.Lock(), port=port
+            )
+            acquire.assert_not_called()
+            self.assertEqual(saved, {"project_id": "project", "id": "session"})
+
     def test_retry_does_not_cross_dependency_or_condition(self):
         prior = {
             "dependency_key": "key",
@@ -374,7 +430,12 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                     "investigator",
                     cycle[0],
                     asyncio.Lock(),
-                    request_resolver=requests,
+                    port=research_supplied_evidence.EvidenceIOPort(
+                        read=research_sessions._read,
+                        save=research_sessions._save,
+                        current_authority=research_supplied_evidence._optional_authority,
+                        resolve_requests=requests,
+                    ),
                 )
 
             await service()
@@ -457,7 +518,12 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                         "investigator",
                         cycle[0],
                         asyncio.Lock(),
-                        request_resolver=requests,
+                        port=research_supplied_evidence.EvidenceIOPort(
+                            read=research_sessions._read,
+                            save=research_sessions._save,
+                            current_authority=research_supplied_evidence._optional_authority,
+                            resolve_requests=requests,
+                        ),
                         transport=transport,
                     )
 
@@ -526,6 +592,7 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                         str(path),
                         session_id,
                         url,
+                        port=research_sessions._evidence_io_port(),
                         query="conditional evidence",
                         approved_urls=frozenset({url}),
                         attempt_limit=cap,
@@ -566,6 +633,7 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             initialize_project(path, "Legacy fences", "Conditional evidence")
             with patch.object(research_sessions, "_read", return_value={"id": session_id}):
                 kwargs: dict[str, Any] = {
+                    "port": research_sessions._evidence_io_port(),
                     "query": "conditional evidence",
                     "approved_urls": frozenset({url}),
                     "transport": fail,
