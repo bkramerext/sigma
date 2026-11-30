@@ -183,26 +183,37 @@ class IterationContractTests(unittest.TestCase):
         }
         foreign = {**peer, "id": "foreign", "project_id": "other"}
         duplicate = {**peer, "id": "duplicate"}
+        local = {**peer, "id": "local", "strategy_id": "a"}
         record: dict[str, Any] = {
             "id": "session",
             "project_id": "project",
-            "strategy_runs": [{"strategy_id": "a"}, {"strategy_id": "b"}],
-            "artifacts": [peer, foreign, duplicate, deepcopy(duplicate)],
+            "strategy_runs": [{"strategy_id": name} for name in ("a", "b", "c")],
+            "artifacts": [peer, foreign, duplicate, deepcopy(duplicate), local],
         }
         before = deepcopy(record)
         scope = peer_selection_scope(record, "a")
         assert scope is not None
-        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b"}))
-        self.assertNotIn("duplicate", scope.unique_artifact_ids)
+        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b", "c"}))
+        self.assertEqual(scope.artifact_owners, frozenset({("peer", "b")}))
         with self.assertRaises(FrozenInstanceError):
             scope.project_id = "other"  # type: ignore[misc]
         with self.assertRaises(ValueError):
-            PeerSelectionScope("", "session", frozenset({"b"}), frozenset({"peer"}))
+            PeerSelectionScope("", "session", frozenset({"b"}), frozenset({("peer", "b")}))
         with self.assertRaises(ValueError):
             PeerSelectionScope(
-                "project", "session", cast(frozenset[str], {"b"}), frozenset({"peer"})
+                "project", "session", cast(frozenset[str], {"b"}), frozenset({("peer", "b")})
             )
-        rows = [peer, foreign, duplicate, {**peer, "strategy_id": "a"}]
+        with self.assertRaises(ValueError):
+            PeerSelectionScope(
+                "project",
+                "session",
+                frozenset({"b", "c"}),
+                frozenset({("peer", "b"), ("peer", "c")}),
+            )
+        rows = [peer, foreign, duplicate, local]
+        self.assertEqual(select_peer_rows(scope, [peer, deepcopy(peer)]), [])
+        self.assertEqual(select_peer_rows(scope, [{**peer, "strategy_id": "c"}]), [])
+        self.assertEqual(targeted_peer_candidates(record, "unknown", rows), [])
         selected = targeted_peer_candidates(record, "a", rows)
         self.assertEqual(selected, [peer])
         self.assertEqual(select_peer_rows(scope, rows), [peer])
@@ -225,7 +236,7 @@ class IterationContractTests(unittest.TestCase):
         self.assertEqual(record, before)
         # The identity-only snapshot does not retain mutable record membership.
         record["strategy_runs"].append({"strategy_id": "foreign"})
-        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b"}))
+        self.assertEqual(scope.allowed_strategy_ids, frozenset({"b", "c"}))
 
     def test_policy_import_boundary(self):
         root = Path(__file__).resolve().parents[1] / "src/sigma"

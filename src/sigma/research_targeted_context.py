@@ -29,18 +29,27 @@ class PeerSelectionScope:
     project_id: str
     session_id: str
     allowed_strategy_ids: frozenset[str]
-    unique_artifact_ids: frozenset[str]
+    artifact_owners: frozenset[tuple[str, str]]
 
     def __post_init__(self) -> None:
         if not all(
             isinstance(value, str) and value for value in (self.project_id, self.session_id)
         ):
             raise ValueError("Invalid peer selection scope")
-        for identifiers in (self.allowed_strategy_ids, self.unique_artifact_ids):
-            if not isinstance(identifiers, frozenset) or not all(
-                isinstance(value, str) and value for value in identifiers
-            ):
-                raise ValueError("Invalid peer selection identities")
+        if not isinstance(self.allowed_strategy_ids, frozenset) or not all(
+            isinstance(value, str) and value for value in self.allowed_strategy_ids
+        ):
+            raise ValueError("Invalid peer selection identities")
+        if not isinstance(self.artifact_owners, frozenset) or not all(
+            isinstance(pair, tuple)
+            and len(pair) == 2
+            and all(isinstance(value, str) and value for value in pair)
+            and pair[1] in self.allowed_strategy_ids
+            for pair in self.artifact_owners
+        ):
+            raise ValueError("Invalid peer artifact ownership")
+        if len({identifier for identifier, _ in self.artifact_owners}) != len(self.artifact_owners):
+            raise ValueError("Ambiguous peer artifact ownership")
 
 
 def peer_selection_scope(
@@ -53,33 +62,50 @@ def peer_selection_scope(
         return None
     if not isinstance(receiving_strategy, str) or not receiving_strategy:
         return None
-    allowed = frozenset(
+    strategies = frozenset(
         item["strategy_id"]
         for item in record.get("strategy_runs", [])
         if isinstance(item, dict)
         and isinstance(item.get("strategy_id"), str)
         and item["strategy_id"]
-    ) - {receiving_strategy}
+    )
+    if receiving_strategy not in strategies:
+        return None
+    allowed = strategies - {receiving_strategy}
+    artifacts = record.get("artifacts", [])
     counts = Counter(
         row["id"]
-        for row in record.get("artifacts", [])
+        for row in artifacts
         if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
     )
-    return PeerSelectionScope(
-        project, session, allowed, frozenset(key for key, count in counts.items() if count == 1)
+    owners = frozenset(
+        (row["id"], row["strategy_id"])
+        for row in artifacts
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and row["id"]
+        and counts[row["id"]] == 1
+        and isinstance(row.get("strategy_id"), str)
+        and row["strategy_id"] in allowed
+        and row.get("project_id") == project
+        and row.get("session_id") == session
     )
+    return PeerSelectionScope(project, session, allowed, owners)
 
 
 def select_peer_rows(scope: PeerSelectionScope, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Selection receives no session record and returns detached wire copies."""
+    counts = Counter(
+        row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+    )
     return [
         deepcopy(row)
         for row in rows
         if isinstance(row, dict)
         and isinstance(row.get("id"), str)
-        and row["id"] in scope.unique_artifact_ids
+        and counts[row["id"]] == 1
         and isinstance(row.get("strategy_id"), str)
-        and row["strategy_id"] in scope.allowed_strategy_ids
+        and (row["id"], row["strategy_id"]) in scope.artifact_owners
         and row.get("project_id") == scope.project_id
         and row.get("session_id") == scope.session_id
     ]
