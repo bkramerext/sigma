@@ -28,7 +28,7 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 from test_research_obligation_attention import row
 
-from sigma import chat, global_research_settings
+from sigma import chat, global_research_settings, research_curation_service
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_iteration import AdaptivePolicy
@@ -190,6 +190,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_combined_v2_three_strategy_dispatch(self):
         await self._exercise_combined(restart=False, arm="combined_deterministic_v2")
+
+    async def test_combined_v2_auxiliary_pressure_through_real_entrypoint(self):
+        await self._exercise_combined(restart=False, arm="combined_auxiliary_v2")
 
     async def test_combined_profile_recovers_committed_parked_pair(self):
         await self._exercise_combined(restart=True)
@@ -382,7 +385,27 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     ("alias-b", "Verify whether x is finite", "substantive", "undetermined"),
                 )
             ]
+            if profile.auxiliary:
+                ledger.extend(
+                    row(
+                        f"pressure-{index:02}",
+                        strategy_id=first.id,
+                        text=f"Check whether independent boundary condition {index} holds",
+                        kind="substantive",
+                        importance={"level": "undetermined"},
+                        scope_assumptions=[],
+                        source_refs=[
+                            {
+                                "project_id": view.project.id,
+                                "strategy_id": first.id,
+                                "artifact_id": f"pressure-source-{index}",
+                            }
+                        ],
+                    )
+                    for index in range(55)
+                )
             requests = {}
+            auxiliary_requests = []
             original_save = sessions._save
             crash_images: list[dict[str, Any]] = []
             admissions: list[dict[str, Any]] = []
@@ -416,7 +439,32 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 context = json.loads(payload["input"])
-                role = payload["text"]["format"]["name"].removeprefix("research_")
+                name = payload["text"]["format"]["name"]
+                if name == "administrative_obligation_curation":
+                    auxiliary_requests.append((context, len(request.content)))
+                    candidate = next(
+                        item
+                        for item in context["obligations"]
+                        if item["obligation_id"].startswith("pressure-")
+                    )
+                    return httpx.Response(
+                        200,
+                        json=provider_response(
+                            {
+                                "base_revision": context["base_revision"],
+                                "groups": [],
+                                "attention": [
+                                    {
+                                        "operation": "prioritize",
+                                        "obligation_id": candidate["obligation_id"],
+                                        "exact_text": candidate["text"],
+                                        "rationale": "Retain a feasible independent requirement.",
+                                    }
+                                ],
+                            }
+                        ),
+                    )
+                role = name.removeprefix("research_")
                 strategy = context["strategy"]["id"]
                 cycle = context["cycle"]
                 self.assertNotIn((strategy, role, cycle), requests)
@@ -503,6 +551,15 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                 patch.object(sessions, "execution_capabilities", return_value=[]),
                 patch.object(sessions, "_save", side_effect=save_then_interrupt),
+                patch.object(
+                    research_curation_service,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "models": [{"id": "gpt-6-luna", "availability": "available"}]
+                        }
+                    ),
+                ),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -552,7 +609,8 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             initial = requests[(first.id, "investigator", 1)][0]
             ids = [item["obligation_id"] for item in initial["obligation_ledger"]]
             self.assertIn("critical", ids)
-            self.assertIn("alias-a", ids)
+            if not profile.auxiliary:
+                self.assertIn("alias-a", ids)
             self.assertNotIn("alias-b", ids)
             self.assertNotIn("admin", ids)
             self.assertEqual(requests[(first.id, "investigator", 2)][0]["question"], repeated)
@@ -595,6 +653,38 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bound["run_id"], started["id"])
                 self.assertTrue(bound["usage"]["attempt_inventory_complete"])
                 self.assertFalse(bound["budget_exceeded"])
+                if profile.auxiliary:
+                    self.assertGreater(
+                        len(auxiliary_requests), 0, saved.get("obligation_curation_decisions")
+                    )
+                    attempts = saved["obligation_curation_attempts"]
+                    self.assertEqual(len(attempts), len(auxiliary_requests))
+                    for attempt in attempts:
+                        self.assertEqual(attempt["status"], "completed")
+                        self.assertEqual(attempt["attempt_status"], "settled")
+                        self.assertEqual(attempt["delta"]["version"], "curation-request-v2")
+                        receipt = next(
+                            row
+                            for row in saved["hard_budget_ledger"]["calls"]
+                            if row["call_id"] == attempt["request_id"]
+                        )
+                        self.assertEqual(receipt["purpose"], "obligation_curation")
+                        self.assertEqual(
+                            receipt["request_body_bytes"], attempt["request_body_bytes"]
+                        )
+                        self.assertEqual(receipt["input_tokens"], 120)
+                        self.assertEqual(receipt["output_tokens"], 80)
+                    usage = bound["usage"]
+                    self.assertTrue(usage["settled_usage_consistent"])
+                    self.assertEqual(
+                        usage["by_role"]["obligation_curation"]["attempts"], len(attempts)
+                    )
+                    self.assertIsNone(usage["reported_total_tokens"])
+                    self.assertFalse(usage["settled_receipts_complete"])
+                    self.assertEqual(usage["known_input_tokens"], (16 + len(attempts)) * 120)
+                    self.assertEqual(usage["known_output_tokens"], (16 + len(attempts)) * 80)
+                else:
+                    self.assertEqual(auxiliary_requests, [])
             if restart:
                 crash_snapshot = crash_images[0]
                 before = crash_snapshot["hard_budget_ledger"]

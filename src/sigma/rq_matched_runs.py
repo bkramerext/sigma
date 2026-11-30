@@ -311,8 +311,18 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     bounds = totals(ledger)
     # Match every persisted attempt to exactly one reservation. Auxiliary
     # requests have their own saved inventory, outside obs.attempts.
-    inventory, gap = obs.attempts(record)
-    complete_inventory = obs.inventory_complete(record, inventory, gap)
+    auxiliary = record.get("obligation_curation_attempts", [])
+    if not isinstance(auxiliary, list) or any(not isinstance(item, dict) for item in auxiliary):
+        raise TypeError("Invalid auxiliary attempt inventory")
+    auxiliary_count = sum(item.get("attempt_status") != "not_dispatched" for item in auxiliary)
+    # The production counter includes curation; the shared role/Compiler
+    # observability inventory does not. Reconcile the two disjoint inventories.
+    counted = record.get("calls_used")
+    if not _integer(counted) or counted < auxiliary_count:
+        raise ValueError("Invalid saved attempt count")
+    role_record = {**record, "calls_used": counted - auxiliary_count}
+    inventory, gap = obs.attempts(role_record)
+    complete_inventory = obs.inventory_complete(role_record, inventory, gap)
     attempts: dict[str, tuple[str, dict[str, Any]]] = {}
     for item in inventory:
         if item.get("attempt_status") == "not_dispatched":
@@ -323,9 +333,6 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
             complete_inventory = False
             continue
         attempts[identifier] = (role, item)
-    auxiliary = record.get("obligation_curation_attempts", [])
-    if not isinstance(auxiliary, list):
-        raise TypeError("Invalid auxiliary attempt inventory")
     for item in auxiliary:
         if not isinstance(item, dict):
             raise TypeError("Invalid auxiliary attempt")
@@ -367,10 +374,16 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
                 else obs.reported_usage(item)
             )
             if role == "obligation_curation":
-                # V1 persisted settlement has no independent response receipt;
-                # retain its known ledger subtotal, not a complete denominator.
-                if not isinstance(item.get("provider_response_id"), str):
-                    receipt_complete = False
+                # A v2 persisted request and settlement can account usage, but
+                # the raw provider receipt is not retained by production.
+                plan = item.get("plan")
+                if not isinstance(plan, dict) or (
+                    plan.get("request_id") != row["call_id"]
+                    or item.get("request_body_bytes") != row.get("request_body_bytes")
+                    or item.get("model") != plan.get("model")
+                ):
+                    usage_consistent = False
+                receipt_complete = False
             elif obs.receipt_state(item) != "confirmed":
                 receipt_complete = False
             if (
@@ -419,7 +432,9 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
     """Observe exact saved wire, never infer a provider ceiling from a reservation."""
     from sigma.research_sessions import _expand_role_input_audit
 
-    rows, gap = obs.attempts(record)
+    auxiliary = record.get("obligation_curation_attempts", [])
+    auxiliary_count = sum(item.get("attempt_status") != "not_dispatched" for item in auxiliary)
+    rows, gap = obs.attempts({**record, "calls_used": record["calls_used"] - auxiliary_count})
     cap_values: dict[str, int] = {}
     missing_caps: list[str] = []
     retrieval: Counter[str] = Counter()
