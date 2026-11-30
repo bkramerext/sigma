@@ -95,6 +95,18 @@ def _logical_inputs(
     ]
     if questions != expected:
         raise ValueError("Missing or changed frozen initial question roster")
+    # Match additional frozen RED controls that are absent from historical v3.
+    for key in (
+        "backend_build_commit",
+        "research_method_references",
+        "use_saved_project_type_settings",
+        "research_round_limit",
+        "turns_per_round",
+        "turns_are_flat",
+        "iteration_contract_version",
+        "obligation_lifecycle_version",
+    ):
+        controls[key] = deepcopy(record.get(key))
     controls["matched_arm_initial_questions"] = [
         {"strategy_id": mapping[row["strategy_id"]], "question": row["question"]}
         for row in expected
@@ -102,9 +114,7 @@ def _logical_inputs(
     return controls, starting, mapping
 
 
-def _check_consent(
-    consent: dict[str, Any] | None, plan_digest: str, fixture_digest: str
-) -> None:
+def _check_consent(consent: dict[str, Any] | None, plan_digest: str, fixture_digest: str) -> None:
     if consent != {
         "mode": "mock_fixture_only",
         "plan_sha256": plan_digest,
@@ -133,9 +143,7 @@ def freeze_registry_bridge(
         raise ValueError("Only a mock fixture harness is supported")
     _check_consent(consent, expected_plan_sha256, fixture_sha256)
     if (
-        plan != pilot.freeze_public_pilot(
-            baseline_admission, case, fixture_sha256=fixture_sha256
-        )
+        plan != pilot.freeze_public_pilot(baseline_admission, case, fixture_sha256=fixture_sha256)
         or plan["sha256"] != expected_plan_sha256
     ):
         raise ValueError("Changed public fixture plan")
@@ -187,8 +195,10 @@ def freeze_registry_bridge(
             raise ValueError("Frozen actual methodology snapshot differs")
         deadline = bounded._deadline(record.get("deadline_at"))
         start = bounded._deadline(record.get("started_at"))
-        if not timedelta(0) < deadline - start <= timedelta(
-            minutes=plan["caps"]["duration_limit_minutes"]
+        if (
+            not timedelta(0)
+            < deadline - start
+            <= timedelta(minutes=plan["caps"]["duration_limit_minutes"])
         ):
             raise ValueError("Fixture deadline differs from frozen wall-time ceiling")
         template_digest = rq.freeze(record)
@@ -203,28 +213,11 @@ def freeze_registry_bridge(
             "initial_questions_sha256": rq.freeze(record["matched_arm_initial_questions"]),
             "remaining_wall_seconds": (deadline - start).total_seconds(),
         }
-        fields = {
-            "slot_id": physical_manifest["registry_slot_id"],
-            "manifest_digest": rq.freeze(physical_manifest),
-            "source_digest": sources["sha256"],
-            "project_id": record["project_id"],
-            "project_path": record["project_path"],
-            "session_id": record["id"],
-            "idempotency_key": record["idempotency_key"],
-            "model": record["model"],
-            "reasoning_effort": record["reasoning_effort"],
-            "identity_hash": record["identity_hash"],
-            "mode": record["mode"],
-            "funding_source": record["funding_source"],
-            "deadline_at": record["deadline_at"],
-            "limits": deepcopy(limits),
-            "guard_state_hash": record["guard_state_hash"],
-            "strategy_ids": deepcopy(record["strategy_ids"]),
-            "settings_digest": rq.freeze({"settings": record["session_settings"]}),
-            "controls_digest": bounded.admission_controls_digest(record),
-        }
-        marker = bounded.freeze_marker(fields)
-        bounded.validate_record(marker, record, marker["project_path"])
+        marker = bounded.marker_from_preview(
+            record,
+            slot_id=physical_manifest["registry_slot_id"],
+            manifest_digest=rq.freeze(physical_manifest),
+        )
         for key, seen in used.items():
             if marker[key] in seen:
                 raise ValueError("Duplicate physical registry identity")
@@ -307,7 +300,8 @@ def register_fixture_bridge(
         or bridge.get("sha256") != expected_bridge_sha256
         or rq.freeze({key: value for key, value in bridge.items() if key != "sha256"})
         != expected_bridge_sha256
-        or consent != {
+        or consent
+        != {
             "mode": "mock_fixture_only",
             "bridge_sha256": expected_bridge_sha256,
             "plan_sha256": bridge["plan_sha256"],
