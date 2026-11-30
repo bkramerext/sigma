@@ -7,6 +7,7 @@ as verified evidence.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -30,6 +31,68 @@ from sigma.research_evidence_catalog import (
 
 def _bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def bound_attention_manifest(context: dict[str, Any], *, limit: int) -> None:
+    """Bound optional diagnostic pointers for the new frozen attention policy.
+
+    The scientific ledger, reopening prerequisites on actual supplied rows,
+    and final evidence catalog are not altered. The caller retains its hard
+    limit and may reject an oversized mandatory manifest. Each shortened
+    diagnostic list records its original ordered-list digest and exact count.
+    """
+    manifest = context.get("context_manifest")
+    if not isinstance(manifest, dict) or _bytes(manifest) <= limit:
+        return
+    attention = manifest.get("obligation_attention")
+    if not isinstance(attention, dict) or attention.get("version") != "attention-v2":
+        return
+
+    # Keep full pre-compaction diagnostics available to the saved role audit.
+    # Never serialize this inventory into the model's request.
+    if isinstance(context, EvidenceContext):
+        context.omission_metadata.setdefault("attention_manifest_original", {})
+        original = context.omission_metadata["attention_manifest_original"]
+    else:
+        original = {}
+
+    def trim(owner: dict[str, Any], field: str, path: str, cap: int) -> None:
+        values = owner.get(field)
+        if not isinstance(values, list) or len(values) <= cap:
+            return
+        count_key = f"{field}_not_listed_count"
+        digest_key = f"{field}_original_sha256"
+        if digest_key not in owner:
+            original[path] = values[:]
+            owner[digest_key] = hashlib.sha256(
+                json.dumps(values, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+        count = owner.get(count_key, 0)
+        owner[count_key] = (count if type(count) is int else 0) + len(values) - cap
+        owner[field] = values[:cap]
+
+    # Only optional diagnostic arrays, not actual evidence or scientific input.
+    pointers = [
+        (attention, "reopening_conditions", "obligation_attention.reopening_conditions"),
+        (attention, "human_reactivated_ids", "obligation_attention.human_reactivated_ids"),
+    ]
+    targeted = manifest.get("targeted_prior_findings")
+    if isinstance(targeted, dict):
+        pointers.append((targeted, "attention_omitted_ids", "targeted_prior_findings.ids"))
+    final = manifest.get("final_evidence_selection")
+    if isinstance(final, dict):
+        for category, groups in final.items():
+            if isinstance(groups, dict):
+                for status, group in groups.items():
+                    if isinstance(group, dict):
+                        pointers.append(
+                            (group, "ids", f"final_evidence_selection.{category}.{status}")
+                        )
+    for cap in (16, 8, 4, 2, 1, 0):
+        for owner, field, path in pointers:
+            trim(owner, field, path, cap)
+        if _bytes(manifest) <= limit:
+            return
 
 
 def _bounded_excerpt(value: str, limit: int) -> str:

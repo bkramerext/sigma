@@ -1,17 +1,23 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
 import asyncio
+import json
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
-from sigma import research_sessions, research_supplied_evidence
+from sigma import project_evidence, research_sessions, research_supplied_evidence
+from sigma.projects import initialize_project
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
     annotate_final_outcomes,
     blocked_outcome,
+    legacy_acquisition_conditions,
 )
 
 
@@ -119,6 +125,25 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    def test_historical_condition_and_own_failure_do_not_authorize_retry(self):
+        authority = (frozenset({"https://example.org/source"}), 2)
+        missing = {"status": "missing", "passages": []}
+        failed = {"status": "inaccessible", "passages": [], "unusable_source_count": 1}
+        condition = acquisition_condition(authority, missing)
+        self.assertEqual(condition, acquisition_condition(authority, failed))
+        old = next(iter(legacy_acquisition_conditions(authority, failed)))
+        self.assertNotEqual(old, condition)
+        self.assertEqual(
+            acquisition_decision(
+                [{"dependency_key": "key", "acquisition_condition": old, "status": "unavailable"}],
+                key="key",
+                condition=condition,
+                request_id="later",
+                legacy_conditions=legacy_acquisition_conditions(authority, failed),
+            )[0],
+            "suppress_unchanged_blocker",
+        )
+
     async def test_actual_optional_service_suppresses_then_reopens_on_access_change(self):
         url = "https://example.org/source"
         record: dict[str, Any] = {"project_id": "project", "id": "session"}
@@ -200,6 +225,195 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 record["optional_external_evidence_requests"][-1]["status"], "available"
             )
             self.assertEqual(record["optional_external_evidence"][0]["id"], "external:fixture")
+
+    async def test_real_durable_failure_reopens_only_changed_trusted_condition(self):
+        url = "https://example.org/evidence"
+        second = "https://example.org/approved-alternative"
+        session_id = str(uuid4())
+        record: dict[str, Any] = {"project_id": "project", "id": session_id}
+        authority = [(frozenset({url}), 2)]
+        cycle = [1]
+        calls = []
+        body = b"Exact conditional boundary evidence from the saved source."
+
+        def slot(saved, strategy_id, role, target_cycle):
+            return {**saved, "strategy_id": strategy_id, "current_question": "conditional boundary"}
+
+        def requests(saved, role, target_cycle):
+            return [
+                {
+                    "request_id": f"{target_cycle:064x}",
+                    "kind": "external_evidence",
+                    "target": url,
+                }
+            ]
+
+        def save(path, updated):
+            record.clear()
+            record.update(deepcopy(updated))
+
+        def transport(target):
+            calls.append(target)
+            if len(calls) == 1:
+                raise ValueError("http_403")
+            return body, "text/plain", target
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "durable.sigma"
+            initialize_project(path, "Durable evidence", "Conditional boundary")
+            with (
+                patch.object(
+                    research_sessions, "_read", side_effect=lambda *args: deepcopy(record)
+                ),
+                patch.object(research_sessions, "_save", side_effect=save),
+                patch.object(
+                    research_supplied_evidence,
+                    "_optional_authority",
+                    side_effect=lambda *args: authority[0],
+                ),
+                patch.object(research_supplied_evidence, "_optional_role_slot", side_effect=slot),
+                patch.object(
+                    research_supplied_evidence,
+                    "_fetch_url_once",
+                    side_effect=AssertionError("Unexpected live call"),
+                ),
+            ):
+
+                async def service():
+                    await research_supplied_evidence.service_optional_role_evidence(
+                        str(path),
+                        session_id,
+                        "strategy",
+                        "investigator",
+                        cycle[0],
+                        asyncio.Lock(),
+                        request_resolver=requests,
+                        transport=transport,
+                    )
+
+                await service()
+                first = record["optional_external_evidence_requests"][-1]
+                self.assertEqual(first["status"], "unavailable")
+                self.assertEqual(calls, [url])
+                cycle[0] = 2
+                await service()
+                suppressed = record["optional_external_evidence_requests"][-1]
+                self.assertEqual(
+                    suppressed["acquisition_condition"], first["acquisition_condition"]
+                )
+                self.assertEqual(suppressed["acquisition_decision"], "suppress_unchanged_blocker")
+                self.assertEqual(calls, [url])
+                # Only a changed trusted policy can reopen a permanent failure.
+                authority[0] = (frozenset({url, second}), 2)
+                cycle[0] = 3
+                await service()
+                delivered = record["optional_external_evidence_requests"][-1]
+                self.assertEqual(delivered["status"], "available")
+                self.assertNotEqual(
+                    delivered["acquisition_condition"], first["acquisition_condition"]
+                )
+                self.assertEqual(calls, [url, url])
+                ledger_member = (
+                    f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
+                )
+                raw = project_evidence._read(str(path), ledger_member)
+                assert raw is not None
+                ledger = json.loads(raw)
+                self.assertEqual(ledger["attempt_limit"], 2)
+                self.assertEqual(len(ledger["attempts"]), 2)
+                source = ledger["attempts"][1]["source"]
+                self.assertEqual(project_evidence._read(str(path), source["snapshot_path"]), body)
+                lookup = research_supplied_evidence.research_source_quality.lookup_saved_passages(
+                    record, query=url
+                )
+                self.assertEqual(lookup["status"], "available")
+                self.assertEqual(lookup["passages"][0]["text"], body.decode())
+                cycle[0] = 4
+                await service()
+                self.assertEqual(calls, [url, url])
+                self.assertEqual(
+                    record["optional_external_evidence_requests"][-1]["acquisition_decision"],
+                    "reuse_verified_snapshot",
+                )
+                self.assertEqual(project_evidence._read(str(path), ledger_member), raw)
+
+    def test_durable_condition_cycle_cap_revocation_and_pending(self):
+        url = "https://example.org/evidence"
+        session_id = str(uuid4())
+        calls = []
+
+        def fail(target):
+            calls.append(target)
+            raise ValueError("http_403")
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "retry-fences.sigma"
+            initialize_project(path, "Retry fences", "Conditional evidence")
+            with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+
+                def acquire(condition, *, allowed=True, cap=3, transport=fail):
+                    return research_supplied_evidence.acquire_external_evidence(
+                        str(path),
+                        session_id,
+                        url,
+                        query="conditional evidence",
+                        approved_urls=frozenset({url}),
+                        attempt_limit=cap,
+                        transport=transport,
+                        retry_condition=condition,
+                        authority_check=lambda: allowed,
+                    )
+
+                a, b, c = "a" * 64, "b" * 64, "c" * 64
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(acquire(b, allowed=False)["status"], "denied")
+                self.assertEqual(calls, [url])
+                self.assertEqual(acquire(b)["status"], "unavailable")
+                self.assertEqual(acquire(a)["status"], "unavailable")
+                self.assertEqual(calls, [url, url])
+
+                def interrupted(target):
+                    calls.append(target)
+                    raise KeyboardInterrupt
+
+                with self.assertRaises(KeyboardInterrupt):
+                    acquire(c, transport=interrupted)
+                self.assertEqual(acquire("d" * 64)["status"], "pending")
+                self.assertEqual(calls, [url, url, url])
+
+    def test_conditionless_legacy_failure_and_immutable_cap(self):
+        url = "https://example.org/evidence"
+        session_id = str(uuid4())
+        calls = []
+
+        def fail(target):
+            calls.append(target)
+            raise ValueError("http_403")
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "legacy-fences.sigma"
+            initialize_project(path, "Legacy fences", "Conditional evidence")
+            with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+                kwargs: dict[str, Any] = {
+                    "query": "conditional evidence",
+                    "approved_urls": frozenset({url}),
+                    "transport": fail,
+                    "authority_check": lambda: True,
+                }
+                first = research_supplied_evidence.acquire_external_evidence(
+                    str(path), session_id, url, attempt_limit=1, **kwargs
+                )
+                later = research_supplied_evidence.acquire_external_evidence(
+                    str(path),
+                    session_id,
+                    url,
+                    attempt_limit=4,
+                    retry_condition="a" * 64,
+                    **kwargs,
+                )
+                self.assertEqual(first, later)
+                self.assertEqual(calls, [url])
 
 
 if __name__ == "__main__":

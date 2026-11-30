@@ -142,6 +142,7 @@ from sigma.research_context_access import (
     select_requested_history,
 )
 from sigma.research_context_budget import (
+    bound_attention_manifest,
     compact_dispatch_context,
     finalize_dispatch_evidence,
 )
@@ -11465,6 +11466,7 @@ def _refresh_context_manifest_bytes(context: dict[str, Any]) -> None:
     manifest["assembled_context_bytes"] = 0
     for _ in range(8):
         _bound_context_manifest(manifest)
+        bound_attention_manifest(context, limit=MAX_CONTEXT_MANIFEST_BYTES)
         size = _json_bytes(context)
         if manifest["assembled_context_bytes"] == size:
             return
