@@ -185,6 +185,124 @@ class ScheduleTests(unittest.TestCase):
 
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parked_session_resumes_with_fresh_targeted_guidance(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "parked.sigma"
+            view, strategy, credential, config = await setup(path)
+            calls = []
+            missing = {"kind": "historical_artifact", "target": "absent-source"}
+            question = "Evaluate the missing historical artifact"
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                cycle = context["cycle"]
+                calls.append((role, cycle, context))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                output["human_guidance_reviews"] = [
+                    {
+                        "intervention_id": guidance["intervention_id"],
+                        "uptake": "considered",
+                        "rationale": "Use a different finite construction without the missing source.",
+                    }
+                    for guidance in context.get("human_guidance", [])
+                ]
+                if role == "investigator" and cycle == 1:
+                    output["context_requests"] = [missing]
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    if cycle == 1:
+                        result = next(
+                            item
+                            for item in context["context_retrieval_results"]
+                            if item["target"] == missing["target"]
+                        )
+                        self.assertNotEqual(result["dependency_outcome"], "delivered")
+                        output["next_question"] = question
+                        output["context_requests"] = [missing]
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "acquire",
+                                "question": question,
+                                "reason": "The original source is necessary for this test",
+                                "expected_progress": "A grounded source-specific test",
+                                "dependency_request_id": result["request_id"],
+                            }
+                        ]
+                    else:
+                        output["next_question"] = ""
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                session_id = started["id"]
+                await wait_for(path, session_id)
+                parked = sessions._read(str(path), session_id)
+                self.assertEqual(parked["status"], "paused")
+                self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
+                self.assertEqual(parked["strategy_runs"][0]["adaptive_schedule"]["state"], "parked")
+                self.assertEqual(
+                    [(role, cycle) for role, cycle, _ in calls],
+                    [("investigator", 1), ("skeptic", 1)],
+                )
+                # Reload the durable parked session through ordinary Resume.
+                # No changed evidence or guidance: no additional research call.
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                self.assertEqual(len(calls), 2)
+                await sessions.submit_intervention(
+                    str(path),
+                    session_id,
+                    "priority",
+                    "Try a distinct finite construction without the missing source.",
+                    [strategy.id],
+                    ["investigator"],
+                )
+                os.environ["SIGMA_RESEARCH_SCHEDULE_POLICY"] = "legacy-v1"
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            self.assertEqual(final["adaptive_schedule_version"], "adaptive-schedule-v1")
+            self.assertEqual(
+                [(role, cycle) for role, cycle, _ in calls],
+                [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
+            )
+            self.assertEqual(len(final["artifacts"]), 2)
+            self.assertEqual(final["artifacts"][0], parked["artifacts"][0])
+            self.assertIn("distinct finite construction", calls[2][2]["human_guidance"][0]["text"])
+            self.assertEqual(final["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted")
+
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.sigma"
