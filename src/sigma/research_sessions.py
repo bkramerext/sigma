@@ -215,13 +215,13 @@ from sigma.research_obligation_curation import (
     curated_dispatch_rows,
     deterministic_curation,
 )
+from sigma.research_supplied_evidence import EvidenceIOPort
 from sigma.research_targeted_context import (
     TARGETED_CONTEXT_VERSION,
     select_prior_findings,
     targeted_context_enabled,
     targeted_peer_candidates,
 )
-from sigma.research_supplied_evidence import EvidenceIOPort
 from sigma.research_tools import capability_guidance, execution_capabilities
 from sigma.research_verification_observations import (
     VERIFICATION_VERSION,

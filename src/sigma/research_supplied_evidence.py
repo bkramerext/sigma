@@ -38,6 +38,7 @@ from sigma.research_evidence_dependencies import (
     lookup_facts,
 )
 
+
 @dataclass(frozen=True, slots=True)
 class EvidenceIOPort:
     """Injected session persistence and trusted authority; no orchestration import."""

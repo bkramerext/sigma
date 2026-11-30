@@ -240,11 +240,10 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_evidence_io_port_frozen_and_missing_resolver_fails_closed(self):
         saved = {"project_id": "project", "id": "session"}
         with (
-            patch.object(
-                research_supplied_evidence, "_optional_role_slot", return_value=saved
-            ),
+            patch.object(research_supplied_evidence, "_optional_role_slot", return_value=saved),
             patch.object(research_supplied_evidence, "acquire_external_evidence") as acquire,
         ):
+
             def read(path, identifier):
                 return deepcopy(saved)
 
@@ -259,11 +258,17 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 port.resolve_requests = lambda *args: []  # type: ignore[misc]
             with self.assertRaises(ValueError):
                 research_supplied_evidence.EvidenceIOPort(
-                    None, save, authority, None  # type: ignore[arg-type]
+                    None,  # type: ignore[arg-type]
+                    save,
+                    authority,
+                    None,
                 )
             with self.assertRaises(ValueError):
                 research_supplied_evidence.EvidenceIOPort(
-                    read, save, authority, []  # type: ignore[arg-type]
+                    read,
+                    save,
+                    authority,
+                    [],  # type: ignore[arg-type]
                 )
             await research_supplied_evidence.service_optional_role_evidence(
                 "/fixture", "session", "strategy", "investigator", 1, asyncio.Lock(), port=port
