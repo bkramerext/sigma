@@ -1,7 +1,7 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
-import asyncio
 import ast
+import asyncio
 import base64
 import hashlib
 import json

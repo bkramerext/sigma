@@ -107,7 +107,12 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
         if not isinstance(row, dict):
             continue
         kind, target = row.get("kind"), row.get("target")
-        if not all(isinstance(value, str) and value.strip() for value in (kind, target)):
+        if (
+            not isinstance(kind, str)
+            or not kind.strip()
+            or not isinstance(target, str)
+            or not target.strip()
+        ):
             continue
         key = dependency_key(project_id, session_id, strategy_id, kind, target)
         category = classify(row)
