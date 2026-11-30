@@ -291,3 +291,64 @@ and other core owners are unchanged.
 Total 11.858s. Latest-run projection: Part 1 97.9s,
 Part 3 121.1s, other shards unchanged. The smaller
 transfer limits exposure to runner variability; fresh CI and review required.
+
+## RGB fine tuning (#1020)
+
+Frozen BLUE/RED/GREEN successful workflow baselines: core 46494608078,
+46498252978, 46498355201; browser 46494607791, 46498253043, 46498355254.
+Ticket job elapsed seconds (includes setup/cleanup; not queue delay):
+
+| Shard | BLUE | RED | GREEN | Mean | Range | Projected mean |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Core 1 | 133 | 123 | 141 | 132.3 | 18 | 132.3 |
+| Core 2 | 128 | 127 | 102 | 119.0 | 26 | 119.0 |
+| Core 3 | 126 | 121 | 102 | 116.3 | 24 | 125.3 |
+| Core 4 | 115 | 134 | 121 | 123.3 | 19 | 133.0 |
+| Core 5 | 146 | 136 | 124 | 135.3 | 22 | 135.3 |
+| Core 6 | 189 | 166 | 174 | 176.3 | 23 | 157.8 |
+| Core 7 | 150 | 145 | 124 | 139.7 | 26 | 139.7 |
+| Core 8 | 132 | 141 | 110 | 127.7 | 31 | 127.7 |
+| Browser 1 | 114 | 132 | 104 | 116.7 | 28 | 116.7 |
+| Browser 2 | 120 | 136 | 130 | 128.7 | 16 | 128.7 |
+| Browser 3 | 130 | 139 | 170 | 146.3 | 40 | 133.4 |
+| Browser 4 | 108 | 122 | 115 | 115.0 | 14 | 128.0 |
+
+Per-check timings (BLUE/RED/GREEN): provider replay 8.964/8.962/8.818s;
+cloud auth part 1 9.466/9.665/9.619s; model availability browser
+12.956/14.291/11.211s. Move provider replay 6→3 and cloud auth part 1
+6→4 (18.581s median relief); model availability browser 3→4 (12.956s).
+The commands run independently; recipient shards already install identical
+locked Python dependencies and browser fixtures are independently invoked.
+No change to npm setup, check multiplicity, flags, gates or artifacts.
+Part 6's indivisible 75–85s research suite and 27–35s mandatory replay
+remain in place. Browser 3 GREEN has large setup/other overhead: Chromium
+version step 10.677s vs 0.811/0.961s; suite runtime alone is not job elapsed.
+Part 8 RED dependency installation 34.894s vs 1.421/2.288s illustrates
+setup variability. Queue delay not available in connector job metadata.
+Projection is arithmetic, not measured. Stop after this tuning pass;
+only blocking CI corrections allowed. Fresh exact-head CI and GREEN review.
+
+### Operator-directed Part 5 fine tune
+
+Exact head 858f830f all 15 jobs passed. Part 5 elapsed 178s and 170s
+on same-head focused rerun 142144453309. Other elapsed times are carried
+forward from the original attempt, not new measurements. Operator
+explicitly supersedes the one-pass limit for Part 5 only: flatten
+Parts 1–5 using latest times, preserving 6–8 and browser assignments.
+Latest core elapsed: 112/109/132/112/170/129/156/144s. Target first-five mean 127s.
+
+| Whole check | From | To | Latest measured seconds |
+|---|---:|---:|---:|
+| tests/project_types.py | 5 | 2 | 3.414 |
+| tests/publication_reference_compiler.py | 5 | 4 | 1.962 |
+| tests/cloud_research_api.py | 5 | 2 | 5.898 |
+| Mandatory adaptive research iteration policy | 5 | 1 | 15.169 |
+| Mandatory scoped evidence dependency outcomes | 5 | 2 | 6.537 |
+| Mandatory targeted context selection | 5 | 2 | 2.082 |
+| tests/cloud_research.py | 5 | 4 | 12.729 |
+
+Projection: 127.2/126.9/132.0/126.7/122.2/129.0/156.0/144.0s. Restore cloud
+research to its original round-robin owner 4; update exact inventory
+normalization for the new overrides and mandatory owners. No changes
+to check commands, args, environment, failure semantics, or browser
+workflow. Actual timing variability remains; fresh CI and GREEN review.

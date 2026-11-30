@@ -254,7 +254,7 @@ jobs:
           uv run --with playwright python browser_checks/research_qa.py
       - name: Model availability browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
         shell: bash scripts/ci_timed_step.sh strict model-availability-browser-acceptance {0}
         run: |
           set -euo pipefail
