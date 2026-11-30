@@ -115,11 +115,7 @@ async def service_optional_curation(
 
     initial = sessions._read(path, session_id)
     config = initial.get("obligation_attention")
-    if (
-        not isinstance(config, dict)
-        or config.get("model_curation_enabled") is not True
-        or cycle < 2
-    ):
+    if not isinstance(config, dict) or cycle < 2:
         return
 
     async def skip(reason: str) -> None:
@@ -127,6 +123,10 @@ async def service_optional_curation(
             latest = sessions._read(path, session_id)
             _decision(latest, strategy_id, cycle, reason)
             sessions._save(path, latest)
+
+    if config.get("model_curation_enabled") is not True:
+        await skip("disabled")
+        return
 
     hosted = cloud_research.billing_enabled()
     if cloud_workspaces.enabled() and not hosted:
@@ -159,6 +159,14 @@ async def service_optional_curation(
         ):
             await skip("model_unavailable")
             return
+    except asyncio.CancelledError:
+        # A cancelled optional discovery task is not a request to stop research.
+        # Preserve genuine cancellation of the enclosing scheduler task.
+        await skip("cancelled_preflight")
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        return
     except Exception:  # noqa: BLE001 — optional preflight cannot fail research
         await skip("preflight_unavailable")
         return
@@ -284,7 +292,12 @@ async def service_optional_curation(
                 timeout=min(60.0, sessions._call_timeout_seconds(record)),
             )
         except asyncio.CancelledError:
-            raise
+            transport_failure = "CancelledError"
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+            # Optional transport can cancel itself independently of the scheduler.
+            # The finally block retains unknown liability after possible dispatch.
         except Exception as exc:  # noqa: BLE001 — optional transport fallback
             transport_failure = type(exc).__name__
         finally:
@@ -349,6 +362,13 @@ async def service_optional_curation(
                         )
                     except Exception as exc:  # noqa: BLE001 — invalid proposals never apply
                         saved["validation_failure_type"] = type(exc).__name__
-                _decision(latest, strategy_id, cycle, saved.get("reason", "fallback"))
+                _decision(
+                    latest,
+                    strategy_id,
+                    cycle,
+                    "cancelled_transport"
+                    if transport_failure == "CancelledError"
+                    else saved.get("reason", "fallback"),
+                )
                 sessions._refresh_token_accounting(latest)
                 sessions._save(path, latest)

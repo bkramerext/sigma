@@ -1,5 +1,6 @@
 """Provider-free attention projection tests; integration remains in #979."""
 
+import asyncio
 import json
 import os
 import unittest
@@ -257,7 +258,12 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         await self._run_auxiliary_case("valid")
 
     async def test_auxiliary_rejection_invalid_response_and_unknown_delivery(self):
-        for scenario in ("invalid", "quota", "timeout"):
+        for scenario in ("invalid", "quota", "timeout", "cancelled_transport"):
+            with self.subTest(scenario=scenario):
+                await self._run_auxiliary_case(scenario)
+
+    async def test_auxiliary_disabled_unavailable_and_cancelled_preflight_continue(self):
+        for scenario in ("disabled", "unavailable", "cancelled_preflight"):
             with self.subTest(scenario=scenario):
                 await self._run_auxiliary_case(scenario)
 
@@ -292,6 +298,8 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
                     if scenario == "timeout":
                         raise httpx.ReadTimeout("fixture delivery uncertain", request=request)
+                    if scenario == "cancelled_transport":
+                        raise asyncio.CancelledError
                     candidate = next(
                         item for item in context["obligations"] if item["obligation_id"] == "o00"
                     )
@@ -329,7 +337,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
                         "SIGMA_OBLIGATION_ATTENTION_LIMIT": "5",
-                        "SIGMA_OBLIGATION_MODEL_CURATION": "true",
+                        "SIGMA_OBLIGATION_MODEL_CURATION": (
+                            "false" if scenario == "disabled" else "true"
+                        ),
                         "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-luna",
                         "SIGMA_OBLIGATION_CURATION_EFFORT": "low",
                         "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
@@ -345,7 +355,19 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     research_curation_service,
                     "models",
                     new=AsyncMock(
-                        return_value={"models": [{"id": "gpt-6-luna", "availability": "available"}]}
+                        return_value={
+                            "models": [
+                                {
+                                    "id": "gpt-6-luna",
+                                    "availability": (
+                                        "unavailable" if scenario == "unavailable" else "available"
+                                    ),
+                                }
+                            ]
+                        },
+                        side_effect=(
+                            asyncio.CancelledError if scenario == "cancelled_preflight" else None
+                        ),
                     ),
                 ),
                 patch.object(
@@ -377,6 +399,28 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await wait_for(path, session["id"])
                 saved = research_sessions._read(str(path), session["id"])
+            if scenario in {"disabled", "unavailable", "cancelled_preflight"}:
+                self.assertEqual(auxiliary_requests, [])
+                self.assertEqual(saved.get("obligation_curation_attempts", []), [])
+                self.assertEqual(saved["prior_session_obligations"], ledger)
+                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(len(requests), 6)
+                expected_reason = {
+                    "disabled": "disabled",
+                    "unavailable": "model_unavailable",
+                    "cancelled_preflight": "cancelled_preflight",
+                }[scenario]
+                self.assertIn(
+                    expected_reason,
+                    {item["reason"] for item in saved["obligation_curation_decisions"]},
+                )
+                self.assertFalse(
+                    any(
+                        item.get("purpose") == "obligation_curation"
+                        for item in saved["hard_budget_ledger"]["calls"]
+                    )
+                )
+                return
             self.assertEqual(len(auxiliary_requests), 1)
             attempt = saved["obligation_curation_attempts"][0]
             self.assertEqual(attempt["status"], "completed" if scenario == "valid" else "fallback")
@@ -385,6 +429,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 "invalid": "settled",
                 "quota": "rejected",
                 "timeout": "unknown",
+                "cancelled_transport": "unknown",
             }[scenario]
             self.assertEqual(attempt["attempt_status"], expected_attempt)
             if scenario in {"valid", "invalid"}:
@@ -398,16 +443,25 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(reservation["purpose"], "obligation_curation")
             expected_reservation = (
-                "unknown_curation_abandoned" if scenario == "timeout" else expected_attempt
+                "unknown_curation_abandoned"
+                if scenario in {"timeout", "cancelled_transport"}
+                else expected_attempt
             )
             self.assertEqual(reservation["status"], expected_reservation)
-            if scenario == "timeout":
+            if scenario in {"timeout", "cancelled_transport"}:
                 self.assertGreater(reservation["cost_bound_usd"], 0)
                 self.assertGreater(reservation["output_token_reservation"], 0)
                 self.assertIsNone(saved["hard_budget_ledger"]["blocked_reason"])
+            if scenario == "cancelled_transport":
+                self.assertIn(
+                    "cancelled_transport",
+                    {item["reason"] for item in saved["obligation_curation_decisions"]},
+                )
             if scenario == "quota":
                 self.assertEqual(reservation["cost_bound_usd"], 0)
             self.assertEqual(saved["prior_session_obligations"], ledger)
+            self.assertEqual(saved["status"], "ended")
+            self.assertEqual(len(requests), 6)
             first = next(context for role, context in requests if role == "investigator")
             second = next(
                 context

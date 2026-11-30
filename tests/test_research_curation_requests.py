@@ -96,6 +96,9 @@ class CurationRequestTests(unittest.TestCase):
         delta = validate_result(rows, request, raw, active_limit=5)
         attempt = {
             "status": "completed",
+            "attempt_status": "settled",
+            "strategy_id": request["strategy_id"],
+            "cycle": request["cycle"],
             "request_id": request["request_id"],
             "plan": request,
             "response": raw,
@@ -112,8 +115,14 @@ class CurationRequestTests(unittest.TestCase):
         self.assertEqual(rows, original)
         with self.assertRaises(ValueError):
             restore_delta(rows, {**attempt, "status": "unknown"}, active_limit=5)
-        with self.assertRaises(ValueError):
-            restore_delta(rows, {**attempt, "delta": {}}, active_limit=5)
+        for changes in (
+            {"attempt_status": "unknown"},
+            {"strategy_id": "foreign"},
+            {"cycle": request["cycle"] + 1},
+            {"delta": {}},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                restore_delta(rows, {**attempt, **changes}, active_limit=5)
         with self.assertRaises(ValueError):
             restore_delta(
                 rows, {**attempt, "plan": {**request, "supplied_ids": ["o00"]}}, active_limit=5

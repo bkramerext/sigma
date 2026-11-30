@@ -2,8 +2,9 @@
 
 A proposal is not an authoritative obligation event. Only a verifiably
 equivalent scoped proposition can be consolidated by the initial policy.
-Unsupported semantic/subsumption suggestions remain separate, even when a
-model reports high confidence. The caller owns persistence and dispatch.
+Only finite, independently checkable semantic rules are allowed; unsupported
+suggestions remain separate even when a model reports high confidence. The
+caller owns persistence and dispatch.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ def _scope(row: Mapping[str, Any]) -> tuple[str, str] | None:
             return None
         project = ref.get("project_id")
         strategy = ref.get("strategy_id")
-        if not isinstance(project, str) or not isinstance(strategy, str):
+        if not isinstance(project, str) or not project or not isinstance(strategy, str) or not strategy:
             return None
         scopes.add((project, strategy))
     if len(scopes) != 1:
@@ -74,7 +75,50 @@ def _scope(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return scope
 
 
-def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
+# Recognize a deliberately finite grammar of atomic real-order propositions.
+# This does not lowercase symbols, normalize arbitrary mathematical prose, or
+# infer a domain from an inequality. All scope/evidence checks remain exact.
+_ORDER_WORDS = {
+    "positive": ">",
+    "strictly positive": ">",
+    "negative": "<",
+    "strictly negative": "<",
+    "nonnegative": ">=",
+    "nonpositive": "<=",
+}
+_REVERSE_ORDER = {">": "<", "<": ">", ">=": "<=", "<=": ">="}
+_REAL_VARIABLE = r"[A-Za-z][A-Za-z0-9_]*"
+
+
+def _semantic_proposition(
+    original: tuple[str, str], assumptions: tuple[str, ...]
+) -> tuple[str, str]:
+    operator, body = original
+    if operator not in {"prove", "whether"}:
+        return original
+    words = re.fullmatch(rf"({_REAL_VARIABLE}) is (.+)", body)
+    forward = re.fullmatch(rf"({_REAL_VARIABLE}) (>=|<=|>|<) 0", body)
+    reverse = re.fullmatch(rf"0 (>=|<=|>|<) ({_REAL_VARIABLE})", body)
+    if words and words[2] in _ORDER_WORDS:
+        variable, relation = words[1], _ORDER_WORDS[words[2]]
+    elif forward:
+        variable, relation = forward[1], forward[2]
+    elif reverse:
+        variable, relation = reverse[2], _REVERSE_ORDER[reverse[1]]
+    else:
+        return original
+    if not {f"{variable} is real", f"{variable} ∈ ℝ"}.intersection(assumptions):
+        return original
+    if {f"{variable} is not real", f"{variable} ∉ ℝ"}.intersection(assumptions):
+        return original
+    # Prefix with a distinct operator so arbitrary literal text cannot collide
+    # with a normalized proposition. No logical implication beyond this rule.
+    return f"{operator}:real_order", f"{variable} {relation} 0"
+
+
+def _signature(
+    row: Mapping[str, Any], *, semantic: bool = False
+) -> tuple[Any, ...] | None:
     scope = _scope(row)
     text = row.get("text")
     if (
@@ -93,7 +137,10 @@ def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
         sets.append(tuple(sorted(set(values))))
     importance = row.get("importance")
     level = importance.get("level") if isinstance(importance, dict) else None
-    return scope, proposition(text), row.get("status"), row.get("kind"), level, *sets
+    claim = proposition(text)
+    if semantic:
+        claim = _semantic_proposition(claim, sets[0])
+    return scope, claim, row.get("status"), row.get("kind"), level, *sets
 
 
 def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
@@ -157,7 +204,10 @@ def validate_curation(
         verification = "exact_scoped_proposition_v1"
         if operation.operation == "equivalence":
             if any(item != signatures[0] for item in signatures):
-                raise ValueError("Obligation equivalence is not established")
+                semantic = [_signature(by_id[item], semantic=True) for item in identifiers]
+                if any(item is None or item != semantic[0] for item in semantic):
+                    raise ValueError("Obligation equivalence is not established")
+                verification = "scoped_real_order_v1"
         else:
             # The canonical attention entry must be the *stronger* obligation,
             # not simply the lexicographically first identity.
@@ -230,7 +280,7 @@ def deterministic_curation(
     protected = prerequisite_ids(ledger)
     by_signature: dict[tuple[Any, ...], list[str]] = {}
     for row in ledger:
-        signature = _signature(row)
+        signature = _signature(row, semantic=True)
         if signature is not None and _eligible(row, protected):
             by_signature.setdefault(signature, []).append(row["obligation_id"])
     operations = []
@@ -242,7 +292,7 @@ def deterministic_curation(
                     {
                         "operation": "equivalence",
                         "obligation_ids": batch,
-                        "rationale": "Identical scoped proposition under conservative equivalence rules.",
+                        "rationale": "Equivalent scoped proposition under conservative equivalence rules.",
                     }
                 )
     return validate_curation(

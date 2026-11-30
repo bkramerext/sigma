@@ -54,6 +54,54 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(ledger, original)
         self.assertEqual([item["status"] for item in ledger], ["unresolved", "unresolved"])
 
+    def test_real_order_semantics_preserve_scope_original_ids_and_reverse_mapping(self):
+        # Genuine body paraphrases, not only synonyms of "check whether".
+        scope = ["x is real", "parameter a is fixed"]
+        rows = [
+            row("a", "Prove that x is strictly positive", scope_assumptions=scope),
+            row("b", "Show that 0 < x", scope_assumptions=scope),
+            row("c", "Prove that x > 0", scope_assumptions=scope),
+        ]
+        before = deepcopy(rows)
+        checkpoint = deterministic_curation(rows)
+        self.assertEqual(checkpoint, deterministic_curation(rows[::-1]))
+        group = checkpoint["groups"][0]
+        self.assertEqual(group["verification"], "scoped_real_order_v1")
+        self.assertEqual(group["canonical_id"], "a")
+        self.assertEqual(group["alias_ids"], ["b", "c"])
+        saved = json.loads(json.dumps({"ledger": rows, "checkpoint": checkpoint}))
+        self.assertEqual(saved["ledger"], before)
+        self.assertEqual(restore_aliases(saved["ledger"], saved["checkpoint"]), {"b": "a", "c": "a"})
+        selected, _ = curated_dispatch_rows(rows, checkpoint)
+        self.assertEqual(selected, rows[:1])
+        self.assertEqual(rows, before)
+        for changes in (
+            {"text": "Prove that x >= 0"},
+            {"text": "Prove that x is not positive"},
+            {"text": "Check whether x > 0"},
+            {"text": "Prove that X > 0"},
+            {"scope_assumptions": ["x is real"]},
+            {"scope_assumptions": ["x is complex"]},
+            {"source_refs": [{"project_id": "foreign", "strategy_id": "strategy"}]},
+            {"depends_on": ["different-prerequisite"]},
+            {"basis_artifact_ids": ["other-evidence"]},
+            {"basis_step_ids": ["other-step"]},
+            {"importance": {"level": "objective_blocking"}},
+        ):
+            with self.subTest(changes=changes):
+                changed = [rows[0], {**rows[1], **changes}]
+                self.assertEqual(deterministic_curation(changed)["groups"], [])
+                with self.assertRaises(ValueError):
+                    validate_curation(changed, proposal(changed, ["a", "b"]))
+        for assumptions in ([], ["x is complex"], ["x is real", "x is not real"]):
+            changed = [{**item, "scope_assumptions": assumptions} for item in rows[:2]]
+            self.assertEqual(deterministic_curation(changed)["groups"], [])
+        reopened = combine_checkpoints(
+            rows, checkpoint, checkpoint, protected_ids=frozenset({"b"})
+        )
+        self.assertEqual(restore_aliases(rows, reopened), {})
+        self.assertEqual(rows, before)
+
     def test_exact_conjunction_subsumption_preserves_stronger_id_and_originals(self):
         rows = [
             row("a", "Prove that x is positive"),

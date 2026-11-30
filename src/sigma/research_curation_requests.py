@@ -337,14 +337,19 @@ def restore_delta(
     the original bounded input. Neither a stale revision nor a pending or
     unknown dispatch can steer attention.
     """
-    if attempt.get("status") != "completed":
-        raise ValueError("Administrative curation did not complete")
+    if attempt.get("status") != "completed" or attempt.get("attempt_status") != "settled":
+        raise ValueError("Administrative curation did not settle and complete")
     plan = attempt.get("plan")
     raw = attempt.get("response")
     delta = attempt.get("delta")
     if not isinstance(plan, dict) or not isinstance(raw, dict) or not isinstance(delta, dict):
         raise TypeError("Invalid saved administrative curation result")
-    if plan.get("version") != VERSION or plan.get("request_id") != attempt.get("request_id"):
+    if (
+        plan.get("version") != VERSION
+        or plan.get("request_id") != attempt.get("request_id")
+        or plan.get("strategy_id") != attempt.get("strategy_id")
+        or plan.get("cycle") != attempt.get("cycle")
+    ):
         raise ValueError("Administrative curation request identity mismatch")
     payload = plan.get("payload")
     if not isinstance(payload, dict):
