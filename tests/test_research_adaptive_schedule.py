@@ -326,19 +326,27 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             optional_evidence = AsyncMock(wraps=sessions._service_optional_role_evidence)
-            optional_curation = AsyncMock(
-                wraps=research_curation_service.service_optional_curation
-            )
+            optional_curation = AsyncMock(wraps=research_curation_service.service_optional_curation)
 
             def assert_reopening_did_not_start_optional_work():
                 self.assertTrue(
-                    any(call.args[3:5] == ("investigator", 1) for call in optional_evidence.await_args_list)
+                    any(
+                        call.args[3:5] == ("investigator", 1)
+                        for call in optional_evidence.await_args_list
+                    )
                 )
                 self.assertFalse(
-                    any(call.args[3:5] == ("investigator", 2) for call in optional_evidence.await_args_list)
+                    any(
+                        call.args[3:5] == ("investigator", 2)
+                        for call in optional_evidence.await_args_list
+                    )
                 )
-                self.assertTrue(any(call.args[3] == 1 for call in optional_curation.await_args_list))
-                self.assertFalse(any(call.args[3] == 2 for call in optional_curation.await_args_list))
+                self.assertTrue(
+                    any(call.args[3] == 1 for call in optional_curation.await_args_list)
+                )
+                self.assertFalse(
+                    any(call.args[3] == 2 for call in optional_curation.await_args_list)
+                )
 
             with (
                 patch.object(sessions, "_service_optional_role_evidence", new=optional_evidence),

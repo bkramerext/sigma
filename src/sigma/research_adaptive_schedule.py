@@ -245,11 +245,12 @@ def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
     )
 
 
-def reopening_pending(branch: Mapping[str, Any], role: str, cycle: int) -> bool:
+def reopening_pending(branch: Mapping[str, Any], role: str, cycle: int | None) -> bool:
     """The first reopened role must pass final-wire validation before optional work."""
     decision = branch.get("adaptive_schedule")
     return (
         role == "investigator"
+        and type(cycle) is int
         and isinstance(decision, dict)
         and decision.get("state") == "reopened"
         and cycle == decision.get("cycle", -1) + 1
