@@ -417,9 +417,7 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                     pair["peer_handoffs_prompted"][0]["retracted"] = True
                 else:
                     source_id = pair["peer_handoffs_prompted"][0]["source_artifact_id"]
-                    original = next(
-                        row for row in changed["artifacts"] if row["id"] == source_id
-                    )
+                    original = next(row for row in changed["artifacts"] if row["id"] == source_id)
                     changed["artifacts"].append(deepcopy(original))
                 measured = measure(changed)
                 self.assertEqual(
