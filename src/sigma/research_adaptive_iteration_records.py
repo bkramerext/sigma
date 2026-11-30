@@ -92,8 +92,7 @@ def _retrieval_dependencies(
 ) -> tuple[dict[str, ReopeningCondition], tuple[ReopeningCondition, ...], list[Any]]:
     """Only actual accepted-step retrieval audits can mark a dependency blocked."""
     known: dict[str, ReopeningCondition] = {}
-    blocked: list[ReopeningCondition] = []
-    evidence: list[Any] = []
+    latest: dict[str, tuple[ReopeningCondition, bool]] = {}
     step_ids = {pair.investigator.step_id, pair.skeptic.step_id}
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
@@ -115,10 +114,10 @@ def _retrieval_dependencies(
             )
             known[request_id] = dep
             known[stable_key] = dep
-            evidence.append(fingerprint)
-            if blocked_outcome(row):
-                blocked.append(dep)
-    return known, tuple(blocked), sorted(set(evidence))
+            latest[stable_key] = (dep, blocked_outcome(row))
+    blocked = tuple(dep for dep, is_blocked in latest.values() if is_blocked)
+    evidence = sorted({dep.condition_fingerprint for dep, _ in latest.values()})
+    return known, blocked, evidence
 
 
 def _attempts(

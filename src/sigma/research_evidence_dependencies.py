@@ -36,7 +36,9 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def dependency_key(project_id: str, session_id: str, strategy_id: str, kind: str, target: str) -> str:
+def dependency_key(
+    project_id: str, session_id: str, strategy_id: str, kind: str, target: str
+) -> str:
     if not all(
         isinstance(value, str) and value.strip()
         for value in (project_id, session_id, strategy_id, kind, target)
@@ -56,14 +58,14 @@ def classify(row: Mapping[str, Any]) -> str:
         return "inaccessible"
     if acquisition == "pending":
         return "uncertain_delivery"
+    if row.get("acquisition_retryable") is True:
+        return "transient_failure"
     if status in _ABSENT:
         return "absent_or_inaccessible" if status == "not_found_or_inaccessible" else "absent"
     return "unavailable"
 
 
-def annotate_final_outcomes(
-    record: Mapping[str, Any], context: dict[str, Any]
-) -> None:
+def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) -> None:
     """Annotate final-wire rows in place, without adding or granting evidence.
 
     Fingerprints describe observed evidence/condition changes, not proof
@@ -72,7 +74,14 @@ def annotate_final_outcomes(
     project_id = record.get("project_id")
     session_id = record.get("id")
     strategy_id = context.get("strategy_id", record.get("strategy_id"))
-    if not all(isinstance(item, str) and item for item in (project_id, session_id, strategy_id)):
+    if not (
+        isinstance(project_id, str)
+        and project_id
+        and isinstance(session_id, str)
+        and session_id
+        and isinstance(strategy_id, str)
+        and strategy_id
+    ):
         return
     for row in context.get("context_retrieval_results", []):
         if not isinstance(row, dict):
@@ -90,6 +99,8 @@ def annotate_final_outcomes(
                 row.get("status"),
                 row.get("acquisition_status"),
                 row.get("acquisition_reason"),
+                row.get("acquisition_condition"),
+                row.get("acquisition_retryable"),
                 row.get("source_digest"),
                 row.get("artifact_id"),
                 row.get("passage_ids", []),
@@ -111,4 +122,52 @@ def blocked_outcome(row: Mapping[str, Any]) -> bool:
         "budget_or_size",
         "uncertain_delivery",
         "unavailable",
+        "transient_failure",
     }
+
+
+def acquisition_condition(
+    authority: tuple[frozenset[str], int] | None, saved_lookup: Mapping[str, Any]
+) -> str:
+    """Hash relevant trusted access and saved passage identity, not credentials."""
+    return _digest(
+        [
+            [sorted(authority[0]), authority[1]] if authority is not None else None,
+            saved_lookup.get("status"),
+            [
+                [row.get("id"), row.get("content_sha256"), row.get("extract_sha256")]
+                for row in saved_lookup.get("passages", [])
+            ],
+            saved_lookup.get("source_access"),
+        ]
+    )
+
+
+def acquisition_decision(
+    history: list[dict[str, Any]], *, key: str, condition: str, request_id: str
+) -> tuple[str, dict[str, Any] | None]:
+    """Suppress only a matching scoped known failure; never authorize a retry.
+
+    The transport ledger separately enforces the immutable attempt ceiling,
+    source permissions and pending-dispatch fence. A distinct request may
+    retry an explicitly transient failure at most under that original ceiling.
+    """
+    prior = next(
+        (
+            row
+            for row in reversed(history)
+            if isinstance(row, dict)
+            and row.get("dependency_key") == key
+            and row.get("acquisition_condition") == condition
+        ),
+        None,
+    )
+    if prior is None:
+        return "evaluate_changed_or_new_condition", None
+    if prior.get("status") == "available":
+        return "reuse_verified_snapshot", prior
+    if prior.get("status") == "pending":
+        return "suppress_uncertain_delivery", prior
+    if prior.get("retryable") is True and prior.get("request_id") != request_id:
+        return "bounded_transient_retry", prior
+    return "suppress_unchanged_blocker", prior

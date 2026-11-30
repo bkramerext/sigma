@@ -1,8 +1,17 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
+import asyncio
 import unittest
+from copy import deepcopy
+from unittest.mock import patch
 
-from sigma.research_evidence_dependencies import annotate_final_outcomes, blocked_outcome
+from sigma import research_sessions, research_supplied_evidence
+from sigma.research_evidence_dependencies import (
+    acquisition_condition,
+    acquisition_decision,
+    annotate_final_outcomes,
+    blocked_outcome,
+)
 
 
 class EvidenceDependencyTests(unittest.TestCase):
@@ -49,6 +58,126 @@ class EvidenceDependencyTests(unittest.TestCase):
         self.assertEqual(pending["dependency_outcome"], "uncertain_delivery")
         self.assertNotIn("passage_ids", denied)
         self.assertEqual(denied["status"], "missing")
+
+
+class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
+    def test_retry_does_not_cross_dependency_or_condition(self):
+        prior = {
+            "dependency_key": "key",
+            "acquisition_condition": "condition",
+            "request_id": "request-a",
+            "status": "unavailable",
+            "retryable": True,
+        }
+        self.assertEqual(
+            acquisition_decision(
+                [prior], key="key", condition="condition", request_id="request-a"
+            )[0],
+            "suppress_unchanged_blocker",
+        )
+        self.assertEqual(
+            acquisition_decision(
+                [prior], key="key", condition="condition", request_id="request-b"
+            )[0],
+            "bounded_transient_retry",
+        )
+        for key, condition in (("peer", "condition"), ("key", "changed")):
+            self.assertEqual(
+                acquisition_decision([prior], key=key, condition=condition, request_id="b")[0],
+                "evaluate_changed_or_new_condition",
+            )
+        pending = {**prior, "status": "pending"}
+        self.assertEqual(
+            acquisition_decision(
+                [pending], key="key", condition="condition", request_id="request-b"
+            )[0],
+            "suppress_uncertain_delivery",
+        )
+        self.assertNotEqual(
+            acquisition_condition(None, {"status": "missing"}),
+            acquisition_condition(
+                (frozenset({"https://example.org/source"}), 4), {"status": "missing"}
+            ),
+        )
+
+    async def test_actual_optional_service_suppresses_then_reopens_on_access_change(self):
+        url = "https://example.org/source"
+        record = {"project_id": "project", "id": "session"}
+        authorities = [(frozenset({url}), 3)]
+        cycle = [1]
+        calls = []
+
+        def slot(saved, strategy_id, role, target_cycle):
+            return {**saved, "strategy_id": strategy_id, "current_question": "specific evidence"}
+
+        def requests(saved, role, target_cycle):
+            return [
+                {
+                    "request_id": f"{target_cycle:064x}",
+                    "kind": "external_evidence",
+                    "target": url,
+                }
+            ]
+
+        def save(path, updated):
+            record.clear()
+            record.update(deepcopy(updated))
+
+        def acquire(*args, **kwargs):
+            calls.append(kwargs["attempt_limit"])
+            if len(calls) == 1:
+                return {"status": "unavailable", "reason": "http_404", "sources": []}
+            return {
+                "status": "available",
+                "reason": None,
+                "sources": [{"id": "external:fixture", "status": "retrieved"}],
+            }
+
+        with (
+            patch.object(research_sessions, "_read", side_effect=lambda *args: deepcopy(record)),
+            patch.object(research_sessions, "_save", side_effect=save),
+            patch.object(
+                research_supplied_evidence, "_optional_authority", side_effect=lambda *args: authorities[0]
+            ),
+            patch.object(research_supplied_evidence, "_optional_role_slot", side_effect=slot),
+            patch.object(
+                research_supplied_evidence, "acquire_external_evidence", side_effect=acquire
+            ),
+            patch.object(
+                research_supplied_evidence.research_source_quality,
+                "lookup_saved_passages",
+                return_value={"status": "missing", "passages": []},
+            ),
+        ):
+            async def service():
+                await research_supplied_evidence.service_optional_role_evidence(
+                    "/fixture",
+                    "session",
+                    "strategy",
+                    "investigator",
+                    cycle[0],
+                    asyncio.Lock(),
+                    request_resolver=requests,
+                )
+
+            await service()
+            cycle[0] = 2
+            await service()
+            self.assertEqual(calls, [3])
+            self.assertEqual(
+                record["optional_external_evidence_requests"][-1]["acquisition_decision"],
+                "suppress_unchanged_blocker",
+            )
+            # Changed authority re-enters the existing acquisition service;
+            # that service, not this policy, decides whether transport is allowed.
+            authorities[0] = (frozenset({url}), 4)
+            cycle[0] = 3
+            await service()
+            self.assertEqual(calls, [3, 4])
+            self.assertEqual(
+                record["optional_external_evidence_requests"][-1]["status"], "available"
+            )
+            self.assertEqual(record["optional_external_evidence"][0]["id"], "external:fixture")
 
 
 if __name__ == "__main__":

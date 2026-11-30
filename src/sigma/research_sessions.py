@@ -10329,6 +10329,9 @@ def _attach_requested_history(
                     if saved:
                         result["acquisition_status"] = saved.get("status", "unknown")
                         result["acquisition_reason"] = saved.get("reason")
+                        result["acquisition_condition"] = saved.get("acquisition_condition")
+                        result["acquisition_decision"] = saved.get("acquisition_decision")
+                        result["acquisition_retryable"] = saved.get("retryable", False)
                 passages.update({row["id"]: row for row in found["passages"]})
             context["retrieved_source_passages"] = list(passages.values())
     # Exact pre-dispatch audits survive retries and restarts. Do not silently
@@ -10509,9 +10512,7 @@ def _agent_context(
         # Only an already-authorized, targeted human intervention can override
         # administrative attention; no model text can activate this command.
         targeted_guidance = (
-            _guidance_for_target(record, strategy_id, role)
-            if isinstance(strategy_id, str)
-            else []
+            _guidance_for_target(record, strategy_id, role) if isinstance(strategy_id, str) else []
         )
         reactivated = frozenset(
             match.group(1)
