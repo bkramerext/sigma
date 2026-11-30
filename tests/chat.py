@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import stat
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -217,7 +218,7 @@ def check_reserved_supervisor_wire() -> None:
         "identity": "fixture-account",
     }
     messages = [{"speaker": "human", "text": "Check a café argument."}]
-    args = {
+    args: dict[str, Any] = {
         "speaker": "supervisor",
         "messages": messages,
         "model": "gpt-6.1-sol",
@@ -244,7 +245,7 @@ def check_reserved_supervisor_wire() -> None:
         return httpx.Response(200, json=response)
 
     real_client = httpx.AsyncClient
-    kwargs = {
+    kwargs: dict[str, Any] = {
         **args,
         "conversation_id": str(uuid4()),
         "expected_mode": "api_key",
@@ -257,6 +258,7 @@ def check_reserved_supervisor_wire() -> None:
         patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
         patch.object(chat.cloud_workspaces, "enabled", return_value=False),
         patch.object(chat.cloud_research, "billing_enabled", return_value=False),
+        patch("sigma.personal_browser.enabled", return_value=False),
         patch.object(
             chat.model_dispatch,
             "private_response_if_selected",
@@ -283,6 +285,107 @@ def check_reserved_supervisor_wire() -> None:
                 raise AssertionError("Mismatched Supervisor wire reached transport")
         assert seen == [body]
     print("PASS reserved Supervisor exact wire, cap and no alternate provider transport")
+
+
+def check_reserved_supervisor_session() -> None:
+    """The real portfolio caller reserves the actual bytes before mock transport."""
+    from provider_replay import synthetic_transport
+    from supervisor_experiment import CASES, frozen_case
+
+    from sigma import research_sessions
+    from sigma.research_budget import new_ledger
+
+    async def exercise(unknown: bool) -> None:
+        record = frozen_case(CASES[0])
+        model = record["model"]
+        strategy_id = record["steps"][0]["strategy_id"]
+        credential = {
+            "mode": "api_key",
+            "token": "fixture-only",
+            "status": "connected",
+            "identity": "fixture-account",
+        }
+        ledger = new_ledger(
+            call_limit=1,
+            input_token_limit=64_000,
+            output_tokens_per_call=127,
+            cost_limit_usd=10.0,
+            input_price_per_million=10.0,
+            output_price_per_million=100.0,
+        )
+        # The separately owned strict ledger extension is integrated by RED.
+        ledger["strict_output_cap"] = True
+        record.update(
+            status="running",
+            mode="api_key",
+            identity_hash=research_sessions._digest(credential["identity"]),
+            calls_used=0,
+            call_limit=1,
+            total_token_limit=65_000,
+            tokens_used=0,
+            tokens_reserved=0,
+            hard_budget_ledger=ledger,
+            matched_arm_admission={"version": "rq-bounded-arm-v1"},
+        )
+        seen: list[str] = []
+
+        def transport(request: httpx.Request) -> httpx.Response:
+            call = ledger["calls"][0]
+            digest = hashlib.sha256(request.content).hexdigest()
+            assert call["status"] == "reserved"
+            assert call["purpose"] == "supervisor"
+            assert call["request_body_sha256"] == digest
+            assert call["request_body_bytes"] == len(request.content)
+            assert call["output_token_reservation"] == 127
+            assert json.loads(request.content)["max_output_tokens"] == 127
+            assert record["supervisor_reviews"][0]["attempt_status"] == "dispatched_unknown"
+            seen.append(digest)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": model,
+                    "output_text": "Not a valid assessment.",
+                    "usage": {"input_tokens": 100, "output_tokens": None if unknown else 5},
+                },
+            )
+
+        @asynccontextmanager
+        async def gate(_session_id: str):
+            yield
+
+        with (
+            synthetic_transport(credential, {}, transport),
+            patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+            patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
+            patch.object(chat.cloud_workspaces, "enabled", return_value=False),
+            patch.object(chat.cloud_research, "billing_enabled", return_value=False),
+            patch("sigma.personal_browser.enabled", return_value=False),
+            patch.object(research_sessions, "_portfolio_global_gate", side_effect=gate),
+            patch.object(research_sessions, "_read", return_value=record),
+            patch.object(research_sessions, "_save"),
+        ):
+            await research_sessions._portfolio_supervisor_call(
+                "fixture", "fixture", strategy_id, 1, asyncio.Lock()
+            )
+        assert len(seen) == 1
+        assert len(ledger["calls"]) == 1
+        review = record["supervisor_reviews"][0]
+        assert review["status"] == "failed"
+        assert "assessment" not in review
+        if unknown:
+            assert ledger["calls"][0]["status"] == "unknown"
+            assert ledger["blocked_reason"]
+            assert review["attempt_status"] == "unknown"
+        else:
+            assert ledger["calls"][0]["status"] == "settled"
+            assert ledger["calls"][0]["input_tokens"] == 100
+            assert ledger["calls"][0]["output_tokens"] == 5
+            assert review["attempt_status"] == "settled"
+
+    asyncio.run(exercise(False))
+    asyncio.run(exercise(True))
+    print("PASS actual Supervisor exact reservation and reported/unknown liability")
 
 
 def check_streamed_multisegment_completion() -> None:
@@ -668,6 +771,7 @@ def main() -> None:
     check_configuration()
     check_service()
     check_reserved_supervisor_wire()
+    check_reserved_supervisor_session()
     check_response_recovery()
     check_streamed_multisegment_completion()
     check_api()

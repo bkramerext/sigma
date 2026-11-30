@@ -18583,6 +18583,10 @@ async def _portfolio_supervisor_call(
     async with _portfolio_global_gate(session_id):
         # The same frozen account identity is validated before reservation and
         # again by the transport immediately before provider dispatch.
+        async with state_lock:
+            initial = _read(path, session_id)
+            if "matched_arm_admission" in initial:
+                chat.require_local_supervisor_wire_transport()
         credential = await auth_context()
         async with state_lock:
             record = _read(path, session_id)
@@ -18635,7 +18639,7 @@ async def _portfolio_supervisor_call(
                 ensure_ascii=False,
             ).encode("utf-8")
             hard_ledger = record.get("hard_budget_ledger")
-            reserved_wire = None
+            reserved_wire: chat.ReservedSupervisorWire | None = None
             repeated_text = (
                 "Heavy, attentive process supervision."
                 if mode == "heavy"
@@ -18643,9 +18647,15 @@ async def _portfolio_supervisor_call(
                 if mode == "light"
                 else "Observation only; never inject nudges, redirects or guidance."
             )
-            if "matched_arm_admission" in record:
-                marker = record["matched_arm_admission"]
-                cap = hard_ledger.get("output_tokens_per_call") if isinstance(hard_ledger, dict) else None
+            if "matched_arm_admission" in record or (
+                isinstance(hard_ledger, dict) and hard_ledger.get("strict_output_cap") is True
+            ):
+                marker = record.get("matched_arm_admission")
+                cap = (
+                    hard_ledger.get("output_tokens_per_call")
+                    if isinstance(hard_ledger, dict)
+                    else None
+                )
                 if (
                     not isinstance(marker, dict)
                     or marker.get("version") != "rq-bounded-arm-v1"
@@ -18658,6 +18668,7 @@ async def _portfolio_supervisor_call(
                     or cloud_research.billing_enabled()
                 ):
                     raise ProjectError("Bounded Supervisor requires an exact-wire API-key budget.")
+                chat.require_local_supervisor_wire_transport()
                 payload = chat.build_response_payload(
                     speaker="supervisor",
                     messages=pair,
@@ -18836,9 +18847,29 @@ async def _portfolio_supervisor_call(
                 review = next(
                     item for item in record["supervisor_reviews"] if item.get("id") == call_id
                 )
+                if reserved_wire is not None:
+                    saved_ledger = record.get("hard_budget_ledger")
+                    saved_marker = record.get("matched_arm_admission")
+                    calls = saved_ledger.get("calls", []) if isinstance(saved_ledger, dict) else []
+                    matches = [row for row in calls if row.get("call_id") == call_id]
+                    if (
+                        not isinstance(saved_marker, dict)
+                        or saved_marker.get("version") != "rq-bounded-arm-v1"
+                        or not isinstance(saved_ledger, dict)
+                        or saved_ledger.get("strict_output_cap") is not True
+                        or len(matches) != 1
+                        or matches[0].get("status") != "reserved"
+                        or matches[0].get("request_body_sha256") != reserved_wire.sha256
+                        or matches[0].get("request_body_bytes") != reserved_wire.byte_count
+                        or matches[0].get("output_token_reservation") != reserved_wire.output_cap
+                    ):
+                        raise ProjectError("Saved Supervisor wire reservation changed.")
                 review["attempt_status"] = "dispatched_unknown"
                 _save(path, record)
             provider_started = _provider_attempt_clock()
+            wire_kwargs: dict[str, Any] = (
+                {"reserved_wire": reserved_wire} if reserved_wire is not None else {}
+            )
             raw = await chat.respond(
                 speaker="supervisor",
                 messages=pair,
@@ -18852,8 +18883,8 @@ async def _portfolio_supervisor_call(
                 external_session_billing=True,
                 expected_mode=expected_mode,
                 expected_identity_hash=expected_identity,
-                **({"reserved_wire": reserved_wire} if reserved_wire is not None else {}),
                 return_raw_response=True,
+                **wire_kwargs,
             )
             response_observed = isinstance(raw, dict)
             raw_usage = raw.get("usage")
@@ -18882,6 +18913,13 @@ async def _portfolio_supervisor_call(
                 cache_observation["observed_reasoning_tokens"] = reasoning
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
+            if (
+                reserved_wire is not None
+                and usage is not None
+                and type(usage.get("output_tokens")) is int
+                and int(usage["output_tokens"] or 0) > reserved_wire.output_cap
+            ):
+                raise ProjectError("Supervisor response exceeded its reserved output ceiling.")
             text = chat._response_text(raw, model)
             assessment = session_supervisor.parse_assessment(text)
             if safe_process_policy:
@@ -18995,7 +19033,9 @@ async def _portfolio_supervisor_call(
                                 input_tokens=int(usage["input_tokens"] or 0),
                                 output_tokens=int(usage["output_tokens"] or 0),
                                 input_price_per_million=(
-                                    max(prices["input"], prices["cache_write"]) if prices else None
+                                    max(prices["input"], prices["cache_write"])
+                                    if prices and reserved_wire is None
+                                    else None
                                 ),
                             )
                         except BudgetExceeded:

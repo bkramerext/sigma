@@ -252,6 +252,18 @@ class ReservedSupervisorWire:
         return cls(hashlib.sha256(body).hexdigest(), len(body), cap)
 
 
+def require_local_supervisor_wire_transport() -> None:
+    """Reject alternate credential/worker paths before resolving a connection."""
+    from sigma import personal_browser
+
+    if (
+        cloud_workspaces.enabled()
+        or cloud_research.billing_enabled()
+        or personal_browser.enabled()
+    ):
+        raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
+
+
 def response_body(payload: dict[str, Any]) -> bytes:
     """Use HTTPX's own JSON encoding; send these exact bytes on the strict path."""
     return httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
@@ -353,10 +365,10 @@ async def respond(
         or not 1 <= reserved_wire.output_cap <= MAX_OUTPUT_TOKENS
         or type(reserved_wire.byte_count) is not int
         or reserved_wire.byte_count <= 0
-        or cloud_workspaces.enabled()
-        or cloud_research.billing_enabled()
     ):
         raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
+    if reserved_wire is not None:
+        require_local_supervisor_wire_transport()
 
     credential = await auth_context()
     if session_supervision and (
@@ -406,6 +418,9 @@ async def respond(
         exact_body = response_body(payload)
         if ReservedSupervisorWire.from_payload(payload) != reserved_wire:
             raise ProjectError("Reserved Supervisor request does not match the exact provider wire.")
+    stream_body: dict[str, Any] = (
+        {"content": exact_body} if exact_body is not None else {"json": payload}
+    )
     guard = hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest()
     attempt = None
     text = ""
@@ -455,11 +470,7 @@ async def respond(
                             else {}
                         ),
                     },
-                    **(
-                        {"content": exact_body}
-                        if exact_body is not None
-                        else {"json": payload}
-                    ),
+                    **stream_body,
                 ) as response,
             ):
                 if credential["mode"] == "chatgpt" and response.status_code == 200:
