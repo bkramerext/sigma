@@ -99,9 +99,7 @@ def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
     importance = row.get("importance")
     return (
         row["obligation_id"] not in protected
-        and not (
-            isinstance(importance, dict) and importance.get("level") == "objective_blocking"
-        )
+        and not (isinstance(importance, dict) and importance.get("level") == "objective_blocking")
         and row.get("epistemic_status") != "current_investigator_open_obligation"
     )
 
@@ -163,7 +161,7 @@ def restore_aliases(
         raise ValueError("Unknown obligation curation checkpoint")
     groups = checkpoint.get("groups")
     if not isinstance(groups, list):
-        raise ValueError("Invalid obligation curation checkpoint")
+        raise TypeError("Invalid obligation curation checkpoint")
     raw = {
         "base_revision": checkpoint.get("base_revision"),
         "operations": [
@@ -178,11 +176,7 @@ def restore_aliases(
     validated = validate_curation(ledger, raw)
     if validated != checkpoint:
         raise ValueError("Inconsistent obligation curation checkpoint")
-    return {
-        alias: group["canonical_id"]
-        for group in groups
-        for alias in group["alias_ids"]
-    }
+    return {alias: group["canonical_id"] for group in groups for alias in group["alias_ids"]}
 
 
 def deterministic_curation(

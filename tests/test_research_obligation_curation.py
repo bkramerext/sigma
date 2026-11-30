@@ -48,9 +48,7 @@ class CurationTests(unittest.TestCase):
         ]
         original = deepcopy(ledger)
         checkpoint = validate_curation(ledger, proposal(ledger, ["b", "a"]))
-        self.assertEqual(
-            checkpoint, validate_curation(ledger[::-1], proposal(ledger, ["a", "b"]))
-        )
+        self.assertEqual(checkpoint, validate_curation(ledger[::-1], proposal(ledger, ["a", "b"])))
         self.assertEqual(restore_aliases(ledger, json.loads(json.dumps(checkpoint))), {"b": "a"})
         self.assertEqual(ledger, original)
         self.assertEqual([item["status"] for item in ledger], ["unresolved", "unresolved"])
