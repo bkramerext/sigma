@@ -14,6 +14,8 @@ from typing import Any, Literal
 from sigma.obligation_lifecycle import OPEN_STATES
 
 ATTENTION_VERSION = "attention-v1"
+ATTENTION_V2 = "attention-v2"
+ATTENTION_VERSIONS = (ATTENTION_VERSION, ATTENTION_V2)
 DEFAULT_ACTIVE_LIMIT = 48
 
 AttentionState = Literal["active", "deferred", "deprioritized"]
@@ -45,6 +47,7 @@ def project_attention(
     protected_ids: frozenset[str] = frozenset(),
     prioritized_ids: frozenset[str] = frozenset(),
     deprioritized_ids: frozenset[str] = frozenset(),
+    policy_version: str = ATTENTION_VERSION,
 ) -> AttentionProjection:
     """Bound routine attention without treating an omitted note as resolved.
 
@@ -52,6 +55,8 @@ def project_attention(
     incomplete text are protected. Uncertain importance is not low importance.
     Only explicitly nonblocking administrative work is deprioritized by type.
     """
+    if policy_version not in ATTENTION_VERSIONS:
+        raise ValueError("Unknown attention policy")
     if type(active_limit) is not int or not 1 <= active_limit <= 512:
         raise ValueError("Invalid attention limit")
     ids = [row.get("obligation_id") for row in ledger]
@@ -106,9 +111,22 @@ def project_attention(
 
     protected_count = len([row for row in entries.values() if row.state == "active"])
     available = max(0, active_limit - protected_count)
-    # Retain the existing newest-first tie-break for unclassified routine work.
-    # No inferred significance ranking or semantic grouping is introduced here.
-    routine.sort(key=lambda identifier: identifier in prioritized_ids)
+
+    # Prefer explicitly actionable, feasible requirements to unclassified
+    # recent notes, and explicitly nonblocking follow-up last. Model priority
+    # remains advisory and can only choose from this feasible routine set.
+    def priority(identifier: str) -> tuple[bool, bool, bool]:
+        row = by_id[identifier]
+        importance = row.get("importance")
+        nonblocking = isinstance(importance, dict) and (
+            importance.get("level") == "nonblocking_followup"
+        )
+        return not nonblocking, row.get("status") == "actionable", identifier in prioritized_ids
+
+    if policy_version == ATTENTION_VERSION:
+        routine.sort(key=lambda identifier: identifier in prioritized_ids)
+    else:
+        routine.sort(key=priority)
     selected = set(routine[-available:]) if available else set()
     for identifier in routine:
         entries[identifier] = AttentionEntry(
@@ -154,6 +172,7 @@ def dispatch_projection(
     prioritized_ids: frozenset[str] = frozenset(),
     deprioritized_ids: frozenset[str] = frozenset(),
     protected_ids: frozenset[str] = frozenset(),
+    policy_version: str = ATTENTION_VERSION,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Select dispatch copies only; retain prerequisites and negative dispositions.
 
@@ -166,6 +185,7 @@ def dispatch_projection(
         prioritized_ids=prioritized_ids,
         deprioritized_ids=deprioritized_ids,
         protected_ids=protected_ids,
+        policy_version=policy_version,
     )
     active = set(projection.active_ids)
     protected = (
@@ -196,7 +216,7 @@ def dispatch_projection(
         else:
             omitted.append(identifier)
     diagnostic = {
-        "version": ATTENTION_VERSION,
+        "version": policy_version,
         "available_ledger_count": len(ledger),
         "open_count": len(projection.entries),
         "active_count_before_wire_budget": len(active),
@@ -217,4 +237,9 @@ def dispatch_projection(
         "protected_overflow": projection.protected_overflow,
         "qualification": "Attention only; omitted requirements remain in saved scientific history.",
     }
+    if policy_version == ATTENTION_V2:
+        diagnostic["reason_counts"] = {
+            reason: sum(item.reason == reason for item in projection.entries)
+            for reason in sorted({item.reason for item in projection.entries})
+        }
     return selected, omitted, diagnostic

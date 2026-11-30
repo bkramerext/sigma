@@ -9,7 +9,7 @@ from sigma.research_curation_requests import (
     restore_delta,
     validate_result,
 )
-from sigma.research_obligation_attention import dispatch_projection
+from sigma.research_obligation_attention import ATTENTION_V2, dispatch_projection
 
 
 def ledger():
@@ -80,7 +80,7 @@ class CurationRequestTests(unittest.TestCase):
     def test_replayed_attention_changes_projection_not_science(self):
         rows = ledger()
         original = deepcopy(rows)
-        request = plan(rows)
+        request = plan(rows, policy_version=ATTENTION_V2)
         raw = {
             "base_revision": request["base_revision"],
             "groups": [],
@@ -93,15 +93,20 @@ class CurationRequestTests(unittest.TestCase):
                 }
             ],
         }
-        delta = validate_result(rows, request, raw, active_limit=5)
+        delta = validate_result(rows, request, raw, active_limit=5, policy_version=ATTENTION_V2)
         attempt = {
             "status": "completed",
+            "attempt_status": "settled",
+            "strategy_id": request["strategy_id"],
+            "cycle": request["cycle"],
             "request_id": request["request_id"],
             "plan": request,
             "response": raw,
             "delta": delta,
         }
-        _, prioritized, deprioritized = restore_delta(rows, attempt, active_limit=5)
+        _, prioritized, deprioritized = restore_delta(
+            rows, attempt, active_limit=5, policy_version=ATTENTION_V2
+        )
         baseline, _, _ = dispatch_projection(rows, active_limit=5)
         treatment, _, _ = dispatch_projection(
             rows, active_limit=5, prioritized_ids=prioritized, deprioritized_ids=deprioritized
@@ -110,13 +115,39 @@ class CurationRequestTests(unittest.TestCase):
         self.assertIn("o00", {row["obligation_id"] for row in treatment})
         self.assertEqual(len(treatment), len(baseline))
         self.assertEqual(rows, original)
+        # A pre-v2 completed result does not have the new settlement/slot fields.
+        legacy_request = plan(rows)
+        legacy_delta = validate_result(rows, legacy_request, raw, active_limit=5)
+        legacy_attempt = {
+            "status": "completed",
+            "request_id": legacy_request["request_id"],
+            "plan": legacy_request,
+            "response": raw,
+            "delta": legacy_delta,
+        }
+        self.assertEqual(restore_delta(rows, legacy_attempt, active_limit=5)[1], prioritized)
         with self.assertRaises(ValueError):
-            restore_delta(rows, {**attempt, "status": "unknown"}, active_limit=5)
-        with self.assertRaises(ValueError):
-            restore_delta(rows, {**attempt, "delta": {}}, active_limit=5)
+            restore_delta(rows, legacy_attempt, active_limit=5, policy_version=ATTENTION_V2)
         with self.assertRaises(ValueError):
             restore_delta(
-                rows, {**attempt, "plan": {**request, "supplied_ids": ["o00"]}}, active_limit=5
+                rows, {**attempt, "status": "unknown"}, active_limit=5, policy_version=ATTENTION_V2
+            )
+        for changes in (
+            {"attempt_status": "unknown"},
+            {"strategy_id": "foreign"},
+            {"cycle": request["cycle"] + 1},
+            {"delta": {}},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                restore_delta(
+                    rows, {**attempt, **changes}, active_limit=5, policy_version=ATTENTION_V2
+                )
+        with self.assertRaises(ValueError):
+            restore_delta(
+                rows,
+                {**attempt, "plan": {**request, "supplied_ids": ["o00"]}},
+                active_limit=5,
+                policy_version=ATTENTION_V2,
             )
 
     def test_exact_scoped_attention_and_atomic_rejection(self):

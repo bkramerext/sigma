@@ -17,7 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sigma.obligation_lifecycle import OPEN_STATES
-from sigma.research_obligation_attention import project_attention
+from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION, project_attention
 from sigma.research_obligation_curation import (
     AliasProposal,
     ledger_revision,
@@ -26,6 +26,17 @@ from sigma.research_obligation_curation import (
 )
 
 VERSION = "curation-request-v1"
+VERSION_V2 = "curation-request-v2"
+
+
+def _request_version(policy_version: str) -> str:
+    if policy_version == ATTENTION_VERSION:
+        return VERSION
+    if policy_version == ATTENTION_V2:
+        return VERSION_V2
+    raise ValueError("Unknown curation request policy")
+
+
 INSTRUCTIONS = (
     "Review only the supplied scoped obligations for administrative attention. "
     "Propose grouping only if the propositions have the same scope, assumptions, "
@@ -149,6 +160,7 @@ def prepare_request(
     mode: str,
     attempts: Sequence[Mapping[str, Any]],
     session_id: str = "",
+    policy_version: str = ATTENTION_VERSION,
 ) -> dict[str, Any]:
     """Return a bounded plan or a reason to use deterministic attention.
 
@@ -156,6 +168,7 @@ def prepare_request(
     A stable scientific-candidate fingerprint ignores repeated source-pointer
     churn, whereas the exact ledger revision guards acceptance of any result.
     """
+    version = _request_version(policy_version)
     if not policy.enabled:
         return {"status": "fallback", "reason": "disabled"}
     if cycle < 2 or mode not in {"api_key", "chatgpt"} or not model or not effort:
@@ -165,7 +178,7 @@ def prepare_request(
         return {"status": "fallback", "reason": "call_limit"}
     if previous and cycle - int(previous[-1]["cycle"]) < policy.minimum_cycle_gap:
         return {"status": "fallback", "reason": "frequency_limit"}
-    projection = project_attention(ledger, active_limit=active_limit)
+    projection = project_attention(ledger, active_limit=active_limit, policy_version=policy_version)
     protected = {item.obligation_id for item in projection.entries if item.reason == "protected"}
     candidates = [
         _candidate(row)
@@ -235,7 +248,7 @@ def prepare_request(
     ids = [row["obligation_id"] for row in selected]
     request_id = _digest(
         {
-            "version": VERSION,
+            "version": version,
             "session_id": session_id,
             "strategy_id": strategy_id,
             "cycle": cycle,
@@ -245,7 +258,7 @@ def prepare_request(
     )
     return {
         "status": "prepared",
-        "version": VERSION,
+        "version": version,
         "request_id": request_id,
         "session_id": session_id,
         "strategy_id": strategy_id,
@@ -268,11 +281,14 @@ def validate_result(
     raw: Mapping[str, Any],
     *,
     active_limit: int,
+    policy_version: str = ATTENTION_VERSION,
 ) -> dict[str, Any]:
     """Atomically accept a grounded administrative delta or reject it in full."""
+    version = _request_version(policy_version)
     result = AdministrativeResult.model_validate(raw)
     if (
         plan.get("status") != "prepared"
+        or (policy_version == ATTENTION_V2 and plan.get("version") != version)
         or result.base_revision != plan.get("base_revision")
         or result.base_revision != ledger_revision(ledger)
     ):
@@ -281,7 +297,7 @@ def validate_result(
     by_id = {row["obligation_id"]: row for row in ledger}
     if not supplied <= by_id.keys():
         raise ValueError("Unknown supplied obligation")
-    projection = project_attention(ledger, active_limit=active_limit)
+    projection = project_attention(ledger, active_limit=active_limit, policy_version=policy_version)
     protected = {item.obligation_id for item in projection.entries if item.reason == "protected"}
     grouped = {identifier for group in result.groups for identifier in group.obligation_ids}
     if not grouped <= supplied:
@@ -292,6 +308,7 @@ def validate_result(
             "base_revision": result.base_revision,
             "operations": [group.model_dump() for group in result.groups],
         },
+        policy_version=policy_version,
     )
     seen: set[str] = set()
     attention = []
@@ -305,7 +322,11 @@ def validate_result(
         ):
             raise ValueError("Invalid administrative attention target")
         row = by_id[identifier]
-        if row.get("text") != operation.exact_text or row.get("text_complete") is not True:
+        if (
+            (policy_version == ATTENTION_V2 and row.get("status") not in OPEN_STATES)
+            or row.get("text") != operation.exact_text
+            or row.get("text_complete") is not True
+        ):
             raise ValueError("Administrative attention proposal lacks exact supplied text")
         importance = row.get("importance")
         if operation.operation == "deprioritize" and not (
@@ -316,7 +337,7 @@ def validate_result(
         attention.append(operation.model_dump())
     attention.sort(key=lambda item: item["obligation_id"])
     delta = {
-        "version": VERSION,
+        "version": version,
         "request_id": plan["request_id"],
         "base_revision": result.base_revision,
         "group_checkpoint": checkpoint,
@@ -330,6 +351,7 @@ def restore_delta(
     attempt: Mapping[str, Any],
     *,
     active_limit: int,
+    policy_version: str = ATTENTION_VERSION,
 ) -> tuple[dict[str, Any], frozenset[str], frozenset[str]]:
     """Restore only a settled, matching and independently validated proposal.
 
@@ -337,21 +359,30 @@ def restore_delta(
     the original bounded input. Neither a stale revision nor a pending or
     unknown dispatch can steer attention.
     """
-    if attempt.get("status") != "completed":
-        raise ValueError("Administrative curation did not complete")
+    version = _request_version(policy_version)
+    strict = policy_version == ATTENTION_V2
+    if attempt.get("status") != "completed" or (
+        strict and attempt.get("attempt_status") != "settled"
+    ):
+        raise ValueError("Administrative curation did not settle and complete")
     plan = attempt.get("plan")
     raw = attempt.get("response")
     delta = attempt.get("delta")
     if not isinstance(plan, dict) or not isinstance(raw, dict) or not isinstance(delta, dict):
         raise TypeError("Invalid saved administrative curation result")
-    if plan.get("version") != VERSION or plan.get("request_id") != attempt.get("request_id"):
+    if (
+        plan.get("version") != version
+        or plan.get("request_id") != attempt.get("request_id")
+        or (strict and plan.get("strategy_id") != attempt.get("strategy_id"))
+        or (strict and plan.get("cycle") != attempt.get("cycle"))
+    ):
         raise ValueError("Administrative curation request identity mismatch")
     payload = plan.get("payload")
     if not isinstance(payload, dict):
         raise TypeError("Invalid saved administrative curation payload")
     expected = _digest(
         {
-            "version": VERSION,
+            "version": version,
             "strategy_id": plan.get("strategy_id"),
             "cycle": plan.get("cycle"),
             "revision": plan.get("base_revision"),
@@ -361,7 +392,7 @@ def restore_delta(
     if "session_id" in plan:
         expected = _digest(
             {
-                "version": VERSION,
+                "version": version,
                 "session_id": plan["session_id"],
                 "strategy_id": plan.get("strategy_id"),
                 "cycle": plan.get("cycle"),
@@ -381,11 +412,13 @@ def restore_delta(
     by_id = {row["obligation_id"]: row for row in ledger}
     if any(row != _candidate(by_id[row["obligation_id"]]) for row in wire["obligations"]):
         raise ValueError("Administrative curation supplied text mismatch")
-    validated = validate_result(ledger, plan, raw, active_limit=active_limit)
+    validated = validate_result(
+        ledger, plan, raw, active_limit=active_limit, policy_version=policy_version
+    )
     if validated != delta:
         raise ValueError("Administrative curation delta integrity mismatch")
     checkpoint = validated["group_checkpoint"]
-    restore_aliases(ledger, checkpoint)
+    restore_aliases(ledger, checkpoint, policy_version=policy_version)
     prioritized = frozenset(
         row["obligation_id"] for row in validated["attention"] if row["operation"] == "prioritize"
     )

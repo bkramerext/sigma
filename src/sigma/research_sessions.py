@@ -189,7 +189,8 @@ from sigma.research_method_sources import (
     select_method_sources,
 )
 from sigma.research_obligation_attention import (
-    ATTENTION_VERSION,
+    ATTENTION_V2,
+    ATTENTION_VERSIONS,
     DEFAULT_ACTIVE_LIMIT,
     dispatch_projection,
 )
@@ -4850,6 +4851,26 @@ def _role_input_audit(
         ),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
+            {
+                "obligation_attention_wire": {
+                    **deepcopy(context["context_manifest"]["obligation_attention"]),
+                    "wire_count": len(context.get("obligation_ledger", [])),
+                    "wire_obligation_bytes": len(
+                        json.dumps(
+                            context.get("obligation_ledger", []),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    ),
+                    "request_body_bytes": len(encoded),
+                    "wire_obligation_bytes_qualification": "Inner JSON array, before outer escaping",
+                }
+            }
+            if context.get("context_manifest", {}).get("obligation_attention", {}).get("version")
+            == ATTENTION_V2
+            else {}
+        ),
+        **(
             {"obligation_curation_checkpoint": deepcopy(context.obligation_curation_checkpoint)}
             if isinstance(context, EvidenceContext)
             and context.obligation_curation_checkpoint is not None
@@ -7923,7 +7944,7 @@ async def start_session(
     if context_policy not in (LEGACY_VERSION, TARGETED_CONTEXT_VERSION):
         raise ProjectError("Unknown targeted research context policy")
     attention_version = os.environ.get("SIGMA_OBLIGATION_ATTENTION", LEGACY_VERSION)
-    if attention_version not in (LEGACY_VERSION, ATTENTION_VERSION):
+    if attention_version not in (LEGACY_VERSION, *ATTENTION_VERSIONS):
         raise ProjectError("Unknown obligation attention version")
     try:
         attention_limit = int(
@@ -7934,7 +7955,7 @@ async def start_session(
     if not 1 <= attention_limit <= 512:
         raise ProjectError("Invalid obligation attention limit")
     try:
-        curation_policy = frozen_request_policy() if attention_version == ATTENTION_VERSION else {}
+        curation_policy = frozen_request_policy() if attention_version in ATTENTION_VERSIONS else {}
     except (TypeError, ValueError) as exc:
         raise ProjectError("Invalid administrative curation policy") from exc
     if type(browser_presence_required) is not bool:
@@ -8335,7 +8356,7 @@ async def start_session(
                 diagnostics=cloud_research.billing_enabled(),
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
                 attention_snapshot=(
-                    attention_version == ATTENTION_VERSION
+                    attention_version in ATTENTION_VERSIONS
                     and paired_scheduler
                     and not frozen_session_settings.get("brainstorm_mode")
                 ),
@@ -8371,7 +8392,7 @@ async def start_session(
                     if iteration_policy == ADAPTIVE_POLICY_VERSION:
                         record["iteration_policy_version"] = iteration_policy
                         record["iteration_policy_config"] = adaptive_policy_config()
-                    if attention_version == ATTENTION_VERSION:
+                    if attention_version in ATTENTION_VERSIONS:
                         record["obligation_attention"] = {
                             "version": attention_version,
                             "active_limit": attention_limit,
@@ -10566,7 +10587,7 @@ def _agent_context(
     attention_config = record.get("obligation_attention")
     attention_enabled = (
         isinstance(attention_config, dict)
-        and attention_config.get("version") == ATTENTION_VERSION
+        and attention_config.get("version") in ATTENTION_VERSIONS
         and record.get("obligation_lifecycle_version") == 1
     )
     obligations, omitted_obligation_count, omitted_obligation_ids = _obligation_ledger(
@@ -10596,7 +10617,8 @@ def _agent_context(
     if attention_enabled and isinstance(attention_config, dict):
         if attention_config.get("model_curation_enabled") is True:
             curation_ledger = deepcopy(obligations)
-        curation_checkpoint = deterministic_curation(obligations)
+        policy_version = attention_config["version"]
+        curation_checkpoint = deterministic_curation(obligations, policy_version=policy_version)
         # Only an already-authorized, targeted human intervention can override
         # administrative attention; no model text can activate this command.
         targeted_guidance = (
@@ -10635,16 +10657,25 @@ def _agent_context(
             if attempt is not None:
                 try:
                     checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
-                        obligations, attempt, active_limit=attention_config["active_limit"]
+                        obligations,
+                        attempt,
+                        active_limit=attention_config["active_limit"],
+                        policy_version=policy_version,
                     )
                     proposed_checkpoint = checkpoint
                     curation_source = "validated_auxiliary"
                 except (KeyError, TypeError, ValueError, AttributeError):
                     curation_source = "deterministic_fallback"
         curation_checkpoint = combine_checkpoints(
-            obligations, curation_checkpoint, proposed_checkpoint, protected_ids=reactivated
+            obligations,
+            curation_checkpoint,
+            proposed_checkpoint,
+            protected_ids=reactivated,
+            policy_version=policy_version,
         )
-        curated_rows, aliases = curated_dispatch_rows(obligations, curation_checkpoint)
+        curated_rows, aliases = curated_dispatch_rows(
+            obligations, curation_checkpoint, policy_version=policy_version
+        )
         # A request to prioritize an equivalent alias may prioritize its
         # canonical note. Deprioritize only when every grouped member was
         # explicitly authorized; never hide a human-reactivated obligation.
@@ -10669,6 +10700,7 @@ def _agent_context(
             prioritized_ids=prioritized_ids,
             deprioritized_ids=deprioritized_ids,
             protected_ids=reactivated,
+            policy_version=policy_version,
         )
         attention_diagnostic["human_reactivated_ids"] = sorted(reactivated)
         attention_diagnostic["curation_source"] = curation_source
@@ -12035,7 +12067,8 @@ def _accepted_obligation_basis(
         if (
             not isinstance(context, dict)
             or not isinstance(context.get("evidence_catalog"), dict)
-            or context.get("strategy_id") != artifact.get("strategy_id")
+            or not isinstance(context.get("strategy"), dict)
+            or context["strategy"].get("id") != artifact.get("strategy_id")
             or payload.get("text", {}).get("format", {}).get("name") != "research_skeptic"
         ):
             return "accepted_basis_unavailable"

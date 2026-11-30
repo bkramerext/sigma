@@ -73,6 +73,7 @@ def bound_attention_manifest(context: dict[str, Any], *, limit: int) -> None:
 
     # Only optional diagnostic arrays, not actual evidence or scientific input.
     pointers = [
+        (manifest, "obligation_source_omissions", "obligation_source_omissions"),
         (attention, "reopening_conditions", "obligation_attention.reopening_conditions"),
         (attention, "human_reactivated_ids", "obligation_attention.human_reactivated_ids"),
     ]

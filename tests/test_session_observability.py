@@ -1501,7 +1501,7 @@ def _test_canonical_resolution_export(path: Any) -> None:
         "skeptic_output": output,
     }
     wire_context = {
-        "strategy_id": strategy_id,
+        "strategy": {"id": strategy_id},
         "scheduler_version": 2,
         "prior_artifacts": [proof],
         "obligation_ledger": [{"obligation_id": "o1", "status": "unresolved"}],

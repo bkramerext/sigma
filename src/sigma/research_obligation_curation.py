@@ -2,8 +2,9 @@
 
 A proposal is not an authoritative obligation event. Only a verifiably
 equivalent scoped proposition can be consolidated by the initial policy.
-Unsupported semantic/subsumption suggestions remain separate, even when a
-model reports high confidence. The caller owns persistence and dispatch.
+Only finite, independently checkable semantic rules are allowed; unsupported
+suggestions remain separate even when a model reports high confidence. The
+caller owns persistence and dispatch.
 """
 
 from __future__ import annotations
@@ -17,10 +18,19 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sigma.obligation_lifecycle import OPEN_STATES, proposition
-from sigma.research_obligation_attention import prerequisite_ids
+from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION, prerequisite_ids
 
 VERSION = "attention-curation-v1"
+VERSION_V2 = "attention-curation-v2"
 MAX_OPERATIONS = 24
+
+
+def _checkpoint_version(policy_version: str) -> str:
+    if policy_version == ATTENTION_VERSION:
+        return VERSION
+    if policy_version == ATTENTION_V2:
+        return VERSION_V2
+    raise ValueError("Unknown curation policy")
 
 
 class AliasProposal(BaseModel):
@@ -74,11 +84,67 @@ def _scope(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return scope
 
 
-def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
+# Recognize a deliberately finite grammar of atomic real-order propositions.
+# This does not lowercase symbols, normalize arbitrary mathematical prose, or
+# infer a domain from an inequality. All scope/evidence checks remain exact.
+_ORDER_WORDS = {
+    "positive": ">",
+    "strictly positive": ">",
+    "negative": "<",
+    "strictly negative": "<",
+    "nonnegative": ">=",
+    "nonpositive": "<=",
+}
+_REVERSE_ORDER = {">": "<", "<": ">", ">=": "<=", "<=": ">="}
+_REAL_VARIABLE = r"[A-Za-z][A-Za-z0-9_]*"
+_INTEGER = r"(?:0|-?[1-9][0-9]{0,8})"
+_ORDER_PHRASES = {
+    "greater than": ">",
+    "strictly greater than": ">",
+    "less than": "<",
+    "strictly less than": "<",
+    "at least": ">=",
+    "at most": "<=",
+}
+
+
+def _semantic_proposition(
+    original: tuple[str, str], assumptions: tuple[str, ...]
+) -> tuple[str, str]:
+    operator, body = original
+    if operator not in {"prove", "whether"}:
+        return original
+    words = re.fullmatch(rf"({_REAL_VARIABLE}) is (.+)", body)
+    forward = re.fullmatch(rf"({_REAL_VARIABLE}) (>=|<=|>|<) ({_INTEGER})", body)
+    reverse = re.fullmatch(rf"({_INTEGER}) (>=|<=|>|<) ({_REAL_VARIABLE})", body)
+    phrase = re.fullmatch(rf"({_REAL_VARIABLE}) is (.+) ({_INTEGER})", body)
+    if words and words[2] in _ORDER_WORDS:
+        variable, relation, threshold = words[1], _ORDER_WORDS[words[2]], "0"
+    elif forward:
+        variable, relation, threshold = forward[1], forward[2], forward[3]
+    elif reverse:
+        variable, relation, threshold = reverse[3], _REVERSE_ORDER[reverse[2]], reverse[1]
+    elif phrase and phrase[2] in _ORDER_PHRASES:
+        variable, relation, threshold = phrase[1], _ORDER_PHRASES[phrase[2]], phrase[3]
+    else:
+        return original
+    if not {f"{variable} is real", f"{variable} ∈ ℝ"}.intersection(assumptions):
+        return original
+    if {f"{variable} is not real", f"{variable} ∉ ℝ"}.intersection(assumptions):
+        return original
+    # Prefix with a distinct operator so arbitrary literal text cannot collide
+    # with a normalized proposition. No logical implication beyond this rule.
+    return f"{operator}:real_order", f"{variable} {relation} {threshold}"
+
+
+def _signature(
+    row: Mapping[str, Any], *, semantic: bool = False, strict: bool = False
+) -> tuple[Any, ...] | None:
     scope = _scope(row)
     text = row.get("text")
     if (
         scope is None
+        or (strict and not all(scope))
         or not isinstance(text, str)
         or not text.strip()
         or row.get("text_complete") is not True
@@ -93,7 +159,41 @@ def _signature(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
         sets.append(tuple(sorted(set(values))))
     importance = row.get("importance")
     level = importance.get("level") if isinstance(importance, dict) else None
-    return scope, proposition(text), row.get("status"), row.get("kind"), level, *sets
+    claim = proposition(text)
+    if semantic:
+        claim = _semantic_proposition(claim, sets[0])
+    return scope, claim, row.get("status"), row.get("kind"), level, *sets
+
+
+def _dependencies_valid(row: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Unknown, cyclic or cross-scope dependencies cannot authorize grouping."""
+    scope = _scope(row)
+    pending = [(row["obligation_id"], False)]
+    visiting: set[str] = set()
+    finished: set[str] = set()
+    while pending:
+        identifier, leaving = pending.pop()
+        if leaving:
+            visiting.remove(identifier)
+            finished.add(identifier)
+            continue
+        if identifier in finished:
+            continue
+        if identifier in visiting or identifier not in by_id:
+            return False
+        dependency = by_id[identifier]
+        values = dependency.get("depends_on", [])
+        if (
+            _scope(dependency) != scope
+            or not isinstance(values, list)
+            or any(not isinstance(value, str) or not value for value in values)
+            or len(set(values)) != len(values)
+        ):
+            return False
+        visiting.add(identifier)
+        pending.append((identifier, True))
+        pending.extend((value, False) for value in values)
+    return True
 
 
 def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
@@ -125,7 +225,10 @@ def _strictly_subsumes(stronger: tuple[Any, ...], weaker: tuple[Any, ...]) -> bo
 
 
 def validate_curation(
-    ledger: Sequence[Mapping[str, Any]], raw: Mapping[str, Any]
+    ledger: Sequence[Mapping[str, Any]],
+    raw: Mapping[str, Any],
+    *,
+    policy_version: str = ATTENTION_VERSION,
 ) -> dict[str, Any]:
     """Validate the entire batch before returning a replayable attention delta.
 
@@ -133,6 +236,8 @@ def validate_curation(
     transitive alias chains, or ungrounded subsumption are accepted. A later
     policy may accept additional explicitly verified semantic certificates.
     """
+    version = _checkpoint_version(policy_version)
+    strict = policy_version == ATTENTION_V2
     proposal = CurationProposal.model_validate(raw)
     revision = ledger_revision(ledger)
     if proposal.base_revision != revision:
@@ -150,14 +255,21 @@ def validate_curation(
             or protected.intersection(identifiers)
         ):
             raise ValueError("Invalid, overlapping or protected attention group")
-        signatures = [_signature(by_id[item]) for item in identifiers]
+        signatures = [_signature(by_id[item], strict=strict) for item in identifiers]
         if any(item is None for item in signatures):
             raise ValueError("Obligation scope or proposition is incomplete")
         canonical = identifiers[0]
         verification = "exact_scoped_proposition_v1"
         if operation.operation == "equivalence":
             if any(item != signatures[0] for item in signatures):
-                raise ValueError("Obligation equivalence is not established")
+                if not strict:
+                    raise ValueError("Obligation equivalence is not established")
+                semantic = [
+                    _signature(by_id[item], semantic=True, strict=True) for item in identifiers
+                ]
+                if any(item is None or item != semantic[0] for item in semantic):
+                    raise ValueError("Obligation equivalence is not established")
+                verification = "scoped_real_order_v1"
         else:
             # The canonical attention entry must be the *stronger* obligation,
             # not simply the lexicographically first identity.
@@ -177,8 +289,12 @@ def validate_curation(
             verification = "exact_conjunction_proof_v1"
         # Do not hide critical or current scientific requirements, even when
         # their literal propositions match.
-        if any(not _eligible(by_id[identifier], protected) for identifier in identifiers):
-            raise ValueError("Critical obligations cannot become attention aliases")
+        if any(
+            not _eligible(by_id[identifier], protected)
+            or (strict and not _dependencies_valid(by_id[identifier], by_id))
+            for identifier in identifiers
+        ):
+            raise ValueError("Critical obligations cannot become aliases")
         seen.update(identifiers)
         groups.append(
             {
@@ -189,15 +305,22 @@ def validate_curation(
             }
         )
     groups.sort(key=lambda group: group["canonical_id"])
-    checkpoint = {"version": VERSION, "base_revision": revision, "groups": groups}
+    checkpoint = {"version": version, "base_revision": revision, "groups": groups}
     return {**checkpoint, "operation_id": _digest(checkpoint)}
 
 
 def restore_aliases(
-    ledger: Sequence[Mapping[str, Any]], checkpoint: Mapping[str, Any]
+    ledger: Sequence[Mapping[str, Any]],
+    checkpoint: Mapping[str, Any],
+    *,
+    policy_version: str | None = None,
 ) -> dict[str, str]:
     """Revalidate a stored administrative checkpoint without executing a model."""
-    if checkpoint.get("version") != VERSION:
+    if policy_version is None:
+        policy_version = (
+            ATTENTION_V2 if checkpoint.get("version") == VERSION_V2 else ATTENTION_VERSION
+        )
+    if checkpoint.get("version") != _checkpoint_version(policy_version):
         raise ValueError("Unknown obligation curation checkpoint")
     groups = checkpoint.get("groups")
     if not isinstance(groups, list):
@@ -217,7 +340,7 @@ def restore_aliases(
             for group in groups
         ],
     }
-    validated = validate_curation(ledger, raw)
+    validated = validate_curation(ledger, raw, policy_version=policy_version)
     if validated != checkpoint:
         raise ValueError("Inconsistent obligation curation checkpoint")
     return {alias: group["canonical_id"] for group in groups for alias in group["alias_ids"]}
@@ -225,36 +348,65 @@ def restore_aliases(
 
 def deterministic_curation(
     ledger: Sequence[Mapping[str, Any]],
+    *,
+    policy_version: str = ATTENTION_VERSION,
 ) -> dict[str, Any]:
     """Find only independently checkable groups, never model-inferred truth."""
     protected = prerequisite_ids(ledger)
+    _checkpoint_version(policy_version)
+    strict = policy_version == ATTENTION_V2
     by_signature: dict[tuple[Any, ...], list[str]] = {}
+    by_id = {row["obligation_id"]: row for row in ledger}
     for row in ledger:
-        signature = _signature(row)
-        if signature is not None and _eligible(row, protected):
+        signature = _signature(row, semantic=strict, strict=strict)
+        if (
+            signature is not None
+            and _eligible(row, protected)
+            and (not strict or _dependencies_valid(row, by_id))
+        ):
             by_signature.setdefault(signature, []).append(row["obligation_id"])
     operations = []
     for identifiers in sorted(sorted(group) for group in by_signature.values()):
         for start in range(0, len(identifiers), 8):
             batch = identifiers[start : start + 8]
             if len(batch) >= 2 and len(operations) < MAX_OPERATIONS:
+                exact = [_signature(by_id[identifier]) for identifier in batch]
+                reason = (
+                    "Identical scoped proposition under conservative equivalence rules."
+                    if all(item == exact[0] for item in exact)
+                    else "Equivalent real-order proposition under exact scope and evidence rules."
+                )
                 operations.append(
                     {
                         "operation": "equivalence",
                         "obligation_ids": batch,
-                        "rationale": "Identical scoped proposition under conservative equivalence rules.",
+                        "rationale": reason,
                     }
                 )
     return validate_curation(
-        ledger, {"base_revision": ledger_revision(ledger), "operations": operations}
+        ledger,
+        {"base_revision": ledger_revision(ledger), "operations": operations},
+        policy_version=policy_version,
     )
 
 
 def curated_dispatch_rows(
-    ledger: list[dict[str, Any]], checkpoint: Mapping[str, Any]
+    ledger: list[dict[str, Any]],
+    checkpoint: Mapping[str, Any],
+    *,
+    policy_version: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    aliases = restore_aliases(ledger, checkpoint)
-    return [row for row in ledger if row["obligation_id"] not in aliases], aliases
+    aliases = restore_aliases(ledger, checkpoint, policy_version=policy_version)
+    if checkpoint.get("version") == VERSION:
+        return [row for row in ledger if row["obligation_id"] not in aliases], aliases
+    # Preserve the original canonical row, not a synthesized proof claim.
+    # Its attention position reflects the newest occurrence in its group.
+    positions = {row["obligation_id"]: index for index, row in enumerate(ledger)}
+    for alias, canonical in aliases.items():
+        positions[canonical] = max(positions[canonical], positions[alias])
+    selected = [row for row in ledger if row["obligation_id"] not in aliases]
+    selected.sort(key=lambda row: positions[row["obligation_id"]])
+    return selected, aliases
 
 
 def combine_checkpoints(
@@ -263,6 +415,7 @@ def combine_checkpoints(
     proposed: Mapping[str, Any],
     *,
     protected_ids: frozenset[str] = frozenset(),
+    policy_version: str = ATTENTION_VERSION,
 ) -> dict[str, Any]:
     """Retain verified default groups; prioritize stronger verified proposals.
 
@@ -270,8 +423,8 @@ def combine_checkpoints(
     are not chained or partially applied. Both original checkpoints are
     validated before the combined administrative operation is constructed.
     """
-    restore_aliases(ledger, deterministic)
-    restore_aliases(ledger, proposed)
+    restore_aliases(ledger, deterministic, policy_version=policy_version)
+    restore_aliases(ledger, proposed, policy_version=policy_version)
     seen: set[str] = set(protected_ids)
     operations = []
     for checkpoint in (proposed, deterministic):
@@ -292,5 +445,7 @@ def combine_checkpoints(
                 }
             )
     return validate_curation(
-        ledger, {"base_revision": ledger_revision(ledger), "operations": operations}
+        ledger,
+        {"base_revision": ledger_revision(ledger), "operations": operations},
+        policy_version=policy_version,
     )
