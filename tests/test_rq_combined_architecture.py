@@ -95,7 +95,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                     {
                         **sessions.NEW_DEFAULT_LIMITS,
                         "maximum_estimated_cost_usd": 10.0,
-                        "maximum_input_tokens_per_session": 2_000_000,
+                        "maximum_input_tokens_per_session": 1_000_000,
                     },
                 )
 
