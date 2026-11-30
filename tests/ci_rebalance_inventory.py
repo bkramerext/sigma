@@ -129,9 +129,7 @@ def check_ci_rebalance_inventory() -> None:
         )
     round_six = inventory["normal_rebalance_round6"]
     filenames = "".join(f'                    "{name}",\n' for name in round_six)
-    prefix = (
-        "            elif any(\n                filename in step\n                for filename in (\n"
-    )
+    prefix = "            elif any(\n                filename in step\n                for filename in (\n"
     suffix = "                )\n            ):\n                owner = 1\n"
     tooling = _replace_once(tooling, prefix + filenames + suffix, "")
     for filename, move in inventory["normal_rebalance_round4"].items():
