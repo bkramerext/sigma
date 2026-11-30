@@ -277,10 +277,12 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
             str(REPO),
             "python",
             "-c",
-            "import asyncio, sys; from pathlib import Path; "
-            "sys.path.insert(0, sys.argv[1]); "
-            "from test_research_adaptive_schedule import create_parked_browser_fixture; "
-            "print(asyncio.run(create_parked_browser_fixture(Path(sys.argv[2]))))",
+            (
+                "import asyncio, sys; from pathlib import Path; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "from test_research_adaptive_schedule import create_parked_browser_fixture; "
+                "print(asyncio.run(create_parked_browser_fixture(Path(sys.argv[2]))))"
+            ),
             str(REPO / "tests"),
             str(parked_path),
         ],

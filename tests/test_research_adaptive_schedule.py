@@ -1750,16 +1750,17 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_combined_wire_recovery_at_all_pair_boundaries(self):
         """Full frozen combined profile, actual HTTP validation, durable crash image."""
-        for phase in ("predispatch", "investigator", "skeptic", "decision", "commit"):
-            with self.subTest(phase=phase):
-                await self._exercise_combined_boundary(phase)
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            for phase in ("predispatch", "investigator", "skeptic", "decision", "commit"):
+                with self.subTest(arm=arm, phase=phase):
+                    await self._exercise_combined_boundary(phase, arm)
 
-    async def _exercise_combined_boundary(self, phase):
+    async def _exercise_combined_boundary(self, phase, arm):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "combined-boundary.sigma"
             view, strategy, credential, config = await setup(path)
             self.configure(path, cap=2)
-            profile = profiles()["combined_deterministic"]
+            profile = profiles()[arm]
             original_save = sessions._save
             images = []
             requests = []
@@ -1888,14 +1889,18 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 [row["iteration_dispatch"] for row in final["steps"]],
             )
 
-
     async def test_combined_ambiguous_http_dispatch_preserves_accepted_history(self):
         """Recover a real in-flight transport without replay or erased liability."""
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            with self.subTest(arm=arm):
+                await self._exercise_ambiguous_http_dispatch(arm)
+
+    async def _exercise_ambiguous_http_dispatch(self, arm):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "combined-unknown.sigma"
             view, strategy, credential, config = await setup(path)
             self.configure(path, cap=3)
-            profile = profiles()["combined_deterministic"]
+            profile = profiles()[arm]
             requests = []
             images = []
             next_question = "Check a separate finite construction."
@@ -2074,9 +2079,13 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(observations[0], observations[1])
 
-
     async def test_attributable_peer_reopens_after_result_budget_changes(self):
         """Existing known peer identity, actual omission then exact delivered argument."""
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            with self.subTest(arm=arm):
+                await self._exercise_attributable_peer_reopening(arm)
+
+    async def _exercise_attributable_peer_reopening(self, arm):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "peer-reopen.sigma"
             view, first, credential, config = await setup(path)
@@ -2084,7 +2093,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 path, "Peer recurrence", "Check the independent recurrence boundary."
             ).project.strategies[-1]
             self.configure(path, cap=3)
-            profile = profiles()["combined_deterministic"]
+            profile = profiles()[arm]
             question = "Check the recurrence boundary using the exact peer argument."
             seen = {}
             target = None
@@ -2240,9 +2249,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 8)
             self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
-            self.assertTrue(
-                any(event["kind"] == "iteration.reopened" for event in final["events"])
-            )
+            self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
             for step in final["steps"]:
                 slot = (step["strategy_id"], step["role"], step["cycle"])
                 self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[slot][1])

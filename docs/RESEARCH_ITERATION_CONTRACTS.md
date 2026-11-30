@@ -281,3 +281,8 @@ retracted, unrelated and unchanged results. No permission expansion is made here
 The T95 Chrome fixture generates a separate parked project through the real
 worker using offline HTTP, then opens it through the real API/UI and checks
 visible incomplete status, unused call slots, Resume affordance and saved bytes.
+
+The same five-boundary recovery, ambiguous HTTP dispatch and attributable peer
+reactivation fixtures run under both frozen combined deterministic attention-v1
+and attention-v2 arms. Each preserves the original scientific and accounting
+assertions and validates the saved profile rather than assuming current defaults.
