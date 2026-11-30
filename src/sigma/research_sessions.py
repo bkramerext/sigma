@@ -5783,15 +5783,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
             queue_status = cloud_research.job_status(record["id"])
         except cloud_research.CloudResearchUnavailable as exc:
             raise ProjectError(str(exc)) from exc
-        in_flight_step = any(
-            isinstance(step, dict) and step.get("status") == "running"
-            for step in record.get("steps", [])
-        ) or any(
-            isinstance(review, dict) and review.get("status") == "running"
-            for review in record.get("supervisor_reviews", [])
-        ) or any(
-            isinstance(item, dict) and item.get("status") == "running"
-            for item in record.get("obligation_curation_attempts", [])
+        in_flight_step = (
+            any(
+                isinstance(step, dict) and step.get("status") == "running"
+                for step in record.get("steps", [])
+            )
+            or any(
+                isinstance(review, dict) and review.get("status") == "running"
+                for review in record.get("supervisor_reviews", [])
+            )
+            or any(
+                isinstance(item, dict) and item.get("status") == "running"
+                for item in record.get("obligation_curation_attempts", [])
+            )
         )
         try:
             unsettled = cloud_research.has_reserved_calls(record["id"])
@@ -5952,14 +5956,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
                                     "Provider call outcome or usage is unknown"
                                 )
                 _record_guidance_interruption(record, step, "interrupted")
-        interrupted_on_restart = any(
-            step.get("interruption_reason") == "backend_restart" for step in record.get("steps", [])
-        ) or any(
-            isinstance(review, dict) and review.get("status") == "interrupted"
-            for review in record.get("supervisor_reviews", [])
-        ) or any(
-            isinstance(item, dict) and item.get("attempt_status") == "unknown"
-            for item in record.get("obligation_curation_attempts", [])
+        interrupted_on_restart = (
+            any(
+                step.get("interruption_reason") == "backend_restart"
+                for step in record.get("steps", [])
+            )
+            or any(
+                isinstance(review, dict) and review.get("status") == "interrupted"
+                for review in record.get("supervisor_reviews", [])
+            )
+            or any(
+                isinstance(item, dict) and item.get("attempt_status") == "unknown"
+                for item in record.get("obligation_curation_attempts", [])
+            )
         )
         record["message"] = (
             "Backend restarted with an unsettled provider reservation or call. "
@@ -7239,20 +7248,23 @@ def _validate_provider_transport_change(
     reserved = record.get("estimated_cost_reserved_usd") or 0.0
     if type(reserved) not in (int, float) or not math.isfinite(reserved) or reserved < 0:
         raise ProjectError("Cannot change provider transport with invalid cost accounting.")
-    if any(
-        isinstance(item, dict)
-        and item.get("attempt_status") in {"preparing", "dispatched_unknown", "unknown"}
-        and not item.get("funding_retirement")
-        and item.get("funding_provenance") != "sponsored_chatgpt_preserved"
-        and not (
-            unmetered_chatgpt_rebind
-            and item.get("funding_provenance") == "personal_chatgpt"
-            and item.get("hosted") is False
-            and item.get("metered_cost") is False
-            and item.get("attempt_status") == "unknown"
+    if (
+        any(
+            isinstance(item, dict)
+            and item.get("attempt_status") in {"preparing", "dispatched_unknown", "unknown"}
+            and not item.get("funding_retirement")
+            and item.get("funding_provenance") != "sponsored_chatgpt_preserved"
+            and not (
+                unmetered_chatgpt_rebind
+                and item.get("funding_provenance") == "personal_chatgpt"
+                and item.get("hosted") is False
+                and item.get("metered_cost") is False
+                and item.get("attempt_status") == "unknown"
+            )
+            for item in record.get("obligation_curation_attempts", [])
         )
-        for item in record.get("obligation_curation_attempts", [])
-    ) and not retire_sponsor:
+        and not retire_sponsor
+    ):
         raise ProjectError("Cannot change provider transport with unresolved auxiliary usage.")
     if reserved > 0 and not retire_sponsor:
         raise ProjectError("Cannot change provider transport with outstanding cost reservations.")
@@ -10495,9 +10507,14 @@ def _agent_context(
         curation_checkpoint = deterministic_curation(obligations)
         # Only an already-authorized, targeted human intervention can override
         # administrative attention; no model text can activate this command.
+        targeted_guidance = (
+            _guidance_for_target(record, strategy_id, role)
+            if isinstance(strategy_id, str)
+            else []
+        )
         reactivated = frozenset(
             match.group(1)
-            for guidance in _guidance_for_target(record, strategy_id, role)
+            for guidance in targeted_guidance
             if (
                 match := re.fullmatch(
                     r"(?i:reactivate obligation) ([A-Za-z0-9_.:-]{1,128})",
@@ -10542,16 +10559,20 @@ def _agent_context(
         # canonical note. Deprioritize only when every grouped member was
         # explicitly authorized; never hide a human-reactivated obligation.
         prioritized_ids = frozenset(aliases.get(item, item) for item in prioritized_ids)
-        deprioritized_ids = frozenset(
-            item
-            for item in deprioritized_ids
-            if item not in aliases
-            and all(
-                alias in deprioritized_ids
-                for alias, canonical in aliases.items()
-                if canonical == item
+        deprioritized_ids = (
+            frozenset(
+                item
+                for item in deprioritized_ids
+                if item not in aliases
+                and all(
+                    alias in deprioritized_ids
+                    for alias, canonical in aliases.items()
+                    if canonical == item
+                )
             )
-        ) - prioritized_ids - reactivated
+            - prioritized_ids
+            - reactivated
+        )
         obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
             curated_rows,
             active_limit=attention_config["active_limit"],
@@ -14874,8 +14895,7 @@ def _portfolio_has_pending_reservation(
         step.get("status") == "running" and step.get("id") != exclude_step_id
         for step in record.get("steps", [])
     ) or any(
-        item.get("status") == "running"
-        for item in record.get("obligation_curation_attempts", [])
+        item.get("status") == "running" for item in record.get("obligation_curation_attempts", [])
     )
 
 

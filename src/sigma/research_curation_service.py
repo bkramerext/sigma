@@ -63,9 +63,7 @@ def _current_slot(record: dict[str, Any], strategy_id: str, cycle: int) -> dict[
     )
 
 
-def _decision(
-    record: dict[str, Any], strategy_id: str, cycle: int, reason: str
-) -> None:
+def _decision(record: dict[str, Any], strategy_id: str, cycle: int, reason: str) -> None:
     """Persist bounded operational reasons, without duplicating scientific data."""
     rows = record.setdefault("obligation_curation_decisions", [])
     entry = {"strategy_id": strategy_id, "cycle": cycle, "reason": reason}
@@ -85,8 +83,7 @@ def _prepare(
         return [], {"status": "fallback", "reason": "slot_unavailable"}
     attempts = record.get("obligation_curation_attempts", [])
     if any(
-        item.get("strategy_id") == strategy_id and item.get("cycle") == cycle
-        for item in attempts
+        item.get("strategy_id") == strategy_id and item.get("cycle") == cycle for item in attempts
     ):
         return [], {"status": "fallback", "reason": "already_attempted"}
     policy = RequestPolicy(**config.get("request_policy", {"enabled": True}))
@@ -273,10 +270,9 @@ async def service_optional_curation(
             # a failed worker request cannot fall back to sponsored transport.
             async with state_lock:
                 current = sessions._read(path, session_id)
-                if (
-                    _current_slot(current, strategy_id, cycle) is None
-                    or sessions._stop_advisory_requested(current, path)
-                ):
+                if _current_slot(
+                    current, strategy_id, cycle
+                ) is None or sessions._stop_advisory_requested(current, path):
                     transport_failure = "slot_superseded_before_transport"
                     return
             transport_invoked = True

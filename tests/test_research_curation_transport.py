@@ -71,9 +71,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             patch.object(transport.httpx, "AsyncClient") as direct,
         ):
             with self.assertRaises(ProjectError):
-                await transport.dispatch(
-                    binding, payload, encoded, request_id="fixture", timeout=1
-                )
+                await transport.dispatch(binding, payload, encoded, request_id="fixture", timeout=1)
             worker.assert_awaited_once()
             direct.assert_not_called()
 
@@ -101,6 +99,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result, {"status": "completed"})
             self.assertFalse(rejected)
+            assert worker.await_args is not None
             self.assertEqual(worker.await_args.kwargs["request_id"], identifier[:32])
             direct.assert_not_called()
 

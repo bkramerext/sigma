@@ -118,9 +118,7 @@ def check_headroom(
         if not cloud_research._admin_has_unlimited_spend():
             ceiling = int(os.environ.get("SIGMA_CLOUD_USER_TOKEN_BUDGET", "2000000"))
             if (
-                int(snapshot["user_reserved_or_observed_tokens"])
-                + quote.token_hold
-                + next_tokens
+                int(snapshot["user_reserved_or_observed_tokens"]) + quote.token_hold + next_tokens
                 > ceiling
             ):
                 raise BudgetExceeded("Insufficient hosted token allowance for next research wave")

@@ -100,7 +100,11 @@ class FundingPortabilityTests(unittest.TestCase):
             prices=PRICES,
         )
         funding.reserve_local(saved, auxiliary, b"fixture", quote)
-        usage = {"input_tokens": 120, "output_tokens": 80, "cached_input_tokens": 20}
+        usage: dict[str, int | None] = {
+            "input_tokens": 120,
+            "output_tokens": 80,
+            "cached_input_tokens": 20,
+        }
         with patch.object(funding.cloud_research, "settle_call") as settle:
             self.assertTrue(
                 funding.settle(saved, auxiliary, usage=usage, rejected=False, prices=PRICES)

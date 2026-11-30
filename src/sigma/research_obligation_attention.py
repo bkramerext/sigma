@@ -168,17 +168,24 @@ def dispatch_projection(
         protected_ids=protected_ids,
     )
     active = set(projection.active_ids)
-    protected = set(protected_ids) | prerequisite_ids(ledger) | {
-        item.obligation_id for item in projection.entries if item.reason == "protected"
-    }
+    protected = (
+        set(protected_ids)
+        | prerequisite_ids(ledger)
+        | {item.obligation_id for item in projection.entries if item.reason == "protected"}
+    )
     selected = []
     omitted = []
     for row in ledger:
         identifier = row["obligation_id"]
-        if identifier in active or identifier in protected or row.get("status") in {
-            "retracted",
-            "unknown",
-        }:
+        if (
+            identifier in active
+            or identifier in protected
+            or row.get("status")
+            in {
+                "retracted",
+                "unknown",
+            }
+        ):
             selected.append(
                 {
                     **row,

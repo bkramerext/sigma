@@ -52,8 +52,7 @@ def liability(
     input_bound = payload_bytes + 8192
     output_bound = provider_output_bound if mode == "chatgpt" else requested_output_bound
     cost = (
-        input_bound * max(prices["input"], prices["cache_write"])
-        + output_bound * prices["output"]
+        input_bound * max(prices["input"], prices["cache_write"]) + output_bound * prices["output"]
     ) / 1_000_000
     return Liability(input_bound, output_bound, input_bound + output_bound, cost)
 
@@ -99,9 +98,7 @@ async def dispatch(
         raise ProjectError("Unsupported auxiliary provider mode")
     if json.loads(encoded) != payload:
         raise ProjectError("Auxiliary request payload differs from its saved body")
-    if mode == "chatgpt" and (
-        payload.get("stream") is not True or "max_output_tokens" in payload
-    ):
+    if mode == "chatgpt" and (payload.get("stream") is not True or "max_output_tokens" in payload):
         raise ProjectError("Invalid auxiliary streaming request")
     async with asyncio.timeout(timeout):
         personal = await model_dispatch.private_response_if_selected(
