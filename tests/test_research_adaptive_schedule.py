@@ -21,8 +21,13 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, project_evidence, project_transfer, research_curation_service
-from sigma import research_supplied_evidence
+from sigma import (
+    chat,
+    project_evidence,
+    project_transfer,
+    research_curation_service,
+    research_supplied_evidence,
+)
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_schedule import (
@@ -907,7 +912,8 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     or role not in {"investigator", "skeptic"}
                     or cycle not in {1, 2}
                     or key in seen
-                    or role == "skeptic" and (lane, "investigator", cycle) not in seen
+                    or role == "skeptic"
+                    and (lane, "investigator", cycle) not in seen
                 ):
                     raise ReplayMismatch(f"Unexpected provider slot: {key}")
                 seen[key] = (context, hashlib.sha256(request.content).hexdigest())
@@ -946,8 +952,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                             if row["target"] == url
                         ]
                         if not delivered or not all(
-                            row["dependency_outcome"] == "delivered"
-                            and row.get("passage_ids")
+                            row["dependency_outcome"] == "delivered" and row.get("passage_ids")
                             for row in delivered
                         ):
                             raise ReplayMismatch(
@@ -1058,13 +1063,9 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report["hard_budget"]["settled_calls"], 12)
             self.assertEqual(report["hard_budget"]["unknown_calls"], 0)
             self.assertFalse(report["redistribution"])
-            first_pair = next(
-                row for row in final["artifacts"] if row["strategy_id"] == first.id
-            )
+            first_pair = next(row for row in final["artifacts"] if row["strategy_id"] == first.id)
             self.assertEqual(first_pair["adaptive_schedule"]["state"], "parked")
-            self.assertTrue(
-                any(event["kind"] == "iteration.reopened" for event in final["events"])
-            )
+            self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
             if restart:
                 self.assertEqual(final["artifacts"][:5], crash_images[0]["artifacts"])
                 self.assertEqual(
