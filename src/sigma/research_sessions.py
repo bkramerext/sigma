@@ -101,6 +101,9 @@ from sigma.research_adaptive_schedule import (
     parked as adaptive_parked,
 )
 from sigma.research_adaptive_schedule import (
+    recheck_reopened_dispatch as adaptive_recheck_reopened_dispatch,
+)
+from sigma.research_adaptive_schedule import (
     reopening_eligible as adaptive_reopening_eligible,
 )
 from sigma.research_budget import (
@@ -5240,7 +5243,13 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
         raise ProjectError("Research iteration contract version cannot change")
-    for field in ("iteration_policy_version", "iteration_policy_config", "obligation_attention"):
+    for field in (
+        "iteration_policy_version",
+        "iteration_policy_config",
+        "obligation_attention",
+        "targeted_context_version",
+        "adaptive_schedule_version",
+    ):
         if previous.get(field) != updated.get(field):
             raise ProjectError("Research iteration policy configuration cannot change")
 
@@ -15328,6 +15337,17 @@ async def _portfolio_role_call(
                 branch["current_action"] = "Budget exhausted"
                 _save(path, record)
                 return False
+            if role == "investigator" and adaptive_schedule_enabled(record):
+                repark = adaptive_recheck_reopened_dispatch(branch, context)
+                if repark is not None:
+                    branch["adaptive_schedule"] = repark
+                    branch["status"] = "ended"
+                    branch["current_question"] = ""
+                    branch["current_action"] = "Deferred · reopening basis unavailable"
+                    branch["reason"] = "The reopening basis did not survive final context selection."
+                    _event(record, "iteration.reparked", branch["reason"])
+                    _save(path, record)
+                    return False
             step_id = str(uuid4())
             request_audit = _role_input_audit(record, role, context, credential.get("token"))
             hard_ledger = record.get("hard_budget_ledger")

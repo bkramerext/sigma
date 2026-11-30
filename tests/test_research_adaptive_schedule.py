@@ -25,6 +25,7 @@ from sigma.research_adaptive_schedule import (
     evidence_reopening,
     human_reopening,
     intentionally_deferred,
+    recheck_reopened_dispatch,
 )
 
 
@@ -67,6 +68,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNotNone(reopened)
         assert reopened is not None
         self.assertEqual(reopened["state"], "reopened")
+        queued = {**branch, "strategy_id": "a", "status": "queued", "adaptive_schedule": reopened}
+        wire = {"strategy": {"id": "a"}, "cycle": 2, "human_guidance": fresh}
+        self.assertIsNone(recheck_reopened_dispatch(queued, wire))
+        result = recheck_reopened_dispatch(queued, {**wire, "human_guidance": []})
+        assert result is not None
+        self.assertEqual(result["state"], "parked")
         for overrides in (
             {"status": "stopped"},
             {"calls_used": 5},
@@ -83,7 +90,6 @@ class ScheduleTests(unittest.TestCase):
                 record, {**branch, "adaptive_schedule": reopened}, fresh, time_remaining=True
             )
         )
-
 
     def test_changed_evidence_must_match_parked_scope_and_next_wire(self):
         original = checkpoint()
@@ -133,6 +139,26 @@ class ScheduleTests(unittest.TestCase):
         result = evidence_reopening(record, branch, context, time_remaining=True)
         assert result is not None
         self.assertEqual(result["question"], context["question"])
+        queued = {**branch, "status": "queued", "adaptive_schedule": result}
+        self.assertIsNone(recheck_reopened_dispatch(queued, context))
+        missing = {**context, "context_retrieval_results": []}
+        reparked = recheck_reopened_dispatch(queued, missing)
+        assert reparked is not None
+        self.assertEqual(reparked["state"], "parked")
+        self.assertIsNone(
+            evidence_reopening(
+                record, {**branch, "adaptive_schedule": reparked}, context, time_remaining=True
+            )
+        )
+        changed = {
+            **context,
+            "context_retrieval_results": [{**row, "condition_fingerprint": "newer-condition"}],
+        }
+        self.assertIsNotNone(
+            evidence_reopening(
+                record, {**branch, "adaptive_schedule": reparked}, changed, time_remaining=True
+            )
+        )
         for change in (
             {"dependency_key": "foreign"},
             {"dependency_outcome": "budget_or_size"},

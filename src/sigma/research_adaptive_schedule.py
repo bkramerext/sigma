@@ -201,14 +201,15 @@ def evidence_reopening(
         for row in matches
     ):
         return None
+    fingerprints = sorted({row["condition_fingerprint"] for row in matches})
+    if fingerprints == decision.get("rejected_preview_fingerprints"):
+        return None
     return {
         **decision,
         "state": "reopened",
         "question": question,
         "reopening_reason": "matching_dependency_available_in_final_context_preview",
-        "reopening_condition_fingerprints": sorted(
-            {row["condition_fingerprint"] for row in matches}
-        ),
+        "reopening_condition_fingerprints": fingerprints,
         "reopening_qualification": "Preview only; actual provider delivery remains unverified.",
     }
 
@@ -224,3 +225,64 @@ def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
         and branch.get("pending_investigation") is None
         and branch.get("pending_skeptic") is None
     )
+
+
+def recheck_reopened_dispatch(
+    branch: Mapping[str, Any], context: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Repark a reopened slot if its actual final wire lost the reopening basis.
+
+    None means no special restriction applies or the basis is still present.
+    Remember a rejected preview so an unchanged preview cannot create a
+    zero-progress scheduler loop. Fresh human direction remains possible.
+    """
+    decision = branch.get("adaptive_schedule")
+    if (
+        not isinstance(decision, dict)
+        or decision.get("state") != "reopened"
+        or context.get("cycle") != decision.get("cycle", -1) + 1
+    ):
+        return None
+    strategy = context.get("strategy")
+    scope_matches = isinstance(strategy, dict) and strategy.get("id") == branch.get("strategy_id")
+    reason = decision.get("reopening_reason")
+    if reason == "fresh_targeted_human_guidance":
+        supplied = {
+            item.get("intervention_id")
+            for item in context.get("human_guidance", [])
+            if isinstance(item, dict)
+        }
+        expected = set(decision.get("reopening_intervention_ids", []))
+        if scope_matches and expected and expected <= supplied:
+            return None
+        return {**decision, "state": "parked", "repark_reason": "guidance_not_in_final_wire"}
+    if reason == "matching_dependency_available_in_final_context_preview":
+        condition = decision["reopening"]
+        expected = decision.get("reopening_condition_fingerprints", [])
+        matches = [
+            row
+            for row in context.get("context_retrieval_results", [])
+            if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
+        ]
+        if (
+            scope_matches
+            and context.get("question") == decision.get("question")
+            and matches
+            and all(
+                row.get("dependency_outcome") == "delivered"
+                and isinstance(row.get("condition_fingerprint"), str)
+                and isinstance(row.get("source_digest"), str)
+                and row["source_digest"]
+                and (row.get("passage_ids") or row.get("artifact_id"))
+                for row in matches
+            )
+            and sorted({row["condition_fingerprint"] for row in matches}) == expected
+        ):
+            return None
+        return {
+            **decision,
+            "state": "parked",
+            "repark_reason": "evidence_not_in_final_wire",
+            "rejected_preview_fingerprints": expected,
+        }
+    return {**decision, "state": "parked", "repark_reason": "unknown_reopening_basis"}
