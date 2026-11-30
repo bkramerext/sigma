@@ -12,8 +12,8 @@ from sigma.research_budget import (
 from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
-from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
+from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -81,8 +81,24 @@ class MatchedRunTests(unittest.TestCase):
             "guard_state_hash": "b" * 64,
             "problem": "Prove or refute the finite claim.",
             "strategy_ids": ["s"],
+            "strategy_snapshot": [{"id": "s", "title": "Test", "eligibility": "eligible"}],
+            "prior_session_findings": [],
+            "prior_session_obligations": [],
+            "prior_session_failures": [],
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:01+00:00",
             "strategy_runs": [
-                {"strategy_id": "s", "strategy_title": "Test", "strategy_text": "Refute"}
+                {
+                    "strategy_id": "s",
+                    "strategy_title": "Test",
+                    "strategy_text": "Refute",
+                    "status": "queued",
+                    "cycle": 0,
+                    "calls_used": 0,
+                    "artifacts": [],
+                    "current_question": "Test the claim.",
+                    "pending_investigation": None,
+                }
             ],
             "model": "fixture",
             "reasoning_effort": "medium",
@@ -188,6 +204,7 @@ class MatchedRunTests(unittest.TestCase):
                 "id": "role",
                 "role": "investigator",
                 "status": "completed",
+                "token_usage_status": "reported",
                 "token_usage": {"input_tokens": 12, "output_tokens": 4},
                 "output": {"claim": "A finite counterexample", "model": "private"},
             }
@@ -265,6 +282,28 @@ class MatchedRunTests(unittest.TestCase):
         )
         self.assertIsNone(rebound["usage"]["reported_total_tokens"])
         self.assertFalse(rebound["usage"]["attempt_inventory_complete"])
+        absent_receipt = deepcopy(result)
+        absent_receipt["steps"][0].pop("token_usage_status")
+        unverified = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=absent_receipt,
+        )
+        self.assertIsNone(unverified["usage"]["reported_total_tokens"])
+        changed_admission = deepcopy(admission)
+        changed_admission["strategy_runs"][0]["current_question"] = "Different starting question"
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=3,
+                admission=changed_admission,
+                result=result,
+            )
 
 
 if __name__ == "__main__":

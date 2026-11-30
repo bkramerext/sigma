@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -32,6 +33,7 @@ from sigma.projects import create_strategy
 from sigma.research_adaptive_iteration import AdaptivePolicy
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
+from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
 
 class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
@@ -226,18 +228,20 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             requests = {}
             original_save = sessions._save
             crash_images: list[dict[str, Any]] = []
-            if restart:
-                sessions.save_limits(
-                    str(path),
-                    {
-                        **sessions.NEW_DEFAULT_LIMITS,
-                        "maximum_estimated_cost_usd": 10.0,
-                        "maximum_input_tokens_per_session": 1_000_000,
-                    },
-                )
+            admissions: list[dict[str, Any]] = []
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "maximum_estimated_cost_usd": 10.0,
+                    "maximum_input_tokens_per_session": 1_000_000,
+                },
+            )
 
             def save_then_interrupt(project_path, record):
                 original_save(project_path, record)
+                if record["status"] == "queued" and not admissions:
+                    admissions.append(deepcopy(record))
                 if (
                     restart
                     and not crash_images
@@ -411,6 +415,29 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn((third.id, "investigator", 3), requests)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
+            if not restart:
+                self.assertEqual(len(admissions), 1)
+                admission = admissions[0]
+                protocol = freeze_protocol(
+                    admission,
+                    case_sha256="a" * 64,
+                    starting_state_sha256=admission["guard_hash"],
+                    access_sha256="b" * 64,
+                    arms=["paired_control", "combined_deterministic"],
+                    seeds=[1],
+                    reviewer_seed=7,
+                )
+                bound = bind_saved_run(
+                    protocol,
+                    expected_protocol_sha256=protocol["sha256"],
+                    arm="combined_deterministic",
+                    seed=1,
+                    admission=admission,
+                    result=saved,
+                )
+                self.assertEqual(bound["run_id"], started["id"])
+                self.assertTrue(bound["usage"]["attempt_inventory_complete"])
+                self.assertFalse(bound["budget_exceeded"])
             if restart:
                 crash_snapshot = crash_images[0]
                 before = crash_snapshot["hard_budget_ledger"]

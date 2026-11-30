@@ -39,9 +39,7 @@ def make_packet(
     )
     # Opaque identifier and randomized packet order use a separate private
     # reviewer seed. This is blinding, not an authenticated identity.
-    blind_id = hashlib.sha256(
-        f'{protocol["reviewer_seed"]}:{run["sha256"]}'.encode()
-    ).hexdigest()
+    blind_id = hashlib.sha256(f'{protocol["reviewer_seed"]}:{run["sha256"]}'.encode()).hexdigest()
     rq.replay_output(result)  # Reject ambiguous evidence identities.
     findings = [
         {
@@ -164,18 +162,26 @@ def compare_runs(
     Distinct contribution adjudication beyond the existing qualitative rubric,
     independent reviewer verification and genuine trial eligibility remain open.
     """
-    if protocol["sha256"] != expected_protocol_sha256 or rq.freeze({
-        key: value for key, value in protocol.items() if key != "sha256"
-    }) != expected_protocol_sha256:
+    if (
+        protocol["sha256"] != expected_protocol_sha256
+        or rq.freeze({key: value for key, value in protocol.items() if key != "sha256"})
+        != expected_protocol_sha256
+    ):
         raise ValueError("Changed protocol")
     slots = {(arm, seed) for arm in protocol["arms"] for seed in protocol["seeds"]}
-    observed = {}
-    run_ids = set()
+    observed: dict[tuple[str, int], dict[str, Any]] = {}
+    run_ids: set[str] = set()
+    output_digests: set[str] = set()
     for trial in trials:
         envelope = trial["envelope"]
         run = envelope["private_binding"]["run"]
         slot = (run["arm"], run["seed"])
-        if slot not in slots or slot in observed or run["run_id"] in run_ids:
+        if (
+            slot not in slots
+            or slot in observed
+            or run["run_id"] in run_ids
+            or run["saved_output_sha256"] in output_digests
+        ):
             raise ValueError("Duplicate or unregistered trial")
         review = bind_review(
             envelope,
@@ -188,6 +194,7 @@ def compare_runs(
             result=trial["result"],
         )
         run_ids.add(run["run_id"])
+        output_digests.add(run["saved_output_sha256"])
         evaluation = review["evaluation"]
         count = (
             evaluation["material_supported_objective_contributions"]
@@ -223,14 +230,16 @@ def compare_runs(
                     right = observed.get((arm, seed), {}).get(metric)
                     if left is not None and right is not None:
                         deltas.append(right - left)
-                comparisons.append({
-                    "arm": arm,
-                    "metric": metric,
-                    "available_pairs": len(deltas),
-                    "planned_pairs": len(protocol["seeds"]),
-                    "mean_delta": mean(deltas) if deltas else None,
-                    "sample_stddev": stdev(deltas) if len(deltas) > 1 else None,
-                })
+                comparisons.append(
+                    {
+                        "arm": arm,
+                        "metric": metric,
+                        "available_pairs": len(deltas),
+                        "planned_pairs": len(protocol["seeds"]),
+                        "mean_delta": mean(deltas) if deltas else None,
+                        "sample_stddev": stdev(deltas) if len(deltas) > 1 else None,
+                    }
+                )
     return {
         "protocol_sha256": expected_protocol_sha256,
         "runs": rows,

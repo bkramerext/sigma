@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
 from typing import Any, TypeGuard
 
 from sigma import rq_benchmarks as rq
@@ -18,7 +19,7 @@ from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
 VERSION = "rq-matched-run-v1"
-TERMINAL = frozenset(("ended", "failed", "stopped", "completed"))
+TERMINAL = frozenset(("ended", "failed", "stopped", "completed", "paused"))
 _BUDGET_FIELDS = (
     "version",
     "call_limit",
@@ -74,11 +75,15 @@ _REQUIRED = (
     "guard_state_hash",
     "problem",
     "strategy_ids",
+    "strategy_snapshot",
     "model",
     "reasoning_effort",
     "identity_hash",
     "session_settings",
     "research_method_sources",
+    "prior_session_findings",
+    "prior_session_obligations",
+    "prior_session_failures",
 )
 
 
@@ -187,13 +192,18 @@ def freeze_protocol(
     ):
         raise ValueError("Invalid matched protocol")
     _require_queued(admission)
+    controls = _controls(admission)
     body = {
         "version": VERSION,
         "mode": "offline_fixture_only",
         "case_sha256": case_sha256,
         "starting_state_sha256": starting_state_sha256,
         "access_sha256": access_sha256,
-        "controls_sha256": rq.freeze(_controls(admission)),
+        "controls_sha256": rq.freeze(controls),
+        "initial_questions_sha256": rq.freeze({
+            "questions": [row["current_question"] for row in admission["strategy_runs"]]
+        }),
+        "external_state_access_verified": False,
         "arms": {name: profiles()[name].environment() for name in arms},
         "seeds": sorted(seeds),
         "reviewer_seed": reviewer_seed,
@@ -214,6 +224,19 @@ def _require_queued(record: dict[str, Any]) -> None:
         or record.get("obligation_curation_attempts", [])
         or record.get("supervisor_reviews", [])
         or record.get("simulated")
+        or record.get("cycle", 0) != 0
+        or record.get("current_step") is not None
+        or any(
+            not isinstance(row, dict)
+            or row.get("status") != "queued"
+            or row.get("cycle") != 0
+            or row.get("calls_used") != 0
+            or row.get("artifacts") != []
+            or row.get("pending_investigation") is not None
+            or not isinstance(row.get("current_question"), str)
+            or not row["current_question"].strip()
+            for row in record.get("strategy_runs", [])
+        )
     ):
         raise ValueError("Capture the actual queued record before any provider attempt")
 
@@ -306,6 +329,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     orphaned = len(ids - set(attempts))
     complete_inventory = complete_inventory and not missing and not orphaned
     usage_consistent = True
+    receipt_complete = True
     by_role: dict[str, Any] = {}
     for row in ledger["calls"]:
         role, item = attempts.get(row["call_id"], ("unattributed", {}))
@@ -314,7 +338,13 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         )
         group["attempts"] += 1
         if row["status"] == "settled":
-            raw = item.get("token_usage")
+            raw = (
+                item.get("token_usage")
+                if role == "obligation_curation" and item.get("attempt_status") == "settled"
+                else obs.reported_usage(item)
+            )
+            if role != "obligation_curation" and obs.receipt_state(item) != "confirmed":
+                receipt_complete = False
             if (
                 not isinstance(raw, dict)
                 or raw.get("input_tokens") != row["input_tokens"]
@@ -328,9 +358,10 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     complete = (
         complete_inventory
         and usage_consistent
+        and receipt_complete
         and len(ids) == counts["settled"] + counts["rejected"]
     )
-    reported_complete = complete and counts["rejected"] == 0
+    reported_complete = complete and bool(ids) and counts["rejected"] == 0
     return {
         "attempts": len(ids),
         "status_counts": dict(counts),
@@ -338,6 +369,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         "unmatched_reservations": orphaned,
         "attempt_inventory_complete": complete_inventory,
         "settled_usage_consistent": usage_consistent,
+        "settled_receipts_complete": receipt_complete,
         "by_role": by_role,
         "known_input_tokens": known_input,
         "known_output_tokens": known_output,
@@ -393,8 +425,24 @@ def bind_saved_run(
     usage = account_usage(result)
     budget = _controls(result)["hard_budget"]
     bounds = usage["bounds"]
+    output_overruns = [
+        row["call_id"]
+        for row in result["hard_budget_ledger"]["calls"]
+        if row["status"] == "settled"
+        and row["output_tokens"] > budget["output_tokens_per_call"]
+    ]
+    elapsed = None
+    try:
+        start = datetime.fromisoformat(admission["started_at"])
+        end = datetime.fromisoformat(result["updated_at"])
+        if start.tzinfo is not None and end.tzinfo is not None and end >= start:
+            elapsed = (end - start).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        pass
     exceeded = (
-        bounds["calls_including_unknown"] > budget["call_limit"]
+        bool(output_overruns)
+        or (elapsed is not None and elapsed > admission["duration_limit_minutes"] * 60)
+        or bounds["calls_including_unknown"] > budget["call_limit"]
         or bounds["input_tokens_used_or_reserved"] > budget["input_token_limit"]
         or bounds["cost_usd_used_or_reserved"] > budget["cost_limit_usd"]
     )
@@ -409,6 +457,10 @@ def bind_saved_run(
         "saved_output_sha256": rq.freeze(result),
         "usage": usage,
         "budget_exceeded": exceeded,
+        "output_overrun_call_ids": output_overruns,
+        "wall_seconds": elapsed,
+        "wall_cap_verified": elapsed is not None,
+        "dispatch_output_cap_verified": False,
         "confirmatory_eligible": False,
     }
     return {**body, "sha256": rq.freeze(body)}
