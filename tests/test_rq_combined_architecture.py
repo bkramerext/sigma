@@ -177,6 +177,44 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         admission=admission,
                         result=saved,
                     )
+                    marker = (
+                        "verification-result-v1"
+                        if arm in ("combined_deterministic_v2", "combined_auxiliary_v2")
+                        else None
+                    )
+                    self.assertEqual(protocol["version"], "rq-matched-run-v3")
+                    self.assertEqual(protocol["verification_dependency_version"][arm], marker)
+                    self.assertEqual(bound["verification_dependency_version"], marker)
+                    for record in (admission, saved):
+                        if marker is None:
+                            self.assertNotIn("verification_dependency_version", record)
+                        else:
+                            self.assertEqual(record["verification_dependency_version"], marker)
+                    replacements = (None, "unknown-verification-version")
+                    if marker is None:
+                        replacements = (*replacements, "verification-result-v1")
+                    for replacement in replacements:
+                        changed_admission = deepcopy(admission)
+                        changed_result = deepcopy(saved)
+                        for changed in (changed_admission, changed_result):
+                            if replacement is None and marker is not None:
+                                changed.pop("verification_dependency_version")
+                            else:
+                                changed["verification_dependency_version"] = replacement
+                        for left, right in (
+                            (changed_admission, saved),
+                            (admission, changed_result),
+                            (changed_admission, changed_result),
+                        ):
+                            with self.assertRaises(ValueError):
+                                bind_saved_run(
+                                    protocol,
+                                    expected_protocol_sha256=protocol["sha256"],
+                                    arm=arm,
+                                    seed=1,
+                                    admission=left,
+                                    result=right,
+                                )
                     self.assertTrue(bound["usage"]["attempt_inventory_complete"])
                     self.assertFalse(bound["budget_exceeded"])
                     wire = bound["wire_diagnostics"]

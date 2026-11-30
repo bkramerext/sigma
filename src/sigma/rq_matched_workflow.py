@@ -24,7 +24,12 @@ from sigma.rq_matched_comparator import (
     scientific_starting_input,
 )
 from sigma.rq_matched_review import compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import VERSION_V2, freeze_protocol
+from sigma.rq_matched_runs import (
+    VERSION_V2,
+    VERSION_V3,
+    expected_verification_versions,
+    freeze_protocol,
+)
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 
@@ -52,7 +57,12 @@ def bind_onp_order(
     """Bind an independently registered exploratory order, never authorize execution."""
     if (
         stage not in ("pre_stagnation", "blocked")
-        or protocol.get("version") != VERSION_V2
+        or protocol.get("version") not in (VERSION_V2, VERSION_V3)
+        or (
+            protocol.get("version") == VERSION_V3
+            and protocol.get("verification_dependency_version")
+            != expected_verification_versions(["paired_control", "combined_deterministic_v2"])
+        )
         or protocol.get("iteration_repeat_matching")
         != {"paired_control": None, "combined_deterministic_v2": 1}
         or protocol.get("sha256")
@@ -164,11 +174,24 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             raise ValueError("Unregistered arm or seed")
         if protocol["arms"][arm] != profiles()[arm].experiment_environment():
             raise ValueError("Changed architecture configuration")
+        if protocol["version"] == VERSION_V3 and protocol.get(
+            "verification_dependency_version"
+        ) != expected_verification_versions(list(protocol["arms"])):
+            raise ValueError("Changed verification dependency configuration")
         return {
             "arm": arm,
             "seed": spec["seed"],
             "environment": protocol["arms"][arm],
             "iteration_repeat_matching": protocol.get("iteration_repeat_matching", {}).get(arm),
+            **(
+                {
+                    "verification_dependency_version": protocol["verification_dependency_version"][
+                        arm
+                    ]
+                }
+                if protocol["version"] == VERSION_V3
+                else {}
+            ),
             "protocol_sha256": digest,
             "planning_only": True,
         }
