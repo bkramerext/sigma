@@ -1176,7 +1176,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         if location.startswith("final_evidence_selection."):
                             owner = manifest[parts[0]][parts[1]][parts[2]]
                             field = "ids"
-                        else:
+                        elif len(parts) > 1:
                             owner = manifest[parts[0]]
                             if location == "targeted_prior_findings.ids":
                                 field = "attention_omitted_ids"
@@ -1186,7 +1186,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             owner[digest_key],
                             hashlib.sha256(
-                                json.dumps(values, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                                json.dumps(values, ensure_ascii=False, sort_keys=True).encode(
+                                    "utf-8"
+                                )
                             ).hexdigest(),
                         )
                         self.assertEqual(owner[field], values[: len(owner[field])])

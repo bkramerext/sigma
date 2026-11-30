@@ -4140,7 +4140,7 @@ def test_wave2_obligation_lifecycle(path: Path):
         skeptic_output={"obligation_reviews": [close_review]},
     )
     wire_context = {
-        "strategy_id": strategy_id,
+        "strategy": {"id": strategy_id},
         "scheduler_version": 2,
         "prior_artifacts": [proof],
         "obligation_ledger": [{"obligation_id": prerequisite, "status": "unresolved"}],
