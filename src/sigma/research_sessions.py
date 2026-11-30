@@ -20834,7 +20834,7 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
         if adaptive_schedule_enabled(record):
             # Persist any reopening before compilation or provider admission.
             _save(path, record)
-            scheduler_disposition = adaptive_parked_portfolio_disposition(
+        scheduler_disposition = adaptive_parked_portfolio_disposition(
             record, time_remaining=_call_timeout_seconds(record) > 0
         )
         if scheduler_disposition is not None:
