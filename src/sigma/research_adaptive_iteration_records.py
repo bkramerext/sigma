@@ -22,6 +22,7 @@ from sigma.research_adaptive_iteration import (
     Opportunity,
     PriorAttempt,
 )
+from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
 
 
@@ -102,22 +103,20 @@ def _retrieval_dependencies(
             if not isinstance(request_id, str) or not request_id:
                 continue
             status = row.get("status")
-            fingerprint = _digest(
-                [row.get("kind"), status, row.get("source_digest"), row.get("passage_ids", [])]
-            )
+            stable_key = row.get("dependency_key")
+            fingerprint = row.get("condition_fingerprint")
+            if not isinstance(stable_key, str) or not isinstance(fingerprint, str):
+                stable_key = request_id
+                fingerprint = _digest(
+                    [row.get("kind"), status, row.get("source_digest"), row.get("passage_ids", [])]
+                )
             dep = ReopeningCondition(
-                request_id, fingerprint, "A changed or newly available evidence result"
+                stable_key, fingerprint, "A changed or newly available evidence result"
             )
             known[request_id] = dep
+            known[stable_key] = dep
             evidence.append(fingerprint)
-            if status in {
-                "external_service_unavailable",
-                "not_found",
-                "not_accessible",
-                "omitted_dispatch_budget",
-                "omitted_result_budget",
-                "source_changed_since_previous_attempt",
-            }:
+            if blocked_outcome(row):
                 blocked.append(dep)
     return known, tuple(blocked), sorted(set(evidence))
 

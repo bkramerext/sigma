@@ -132,6 +132,7 @@ from sigma.research_evidence_catalog import (
     execution_permissions,
     step_permissions,
 )
+from sigma.research_evidence_dependencies import annotate_final_outcomes
 from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
@@ -11311,6 +11312,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         ),
     )
     reconcile_retrieval_results(context, record=record)
+    annotate_final_outcomes(record, context)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
@@ -11330,6 +11332,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             target = min(_agent_dispatch_guard_bytes(record), max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
+            annotate_final_outcomes(record, context)
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.
