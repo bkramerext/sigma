@@ -18883,7 +18883,9 @@ def _prior_session_obligations_index(
             branch_byte_limit = byte_limit // max(1, len(set(strategy_ids)))
             selected_before = len(selected)
 
-            def priority(item: dict[str, Any]) -> tuple[bool, int]:
+            def priority(
+                item: dict[str, Any], wanted: set[str] = wanted, order: dict[str, int] = order
+            ) -> tuple[bool, int]:
                 importance = item.get("importance")
                 protected = (
                     item["obligation_id"] in wanted
