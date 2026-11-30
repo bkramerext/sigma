@@ -738,7 +738,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
         )
         notes = papers._research_completion_limitations(package)
         self.assertTrue(any("1 of 3 configured" in note for note in notes), notes)
-        self.assertTrue(any("deferred directions are not resolved" in note for note in notes), notes)
+        self.assertTrue(
+            any("deferred directions are not resolved" in note for note in notes), notes
+        )
         self.assertFalse(any("was not successfully completed" in note for note in notes), notes)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
