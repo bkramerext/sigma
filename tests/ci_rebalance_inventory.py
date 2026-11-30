@@ -87,6 +87,22 @@ def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
             "Require all four browser groups to pass",
             "Require all three browser groups to pass",
         )
+        # #1044: reverse only the authorized Project Types proxy wiring.
+        restored = _replace_once(
+            restored,
+            "          export SIGMA_API_TARGET=http://127.0.0.1:8026\n",
+            "",
+        )
+        restored = _replace_once(
+            restored,
+            " && curl -fsS http://127.0.0.1:5173/api/project-types >/dev/null; then break; fi",
+            "; then break; fi",
+        )
+        restored = _replace_once(
+            restored,
+            "          curl -fsS http://127.0.0.1:5173/api/project-types >/dev/null\n",
+            "",
+        )
         path = "            ${{ runner.temp }}/sigma-ci-step-timing.jsonl\n"
         assert restored.count(path) == 2
         restored = restored.replace(path, "")

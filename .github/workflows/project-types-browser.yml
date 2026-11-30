@@ -44,16 +44,18 @@ jobs:
           export SIGMA_PROJECTS_ROOT="$(mktemp -d)"
           uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8026 > /tmp/project-types-api.log 2>&1 &
           api_pid=$!
+          export SIGMA_API_TARGET=http://127.0.0.1:8026
           npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort > /tmp/project-types-ui.log 2>&1 &
           ui_pid=$!
           trap 'kill "$api_pid" "$ui_pid" 2>/dev/null || true; rm -rf "$SIGMA_PROJECTS_ROOT"' EXIT
           for attempt in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:5173/ >/dev/null && curl -fsS http://127.0.0.1:8026/openapi.json >/dev/null; then
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null && curl -fsS http://127.0.0.1:8026/openapi.json >/dev/null && curl -fsS http://127.0.0.1:5173/api/project-types >/dev/null; then
               break
             fi
             sleep 1
           done
           curl -fsS http://127.0.0.1:8026/openapi.json >/dev/null
+          curl -fsS http://127.0.0.1:5173/api/project-types >/dev/null
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/project_types_436.py
       - name: Upload failure logs
