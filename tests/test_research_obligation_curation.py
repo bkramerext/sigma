@@ -71,7 +71,9 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(checkpoint["version"], "attention-curation-v2")
         with self.assertRaises(ValueError):
             restore_aliases(rows, checkpoint, policy_version="attention-v1")
-        self.assertEqual(checkpoint, deterministic_curation(rows[::-1], policy_version=ATTENTION_V2))
+        self.assertEqual(
+            checkpoint, deterministic_curation(rows[::-1], policy_version=ATTENTION_V2)
+        )
         group = checkpoint["groups"][0]
         self.assertEqual(group["verification"], "scoped_real_order_v1")
         self.assertEqual(group["canonical_id"], "a")
@@ -99,14 +101,24 @@ class CurationTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 changed = [rows[0], {**rows[1], **changes}]
-                self.assertEqual(deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], [])
+                self.assertEqual(
+                    deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], []
+                )
                 with self.assertRaises(ValueError):
-                    validate_curation(changed, proposal(changed, ["a", "b"]), policy_version=ATTENTION_V2)
+                    validate_curation(
+                        changed, proposal(changed, ["a", "b"]), policy_version=ATTENTION_V2
+                    )
         for assumptions in ([], ["x is complex"], ["x is real", "x is not real"]):
             changed = [{**item, "scope_assumptions": assumptions} for item in rows[:2]]
-            self.assertEqual(deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], [])
+            self.assertEqual(
+                deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], []
+            )
         reopened = combine_checkpoints(
-            rows, checkpoint, checkpoint, protected_ids=frozenset({"b"}), policy_version=ATTENTION_V2
+            rows,
+            checkpoint,
+            checkpoint,
+            protected_ids=frozenset({"b"}),
+            policy_version=ATTENTION_V2,
         )
         self.assertEqual(restore_aliases(rows, reopened), {})
         self.assertEqual(rows, before)
@@ -117,10 +129,15 @@ class CurationTests(unittest.TestCase):
             row("a", "Prove that x is at least 7", scope_assumptions=scope),
             row("b", "Prove that 7 <= x", scope_assumptions=scope),
         ]
-        self.assertEqual(restore_aliases(rows, deterministic_curation(rows, policy_version=ATTENTION_V2)), {"b": "a"})
+        self.assertEqual(
+            restore_aliases(rows, deterministic_curation(rows, policy_version=ATTENTION_V2)),
+            {"b": "a"},
+        )
         for text in ("Prove that x > 7", "Prove that x is at most 7"):
             changed = [rows[0], {**rows[1], "text": text}]
-            self.assertEqual(deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], [])
+            self.assertEqual(
+                deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], []
+            )
         for dependencies in (["foreign"], ["a"], ["p"]):
             changed = [{**item, "depends_on": dependencies} for item in rows]
             if dependencies == ["p"]:
@@ -141,9 +158,13 @@ class CurationTests(unittest.TestCase):
                     )
                 )
             with self.subTest(dependencies=dependencies):
-                self.assertEqual(deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], [])
+                self.assertEqual(
+                    deterministic_curation(changed, policy_version=ATTENTION_V2)["groups"], []
+                )
                 with self.assertRaises(ValueError):
-                    validate_curation(changed, proposal(changed, ["a", "b"]), policy_version=ATTENTION_V2)
+                    validate_curation(
+                        changed, proposal(changed, ["a", "b"]), policy_version=ATTENTION_V2
+                    )
 
     def test_exact_conjunction_subsumption_preserves_stronger_id_and_originals(self):
         rows = [

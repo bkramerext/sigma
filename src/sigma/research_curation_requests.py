@@ -361,7 +361,9 @@ def restore_delta(
     """
     version = _request_version(policy_version)
     strict = policy_version == ATTENTION_V2
-    if attempt.get("status") != "completed" or (strict and attempt.get("attempt_status") != "settled"):
+    if attempt.get("status") != "completed" or (
+        strict and attempt.get("attempt_status") != "settled"
+    ):
         raise ValueError("Administrative curation did not settle and complete")
     plan = attempt.get("plan")
     raw = attempt.get("response")
@@ -410,7 +412,9 @@ def restore_delta(
     by_id = {row["obligation_id"]: row for row in ledger}
     if any(row != _candidate(by_id[row["obligation_id"]]) for row in wire["obligations"]):
         raise ValueError("Administrative curation supplied text mismatch")
-    validated = validate_result(ledger, plan, raw, active_limit=active_limit, policy_version=policy_version)
+    validated = validate_result(
+        ledger, plan, raw, active_limit=active_limit, policy_version=policy_version
+    )
     if validated != delta:
         raise ValueError("Administrative curation delta integrity mismatch")
     checkpoint = validated["group_checkpoint"]

@@ -104,7 +104,9 @@ class CurationRequestTests(unittest.TestCase):
             "response": raw,
             "delta": delta,
         }
-        _, prioritized, deprioritized = restore_delta(rows, attempt, active_limit=5, policy_version=ATTENTION_V2)
+        _, prioritized, deprioritized = restore_delta(
+            rows, attempt, active_limit=5, policy_version=ATTENTION_V2
+        )
         baseline, _, _ = dispatch_projection(rows, active_limit=5)
         treatment, _, _ = dispatch_projection(
             rows, active_limit=5, prioritized_ids=prioritized, deprioritized_ids=deprioritized
@@ -127,7 +129,9 @@ class CurationRequestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore_delta(rows, legacy_attempt, active_limit=5, policy_version=ATTENTION_V2)
         with self.assertRaises(ValueError):
-            restore_delta(rows, {**attempt, "status": "unknown"}, active_limit=5, policy_version=ATTENTION_V2)
+            restore_delta(
+                rows, {**attempt, "status": "unknown"}, active_limit=5, policy_version=ATTENTION_V2
+            )
         for changes in (
             {"attempt_status": "unknown"},
             {"strategy_id": "foreign"},
@@ -135,10 +139,15 @@ class CurationRequestTests(unittest.TestCase):
             {"delta": {}},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                restore_delta(rows, {**attempt, **changes}, active_limit=5, policy_version=ATTENTION_V2)
+                restore_delta(
+                    rows, {**attempt, **changes}, active_limit=5, policy_version=ATTENTION_V2
+                )
         with self.assertRaises(ValueError):
             restore_delta(
-                rows, {**attempt, "plan": {**request, "supplied_ids": ["o00"]}}, active_limit=5, policy_version=ATTENTION_V2
+                rows,
+                {**attempt, "plan": {**request, "supplied_ids": ["o00"]}},
+                active_limit=5,
+                policy_version=ATTENTION_V2,
             )
 
     def test_exact_scoped_attention_and_atomic_rejection(self):

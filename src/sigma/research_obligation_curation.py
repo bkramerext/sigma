@@ -264,7 +264,9 @@ def validate_curation(
             if any(item != signatures[0] for item in signatures):
                 if not strict:
                     raise ValueError("Obligation equivalence is not established")
-                semantic = [_signature(by_id[item], semantic=True, strict=True) for item in identifiers]
+                semantic = [
+                    _signature(by_id[item], semantic=True, strict=True) for item in identifiers
+                ]
                 if any(item is None or item != semantic[0] for item in semantic):
                     raise ValueError("Obligation equivalence is not established")
                 verification = "scoped_real_order_v1"
@@ -315,7 +317,9 @@ def restore_aliases(
 ) -> dict[str, str]:
     """Revalidate a stored administrative checkpoint without executing a model."""
     if policy_version is None:
-        policy_version = ATTENTION_V2 if checkpoint.get("version") == VERSION_V2 else ATTENTION_VERSION
+        policy_version = (
+            ATTENTION_V2 if checkpoint.get("version") == VERSION_V2 else ATTENTION_VERSION
+        )
     if checkpoint.get("version") != _checkpoint_version(policy_version):
         raise ValueError("Unknown obligation curation checkpoint")
     groups = checkpoint.get("groups")
@@ -380,7 +384,8 @@ def deterministic_curation(
                     }
                 )
     return validate_curation(
-        ledger, {"base_revision": ledger_revision(ledger), "operations": operations},
+        ledger,
+        {"base_revision": ledger_revision(ledger), "operations": operations},
         policy_version=policy_version,
     )
 
@@ -440,6 +445,7 @@ def combine_checkpoints(
                 }
             )
     return validate_curation(
-        ledger, {"base_revision": ledger_revision(ledger), "operations": operations},
+        ledger,
+        {"base_revision": ledger_revision(ledger), "operations": operations},
         policy_version=policy_version,
     )
