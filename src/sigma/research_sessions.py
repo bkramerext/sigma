@@ -10508,9 +10508,7 @@ def _agent_context(
         # Only an already-authorized, targeted human intervention can override
         # administrative attention; no model text can activate this command.
         targeted_guidance = (
-            _guidance_for_target(record, strategy_id, role)
-            if isinstance(strategy_id, str)
-            else []
+            _guidance_for_target(record, strategy_id, role) if isinstance(strategy_id, str) else []
         )
         reactivated = frozenset(
             match.group(1)
