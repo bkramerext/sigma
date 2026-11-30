@@ -21,6 +21,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+from bounded_arm_curation_fixture import (
+    CURATION_ENVIRONMENT,
+    assert_curation_configuration,
+    assert_curation_known_overrun,
+    pressure_transport,
+)
 from bounded_arm_external_fixture import ExternalGuardProbe
 from bounded_arm_relocation_fixture import (
     assert_initial_question_drift_denied,
@@ -156,7 +162,7 @@ class BoundedWireFixture:
         observation, payload = self._observe(request)
         purpose = observation.purpose
         if purpose == "supervisor":
-            raw = {"status": "completed", "output_text": SUPERVISOR_RESPONSE}
+            raw = {"status": "completed", "model": payload["model"], "output_text": SUPERVISOR_RESPONSE}
         else:
             context = payload["input"]
             if isinstance(context, list):
@@ -182,6 +188,7 @@ class BoundedWireFixture:
                     if purpose == "investigator":
                         self.external_probe.request_external_work(output)
             raw = provider_response(output)
+        raw["model"] = payload["model"]
         raw["usage"] = {
             "input_tokens": observation.input_tokens,
             "output_tokens": observation.output_tokens,
@@ -247,6 +254,7 @@ async def exercise_registered_arm(
     overrun_purpose: str | None = None,
     test_rereads: bool = False,
     probe_external: bool = True,
+    curation_pressure: bool = False,
 ) -> tuple[Record, Record]:
     """Drive an actual independently registered mock-only arm through start/Resume.
 
@@ -286,6 +294,7 @@ async def exercise_registered_arm(
         "identity": "api_key",
         "status": "connected",
     }
+    transport = pressure_transport(path, read, fixture) if curation_pressure else fixture
     original_save = sessions._save
     original_worker = sessions._worker
     worker_release = asyncio.Event()
@@ -297,7 +306,7 @@ async def exercise_registered_arm(
 
     with (
         patch.dict(os.environ, {"OPENAI_API_KEY": token}),
-        synthetic_transport(credential, config, fixture) as verify_transport,
+        synthetic_transport(credential, config, transport) as verify_transport,
         probe.install(),
         patch.object(sessions, "_worker", side_effect=deferred_worker),
     ):
@@ -346,6 +355,8 @@ async def exercise_registered_arm(
             probe.assert_recovered()
         fixture.assert_accounted(expected_purposes, overrun=overrun_purpose is not None)
         if overrun_purpose is not None:
+            if overrun_purpose == "obligation_curation":
+                assert_curation_known_overrun(path, read)
             await assert_resume_does_not_replay(
                 fixture,
                 lambda: sessions.control_session(path, identifier, "resume"),
@@ -354,7 +365,7 @@ async def exercise_registered_arm(
             )
         else:
             assert read()["status"] == "ended", read().get("message")
-        assert validate(read()) == marker
+        assert admission.validate_saved_arm(read(), path, check_deadline=False) == marker
         verify_transport()
     assert not probe.forbidden_routes
     return queued, read()
@@ -370,9 +381,13 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_registered_supervisor_known_overrun_fences_resume(self):
         await self._exercise(crash=False, overrun_purpose="supervisor")
 
+    async def test_registered_curation_known_overrun_fences_resume(self):
+        await self._exercise(crash=False, overrun_purpose="obligation_curation")
+
     async def _exercise(self, *, crash: bool, overrun_purpose: str | None) -> None:
         """Use the actual non-dispatch preview and registry, not a saved-record splice."""
         profile = profiles()["combined_deterministic_v2"]
+        curation = overrun_purpose == "obligation_curation"
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             path = root / "bounded.sigma"
@@ -381,6 +396,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     os.environ,
                     {
                         **profile.experiment_environment(),
+                        **(CURATION_ENVIRONMENT if curation else {}),
                         "SIGMA_PROJECTS_ROOT": str(root),
                         "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
                     },
@@ -407,6 +423,12 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 view, strategy, _, config = await setup(path)
+                if curation:
+                    config = {
+                        "available": True,
+                        "model": "gpt-6-luna",
+                        "reasoning_effort": "low",
+                    }
                 sessions.save_limits(
                     str(path),
                     {
@@ -417,7 +439,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "output_tokens_per_call": 4000,
                     },
                 )
-                settings = {"turn_limit": 1, "supervisor_mode": "none"}
+                settings = {"turn_limit": 2 if curation else 1, "supervisor_mode": "none"}
                 session_id, idempotency_key, slot_id = (str(uuid4()) for _ in range(3))
                 preview = await sessions.preview_bounded_arm(
                     str(path),
@@ -431,7 +453,10 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     session_settings=settings,
                     total_output_token_limit=16_000,
                 )
-                profile.verify_saved(preview)
+                if curation:
+                    assert_curation_configuration(preview)
+                else:
+                    profile.verify_saved(preview)
                 self.assertFalse(sessions._all(str(path)))
                 self.assertEqual(preview["research_method_sources"]["sources"], [])
                 manifest = {
@@ -459,6 +484,8 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     if overrun_purpose == "investigator"
                     else {"investigator", "skeptic", "supervisor"}
                 )
+                if curation:
+                    expected.add("obligation_curation")
                 await exercise_registered_arm(
                     marker,
                     settings,
@@ -467,6 +494,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     crash=crash,
                     overrun_purpose=overrun_purpose,
                     test_rereads=crash,
+                    curation_pressure=curation,
                 )
 
 
