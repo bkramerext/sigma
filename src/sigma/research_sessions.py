@@ -118,12 +118,15 @@ from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
     LEGACY_VERSION,
-    LegacyInput,
-    LegacyPolicy,
     Scope,
     coordinate_decision,
 )
-from sigma.research_iteration_checkpoints import accepted_pair, dispatch_checkpoint
+from sigma.research_iteration_checkpoints import (
+    accepted_pair,
+    dispatch_checkpoint,
+    proposal_checkpoint,
+    restore_proposal,
+)
 from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
@@ -14122,18 +14125,7 @@ def _commit_portfolio_review(
         f"Coordinator is applying {branch['strategy_title']}'s Skeptic review for round {cycle}.",
     )
     if pair is not None:
-        proposal = LegacyPolicy().propose(
-            LegacyInput(
-                pair,
-                output["assessment"],
-                output["stop_reason"],
-                output["next_question"],
-                tuple(output["remaining_obligations"]),
-                record.get("cycle_limit", 3),
-                record["calls_used"],
-                record.get("call_limit", CALL_LIMIT),
-            )
-        )
+        proposal = restore_proposal(pair, branch["pending_iteration_proposal"])
         decision, next_question = proposal.decision, proposal.question
     else:
         decision, next_question = coordinate_decision(
@@ -14522,6 +14514,7 @@ def _commit_portfolio_review(
             "skeptic_step_id": pair.skeptic.step_id,
             "decision": decision,
             "next_question": next_question,
+            "proposal": branch.pop("pending_iteration_proposal"),
         }
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)
@@ -15953,8 +15946,27 @@ async def _execute_pending_python(
 
 
 def _commit_portfolio_review_safely(
-    record: dict[str, Any], session_id: str, branch: dict[str, Any]
+    record: dict[str, Any], session_id: str, branch: dict[str, Any], path: str
 ) -> None:
+    if record.get("iteration_contract_version") == CONTRACT_VERSION:
+        cycle = branch["cycle"]
+        pair = accepted_pair(record, branch, session_id, cycle)
+        if "pending_iteration_proposal" not in branch:
+            # Keep accepted role evidence unchanged until the artifact transaction.
+            output = deepcopy(branch["pending_skeptic"])
+            _reconcile_skeptic_obligations(
+                record, branch["pending_investigation"], output, branch["strategy_id"], cycle
+            )
+            branch["pending_iteration_proposal"] = proposal_checkpoint(
+                pair,
+                output,
+                record.get("cycle_limit", 3),
+                record["calls_used"],
+                record.get("call_limit", CALL_LIMIT),
+            )
+            _save(path, record)
+        else:
+            restore_proposal(pair, branch["pending_iteration_proposal"])
     try:
         _commit_portfolio_review(record, session_id, branch, branch["cycle"])
     except Exception as exc:  # noqa: BLE001 — malformed coordinator output must not strand peers
@@ -16948,7 +16960,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 _save(path, record)
             for branch in runs:
                 if branch.get("pending_skeptic") is not None:
-                    _commit_portfolio_review_safely(record, session_id, branch)
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
                     if branch["status"] == "running":
                         branch["status"] = "queued"
                         branch["current_action"] = "Investigator"
@@ -17241,7 +17253,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 return
             for branch in record["strategy_runs"]:
                 if branch.get("pending_skeptic") is not None:
-                    _commit_portfolio_review_safely(record, session_id, branch)
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
             for branch in record["strategy_runs"]:
                 if branch["status"] == "running":
                     if (

@@ -25,7 +25,11 @@ from sigma.research_iteration import (
     Scope,
     coordinate_decision,
 )
-from sigma.research_iteration_checkpoints import accepted_pair, dispatch_checkpoint
+from sigma.research_iteration_checkpoints import (
+    accepted_pair,
+    dispatch_checkpoint,
+    restore_proposal,
+)
 
 SUPERVISOR_RESPONSE = json.dumps(
     {
@@ -276,7 +280,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_and_resume_at_committed_boundaries(self):
         with TemporaryDirectory() as directory:
-            for phase in ("before_dispatch", "investigator", "skeptic", "committed_pair"):
+            for phase in ("before_dispatch", "investigator", "skeptic", "decision", "committed_pair"):
                 with self.subTest(phase=phase):
                     await self.exercise_resume_boundary(Path(directory), phase)
 
@@ -294,10 +298,16 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 return
             branch = record["strategy_runs"][0]
             hit = (
-                phase == "before_dispatch" and not record["steps"]
-                or phase == "investigator" and branch.get("pending_investigation") is not None
-                or phase == "skeptic" and branch.get("pending_skeptic") is not None
-                or phase == "committed_pair" and len(record["artifacts"]) == 1
+                phase == "before_dispatch"
+                and not record["steps"]
+                or phase == "investigator"
+                and branch.get("pending_investigation") is not None
+                or phase == "skeptic"
+                and branch.get("pending_skeptic") is not None
+                or phase == "decision"
+                and branch.get("pending_iteration_proposal") is not None
+                or phase == "committed_pair"
+                and len(record["artifacts"]) == 1
             )
             if hit:
                 interrupted = True
@@ -343,11 +353,28 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(
                 len(preserved),
-                {"before_dispatch": 0, "investigator": 1, "skeptic": 2, "committed_pair": 2}[phase],
+                {"before_dispatch": 0, "investigator": 1, "skeptic": 2, "decision": 2, "committed_pair": 2}[
+                    phase
+                ],
             )
+            pending = paused["strategy_runs"][0].get("pending_iteration_proposal")
+            if phase == "decision":
+                self.assertIsNotNone(pending)
+                pair = accepted_pair(paused, paused["strategy_runs"][0], session["id"], 1)
+                restore_proposal(pair, pending)
+                with self.assertRaises(ValueError):
+                    restore_proposal(pair, {**pending, "cycle": 2})
             os.environ["SIGMA_RESEARCH_ITERATION_CONTRACT"] = "legacy-v1"
-            await research_sessions.control_session(str(path), session["id"], "resume")
-            await wait_for(path, session["id"])
+            original_propose = LegacyPolicy.propose
+
+            def guard_replay(policy, observation):
+                if phase == "decision":
+                    self.assertNotEqual(observation.pair.scope.cycle, 1)
+                return original_propose(policy, observation)
+
+            with patch.object(LegacyPolicy, "propose", new=guard_replay):
+                await research_sessions.control_session(str(path), session["id"], "resume")
+                await wait_for(path, session["id"])
             final = research_sessions._read(str(path), session["id"])
         self.assertEqual(final["status"], "ended")
         self.assertEqual(final["iteration_contract_version"], "paired-v1")
@@ -357,6 +384,8 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len({step_id for _, _, step_id in calls}), 4)
         self.assertEqual(len(final["artifacts"]), 2)
+        if phase == "decision":
+            self.assertEqual(final["artifacts"][0]["iteration_checkpoint"]["proposal"], pending)
         self.assertEqual(final["calls_used"], 6)
         self.assertEqual([step["id"] for step in final["steps"]][: len(preserved)], preserved)
         for artifact in final["artifacts"]:

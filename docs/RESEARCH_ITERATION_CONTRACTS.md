@@ -49,10 +49,12 @@ flowchart TD
    existing session/strategy/role/cycle and step identifiers supply scope.
 3. Accepted role output is saved before coordinator commit. Pair observation
    binds the accepted step IDs for the same strategy and cycle.
-4. Pure policy proposes legacy behavior; existing scientific and budget
-   checks still apply. Final decision and question persist with the artifact
-   and branch cursor in the existing session commit. Existing pending-pair
-   recovery resumes the commit without replaying accepted roles.
+4. The coordinator reconciles a copy of the accepted review, then persists the
+   scoped policy proposal before applying it. Resume validates and reuses the
+   saved proposal, never rerunning its selection. The existing scientific and
+   budget guards still apply to the final decision. The artifact records both
+   proposal and final decision; consuming the pending proposal and updating
+   the branch cursor share the existing session commit.
 5. Copy/import uses existing record traversal and remapping; nested IDs are
    exact references, not hashes containing previous project/session IDs.
 
@@ -62,8 +64,7 @@ CandidateAction and ReopeningCondition now provide the first typed attention
 contract; legacy policy emits a scoped candidate when continuing. Additional
 B–E interfaces and full production-loop acceptance remain outstanding. The CI suite
 now includes real Save As and bundle export/import checks, plus cancellation and
-Resume immediately after persisted predispatch, Investigator, Skeptic, and pair
-commit boundaries. Exact-head test execution must establish their results. No independent proposal checkpoint is claimed;
-the decision is committed with the pair. No adaptive policy is enabled. No
+Resume immediately after persisted predispatch, Investigator, Skeptic, decision,
+and pair commit boundaries. Exact-head test execution must establish their results. No adaptive policy is enabled. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.

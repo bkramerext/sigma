@@ -7,6 +7,10 @@ from sigma.research_iteration import (
     CONTRACT_VERSION,
     LEGACY_VERSION,
     AcceptedRole,
+    CandidateAction,
+    ContinuationDecision,
+    LegacyInput,
+    LegacyPolicy,
     PairObservation,
     Scope,
 )
@@ -59,3 +63,57 @@ def dispatch_checkpoint(
         "question": question,
         "basis_artifact_ids": list(basis_artifact_ids),
     }
+
+
+def proposal_checkpoint(
+    pair: PairObservation,
+    output: Mapping[str, Any],
+    cycle_limit: int,
+    calls_used: int,
+    call_limit: int,
+) -> dict[str, Any]:
+    observation = LegacyInput(
+        pair,
+        output["assessment"],
+        output["stop_reason"],
+        output["next_question"],
+        tuple(output["remaining_obligations"]),
+        cycle_limit,
+        calls_used,
+        call_limit,
+    )
+    proposal = LegacyPolicy().propose(observation)
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "policy_version": proposal.policy_version,
+        "cycle": pair.scope.cycle,
+        "strategy_id": pair.scope.strategy_id,
+        "investigator_step_id": pair.investigator.step_id,
+        "skeptic_step_id": pair.skeptic.step_id,
+        "decision": proposal.decision,
+        "next_question": proposal.question,
+    }
+
+
+def restore_proposal(pair: PairObservation, saved: Mapping[str, Any]) -> ContinuationDecision:
+    if (
+        saved.get("contract_version") != CONTRACT_VERSION
+        or saved.get("policy_version") != LEGACY_VERSION
+        or saved.get("cycle") != pair.scope.cycle
+        or saved.get("strategy_id") != pair.scope.strategy_id
+        or saved.get("investigator_step_id") != pair.investigator.step_id
+        or saved.get("skeptic_step_id") != pair.skeptic.step_id
+    ):
+        raise ValueError("Stale or foreign saved iteration proposal")
+    decision, question = saved["decision"], saved["next_question"]
+    candidate = (
+        CandidateAction(
+            pair.scope,
+            pair.skeptic.step_id,
+            "deepen" if decision == "continue" else "reframe",
+            question,
+        )
+        if decision in ("continue", "revise")
+        else None
+    )
+    return ContinuationDecision(pair.scope, decision, question, candidate=candidate)
