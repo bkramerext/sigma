@@ -1888,5 +1888,118 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_combined_ambiguous_http_dispatch_preserves_accepted_history(self):
+        """Recover a real in-flight transport without replay or erased liability."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined-unknown.sigma"
+            view, strategy, credential, config = await setup(path)
+            self.configure(path, cap=3)
+            profile = profiles()["combined_deterministic"]
+            requests = []
+            images = []
+            next_question = "Check a separate finite construction."
+            expected = [
+                ("investigator", 1),
+                ("skeptic", 1),
+                ("investigator", 2),
+                ("skeptic", 2),
+            ]
+            session_id = ""
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                if (
+                    len(requests) >= len(expected)
+                    or (role, cycle) != expected[len(requests)]
+                    or context["strategy"]["id"] != strategy.id
+                    or cycle == 2
+                    and context["question"] != next_question
+                ):
+                    raise ReplayMismatch("Unexpected or repeated role")
+                requests.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                if role == "skeptic" and cycle == 2:
+                    images.append(sessions._read(str(path), session_id))
+                    raise asyncio.CancelledError
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = next_question
+                return httpx.Response(200, json=provider_response(output))
+
+            async def defer_worker(*_args):
+                return None
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+            ):
+                with patch.object(sessions, "_worker", new=defer_worker):
+                    started = await sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                    )
+                session_id = started["id"]
+                worker = asyncio.create_task(sessions._worker(session_id, str(path)))
+                sessions._tasks[session_id] = worker
+                await wait_for(path, session_id)
+                self.assertEqual(len(images), 1)
+                crash = images[0]
+                self.assertEqual([(role, cycle) for role, cycle, _ in requests], expected)
+                self.assertEqual(len(crash["artifacts"]), 1)
+                self.assertEqual(len(crash["steps"]), 4)
+                self.assertEqual(crash["steps"][-1]["status"], "running")
+                self.assertEqual(crash["hard_budget_ledger"]["calls"][-1]["status"], "reserved")
+                self.assertIsNotNone(crash["strategy_runs"][0]["pending_investigation"])
+                sessions._save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                await asyncio.sleep(0)
+                self.assertEqual(len(requests), 4)
+
+            profile.verify_saved(recovered)
+            self.assertEqual(recovered["status"], "paused")
+            self.assertEqual(recovered["artifacts"], crash["artifacts"])
+            self.assertEqual(recovered["steps"][:3], crash["steps"][:3])
+            step = recovered["steps"][-1]
+            self.assertEqual(step["id"], crash["steps"][-1]["id"])
+            self.assertEqual(step["status"], "interrupted")
+            self.assertEqual(step["attempt_status"], "unknown")
+            self.assertEqual(step["iteration_dispatch"], crash["steps"][-1]["iteration_dispatch"])
+            self.assertEqual(
+                step["provider_input_audit"]["request_body_sha256"], requests[-1][2]
+            )
+            ledger = recovered["hard_budget_ledger"]
+            prior_calls = crash["hard_budget_ledger"]["calls"]
+            self.assertEqual(ledger["calls"][:3], prior_calls[:3])
+            uncertain = ledger["calls"][-1]
+            self.assertEqual(uncertain["call_id"], step["id"])
+            self.assertEqual(uncertain["status"], "unknown")
+            self.assertEqual(uncertain["cost_bound_usd"], prior_calls[-1]["cost_bound_usd"])
+            self.assertEqual(uncertain["input_token_bound"], prior_calls[-1]["input_token_bound"])
+            self.assertGreater(uncertain["cost_bound_usd"], 0)
+            self.assertEqual(ledger["blocked_reason"], "Provider call outcome or usage is unknown")
+            report = diagnostics(recovered)["hard_budget"]
+            self.assertEqual(report["settled_calls"], 3)
+            self.assertEqual(report["unknown_calls"], 1)
+            self.assertEqual(recovered["calls_used"], 4)
+            imported = Path(directory) / "unknown-roundtrip.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = sessions._all(str(imported))[0]
+            profile.verify_saved(restored)
+            self.assertEqual(restored["hard_budget_ledger"], ledger)
+            self.assertEqual(restored["artifacts"], recovered["artifacts"])
+
+
 if __name__ == "__main__":
     unittest.main()
