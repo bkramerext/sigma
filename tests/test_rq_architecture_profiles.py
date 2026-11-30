@@ -844,13 +844,20 @@ class MatchedRunTests(unittest.TestCase):
             self.assertEqual(caps["missing"], 1)
             self.assertEqual(caps["violations"], int(expected_exceeded))
             self.assertFalse(caps["inventory_complete"])
-        ambiguous = '{"max_output_tokens":4001,"max_output_tokens":4000}'
-        row.update(
-            request_body=ambiguous,
-            request_body_sha256=hashlib.sha256(ambiguous.encode()).hexdigest(),
-        )
-        with self.assertRaisesRegex(ValueError, "ambiguous external request body"):
-            account(recorded)
+        for ambiguous in (
+            '{"max_output_tokens":4001,"max_output_tokens":4000}',
+            '{"max_output_tokens":4000,"input":NaN}',
+            '{"max_output_tokens":Infinity}',
+            '{"max_output_tokens":4000,"input":-Infinity}',
+        ):
+            row.update(
+                request_body=ambiguous,
+                request_body_sha256=hashlib.sha256(ambiguous.encode()).hexdigest(),
+            )
+            with self.subTest(body=ambiguous), self.assertRaisesRegex(
+                ValueError, "ambiguous external request body"
+            ):
+                account(recorded)
         row.update(request(4000))
         row["request_body_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "Changed external request"):

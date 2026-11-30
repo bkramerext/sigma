@@ -552,6 +552,10 @@ def _unique_request_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return fields
 
 
+def _reject_request_constant(value: str) -> None:
+    raise ValueError("Nonfinite external request JSON constant")
+
+
 def _recorded_external_request(
     row: dict[str, Any], budget: dict[str, Any]
 ) -> tuple[int | None, bool]:
@@ -565,7 +569,9 @@ def _recorded_external_request(
     if sha256(raw).hexdigest() != digest:
         raise ValueError("Changed external request evidence")
     try:
-        request = json.loads(body, object_pairs_hook=_unique_request_fields)
+        request = json.loads(
+            body, object_pairs_hook=_unique_request_fields, parse_constant=_reject_request_constant
+        )
     except ValueError as exc:
         raise ValueError("Malformed or ambiguous external request body") from exc
     if not isinstance(request, dict):

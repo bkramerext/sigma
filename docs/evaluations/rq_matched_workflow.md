@@ -168,7 +168,8 @@ The existing compare command also accepts rq-recorded-overhead-v2. A retained
 provider request may supply request_body (exact UTF-8 JSON text) and
 request_body_sha256 (SHA-256 of those exact bytes). The evaluator validates
 the digest and observes the positive integer max_output_tokens field of a
-Responses-style request. Duplicate JSON fields are rejected as ambiguous.
+Responses-style request. Duplicate JSON fields and nonfinite JSON constants
+are rejected as ambiguous or invalid.
 Unsupported or missing caps remain unknown, but independently observable
 input-byte bounds and minimum input liability are still checked. It reuses
 the frozen treatment ledger reservation helper on an empty ledger to
