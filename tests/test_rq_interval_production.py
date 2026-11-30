@@ -396,7 +396,7 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
                     "combined_deterministic", adverse=adverse
                 )
                 self.assertEqual([item["status"] for item in reports], ["not_supplied", "failed"])
-                self.assertFalse(rq_case_oracles.distinct_supported_subresults(reports))
+                self.assertFalse(keys)
                 ids = {item["obligation_id"] for item in second["obligation_ledger"]}
                 if adverse == "suppress_critical":
                     self.assertNotIn(critical_id, ids)

@@ -143,7 +143,9 @@ class IntervalOracleTests(unittest.TestCase):
         self.assertEqual(
             len(cases.distinct_supported_subresults(cut, candidate, ["finding", "finding"])), 1
         )
-        forged = {"status": "passed", "verification": {"advance_key": "invented", "passed": True}}
+        forged = json.loads(
+            '{"status": "passed", "verification": {"advance_key": "invented", "passed": true}}'
+        )
         with self.assertRaises(ValueError):
             cases.distinct_supported_subresults(cut, candidate, [forged])
         withdrawn = deepcopy(candidate)
@@ -273,7 +275,9 @@ class PublicCaseOracleTests(unittest.TestCase):
             "universe": public["universe"],
             "sets": [[relabel[v] for v in reversed(public["sets"][i])] for i in order],
             "costs": [public["costs"][i] for i in order],
-            "conflicts": [[order.index(b), order.index(a)] for a, b in reversed(public["conflicts"])],
+            "conflicts": [
+                [order.index(b), order.index(a)] for a, b in reversed(public["conflicts"])
+            ],
         }
         self.assertNotEqual(changed, public)
         for data in (public, changed):
@@ -282,7 +286,9 @@ class PublicCaseOracleTests(unittest.TestCase):
         # A genuinely different cost is not the same exact instance; this
         # remains only a candidate, not a proof of independence or difficulty.
         changed["costs"][0] += 1
-        self.assertEqual(cases.freeze_private_cover("changed", changed)["partition"], "private_candidate")
+        self.assertEqual(
+            cases.freeze_private_cover("changed", changed)["partition"], "private_candidate"
+        )
 
     def test_evaluator_local_candidate_ties_zero_cost_and_infeasibility(self):
         # These examples are public tests of the private-input interface;
