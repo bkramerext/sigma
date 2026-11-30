@@ -9,6 +9,7 @@ import os
 import unittest
 import zlib
 from copy import deepcopy
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -39,21 +40,31 @@ from sigma import (
 from sigma.projects import ProjectError, create_strategy, initialize_project
 from sigma.research_adaptive_schedule import diagnostics
 from sigma.research_evidence_dependencies import (
+    AcquisitionObservation,
+    EvidenceScope,
+    LookupFacts,
     acquisition_condition,
     acquisition_decision,
+    acquisition_history,
     annotate_final_outcomes,
     blocked_outcome,
     dependency_key,
+    evidence_scope,
     legacy_acquisition_conditions,
+    lookup_facts,
 )
 from sigma.research_iteration import AcceptedRole, PairObservation, Scope
 from sigma.research_verification_observations import (
     VERIFICATION_VERSION,
+    VerificationFacts,
     _verification_fingerprint,
+    accepted_verification_audit,
     accepted_verification_outcomes,
     annotate_verification_outcomes,
     valid_verification_outcome,
+    verification_context_facts,
     verification_enabled,
+    verification_facts,
 )
 from sigma.rq_architecture_profiles import profiles
 
@@ -69,7 +80,7 @@ class EvidenceDependencyTests(unittest.TestCase):
             **fields,
         }
         context = {"context_retrieval_results": [row]}
-        annotate_final_outcomes(record, context)
+        annotate_final_outcomes(evidence_scope(record, context), context)
         return context["context_retrieval_results"][0]
 
     def test_stable_key_across_cycles_and_scope_isolation(self):
@@ -96,7 +107,7 @@ class EvidenceDependencyTests(unittest.TestCase):
                 "status": "missing",
             }
             context = {"strategy": {"id": strategy}, "context_retrieval_results": [row]}
-            annotate_final_outcomes(record, context)
+            annotate_final_outcomes(evidence_scope(record, context), context)
             self.assertEqual(
                 "dependency_key" in context["context_retrieval_results"][0], strategy == "a"
             )
@@ -117,13 +128,13 @@ class EvidenceDependencyTests(unittest.TestCase):
         }
         before = deepcopy(record)
         context = {"context_retrieval_results": record["saved_rows"]}
-        annotate_final_outcomes(record, context)
+        annotate_final_outcomes(evidence_scope(record, context), context)
         annotated = context["context_retrieval_results"][0]
         self.assertEqual(annotated["dependency_outcome"], "delivered")
         annotated["passage_ids"].append("foreign")
         self.assertEqual(record, before)
         invalid = {"context_retrieval_results": [{**row, "kind": " "}]}
-        annotate_final_outcomes(record, invalid)
+        annotate_final_outcomes(evidence_scope(record, invalid), invalid)
         self.assertNotIn("dependency_key", invalid["context_retrieval_results"][0])
 
     def test_evidence_adapter_import_boundary(self):
@@ -151,6 +162,35 @@ class EvidenceDependencyTests(unittest.TestCase):
                             alias.name for alias in node.names if alias.name.startswith("sigma")
                         )
                 self.assertEqual(actual, expected)
+
+    def test_typed_facts_reject_mutable_and_incomplete_proposals(self):
+        record = {"project_id": "project", "id": "session", "strategy_id": "a"}
+        context = {"strategy": {"id": "a"}}
+        scope = evidence_scope(record, context)
+        assert scope is not None
+        with self.assertRaises(FrozenInstanceError):
+            scope.strategy_id = "foreign"  # type: ignore[misc]
+        record["strategy_id"] = "b"
+        self.assertEqual(scope.strategy_id, "a")
+        self.assertIsNone(evidence_scope(record, context))
+        with self.assertRaises(ValueError):
+            EvidenceScope("project", "", "a")
+        with self.assertRaises(ValueError):
+            LookupFacts("available", [], "null")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            AcquisitionObservation("key", "condition", None, "pending", None, 1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            VerificationFacts(True, "p", "s", "a", "/fixture", "step", [])  # type: ignore[arg-type]
+        lookup = {
+            "status": "available",
+            "passages": [{"id": "passage", "content_sha256": "digest", "extract_sha256": "span"}],
+            "source_access": {"scope": ["allowed"]},
+        }
+        facts = lookup_facts(lookup)
+        condition = acquisition_condition(None, facts)
+        lookup["source_access"]["scope"].append("foreign")
+        self.assertEqual(acquisition_condition(None, facts), condition)
+        self.assertNotEqual(acquisition_condition(None, lookup_facts(lookup)), condition)
 
     def test_changed_result_and_final_omission(self):
         first = self.outcome()
@@ -184,33 +224,44 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             "retryable": True,
         }
         self.assertEqual(
-            acquisition_decision([prior], key="key", condition="condition", request_id="request-a")[
-                0
-            ],
+            acquisition_decision(
+                acquisition_history([prior]),
+                key="key",
+                condition="condition",
+                request_id="request-a",
+            )[0],
             "suppress_unchanged_blocker",
         )
         self.assertEqual(
-            acquisition_decision([prior], key="key", condition="condition", request_id="request-b")[
-                0
-            ],
+            acquisition_decision(
+                acquisition_history([prior]),
+                key="key",
+                condition="condition",
+                request_id="request-b",
+            )[0],
             "bounded_transient_retry",
         )
         for key, condition in (("peer", "condition"), ("key", "changed")):
             self.assertEqual(
-                acquisition_decision([prior], key=key, condition=condition, request_id="b")[0],
+                acquisition_decision(
+                    acquisition_history([prior]), key=key, condition=condition, request_id="b"
+                )[0],
                 "evaluate_changed_or_new_condition",
             )
         pending = {**prior, "status": "pending"}
         self.assertEqual(
             acquisition_decision(
-                [pending], key="key", condition="condition", request_id="request-b"
+                acquisition_history([pending]),
+                key="key",
+                condition="condition",
+                request_id="request-b",
             )[0],
             "suppress_uncertain_delivery",
         )
         self.assertNotEqual(
-            acquisition_condition(None, {"status": "missing"}),
+            acquisition_condition(None, lookup_facts({"status": "missing"})),
             acquisition_condition(
-                (frozenset({"https://example.org/source"}), 4), {"status": "missing"}
+                (frozenset({"https://example.org/source"}), 4), lookup_facts({"status": "missing"})
             ),
         )
 
@@ -225,29 +276,40 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
         history = [prior]
         before = deepcopy(history)
         decision, observed = acquisition_decision(
-            history, key="key", condition="condition", request_id="request-b"
+            acquisition_history(history), key="key", condition="condition", request_id="request-b"
         )
         self.assertEqual(decision, "suppress_unchanged_blocker")
         assert observed is not None
-        observed["status"] = "available"
-        observed["details"]["attempts"].append("forged")
+        with self.assertRaises(FrozenInstanceError):
+            observed.status = "available"  # type: ignore[misc]
+        self.assertFalse(hasattr(observed, "details"))
         self.assertEqual(history, before)
+        prior["status"] = "available"
+        self.assertEqual(observed.status, "unavailable")
 
     def test_historical_condition_and_own_failure_do_not_authorize_retry(self):
         authority = (frozenset({"https://example.org/source"}), 2)
         missing = {"status": "missing", "passages": []}
         failed = {"status": "inaccessible", "passages": [], "unusable_source_count": 1}
-        condition = acquisition_condition(authority, missing)
-        self.assertEqual(condition, acquisition_condition(authority, failed))
-        old = next(iter(legacy_acquisition_conditions(authority, failed)))
+        condition = acquisition_condition(authority, lookup_facts(missing))
+        self.assertEqual(condition, acquisition_condition(authority, lookup_facts(failed)))
+        old = next(iter(legacy_acquisition_conditions(authority, lookup_facts(failed))))
         self.assertNotEqual(old, condition)
         self.assertEqual(
             acquisition_decision(
-                [{"dependency_key": "key", "acquisition_condition": old, "status": "unavailable"}],
+                acquisition_history(
+                    [
+                        {
+                            "dependency_key": "key",
+                            "acquisition_condition": old,
+                            "status": "unavailable",
+                        }
+                    ]
+                ),
                 key="key",
                 condition=condition,
                 request_id="later",
-                legacy_conditions=legacy_acquisition_conditions(authority, failed),
+                legacy_conditions=legacy_acquisition_conditions(authority, lookup_facts(failed)),
             )[0],
             "suppress_unchanged_blocker",
         )
@@ -706,10 +768,8 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(
                 valid_verification_outcome(
-                    final,
+                    verification_facts(final, strategy.id, investigator["id"]),
                     {**row, "strategy_id": "foreign"},
-                    strategy_id=strategy.id,
-                    investigator_step_id=investigator["id"],
                 )
             )
             # The decoder sees only immutable wire envelope fields; returned
@@ -723,16 +783,33 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 research_sessions._expand_role_input_audit(envelope)
 
+            facts = verification_facts(final, strategy.id, investigator["id"])
+            audit_facts = accepted_verification_audit(reviewer, strategy.id)
             observations = accepted_verification_outcomes(
-                final,
-                reviewer,
-                strategy_id=strategy.id,
-                investigator_step_id=investigator["id"],
-                decode_audit=decode_envelope,
+                facts, audit_facts, decode_audit=decode_envelope
             )
-            self.assertEqual(observations, [row])
-            observations[0]["dependency_outcome"] = "forged"
+            self.assertEqual([item.as_row() for item in observations], [row])
+            with self.assertRaises(FrozenInstanceError):
+                observations[0].dependency_outcome = "forged"  # type: ignore[misc]
+            observations[0].as_row()["dependency_outcome"] = "forged"
+            self.assertEqual(observations[0].dependency_outcome, row["dependency_outcome"])
+            with self.assertRaises(FrozenInstanceError):
+                facts.strategy_id = "foreign"  # type: ignore[misc]
+            computation = facts.unique_step(investigator["id"])
+            assert computation is not None
+            computation.computation().clear()
+            self.assertTrue(computation.computation())
             self.assertEqual(final, before)
+            duplicated = deepcopy(final)
+            duplicated["steps"].append(deepcopy(investigator))
+            self.assertEqual(
+                accepted_verification_outcomes(
+                    verification_facts(duplicated, strategy.id, investigator["id"]),
+                    audit_facts,
+                    decode_audit=decode_envelope,
+                ),
+                (),
+            )
             # Rehashed classifications and duplicates cannot influence the
             # policy, even if the mutable audit projection claims delivery.
             for variant in ("relabel", "duplicate", "relabel_wire", "duplicate_wire", "corrupt"):
@@ -773,13 +850,11 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(
                     accepted_verification_outcomes(
-                        changed_record,
-                        changed_step,
-                        strategy_id=strategy.id,
-                        investigator_step_id=investigator["id"],
+                        verification_facts(changed_record, strategy.id, investigator["id"]),
+                        accepted_verification_audit(changed_step, strategy.id),
                         decode_audit=research_sessions._expand_role_input_audit,
                     ),
-                    [],
+                    (),
                 )
                 known_changed, _, _ = research_adaptive_iteration_records._retrieval_dependencies(
                     changed_record,
@@ -801,7 +876,9 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     changed["strategy"]["id"] = str(uuid4())
                 else:
                     snapshot.pop("verification_dependency_version")
-                annotate_verification_outcomes(snapshot, changed)
+                annotate_verification_outcomes(
+                    verification_context_facts(snapshot, changed), changed
+                )
                 self.assertNotIn("verification_dependency_outcomes", changed)
             with self.assertRaises(ProjectError):
                 verification_enabled({**final, "verification_dependency_version": "unknown"})
@@ -834,10 +911,8 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restored_execution["session_id"], restored["id"])
             self.assertFalse(
                 valid_verification_outcome(
-                    restored,
+                    verification_facts(restored, strategy.id, investigator["id"]),
                     row,
-                    strategy_id=strategy.id,
-                    investigator_step_id=investigator["id"],
                 )
             )
 

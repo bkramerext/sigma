@@ -169,7 +169,7 @@ from sigma.research_evidence_catalog import (
     execution_permissions,
     step_permissions,
 )
-from sigma.research_evidence_dependencies import annotate_final_outcomes
+from sigma.research_evidence_dependencies import annotate_final_outcomes, evidence_scope
 from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
@@ -209,9 +209,12 @@ from sigma.research_targeted_context import (
 from sigma.research_tools import capability_guidance, execution_capabilities
 from sigma.research_verification_observations import (
     VERIFICATION_VERSION,
+    accepted_verification_audit,
     accepted_verification_outcomes,
     annotate_verification_outcomes,
+    verification_context_facts,
     verification_enabled,
+    verification_facts,
 )
 
 restrict_obligation_citations_to_supplied_context = (
@@ -4960,13 +4963,12 @@ def _accepted_pair_verification_outcomes(
     ]
     if len(steps) != 1 or steps[0].get("cycle") != pair.scope.cycle:
         return ()
+    facts = verification_facts(record, pair.scope.strategy_id, pair.investigator.step_id)
+    audit = accepted_verification_audit(steps[0], pair.scope.strategy_id)
     return tuple(
-        accepted_verification_outcomes(
-            record,
-            steps[0],
-            strategy_id=pair.scope.strategy_id,
-            investigator_step_id=pair.investigator.step_id,
-            decode_audit=_expand_role_input_audit,
+        observation.as_row()
+        for observation in accepted_verification_outcomes(
+            facts, audit, decode_audit=_expand_role_input_audit
         )
     )
 
@@ -11545,8 +11547,8 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         ),
     )
     reconcile_retrieval_results(context, record=record)
-    annotate_final_outcomes(record, context)
-    annotate_verification_outcomes(record, context)
+    annotate_final_outcomes(evidence_scope(record, context), context)
+    annotate_verification_outcomes(verification_context_facts(record, context), context)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
@@ -11566,8 +11568,8 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             target = min(_agent_dispatch_guard_bytes(record), max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
-            annotate_final_outcomes(record, context)
-            annotate_verification_outcomes(record, context)
+            annotate_final_outcomes(evidence_scope(record, context), context)
+            annotate_verification_outcomes(verification_context_facts(record, context), context)
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.
