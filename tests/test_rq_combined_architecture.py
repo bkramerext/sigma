@@ -45,7 +45,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             self.enterContext(
                 patch.object(
-                    global_research_settings, "_path", return_value=Path(directory) / "settings.json"
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
                 )
             )
             path = Path(directory) / "integrated.sigma"
