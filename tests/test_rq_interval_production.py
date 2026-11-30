@@ -198,7 +198,14 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["status"] for row in reports[1:]], ["passed", "passed"])
             self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(reports)), 1)
 
-    async def _exercise(self, *, productive: bool):
+    async def test_abandoning_productive_route_loses_verified_result(self):
+        control, abandoned = await self._exercise(productive=True, abandon=True)
+        self.assertEqual(len(control[0]), 6)
+        self.assertEqual(len(abandoned[0]), 2)
+        self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(control[1])), 1)
+        self.assertFalse(rq_case_oracles.distinct_supported_subresults(abandoned[1]))
+
+    async def _exercise(self, *, productive: bool, abandon: bool = False):
         case = next(row for row in rq_case_oracles.public_cases() if row["id"] == "onp-analog")
         full = "Expand every reachable transition and test closure"
         partial = "Follow only the first outgoing transition from each vertex"
@@ -237,6 +244,7 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                 ).project.strategies[0]
                 profile = profiles()[arm]
                 requests = []
+                premature = abandon and arm == "iteration_schedule"
 
                 async def handler(request, requests=requests):
                     payload = json.loads(request.content)
@@ -271,7 +279,9 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                         output["assumptions"] = ["Complete finite transition list"]
                     else:
                         output["assumptions_reviewed"] = ["Complete finite transition list"]
-                        output["next_question"] = repeated
+                        # Adverse fixture: deliberately suppress a viable next question.
+                        # Same starting data and ceiling, not a shorter configured run.
+                        output["next_question"] = "" if premature and cycle == 1 else repeated
                         output["response"] = (
                             "The enumerated cut is closed."
                             if closed
@@ -332,19 +342,26 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                     await wait_for(path, started["id"])
                     saved = sessions._read(str(path), started["id"])
                 profile.verify_saved(saved)
-                self.assertEqual(len(saved["artifacts"]), 3, saved.get("message"))
-                self.assertEqual(len(requests), 6)
-                self.assertEqual(saved["calls_used"], 9)
-                self.assertEqual(len(saved["supervisor_reviews"]), 3)
+                pairs = 1 if premature else 3
+                self.assertEqual(len(saved["artifacts"]), pairs, saved.get("message"))
+                self.assertEqual(len(requests), pairs * 2)
+                self.assertEqual(saved["cycle_limit"], 3)
+                self.assertEqual(saved["calls_used"], pairs * 3)
+                self.assertEqual(len(saved["supervisor_reviews"]), pairs)
                 reports = [
                     rq_case_oracles.assess_saved_finding(case, saved, artifact["id"])
                     for artifact in saved["artifacts"]
                 ]
-                self.assertEqual(requests[2], (2, "investigator", repeated))
-                expected = (
-                    alternative if arm == "iteration_schedule" and not productive else repeated
-                )
-                self.assertEqual(requests[4], (3, "investigator", expected))
+                if premature:
+                    self.assertEqual(
+                        saved["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted"
+                    )
+                else:
+                    self.assertEqual(requests[2], (2, "investigator", repeated))
+                    expected = (
+                        alternative if arm == "iteration_schedule" and not productive else repeated
+                    )
+                    self.assertEqual(requests[4], (3, "investigator", expected))
                 outcomes[arm] = (requests, reports)
         return outcomes["paired_control"], outcomes["iteration_schedule"]
 
