@@ -1,5 +1,6 @@
 """Evidence dependency identity and outcome tests; no network or paid inference."""
 
+import ast
 import asyncio
 import base64
 import hashlib
@@ -69,7 +70,7 @@ class EvidenceDependencyTests(unittest.TestCase):
         }
         context = {"context_retrieval_results": [row]}
         annotate_final_outcomes(record, context)
-        return row
+        return context["context_retrieval_results"][0]
 
     def test_stable_key_across_cycles_and_scope_isolation(self):
         first = self.outcome()
@@ -94,10 +95,62 @@ class EvidenceDependencyTests(unittest.TestCase):
                 "request_id": "request",
                 "status": "missing",
             }
-            annotate_final_outcomes(
-                record, {"strategy": {"id": strategy}, "context_retrieval_results": [row]}
+            context = {"strategy": {"id": strategy}, "context_retrieval_results": [row]}
+            annotate_final_outcomes(record, context)
+            self.assertEqual(
+                "dependency_key" in context["context_retrieval_results"][0], strategy == "a"
             )
-            self.assertEqual("dependency_key" in row, strategy == "a")
+            self.assertNotIn("dependency_key", row)
+
+    def test_wire_annotation_does_not_mutate_shared_saved_history(self):
+        row = {
+            "kind": "external_evidence",
+            "target": "https://example.org/source",
+            "status": "available",
+            "passage_ids": ["passage"],
+        }
+        record = {
+            "project_id": "project",
+            "id": "session",
+            "strategy_id": "strategy",
+            "saved_rows": [row],
+        }
+        before = deepcopy(record)
+        context = {"context_retrieval_results": record["saved_rows"]}
+        annotate_final_outcomes(record, context)
+        annotated = context["context_retrieval_results"][0]
+        self.assertEqual(annotated["dependency_outcome"], "delivered")
+        annotated["passage_ids"].append("foreign")
+        self.assertEqual(record, before)
+        invalid = {"context_retrieval_results": [{**row, "kind": " "}]}
+        annotate_final_outcomes(record, invalid)
+        self.assertNotIn("dependency_key", invalid["context_retrieval_results"][0])
+
+    def test_evidence_adapter_import_boundary(self):
+        root = Path(__file__).resolve().parents[1] / "src/sigma"
+        allowed = {
+            "research_evidence_dependencies": set(),
+            "research_verification_observations": {
+                "sigma.projects",
+                "sigma.python_sandbox",
+                "sigma.research_evidence_catalog",
+                "sigma.research_evidence_dependencies",
+            },
+        }
+        for module, expected in allowed.items():
+            with self.subTest(module=module):
+                actual = set()
+                for node in ast.walk(ast.parse((root / f"{module}.py").read_text())):
+                    if isinstance(node, ast.ImportFrom):
+                        if node.level or node.module == "sigma":
+                            self.fail("Unexpected relative or ambient package import")
+                        if node.module and node.module.startswith("sigma."):
+                            actual.add(node.module)
+                    elif isinstance(node, ast.Import):
+                        actual.update(
+                            alias.name for alias in node.names if alias.name.startswith("sigma")
+                        )
+                self.assertEqual(actual, expected)
 
     def test_changed_result_and_final_omission(self):
         first = self.outcome()
@@ -160,6 +213,25 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 (frozenset({"https://example.org/source"}), 4), {"status": "missing"}
             ),
         )
+
+    def test_acquisition_decision_returns_detached_history_observation(self):
+        prior = {
+            "dependency_key": "key",
+            "acquisition_condition": "condition",
+            "request_id": "request-a",
+            "status": "unavailable",
+            "details": {"attempts": ["first"]},
+        }
+        history = [prior]
+        before = deepcopy(history)
+        decision, observed = acquisition_decision(
+            history, key="key", condition="condition", request_id="request-b"
+        )
+        self.assertEqual(decision, "suppress_unchanged_blocker")
+        assert observed is not None
+        observed["status"] = "available"
+        observed["details"]["attempts"].append("forged")
+        self.assertEqual(history, before)
 
     def test_historical_condition_and_own_failure_do_not_authorize_retry(self):
         authority = (frozenset({"https://example.org/source"}), 2)
@@ -640,6 +712,27 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     investigator_step_id=investigator["id"],
                 )
             )
+            # The decoder sees only immutable wire envelope fields; returned
+            # observations never alias the authoritative accepted step.
+            before = deepcopy(final)
+
+            def decode_envelope(envelope):
+                self.assertEqual(
+                    set(envelope),
+                    {"request_body_compressed", "request_body_sha256", "request_body_bytes"},
+                )
+                research_sessions._expand_role_input_audit(envelope)
+
+            observations = accepted_verification_outcomes(
+                final,
+                reviewer,
+                strategy_id=strategy.id,
+                investigator_step_id=investigator["id"],
+                decode_audit=decode_envelope,
+            )
+            self.assertEqual(observations, [row])
+            observations[0]["dependency_outcome"] = "forged"
+            self.assertEqual(final, before)
             # Rehashed classifications and duplicates cannot influence the
             # policy, even if the mutable audit projection claims delivery.
             for variant in ("relabel", "duplicate", "relabel_wire", "duplicate_wire", "corrupt"):

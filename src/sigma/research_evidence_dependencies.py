@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 VERSION = "evidence-dependency-v1"
@@ -93,11 +94,25 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
             return
     elif record.get("strategy_id") not in (None, strategy_id):
         return
-    for row in context.get("context_retrieval_results", []):
+    # The wire context is the caller-owned output adapter. Its nested rows
+    # may still share saved-history objects; detach before annotating them.
+    if "context_retrieval_results" not in context:
+        return
+    rows = context["context_retrieval_results"]
+    if not isinstance(rows, list):
+        return
+    rows = deepcopy(rows)
+    context["context_retrieval_results"] = rows
+    for row in rows:
         if not isinstance(row, dict):
             continue
         kind, target = row.get("kind"), row.get("target")
-        if not isinstance(kind, str) or not isinstance(target, str) or not target.strip():
+        if (
+            not isinstance(kind, str)
+            or not kind.strip()
+            or not isinstance(target, str)
+            or not target.strip()
+        ):
             continue
         key = dependency_key(project_id, session_id, strategy_id, kind, target)
         category = classify(row)
@@ -207,6 +222,8 @@ def acquisition_decision(
     )
     if prior is None:
         return "evaluate_changed_or_new_condition", None
+    # The policy returns a detached observation, never a mutable ledger row.
+    prior = deepcopy(prior)
     if prior.get("status") == "available":
         return "reuse_verified_snapshot", prior
     if prior.get("status") == "pending":

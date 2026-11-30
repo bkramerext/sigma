@@ -354,9 +354,15 @@ def accepted_verification_outcomes(
         or not isinstance(audit.get("verification_dependency_outcomes"), list)
     ):
         return []
-    # Reuse the same bounded, digest-checked decoder as the dispatch fence.
-    decoded = dict(audit)
-    decoded.pop("request_body", None)
+    # The decoder needs only the exact wire envelope, not ambient audit state.
+    # Accept only immutable scalars at this boundary and never share history.
+    decoded = {
+        key: audit[key]
+        for key in ("request_body_compressed", "request_body_sha256", "request_body_bytes")
+        if key in audit
+    }
+    if any(type(value) not in (str, int) for value in decoded.values()):
+        return []
     decode_audit(decoded)
     payload = decoded.get("request_body")
     if not isinstance(payload, dict):
