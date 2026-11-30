@@ -2253,7 +2253,12 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             finally:
                 subject.reset(token)
 
+        # The paper selector uses raw sockets, outside the suite's HTTPX mock.
+        # Keep real selection, executor dispatch, FIFO admission and persistence,
+        # but make unavailable references deterministic for all three fresh papers.
         with (
+            patch.dict(papers.paper_writing_sources._CACHE, clear=True),
+            patch.object(papers.paper_writing_sources, "_fetch_blocking", return_value=None),
             patch.object(research_sessions, "auth_context", new=credentials),
             patch.object(research_sessions, "configuration", new=research_configuration),
             patch.object(research_sessions, "_call", new=research_provider),
@@ -2286,6 +2291,7 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             finally:
                 release.set()
             await asyncio.wait_for(asyncio.gather(*paper_tasks), 15)
+            assert paper_count == len(paper_projects)
             finished = await asyncio.wait_for(
                 asyncio.gather(
                     *(
