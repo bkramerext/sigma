@@ -137,9 +137,7 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(
             policy.propose(self.observation([equivalent], [foreign])).selected, equivalent
         )
-        self.assertEqual(
-            policy.propose(self.observation([original], [foreign])).selected, original
-        )
+        self.assertEqual(policy.propose(self.observation([original], [foreign])).selected, original)
         distinct_target = Opportunity(
             original.action, original.reason, "A formal proof rather than a finite test", "same"
         )
@@ -242,6 +240,60 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(result["terminal_reason"], "evidence_unavailable")
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["reviews"][0]["disposition"], "blocked")
+
+    def test_answered_prior_selection_reopens_only_for_changed_condition(self):
+        record = {"iteration_policy_config": policy_config()}
+        initial_scope = Scope("session", "strategy", 1)
+        initial_pair = PairObservation(
+            initial_scope,
+            AcceptedRole(initial_scope, "investigator", "i1"),
+            AcceptedRole(initial_scope, "skeptic", "s1"),
+        )
+        question = "Check whether x is bounded"
+        earlier = build_checkpoint(
+            record,
+            {"strategy_id": "strategy", "current_question": "Initial question"},
+            initial_pair,
+            {"assumptions": ["x is real"]},
+            {"next_question": question, "assumptions_reviewed": ["x is real"]},
+        )
+        record["artifacts"] = [
+            {
+                "strategy_id": "strategy",
+                "iteration_checkpoint": {"proposal": {"adaptive": earlier}},
+            }
+        ]
+        branch = {"strategy_id": "strategy", "current_question": question}
+        output = {
+            "next_question": "Determine whether x is bounded",
+            "assumptions_reviewed": ["x is real"],
+            "prior_opportunity_outcome": {
+                "candidate_id": earlier["selected"]["candidate_id"],
+                "outcome": "answered",
+                "rationale": "The bounded check has already been performed.",
+            },
+        }
+        same = build_checkpoint(record, branch, self.pair, {"assumptions": ["x is real"]}, output)
+        self.assertIsNone(same["selected"])
+        self.assertEqual(same["reviews"][0]["disposition"], "answered")
+        self.assertEqual(same["terminal_reason"], "exhausted")
+        for investigation, review in (
+            ({"assumptions": ["x is complex"]}, output),
+            (
+                {
+                    "assumptions": ["x is real"],
+                    "reasoning_steps": [{"basis_artifact_ids": ["new-eligible-artifact"]}],
+                },
+                output,
+            ),
+            (
+                {"assumptions": ["x is real"]},
+                {**output, "next_question": "Determine whether x is not bounded"},
+            ),
+        ):
+            self.assertIsNotNone(
+                build_checkpoint(record, branch, self.pair, investigation, review)["selected"]
+            )
 
     def test_supervisor_redirect_is_process_only_and_yields_to_targeted_priority(self):
         record = {
@@ -358,6 +410,19 @@ class AdaptivePolicyTests(unittest.TestCase):
             selected_question(self.pair, {**terminal, "terminal_reason": "proof"})
 
     def test_caps_and_foreign_source(self):
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "4",
+                "SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT": "2",
+            },
+        ):
+            self.assertEqual(
+                policy_config(), {"candidate_limit": 4, "repeat_limit": 2, "repeat_matching": 1}
+            )
+        with patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "13"}):
+            with self.assertRaises(ValueError):
+                policy_config()
         foreign = self.candidate("deepen", "Check limit", source="foreign")
         with self.assertRaises(ValueError):
             self.observation([foreign])
@@ -440,7 +505,9 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                                 ]
                         if role == "skeptic" and "prior_opportunity_outcome" in properties:
                             output["prior_opportunity_outcome"] = None
-                        self.assertIn("Do not invent missing evidence links", payload["instructions"])
+                        self.assertIn(
+                            "Do not invent missing evidence links", payload["instructions"]
+                        )
                         self.assertIn("never a general theorem", payload["instructions"])
                         return httpx.Response(200, json=provider_response(output))
 
@@ -454,7 +521,9 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                             },
                         ),
                         patch.object(
-                            research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                            research_sessions,
+                            "auth_context",
+                            new=AsyncMock(return_value=credential),
                         ),
                         patch.object(
                             research_sessions, "configuration", new=AsyncMock(return_value=config)
@@ -527,6 +596,21 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                             calls[2][2]["adaptive_iteration"]["previous_opportunity"]["reason"],
                             selected["reason"],
                         )
+                        event = next(
+                            row["message"]
+                            for row in final["events"]
+                            if row["kind"] == "iteration.adaptive_proposed"
+                        )
+                        for required in (
+                            first["id"],
+                            selected["candidate_id"],
+                            "adaptive-v1 revision 1",
+                            f"mode {mode}",
+                            "lower_priority",
+                            "prior observed outcome unassessed",
+                            "selected target is projected",
+                        ):
+                            self.assertIn(required, event)
                     results[profile] = final["artifacts"][1]["investigator_output"]["claim"]
             self.assertEqual(results["adaptive-v1"], "Local observable: " + expected)
             self.assertEqual(results["legacy-v1"], "Local observable: NOT_TESTED")
@@ -796,6 +880,8 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(paraphrase, [row["question"] for row in adaptive["candidates"]])
                 self.assertEqual(adaptive["repeat_matching"], 1)
                 os.environ["SIGMA_RESEARCH_ITERATION_POLICY"] = "legacy-v1"
+                os.environ["SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT"] = "1"
+                os.environ["SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT"] = "4"
                 original_propose = AdaptivePolicy.propose
 
                 def guard_replay(policy, observation):
@@ -809,6 +895,10 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(final["status"], "ended")
             self.assertEqual(final["iteration_policy_version"], "adaptive-v1")
+            self.assertEqual(
+                final["iteration_policy_config"],
+                {"candidate_limit": 6, "repeat_limit": 1, "repeat_matching": 1},
+            )
             self.assertEqual(
                 [(cycle, role) for cycle, role, _ in calls],
                 [(cycle, role) for cycle in range(1, 4) for role in ("investigator", "skeptic")],

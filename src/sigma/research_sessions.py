@@ -71,6 +71,9 @@ from sigma.research_adaptive_iteration_records import (
     build_checkpoint as build_adaptive_checkpoint,
 )
 from sigma.research_adaptive_iteration_records import (
+    diagnostic_message as adaptive_diagnostic_message,
+)
+from sigma.research_adaptive_iteration_records import (
     policy_config as adaptive_policy_config,
 )
 from sigma.research_adaptive_iteration_records import (
@@ -15040,12 +15043,17 @@ def _commit_portfolio_review(
             "proposal": branch.pop("pending_iteration_proposal"),
         }
         if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
-            selected = artifact["iteration_checkpoint"]["proposal"]["adaptive"]["selected"]
+            adaptive = artifact["iteration_checkpoint"]["proposal"]["adaptive"]
+            selected = adaptive["selected"]
             _event(
                 record,
                 "iteration.adaptive_proposed",
-                f"{branch['strategy_title']}: adaptive proposal recorded; "
-                f"selected mode {selected['mode'] if selected else 'none'}.",
+                adaptive_diagnostic_message(adaptive, artifact_id)
+                if adaptive.get("repeat_matching") == 1
+                else (
+                    f"{branch['strategy_title']}: adaptive proposal recorded; "
+                    f"selected mode {selected['mode'] if selected else 'none'}."
+                ),
             )
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)

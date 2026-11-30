@@ -109,8 +109,13 @@ class PriorAttempt:
         ):
             return False
         if self.identity == item.identity:
-            return not equivalence or self.mode is None or (
-                self.mode == item.action.mode and self.expected_progress == item.expected_progress
+            return (
+                not equivalence
+                or self.mode is None
+                or (
+                    self.mode == item.action.mode
+                    and self.expected_progress == item.expected_progress
+                )
             )
         return bool(
             equivalence
@@ -211,7 +216,8 @@ class AdaptiveProposal:
         elif (
             selected_ids
             or self.reason != "no_feasible_candidate"
-            or self.terminal_reason not in ("objective_reported", "evidence_unavailable", "exhausted")
+            or self.terminal_reason
+            not in ("objective_reported", "evidence_unavailable", "exhausted")
             or not isinstance(self.reopening, ReopeningCondition)
         ):
             raise ValueError("Invalid terminal adaptive proposal")

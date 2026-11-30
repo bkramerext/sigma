@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -47,11 +48,17 @@ class PriorOpportunityOutcome(BaseModel):
 
 
 def policy_config() -> dict[str, int]:
-    return {
-        "candidate_limit": DEFAULT_CANDIDATE_LIMIT,
-        "repeat_limit": DEFAULT_REPEAT_LIMIT,
+    config = {
+        "candidate_limit": int(
+            os.environ.get("SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT", DEFAULT_CANDIDATE_LIMIT)
+        ),
+        "repeat_limit": int(
+            os.environ.get("SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT", DEFAULT_REPEAT_LIMIT)
+        ),
         "repeat_matching": CONSERVATIVE_REPEAT_MATCHING,
     }
+    AdaptivePolicy(**config)
+    return config
 
 
 def _digest(value: Any) -> str:
@@ -192,9 +199,7 @@ def _attempts(
     return tuple(attempts), current
 
 
-def _cited_evidence(
-    investigation: Mapping[str, Any], output: Mapping[str, Any]
-) -> list[str]:
+def _cited_evidence(investigation: Mapping[str, Any], output: Mapping[str, Any]) -> list[str]:
     """Only explicit evidence references in the accepted outputs, not new prose.
 
     Existing role validation checks citation permissions before acceptance.
@@ -445,7 +450,10 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
     ]:
         raise ValueError("Foreign adaptive iteration proposal")
     selected = checkpoint.get("selected")
-    if checkpoint.get("repeat_matching") == CONSERVATIVE_REPEAT_MATCHING:
+    revision = checkpoint.get("repeat_matching", 0)
+    if type(revision) is not int or revision not in (0, CONSERVATIVE_REPEAT_MATCHING):
+        raise ValueError("Unknown saved repeat matching revision")
+    if revision == CONSERVATIVE_REPEAT_MATCHING:
         policy = AdaptivePolicy(
             candidate_limit=checkpoint["candidate_limit"],
             repeat_limit=checkpoint["repeat_limit"],
@@ -482,3 +490,23 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
     ):
         raise ValueError("Saved opportunity selection is inconsistent")
     return opportunity.action.question
+
+
+def diagnostic_message(checkpoint: Mapping[str, Any], artifact_id: str) -> str:
+    """Describe a validated saved selection, not research quality or proof."""
+    selected = checkpoint["selected"]
+    reviews = ", ".join(
+        f"{row['candidate_id']}={row['disposition']}" for row in checkpoint["reviews"]
+    ) or "none"
+    attempt = checkpoint.get("attempt")
+    observed = attempt["outcome"] if attempt else "unassessed"
+    return (
+        f"Adaptive {checkpoint['policy_version']} revision {checkpoint['repeat_matching']}; "
+        f"artifact {artifact_id}; accepted steps {', '.join(checkpoint['basis_step_ids'])}; "
+        f"selected {selected['candidate_id'] if selected else 'none'} "
+        f"mode {selected['mode'] if selected else 'defer'}; "
+        f"reason {checkpoint['reason']}; terminal {checkpoint['terminal_reason'] or 'none'}; "
+        f"reviews [{reviews}]; prior observed outcome {observed} "
+        "(Skeptic report, not independent verification); selected target is projected, "
+        "not an established result."
+    )

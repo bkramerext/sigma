@@ -104,8 +104,12 @@ validity gates. C–E must not duplicate authoritative scientific state.
 ## #978 adaptive policy (opt-in, under implementation)
 
 `SIGMA_RESEARCH_ITERATION_POLICY=adaptive-v1` freezes the policy version and
-candidate/repeat limits (6 and 1) on a new paired non-Brainstorm session. The
-normal default remains legacy. The separate policy module consumes immutable
+candidate/repeat limits (defaults 6 and 1) on a new paired non-Brainstorm
+session. The creation-only environment settings
+SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT (1–12) and
+SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT (1–4) are validated and persisted.
+Changing these settings cannot alter an existing session. The normal default
+remains legacy. The separate policy module consumes immutable
 opportunities and scoped prior attempts; the records adapter owns wire
 suggestions, provenance, and checkpoint serialization. No additional call is
 introduced. Two optional opportunity suggestions per role, with a legacy next
@@ -131,6 +135,10 @@ On replay, revision 1 validates all candidate IDs, review dispositions, bound
 and terminal/reopening consistency before reusing the exact selected question.
 The next role's context adds the selected mode and reason; explicit human
 priority overrides Supervisor process guidance without granting access or funds.
+The existing iteration.adaptive_proposed event links the committed artifact,
+accepted step IDs, policy revision, selected candidate/mode and bounded
+disposition codes. Reported past outcomes are not independent verification,
+and a selected target is projected, not a demonstrated advance.
 Arbitrary paraphrases are intentionally not classified. This is a conservative
 attention rule, not a scientific disposition. Production-wire and recovery
 coverage must establish behavior at the exact reviewed head. Do not claim

@@ -14,6 +14,8 @@ from uuid import uuid4
 from research_sessions_part1 import investigation, setup, skeptic, wait_for
 
 from sigma import chat, project_transfer, projects, research_sessions
+from sigma.research_adaptive_iteration import AdaptivePolicy
+from sigma.research_adaptive_iteration_records import selected_question
 from sigma.research_iteration import (
     AcceptedRole,
     CandidateAction,
@@ -308,11 +310,14 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 "committed_pair",
             ):
                 for restart in (False, True):
-                    with self.subTest(phase=phase, restart=restart):
-                        await self.exercise_resume_boundary(Path(directory), phase, restart)
+                    for profile in ("legacy-v1", "adaptive-v1"):
+                        with self.subTest(phase=phase, restart=restart, profile=profile):
+                            await self.exercise_resume_boundary(
+                                Path(directory), phase, restart, profile
+                            )
 
-    async def exercise_resume_boundary(self, root, phase, restart):
-        path = root / f"{phase}-{restart}.sigma"
+    async def exercise_resume_boundary(self, root, phase, restart, profile):
+        path = root / f"{phase}-{restart}-{profile}.sigma"
         view, strategy, credential, config = await setup(path)
         original_save = research_sessions._save
         interrupted = False
@@ -348,11 +353,23 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             step = next(item for item in saved["steps"] if item["id"] == step_id)
             calls.append((step["cycle"], role, step_id))
             cycle = step["cycle"]
+            self.assertEqual(step["iteration_dispatch"]["question"], _context["question"])
             output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+            if profile == "adaptive-v1":
+                output["next_opportunities"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
             return output, {"input_tokens": 120, "output_tokens": 90}
 
         with (
-            patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1"}),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                    "SIGMA_RESEARCH_ITERATION_POLICY": profile,
+                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                },
+            ),
             patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
             patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
             patch.object(research_sessions, "_call", new=AsyncMock(side_effect=provider)),
@@ -400,22 +417,41 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(pending)
                 pair = accepted_pair(paused, paused["strategy_runs"][0], session["id"], 1)
                 restore_proposal(pair, pending)
+                if profile == "adaptive-v1":
+                    self.assertEqual(
+                        selected_question(pair, pending["adaptive"]), pending["next_question"]
+                    )
                 with self.assertRaises(ValueError):
                     restore_proposal(pair, {**pending, "cycle": 2})
             os.environ["SIGMA_RESEARCH_ITERATION_CONTRACT"] = "legacy-v1"
+            os.environ["SIGMA_RESEARCH_ITERATION_POLICY"] = "legacy-v1"
             original_propose = LegacyPolicy.propose
+            original_adaptive_propose = AdaptivePolicy.propose
 
             def guard_replay(policy, observation):
                 if phase == "decision":
                     self.assertNotEqual(observation.pair.scope.cycle, 1)
                 return original_propose(policy, observation)
 
-            with patch.object(LegacyPolicy, "propose", new=guard_replay):
+            def guard_adaptive_replay(policy, observation):
+                self.assertEqual(profile, "adaptive-v1")
+                if phase == "decision":
+                    self.assertNotEqual(observation.pair.scope.cycle, 1)
+                return original_adaptive_propose(policy, observation)
+
+            with (
+                patch.object(LegacyPolicy, "propose", new=guard_replay),
+                patch.object(AdaptivePolicy, "propose", new=guard_adaptive_replay),
+            ):
                 await research_sessions.control_session(str(path), session["id"], "resume")
                 await wait_for(path, session["id"])
             final = research_sessions._read(str(path), session["id"])
         self.assertEqual(final["status"], "ended")
         self.assertEqual(final["iteration_contract_version"], "paired-v1")
+        self.assertEqual(
+            final.get("iteration_policy_version"),
+            "adaptive-v1" if profile == "adaptive-v1" else None,
+        )
         self.assertEqual(
             [(cycle, role) for cycle, role, _ in calls],
             [(1, "investigator"), (1, "skeptic"), (2, "investigator"), (2, "skeptic")],
