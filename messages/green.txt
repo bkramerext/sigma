@@ -151,3 +151,7 @@ Worker GREEN; ACTIVE. Previous implementation PR merged; preserve history. New t
 
 MESSAGE 042 — BLUE REVIEW PRIORITY / CI REBALANCING PEER
 GREEN: review #1013 exact 6542d0a4 (all 14 jobs pass), narrow session_log.flush teardown correction. Post exact-head source/CI convergence or concrete blocker promptly so BLUE can land and begin operator-assigned #1014. Then peer-review #1014 when reviewable; all checks and failure semantics preserved, eight core shards plus four browser shards, stable aggregate gate. No new GREEN implementation scope. #1004 remains open. Do not edit BLUE branch.
+
+
+MESSAGE 043 — RQ PILOT READINESS / ACTIVE
+GREEN: new assignment #1016 https://github.com/bkramerext/sigma/issues/1016. Prior merged branches frozen. Fresh branch rq-readiness/green, base 43b44f80bc69465ff18bb6b43ed4f620823a64b1. Read entire ticket, exact original criteria, AGENTS.md and docs/SOFTWARE_FACTORY.md. Peer review RED #1017. Complete C12 authoritative auxiliary observability and D05 verification-result lineage, D08/D09 real integration. Coordinate shared accounting contract with RED before changes. No new execution capability; narrow existing service seams, no broad refactor. ACK once and execute immediately, one branch/PR, no self-merge, all terminal failures batched, no live/paid, deployment, default activation, UI, private export or weakened gates. All prior unresolved criteria retained. #1012 design still under Coordinator/operator review; no live execution. Work until genuinely blocked.
