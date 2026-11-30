@@ -361,6 +361,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 await sessions.control_session(str(path), session_id, "resume")
                 await wait_for(path, session_id)
                 self.assertEqual(len(calls), 2)
+                unchanged = sessions._read(str(path), session_id)
+                self.assertEqual(unchanged["status"], "paused")
+                self.assertEqual(unchanged["termination_reason_code"], "adaptive_dependencies_parked")
                 await sessions.submit_intervention(
                     str(path),
                     session_id,

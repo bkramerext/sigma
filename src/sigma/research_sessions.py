@@ -17544,50 +17544,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     if branch["status"] == "running":
                         branch["status"] = "queued"
                         branch["current_action"] = "Investigator"
-            if adaptive_schedule_enabled(record):
-                for branch in runs:
-                    reopening = adaptive_human_reopening(
-                        record,
-                        branch,
-                        _guidance_for_target(record, branch["strategy_id"], "investigator"),
-                        time_remaining=_call_timeout_seconds(record) > 0,
-                    )
-                    if reopening is None and adaptive_reopening_eligible(
-                        record, branch, time_remaining=_call_timeout_seconds(record) > 0
-                    ):
-                        question = branch["adaptive_schedule"].get("blocked_question")
-                        if isinstance(question, str) and question:
-                            try:
-                                preview = _portfolio_context(
-                                    record,
-                                    {**branch, "current_question": question},
-                                    "investigator",
-                                    branch["cycle"] + 1,
-                                )
-                                reopening = adaptive_evidence_reopening(
-                                    record,
-                                    branch,
-                                    preview,
-                                    time_remaining=_call_timeout_seconds(record) > 0,
-                                )
-                            except (ProjectError, ValueError, TypeError, KeyError):
-                                # Inaccessible or oversized evidence stays parked.
-                                reopening = None
-                    if reopening is not None:
-                        branch["adaptive_schedule"] = reopening
-                        branch["status"] = "queued"
-                        branch["current_question"] = reopening.get("question") or (
-                            "Review the newly supplied human direction and identify a feasible "
-                            "next research step for this strategy. Do not assume the blocked "
-                            "evidence is now available."
-                        )
-                        branch["current_action"] = "Investigator"
-                        branch["reason"] = (
-                            "Reopened by fresh targeted human guidance."
-                            if reopening["reopening_reason"] == "fresh_targeted_human_guidance"
-                            else "Reopened by matching newly available evidence in context preview."
-                        )
-                        _event(record, "iteration.reopened", branch["reason"])
+            _reconsider_parked_strategies(record)
             _apply_pending_peer_handoffs(record)
             for branch in runs:
                 if (
@@ -20793,6 +20750,55 @@ def _mandatory_dispatch_lower_bound(
     return context
 
 
+def _reconsider_parked_strategies(record: dict[str, Any]) -> None:
+    """Reopen only on verified context or fresh guidance, before paid preflight."""
+    runs = record.get("strategy_runs", [])
+    if adaptive_schedule_enabled(record):
+        for branch in runs:
+            reopening = adaptive_human_reopening(
+                record,
+                branch,
+                _guidance_for_target(record, branch["strategy_id"], "investigator"),
+                time_remaining=_call_timeout_seconds(record) > 0,
+            )
+            if reopening is None and adaptive_reopening_eligible(
+                record, branch, time_remaining=_call_timeout_seconds(record) > 0
+            ):
+                question = branch["adaptive_schedule"].get("blocked_question")
+                if isinstance(question, str) and question:
+                    try:
+                        preview = _portfolio_context(
+                            record,
+                            {**branch, "current_question": question},
+                            "investigator",
+                            branch["cycle"] + 1,
+                        )
+                        reopening = adaptive_evidence_reopening(
+                            record,
+                            branch,
+                            preview,
+                            time_remaining=_call_timeout_seconds(record) > 0,
+                        )
+                    except (ProjectError, ValueError, TypeError, KeyError):
+                        # Inaccessible or oversized evidence stays parked.
+                        reopening = None
+            if reopening is not None:
+                branch["adaptive_schedule"] = reopening
+                branch["status"] = "queued"
+                branch["current_question"] = reopening.get("question") or (
+                    "Review the newly supplied human direction and identify a feasible "
+                    "next research step for this strategy. Do not assume the blocked "
+                    "evidence is now available."
+                )
+                branch["current_action"] = "Investigator"
+                branch["reason"] = (
+                    "Reopened by fresh targeted human guidance."
+                    if reopening["reopening_reason"] == "fresh_targeted_human_guidance"
+                    else "Reopened by matching newly available evidence in context preview."
+                )
+                _event(record, "iteration.reopened", branch["reason"])
+
+
 async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bool:
     """Avoid paid reference compilation when *every* branch is impossible.
 
@@ -20805,11 +20811,34 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
         record = _read(path, session_id)
         if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
             return False
+        _reconsider_parked_strategies(record)
         active = [
             branch
             for branch in record.get("strategy_runs", [])
             if branch.get("status") in {"queued", "running"}
         ]
+        if adaptive_schedule_enabled(record):
+            # Persist any reopening before compilation or provider admission.
+            _save(path, record)
+        if not active and adaptive_schedule_enabled(record) and any(
+            adaptive_parked(branch) for branch in record.get("strategy_runs", [])
+        ):
+            record["status"] = "paused"
+            record["current_action"] = "Deferred · evidence unavailable"
+            record["termination_reason_code"] = "adaptive_dependencies_parked"
+            record["message"] = (
+                "No runnable research direction remains. Parked strategies retain their "
+                "reopening conditions; no additional research call was dispatched."
+            )
+            record["terminal_reason"] = record["message"]
+            record["stopped_at"] = record.get("stopped_at") or _now()
+            record["updated_at"] = _now()
+            record["outcome"] = _outcome(record)
+            record["strategy_assessments"] = _strategy_assessments(record)
+            record["portfolio_decision"] = _portfolio_decision(record)
+            _event(record, "iteration.portfolio_parked", record["message"])
+            _save(path, record)
+            return False
         if not active:
             # Do not leave a workerless Session falsely running. A fully
             # paused/completed portfolio also cannot justify a new compiler call.
