@@ -292,7 +292,7 @@ def run_tooling(command: str) -> int:
             elif "tests/research_state.py" in step:
                 owner = 3
             elif "tests/research_supplied_evidence_integration.py" in step:
-                owner = 5
+                owner = 4
             elif "tests/crucible_scheduler_evidence.py" in step:
                 owner = 1
             elif "tests/papers_part2.py" in step:
@@ -313,8 +313,6 @@ def run_tooling(command: str) -> int:
                 owner = 2
             elif "pyright" in step:
                 owner = 4
-            elif "tests/session_log.py" in step:
-                owner = 5
             elif extra_half:
                 owner = 8 if extra_half_b else 6
             else:

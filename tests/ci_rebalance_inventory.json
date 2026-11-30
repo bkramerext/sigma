@@ -8,7 +8,7 @@
   "core": {
     "Mandatory auxiliary funding portability": 4,
     "Mandatory auxiliary curation transport contract": 5,
-    "Mandatory question-dependent finite research replay": 3,
+    "Mandatory question-dependent finite research replay": 6,
     "Mandatory finite research correctness oracle": 2,
     "Mandatory combined research architecture replay": 8,
     "Mandatory offline research architecture profile validation": 6,
@@ -322,18 +322,6 @@
       "after": 5,
       "seconds": 15.347,
       "prior_override": false
-    },
-    "tests/session_log.py": {
-      "before": 4,
-      "after": 5,
-      "seconds": 9.403,
-      "prior_override": false
-    },
-    "tests/research_supplied_evidence_integration.py": {
-      "before": 4,
-      "after": 5,
-      "seconds": 9.061,
-      "prior_override": true
     }
   }
 }

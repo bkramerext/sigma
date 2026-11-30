@@ -233,3 +233,35 @@ semantics remain intact; the round-four inventory reverses the prior
 supplied-evidence override before undoing round three. Actual timings
 will vary; arithmetic projections are not CI results. Browser average
 cannot be changed by redistribution alone. Fresh CI and peer review required.
+
+## Round 5: partial correction and core redistribution
+
+Exact head 98ab649c passed all 15 jobs (core 46489013124, browser
+46489013103, Ruff 46489013089). Core job log spans 123/120/156/93/172/105/120/120;
+browser 110/119/134/122s. Browser distribution is accepted by the operator
+and unchanged. Undo about half of the Part 4 to 5 transfer: session log
+and supplied-evidence integration move back to 4; cloud research remains
+in 5. Their latest measured 16.361s total is 48% of the original 33.811s
+transfer. Move the independent mandatory finite production replay from 3
+to 6 (29.439s). The inventory records the remaining round-four override;
+round-three ownership is restored for supplied evidence, and the normal
+round-robin owner is restored for session log. Commands, arguments,
+environment and failure rules remain unchanged.
+
+| Core shard | Latest actual | Arithmetic projection |
+|---|---:|---:|
+| 1 | 123 | 123.0 |
+| 2 | 120 | 120.0 |
+| 3 | 156 | 126.6 |
+| 4 | 93 | 109.4 |
+| 5 | 172 | 155.6 |
+| 6 | 105 | 134.4 |
+| 7 | 120 | 120.0 |
+| 8 | 120 | 120.0 |
+
+Projected Part 5 remains somewhat above the mean; this intentionally avoids
+another large transfer based on a single variable runner measurement. On
+the preceding run, the same partial reversal would have left Part 4 near
+156s and Part 5 near 123s (using that run's whole-check times). The two-run
+projection averages for these two shards are approximately 132s and 139s.
+The browser workflow is untouched. Fresh exact-head CI and review required.

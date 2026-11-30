@@ -117,7 +117,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-curation-transport-contract {0}
         run: uv run --locked --no-sync python tests/test_research_curation_transport.py
       - name: Mandatory question-dependent finite research replay
-        if: ${{ always() && matrix.shard == '3' }}
+        if: ${{ always() && matrix.shard == '6' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-question-dependent-finite-research-replay {0}
         run: uv run --locked --no-sync python tests/test_rq_interval_production.py
       - name: Mandatory finite research correctness oracle
