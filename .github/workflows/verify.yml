@@ -137,11 +137,11 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-scheduling-boundaries {0}
         run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
       - name: Mandatory targeted context selection
-        if: ${{ always() && matrix.shard == '5' }}
+        if: ${{ always() && matrix.shard == '2' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-targeted-context-selection {0}
         run: uv run --locked --no-sync python tests/test_research_targeted_context.py
       - name: Mandatory scoped evidence dependency outcomes
-        if: ${{ always() && matrix.shard == '5' }}
+        if: ${{ always() && matrix.shard == '2' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-scoped-evidence-dependency-outcomes {0}
         run: uv run --locked --no-sync python tests/test_research_evidence_dependencies.py
       - name: Mandatory auxiliary curation request and replay contract
@@ -157,7 +157,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-obligation-attention-projection {0}
         run: uv run --locked --no-sync python tests/test_research_obligation_attention.py
       - name: Mandatory adaptive research iteration policy
-        if: ${{ always() && matrix.shard == '5' }}
+        if: ${{ always() && matrix.shard == '1' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-research-iteration-policy {0}
         run: uv run --locked --no-sync python tests/test_research_adaptive_iteration.py
       - name: Mandatory paired iteration architecture contract

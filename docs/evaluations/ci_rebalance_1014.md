@@ -327,3 +327,28 @@ Part 8 RED dependency installation 34.894s vs 1.421/2.288s illustrates
 setup variability. Queue delay not available in connector job metadata.
 Projection is arithmetic, not measured. Stop after this tuning pass;
 only blocking CI corrections allowed. Fresh exact-head CI and GREEN review.
+
+### Operator-directed Part 5 fine tune
+
+Exact head 858f830f all 15 jobs passed. Part 5 elapsed 178s and 170s
+on same-head focused rerun 142144453309. Other elapsed times are carried
+forward from the original attempt, not new measurements. Operator
+explicitly supersedes the one-pass limit for Part 5 only: flatten
+Parts 1–5 using latest times, preserving 6–8 and browser assignments.
+Latest core elapsed: 112/109/132/112/170/129/156/144s. Target first-five mean 127s.
+
+| Whole check | From | To | Latest measured seconds |
+|---|---:|---:|---:|
+| tests/project_types.py | 5 | 2 | 3.414 |
+| tests/publication_reference_compiler.py | 5 | 4 | 1.962 |
+| tests/cloud_research_api.py | 5 | 2 | 5.898 |
+| Mandatory adaptive research iteration policy | 5 | 1 | 15.169 |
+| Mandatory scoped evidence dependency outcomes | 5 | 2 | 6.537 |
+| Mandatory targeted context selection | 5 | 2 | 2.082 |
+| tests/cloud_research.py | 5 | 4 | 12.729 |
+
+Projection: 127.2/126.9/132.0/126.7/122.2/129.0/156.0/144.0s. Restore cloud
+research to its original round-robin owner 4; update exact inventory
+normalization for the new overrides and mandatory owners. No changes
+to check commands, args, environment, failure semantics, or browser
+workflow. Actual timing variability remains; fresh CI and GREEN review.

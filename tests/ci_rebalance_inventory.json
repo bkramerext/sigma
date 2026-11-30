@@ -13,12 +13,12 @@
     "Mandatory combined research architecture replay": 8,
     "Mandatory offline research architecture profile validation": 6,
     "Mandatory adaptive scheduling boundaries": 7,
-    "Mandatory targeted context selection": 5,
-    "Mandatory scoped evidence dependency outcomes": 5,
+    "Mandatory targeted context selection": 2,
+    "Mandatory scoped evidence dependency outcomes": 2,
     "Mandatory auxiliary curation request and replay contract": 6,
     "Mandatory obligation curation validation": 4,
     "Mandatory obligation attention projection": 7,
-    "Mandatory adaptive research iteration policy": 5,
+    "Mandatory adaptive research iteration policy": 1,
     "Mandatory paired iteration architecture contract": 2,
     "Mandatory combined obligation and context contract": 1,
     "Mandatory combined measurement contract": 1,
@@ -316,14 +316,7 @@
       "seconds": 4.349
     }
   },
-  "normal_rebalance_round4": {
-    "tests/cloud_research.py": {
-      "before": 4,
-      "after": 5,
-      "seconds": 15.347,
-      "prior_override": false
-    }
-  },
+  "normal_rebalance_round4": {},
   "normal_rebalance_round6": {
     "tests/project_bundle.py": {
       "before": 3,
@@ -366,6 +359,21 @@
       "before": 6,
       "after": 4,
       "seconds": 9.619
+    },
+    "tests/project_types.py": {
+      "before": 5,
+      "after": 2,
+      "seconds": 3.414
+    },
+    "tests/publication_reference_compiler.py": {
+      "before": 5,
+      "after": 4,
+      "seconds": 1.962
+    },
+    "tests/cloud_research_api.py": {
+      "before": 5,
+      "after": 2,
+      "seconds": 5.898
     }
   }
 }
