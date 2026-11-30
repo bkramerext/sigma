@@ -1859,5 +1859,122 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     registered_arm(str(path), str(uuid4()))
 
 
+class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_preview_preregister_and_ordinary_admission_denial(self):
+        import os
+        from datetime import UTC, datetime, timedelta
+        from unittest.mock import patch
+        from uuid import uuid4
+
+        from provider_replay import deny_network
+        from research_sessions_part1 import setup
+
+        from sigma import global_research_settings, project_types, research_reference_content
+        from sigma import research_sessions as sessions
+        from sigma import rq_bounded_admission as bounded
+        from sigma.projects import ProjectError
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "preview.sigma"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                deny_network(),
+            ):
+                common = project_types.common_references()["research_standards_references"]
+                mathematical = next(
+                    item for item in project_types.builtin_types() if item.id == "mathematical"
+                )
+                project_types.replace_custom_types(
+                    [],
+                    reference_preferences_update={
+                        "common": {
+                            "research_standards_references": [row["url"] for row in common]
+                        },
+                        mathematical.id: {
+                            "research_standards_references": [
+                                row["url"] for row in mathematical.research_standards_references
+                            ]
+                        },
+                    },
+                )
+                view, strategy, _, config = await setup(path)
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "session_duration_minutes": 10,
+                        "maximum_estimated_cost_usd": 5.0,
+                        "maximum_input_tokens_per_session": 200_000,
+                        "output_tokens_per_call": 4000,
+                    },
+                )
+                session_id, idempotency_key, slot_id = (str(uuid4()) for _ in range(3))
+                settings = {"turn_limit": 1, "supervisor_mode": "none"}
+                deadline = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
+                with (
+                    patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
+                    patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                    patch.object(sessions, "_worker", side_effect=AssertionError("worker")),
+                    patch.object(sessions, "_save", side_effect=AssertionError("session write")),
+                    patch.object(
+                        research_reference_content,
+                        "_read_remote",
+                        side_effect=AssertionError("reference fetch"),
+                    ),
+                ):
+                    preview = await sessions.preview_bounded_arm(
+                        str(path),
+                        strategy.id,
+                        idempotency_key,
+                        view.project.id,
+                        session_id=session_id,
+                        model=config["model"],
+                        reasoning_effort=config["reasoning_effort"],
+                        deadline_at=deadline,
+                        session_settings=settings,
+                        total_output_token_limit=8000,
+                    )
+                    self.assertEqual(preview["id"], session_id)
+                    self.assertEqual(preview["status"], "queued")
+                    self.assertEqual(preview["research_method_sources"]["sources"], [])
+                    self.assertEqual(preview["hard_budget_ledger"]["calls"], [])
+                    self.assertIs(preview["hard_budget_ledger"]["strict_output_cap"], True)
+                    self.assertEqual(preview["hard_budget_ledger"]["total_output_token_limit"], 8000)
+                    self.assertNotIn(bounded.KEY, preview)
+                    self.assertEqual(sessions._all(str(path)), [])
+                    marker = bounded.marker_from_preview(
+                        preview, slot_id=slot_id, manifest_digest="a" * 64
+                    )
+                    bounded.register_arm(
+                        marker, credential_digest=bounded.credential_fingerprint("fixture-only")
+                    )
+                    changed = deepcopy(preview)
+                    changed["strategy_runs"][0]["current_question"] = "Different question"
+                    with self.assertRaises(ProjectError):
+                        bounded.validate_record(marker, changed, str(path))
+                    with self.assertRaises(ProjectError):
+                        await sessions.start_session(
+                            str(path),
+                            strategy.id,
+                            idempotency_key,
+                            view.project.id,
+                            "api_key",
+                            session_settings=settings,
+                        )
+                    entry = root / ".rq-bounded-arms" / f"{slot_id}.json"
+                    self.assertIs(json.loads(entry.read_text())["claimed"], False)
+                    self.assertEqual(sessions._all(str(path)), [])
+
+
 if __name__ == "__main__":
     unittest.main()
