@@ -15344,7 +15344,9 @@ async def _portfolio_role_call(
                     branch["status"] = "ended"
                     branch["current_question"] = ""
                     branch["current_action"] = "Deferred · reopening basis unavailable"
-                    branch["reason"] = "The reopening basis did not survive final context selection."
+                    branch["reason"] = (
+                        "The reopening basis did not survive final context selection."
+                    )
                     _event(record, "iteration.reparked", branch["reason"])
                     _save(path, record)
                     return False
