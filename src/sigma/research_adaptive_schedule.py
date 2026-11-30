@@ -8,6 +8,8 @@ describes an intentionally parked or exhausted branch.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from sigma.research_budget import budget_diagnostics
@@ -94,50 +96,109 @@ def after_pair(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ReopeningAdmission:
+    """Immutable, identity-free lifecycle/ceiling facts; never grants funding."""
+
+    enabled: bool
+    session_running: bool
+    stop_requested: bool
+    provider_limited: bool
+    branch_parked: bool
+    pending_role: bool
+    remaining_pairs: int
+    remaining_calls: int
+    time_remaining: bool
+    hard_budget_permits_pair: bool
+
+    def __post_init__(self) -> None:
+        if any(
+            type(value) is not bool
+            for value in (
+                self.enabled,
+                self.session_running,
+                self.stop_requested,
+                self.provider_limited,
+                self.branch_parked,
+                self.pending_role,
+                self.time_remaining,
+                self.hard_budget_permits_pair,
+            )
+        ) or any(type(value) is not int for value in (self.remaining_pairs, self.remaining_calls)):
+            raise ValueError("Invalid reopening admission facts")
+
+    def eligible(self) -> bool:
+        return (
+            self.enabled
+            and self.session_running
+            and not self.stop_requested
+            and not self.provider_limited
+            and self.branch_parked
+            and not self.pending_role
+            and self.remaining_pairs > 0
+            and self.remaining_calls >= 2
+            and self.time_remaining
+            and self.hard_budget_permits_pair
+        )
+
+
+def reopening_admission(
+    record: Mapping[str, Any], branch: Mapping[str, Any], *, time_remaining: bool
+) -> ReopeningAdmission:
+    """Adapt authoritative session state to a detached pure scheduling input."""
+    decision = branch.get("adaptive_schedule")
+    hard = record.get("hard_budget_ledger")
+    permits_pair = True
+    if isinstance(hard, dict):
+        try:
+            budget = budget_diagnostics(hard)
+            permits_pair = (
+                not hard.get("blocked_reason")
+                and budget["remaining_call_slots"] >= 2
+                and budget["remaining_input_tokens"] > 0
+                and budget["remaining_cost_bound_usd"] > 0
+            )
+        except (KeyError, TypeError, ValueError):
+            permits_pair = False
+    cycle = branch.get("cycle")
+    limit, used, call_limit = (
+        record.get("cycle_limit"),
+        record.get("calls_used"),
+        record.get("call_limit"),
+    )
+    return ReopeningAdmission(
+        enabled=enabled(record),
+        session_running=record.get("status") in {"queued", "running"},
+        stop_requested=bool(record.get("turn_limit_stop_requested")),
+        provider_limited=bool(record.get("provider_usage_limited")),
+        branch_parked=(
+            branch.get("status") == "ended"
+            and isinstance(decision, dict)
+            and decision.get("state") == "parked"
+            and decision.get("cycle") == cycle
+        ),
+        pending_role=(
+            branch.get("pending_investigation") is not None
+            or branch.get("pending_skeptic") is not None
+        ),
+        remaining_pairs=limit - cycle if type(limit) is int and type(cycle) is int else 0,
+        remaining_calls=call_limit - used if type(call_limit) is int and type(used) is int else 0,
+        time_remaining=time_remaining,
+        hard_budget_permits_pair=permits_pair,
+    )
+
+
 def reopening_eligible(
     record: Mapping[str, Any], branch: Mapping[str, Any], *, time_remaining: bool
 ) -> bool:
     """Common lifecycle and ceiling guard; no new funding or role permission."""
-    decision = branch.get("adaptive_schedule")
-    if (
-        not enabled(record)
-        or record.get("status") not in {"queued", "running"}
-        or record.get("turn_limit_stop_requested")
-        or record.get("provider_usage_limited")
-        or branch.get("status") != "ended"
-        or not isinstance(decision, dict)
-        or decision.get("state") != "parked"
-        or decision.get("cycle") != branch.get("cycle")
-        or branch.get("pending_investigation") is not None
-        or branch.get("pending_skeptic") is not None
-        or branch["cycle"] >= record["cycle_limit"]
-        or record["call_limit"] - record["calls_used"] < 2
-        or not time_remaining
-    ):
-        return False
-    hard = record.get("hard_budget_ledger")
-    if isinstance(hard, dict):
-        if hard.get("blocked_reason"):
-            return False
-        # Reservations include auxiliary and uncertain calls, even when the
-        # public research-call counter still appears to have room.
-        try:
-            budget = budget_diagnostics(hard)
-        except (KeyError, TypeError, ValueError):
-            return False
-        if (
-            budget["remaining_call_slots"] < 2
-            or budget["remaining_input_tokens"] <= 0
-            or budget["remaining_cost_bound_usd"] <= 0
-        ):
-            return False
-    return True
+    return reopening_admission(record, branch, time_remaining=time_remaining).eligible()
 
 
 def _fresh_reopening_state(decision: Mapping[str, Any]) -> dict[str, Any]:
     """Retain the parked dependency and rejected previews, not the last attempt's basis."""
     return {
-        key: value
+        key: deepcopy(value)
         for key, value in decision.items()
         if key
         not in {
@@ -389,7 +450,7 @@ def recheck_reopened_dispatch(
         expected = set(decision.get("reopening_intervention_ids", []))
         if scope_matches and expected and expected <= supplied:
             return None
-        return {**decision, "state": "parked", "repark_reason": "guidance_not_in_final_wire"}
+        return {**deepcopy(decision), "state": "parked", "repark_reason": "guidance_not_in_final_wire"}
     if reason == "matching_dependency_available_in_final_context_preview":
         condition = decision["reopening"]
         expected = decision.get("reopening_condition_fingerprints", [])
@@ -415,7 +476,7 @@ def recheck_reopened_dispatch(
             return None
         rejected = sorted(set(decision.get("rejected_preview_fingerprints", [])) | set(expected))
         return {
-            **decision,
+            **deepcopy(decision),
             "state": "parked",
             "repark_reason": "evidence_not_in_final_wire",
             "rejected_preview_fingerprints": rejected[:MAX_REJECTED_PREVIEW_FINGERPRINTS],
@@ -424,7 +485,7 @@ def recheck_reopened_dispatch(
                 or len(rejected) > MAX_REJECTED_PREVIEW_FINGERPRINTS
             ),
         }
-    return {**decision, "state": "parked", "repark_reason": "unknown_reopening_basis"}
+    return {**deepcopy(decision), "state": "parked", "repark_reason": "unknown_reopening_basis"}
 
 
 def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -452,7 +513,7 @@ def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
                 "unused_pair_slots": max(0, pair_cap - pairs),
                 "reason": branch.get("reason"),
                 "decision": decision.get("state"),
-                "reopening": decision.get("reopening"),
+                "reopening": deepcopy(decision.get("reopening")),
                 "reopening_reason": decision.get("reopening_reason"),
                 "repark_reason": decision.get("repark_reason"),
                 "current_action": branch.get("current_action"),

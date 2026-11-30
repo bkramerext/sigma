@@ -7,6 +7,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -37,6 +38,7 @@ from sigma import (
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_adaptive_schedule import (
+    ReopeningAdmission,
     after_pair,
     diagnostics,
     evidence_reopening,
@@ -44,6 +46,7 @@ from sigma.research_adaptive_schedule import (
     intentionally_deferred,
     parked_portfolio_disposition,
     recheck_reopened_dispatch,
+    reopening_admission,
     reopening_pending,
 )
 from sigma.research_budget import (
@@ -270,6 +273,54 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(
             evidence_reopening(record, branch, {**context, "cycle": 1}, time_remaining=True)
         )
+
+    def test_scheduler_admission_and_proposals_are_detached(self):
+        decision = after_pair(
+            checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=4, guidance_ids=[]
+        )
+        decision["rejected_preview_fingerprints"] = ["prior"]
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+        }
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+            "strategy_runs": [branch],
+        }
+        before = json.dumps(record, sort_keys=True)
+        admission = reopening_admission(record, branch, time_remaining=True)
+        self.assertTrue(admission.eligible())
+        with self.assertRaises(FrozenInstanceError):
+            admission.remaining_calls = 0  # type: ignore[misc]
+        with self.assertRaises(ValueError):
+            ReopeningAdmission(True, True, False, False, True, False, True, 2, True, True)
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        guidance = [{"intervention_id": "new", "text": "Fresh direction"}]
+        reopened = human_reopening(record, branch, guidance, time_remaining=True)
+        assert reopened is not None
+        reopened["reopening"]["description"] = "different"
+        reopened["basis_step_ids"].append("foreign")
+        reopened["rejected_preview_fingerprints"].append("unseen")
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        queued = {**branch, "status": "queued", "adaptive_schedule": reopened}
+        queued_before = json.dumps(queued, sort_keys=True)
+        reparked = recheck_reopened_dispatch(queued, {"strategy": {"id": "a"}, "cycle": 2})
+        assert reparked is not None
+        reparked["reopening"]["description"] = "another"
+        reparked["observed_guidance_ids"].append("different")
+        self.assertEqual(json.dumps(queued, sort_keys=True), queued_before)
+        report = diagnostics(record)
+        report["strategies"][0]["reopening"]["description"] = "unowned"
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
+        record["calls_used"] = 6
+        self.assertTrue(admission.eligible())
+        self.assertFalse(reopening_admission(record, branch, time_remaining=True).eligible())
 
     def test_diagnostics_preserves_actual_pairs_and_unused_caps(self):
         record = {
@@ -2349,7 +2400,9 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                             for row in context["other_strategy_evidence"]
                             if row["artifact_id"] == new["id"]
                         )
-                        self.assertEqual(supplied["investigator_output"], new["investigator_output"])
+                        self.assertEqual(
+                            supplied["investigator_output"], new["investigator_output"]
+                        )
                         self.assertEqual(supplied["skeptic_output"], new["skeptic_output"])
                         self.assertEqual(
                             supplied["approval_status"],
