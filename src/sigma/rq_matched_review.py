@@ -15,6 +15,7 @@ from statistics import mean, stdev
 from typing import Any
 
 from sigma import rq_benchmarks as rq
+from sigma import rq_case_adjudication as adjudication
 from sigma import rq_case_oracles as oracles
 from sigma import rq_experiment_packets as packets
 from sigma.rq_matched_runs import (
@@ -206,10 +207,14 @@ def compare_runs(
         != expected_protocol_sha256
     ):
         raise ValueError("Changed protocol")
+    general_case = case is not None and case.get("version") == adjudication.VERSION
     if case is not None:
-        oracles.validate_case(case)
-        if case["sha256"] != protocol["case_sha256"]:
-            raise ValueError("Scientific case differs from registered protocol")
+        if general_case:
+            adjudication.validate_case(case, protocol)
+        else:
+            oracles.validate_case(case)
+            if case["sha256"] != protocol["case_sha256"]:
+                raise ValueError("Scientific case differs from registered protocol")
     slots = {(arm, seed) for arm in protocol["arms"] for seed in protocol["seeds"]}
     observed: dict[tuple[str, int], dict[str, Any]] = {}
     run_ids: set[str] = set()
@@ -299,7 +304,12 @@ def compare_runs(
         count = None
         meaningful_times: list[float] = []
         verification_status: dict[str, str] = {}
-        if case is not None:
+        general_result = None
+        if case is not None and general_case:
+            if trial["admission"]["problem"] != case["objective"]:
+                raise ValueError("General case objective differs from admission")
+            general_result = adjudication.adjudicate(case, trial["result"], review)
+        elif case is not None:
             for identifier in evaluation["finding_ids"]:
                 verification = oracles.assess_saved_finding(case, trial["result"], identifier)
                 verification_status[identifier] = verification["status"]
@@ -342,7 +352,12 @@ def compare_runs(
             "comparable_session": eligible,
             "comparable_distinct_advances": count if eligible else None,
             "distinct_verified_advances": count,
-            "general_rq_advance_count": None,
+            "general_rq_advance_count": (
+                general_result["distinct_expert_adjudicated_advances"]
+                if general_result is not None
+                else None
+            ),
+            **({"general_case_adjudication": general_result} if general_result is not None else {}),
             "certificate_inventory_complete": (
                 bool(verification_status)
                 and all(
@@ -423,5 +438,11 @@ def compare_runs(
             "general scientific validity or independently measured live RQ effect. "
             "Only complete cap-verified session pairs contribute to deltas; "
             "finite certificate counts are not general research quality."
+            + (
+                " General expert-adjudicated counts are descriptive only; no primary "
+                "rate or comparable count is established for general cases."
+                if general_case
+                else ""
+            )
         ),
     }

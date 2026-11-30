@@ -29,6 +29,7 @@ from sigma.rq_architecture_profiles import profiles
 VERSION = "rq-matched-run-v1"
 VERSION_V2 = "rq-matched-run-v2"
 VERSION_V3 = "rq-matched-run-v3"
+VERSION_V4 = "rq-matched-run-v4"
 # Pin this protocol revision to the production verification-result-v1 contract.
 VERIFICATION_VERSION_V3 = "verification-result-v1"
 TERMINAL = frozenset(("ended", "failed", "stopped", "completed", "paused"))
@@ -418,7 +419,8 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
                 "reference_compiler",
             )
             or role in ("investigator", "skeptic")
-            and purpose not in (None, "research")
+            and purpose
+            not in (("role",) if "matched_arm_admission" in record else (None, "research"))
             or role == "supervisor"
             and purpose != "supervisor"
             or role == "obligation_curation"
@@ -1021,6 +1023,8 @@ def bind_saved_run(
     result: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind exact saved output to previously frozen controls; passive only."""
+    if "matched_arm_admission" in admission or "matched_arm_admission" in result:
+        raise ValueError("Bounded arms require registered physical-slot accounting")
     rebuilt = freeze_protocol(
         admission,
         case_sha256=protocol["case_sha256"],
@@ -1111,4 +1115,193 @@ def bind_saved_run(
     }
     if protocol["version"] == VERSION_V3:
         body["verification_dependency_version"] = protocol["verification_dependency_version"][arm]
+    return {**body, "sha256": rq.freeze(body)}
+
+
+def account_registered_arm(
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    *,
+    expected_marker_digest: str,
+) -> dict[str, Any]:
+    """Passive accounting for a real claimed slot, without cross-arm equivalence.
+
+    Existing v1–v3 comparison remains intentionally ineligible for isolated
+    physical projects. Actual provider receipts and independent reviewer costs
+    remain distinct from the registry and the pre-dispatch budget.
+    """
+    from sigma import rq_bounded_admission as bounded
+
+    _require_queued(admission)
+    marker = bounded.validate_saved_arm(admission, admission["project_path"], check_deadline=False)
+    final_marker = bounded.validate_saved_arm(result, result["project_path"], check_deadline=False)
+    if (
+        marker != final_marker
+        or marker["admission_digest"] != expected_marker_digest
+        or result.get("status") not in TERMINAL
+        or _controls(admission) != _controls(result)
+    ):
+        raise ValueError("Changed registered bounded arm or admission controls")
+    ledger = result["hard_budget_ledger"]
+    limits = marker["limits"]
+    usage = account_usage(result)
+    bounds = usage["bounds"]
+    overruns = [
+        row["call_id"]
+        for row in ledger["calls"]
+        if row["status"] == "settled" and row["output_tokens"] > row["output_token_reservation"]
+    ]
+    start = datetime.fromisoformat(admission["started_at"])
+    end = datetime.fromisoformat(result["updated_at"])
+    deadline = datetime.fromisoformat(marker["deadline_at"])
+    if start.tzinfo is None or end.tzinfo is None or end < start or deadline <= start:
+        raise ValueError("Invalid bounded arm wall-clock inventory")
+    elapsed = (end - start).total_seconds()
+    cap_exceeded = (
+        bool(overruns)
+        or bool(ledger.get("strict_integrity_error"))
+        or end > deadline
+        or elapsed > admission["duration_limit_minutes"] * 60
+        or bounds["calls_including_unknown"] > limits["call_limit"]
+        or bounds["input_tokens_used_or_reserved"] > limits["input_token_limit"]
+        or bounds["cost_usd_used_or_reserved"] > limits["cost_limit_usd"]
+        or (
+            "total_output_token_limit" in limits
+            and bounds["output_tokens_used_or_reserved"] > limits["total_output_token_limit"]
+        )
+    )
+    wire = _wire_diagnostics(result, limits["output_tokens_per_call"])
+    durable_rows = {
+        row["call_id"]: {
+            "purpose": row.get("purpose"),
+            "request_body_sha256": row.get("request_body_sha256"),
+            "request_body_bytes": row.get("request_body_bytes"),
+            "output_token_reservation": row.get("output_token_reservation"),
+            "status": row["status"],
+        }
+        for row in ledger["calls"]
+    }
+    exact_reservation_inventory = all(
+        row["purpose"] in {"role", "supervisor", "obligation_curation"}
+        and _digest(row["request_body_sha256"])
+        and _integer(row["request_body_bytes"])
+        and _integer(row["output_token_reservation"])
+        and 0 < row["output_token_reservation"] <= limits["output_tokens_per_call"]
+        for row in durable_rows.values()
+    )
+    body = {
+        "version": "rq-registered-arm-accounting-v1",
+        "slot_id": marker["slot_id"],
+        "marker_sha256": expected_marker_digest,
+        "manifest_sha256": marker["manifest_digest"],
+        "admission_sha256": rq.freeze(admission),
+        "saved_output_sha256": rq.freeze(result),
+        "status": result["status"],
+        "usage": usage,
+        "strict_integrity_error": ledger.get("strict_integrity_error"),
+        "budget_exceeded": cap_exceeded,
+        "output_overrun_call_ids": overruns,
+        "wall_seconds": elapsed,
+        "available_wall_seconds": (deadline - start).total_seconds(),
+        "wire_diagnostics": wire,
+        "durable_reservation_inventory_complete": exact_reservation_inventory,
+        "durable_reservations": durable_rows,
+        "matched_comparison_eligible": False,
+        "confirmatory_eligible": False,
+    }
+    return {**body, "sha256": rq.freeze(body)}
+
+
+def bind_registered_run(
+    bridge: dict[str, Any],
+    *,
+    expected_bridge_sha256: str,
+    plan: dict[str, Any],
+    expected_plan_sha256: str,
+    baseline_admission: dict[str, Any],
+    case: dict[str, Any],
+    fixture_sha256: str,
+    queued_by_slot: dict[str, dict[str, Any]],
+    consent: dict[str, Any],
+    pilot_slot_id: str,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind a claimed physical arm to an independently retained mock fixture plan.
+
+    V4 does not normalize or mutate the saved records and never upgrades legacy
+    V3 eligibility or grants authority to launch an empirical experiment.
+    """
+    from sigma import rq_bounded_admission as bounded
+    from sigma.rq_matched_comparator import scientific_starting_input
+    from sigma.rq_public_pilot_registry import validate_logical_projection
+
+    projection = validate_logical_projection(
+        bridge,
+        expected_bridge_sha256,
+        plan=plan,
+        expected_plan_sha256=expected_plan_sha256,
+        baseline_admission=baseline_admission,
+        case=case,
+        fixture_sha256=fixture_sha256,
+        queued_by_slot=queued_by_slot,
+        consent=consent,
+        transport_mode="mock_fixture_only",
+    )
+    slots = [row for row in bridge["slots"] if row["pilot_slot_id"] == pilot_slot_id]
+    if len(slots) != 1:
+        raise ValueError("Unregistered or duplicate physical fixture slot")
+    slot = slots[0]
+    template = queued_by_slot[pilot_slot_id]
+    marker = bounded.validate_marker(slot["registry_marker"])
+    _require_queued(admission)
+    if (
+        slot["queued_template_sha256"] != rq.freeze(template)
+        or admission.get(bounded.KEY) != marker
+        or result.get(bounded.KEY) != marker
+        or _controls(template) != _controls(admission)
+        or scientific_starting_input(template) != scientific_starting_input(admission)
+    ):
+        raise ValueError("Physical admission differs from the independently frozen fixture")
+    preview_start = datetime.fromisoformat(template["started_at"])
+    actual_start = datetime.fromisoformat(admission["started_at"])
+    deadline = datetime.fromisoformat(marker["deadline_at"])
+    if (
+        preview_start.tzinfo is None
+        or actual_start.tzinfo is None
+        or not preview_start <= actual_start < deadline
+    ):
+        raise ValueError("Physical admission extended or changed the frozen wall-time window")
+    profile = profiles()[slot["arm"]]
+    profile.verify_saved(admission)
+    profile.verify_saved(result)
+    expected_version = expected_verification_versions([slot["arm"]])[slot["arm"]]
+    _verify_verification_version(admission, expected_version)
+    _verify_verification_version(result, expected_version)
+    accounting = account_registered_arm(
+        admission, result, expected_marker_digest=marker["admission_digest"]
+    )
+    body = {
+        "version": VERSION_V4,
+        "mode": "mock_fixture_only",
+        "bridge_sha256": expected_bridge_sha256,
+        "plan_sha256": expected_plan_sha256,
+        "fixture_sha256": fixture_sha256,
+        "logical_projection_sha256": projection["sha256"],
+        "pilot_slot_id": pilot_slot_id,
+        "arm": slot["arm"],
+        "seed": slot["seed"],
+        "run_id": result["id"],
+        "physical_protocol_sha256": slot["physical_protocol_sha256"],
+        "queued_template_sha256": slot["queued_template_sha256"],
+        "registry_marker_sha256": marker["admission_digest"],
+        "registry_manifest_sha256": marker["manifest_digest"],
+        "verification_dependency_version": expected_version,
+        "registered_accounting": accounting,
+        "process_diagnostics": _process_diagnostics(result),
+        "registered_fixture_binding_verified": True,
+        "production_launch_authorized": False,
+        "matched_v3_comparison_eligible": False,
+        "confirmatory_eligible": False,
+    }
     return {**body, "sha256": rq.freeze(body)}

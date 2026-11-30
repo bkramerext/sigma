@@ -38,16 +38,28 @@ from sigma import (
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_adaptive_schedule import (
+    EvidenceReopeningFacts,
+    HumanReopeningFacts,
     ReopeningAdmission,
+    ReopeningProposal,
+    ReparkProposal,
     after_pair,
+    apply_reopening,
+    apply_repark,
     diagnostics,
     evidence_reopening,
+    evidence_reopening_facts,
     human_reopening,
+    human_reopening_facts,
     intentionally_deferred,
     parked_portfolio_disposition,
+    propose_evidence_reopening,
+    propose_human_reopening,
+    propose_repark,
     recheck_reopened_dispatch,
     reopening_admission,
     reopening_pending,
+    reopening_wire_facts,
 )
 from sigma.research_budget import (
     abandon_unknown_curation,
@@ -321,6 +333,100 @@ class ScheduleTests(unittest.TestCase):
         record["calls_used"] = 6
         self.assertTrue(admission.eligible())
         self.assertFalse(reopening_admission(record, branch, time_remaining=True).eligible())
+
+    def test_typed_reopening_policy_and_wire_contract(self):
+        source = checkpoint()
+        source["candidates"] = [
+            {
+                "candidate_id": "candidate",
+                "question": "Test the source",
+                "dependency": source["reopening"],
+            }
+        ]
+        source["reviews"] = [{"candidate_id": "candidate", "disposition": "blocked"}]
+        decision = after_pair(
+            source, question=None, cycle=1, cycle_limit=3, remaining_calls=4, guidance_ids=[]
+        )
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+        }
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+            "strategy_runs": [branch],
+        }
+        before = json.dumps(record, sort_keys=True)
+        admission = reopening_admission(record, branch, time_remaining=True)
+        guidance = [{"intervention_id": "fresh", "text": "New direction"}]
+        human = human_reopening_facts(admission, decision, guidance)
+        human_proposal = propose_human_reopening(human)
+        assert human_proposal is not None
+        self.assertEqual(
+            apply_reopening(decision, human_proposal),
+            human_reopening(record, branch, guidance, time_remaining=True),
+        )
+        guidance[0]["intervention_id"] = "changed"
+        self.assertEqual(human.authorized_ids, frozenset({"fresh"}))
+        with self.assertRaises(FrozenInstanceError):
+            human_proposal.reason = "forged"  # type: ignore[misc]
+        with self.assertRaises(ValueError):
+            HumanReopeningFacts(admission, frozenset(), frozenset({1}))  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            ReopeningProposal("fresh_targeted_human_guidance", intervention_ids=("unknown",))
+        context = {
+            "strategy": {"id": "a"},
+            "cycle": 2,
+            "question": "Test the source",
+            "context_retrieval_results": [
+                {
+                    "dependency_key": "source",
+                    "dependency_outcome": "delivered",
+                    "condition_fingerprint": "new-condition",
+                    "source_digest": "digest",
+                    "passage_ids": ["passage"],
+                }
+            ],
+        }
+        facts = evidence_reopening_facts(admission, branch, context)
+        assert facts is not None
+        proposal = propose_evidence_reopening(facts)
+        assert proposal is not None
+        opened = apply_reopening(decision, proposal)
+        self.assertEqual(opened, evidence_reopening(record, branch, context, time_remaining=True))
+        queued = {**branch, "status": "queued", "adaptive_schedule": opened}
+        wire = reopening_wire_facts(queued, context)
+        assert wire is not None
+        self.assertIsNone(propose_repark(wire))
+        self.assertIsNone(recheck_reopened_dispatch(queued, context))
+        context["context_retrieval_results"][0]["condition_fingerprint"] = "stale"
+        self.assertEqual(facts.delivered_fingerprints, frozenset({"new-condition"}))
+        self.assertEqual(wire.delivered_fingerprints, frozenset({"new-condition"}))
+        stale = reopening_wire_facts(queued, context)
+        assert stale is not None
+        repark = propose_repark(stale)
+        assert repark is not None
+        self.assertEqual(apply_repark(opened, repark), recheck_reopened_dispatch(queued, context))
+        self.assertEqual(repark.rejected_fingerprints, ("new-condition",))
+        with self.assertRaises(ValueError):
+            ReparkProposal("unknown_reopening_basis", ("invalid",))
+        with self.assertRaises(ValueError):
+            EvidenceReopeningFacts(
+                admission,
+                True,
+                "Test the source",
+                "condition",
+                frozenset({"new-condition"}),
+                frozenset(str(index) for index in range(129)),
+                False,
+                True,
+            )
+        self.assertEqual(json.dumps(record, sort_keys=True), before)
 
     def test_diagnostics_preserves_actual_pairs_and_unused_caps(self):
         record = {

@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import test_rq_architecture_profiles as matched_profiles
 from research_sessions_part1 import (
     MODEL,
     REAL_CLIENT,
@@ -23,9 +25,12 @@ from test_research_obligation_attention import row
 
 from sigma import chat, global_research_settings, rq_case_oracles
 from sigma import research_sessions as sessions
+from sigma import rq_benchmarks as rq
+from sigma import rq_public_pilot as pilot
 from sigma.projects import create_strategy, initialize_project
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_interval_oracle import CERTIFICATE_PREFIX, assess_saved_finding, public_case
+from sigma.rq_matched_workflow import execute
 
 
 class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
@@ -635,6 +640,156 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
                 case, saved, [item["id"] for item in findings]
             )
             return reports, first, second, critical_id, findings[-1], keys
+
+
+class PublicPilotPreflightTests(unittest.TestCase):
+    def test_registered_public_fixture_slots_and_fail_closed_preflight(self):
+        case = next(row for row in rq_case_oracles.public_cases() if row["id"] == "onp-analog")
+        baseline = matched_profiles.MatchedRunTests().admission()
+        baseline.update(problem=pilot.public_problem(case), mode="api_key")
+        fixture_sha = rq.freeze({"public_fixture": "no-network replay fixture v1"})
+        plan = pilot.freeze_public_pilot(baseline, case, fixture_sha256=fixture_sha)
+        self.assertEqual(
+            plan, pilot.freeze_public_pilot(baseline, case, fixture_sha256=fixture_sha)
+        )
+        self.assertEqual(len({slot["slot_id"] for slot in plan["slots"]}), 4)
+        self.assertEqual(
+            [slot["arm"] for slot in plan["slots"][:2]],
+            [slot["arm"] for slot in reversed(plan["slots"][2:])],
+        )
+        consent = {
+            "mode": "mock_fixture_only",
+            "plan_sha256": plan["sha256"],
+            "fixture_sha256": fixture_sha,
+        }
+        treatment = deepcopy(baseline)
+        profile = profiles()["combined_deterministic_v2"]
+        from dataclasses import asdict
+
+        from sigma.research_adaptive_iteration import POLICY_VERSION
+        from sigma.research_adaptive_schedule import VERSION as SCHEDULE_VERSION
+        from sigma.research_curation_requests import RequestPolicy
+        from sigma.research_obligation_attention import DEFAULT_ACTIVE_LIMIT
+        from sigma.research_targeted_context import TARGETED_CONTEXT_VERSION
+
+        treatment.update(
+            iteration_policy_version=POLICY_VERSION,
+            targeted_context_version=TARGETED_CONTEXT_VERSION,
+            adaptive_schedule_version=SCHEDULE_VERSION,
+            iteration_policy_config={"candidate_limit": 6, "repeat_limit": 1, "repeat_matching": 1},
+            verification_dependency_version="verification-result-v1",
+            obligation_attention={
+                "version": profile.attention_version(),
+                "active_limit": DEFAULT_ACTIVE_LIMIT,
+                "model_curation_enabled": False,
+                "request_policy": asdict(RequestPolicy(enabled=False)),
+                "model": "gpt-6-luna",
+                "effort": "low",
+            },
+        )
+        with TemporaryDirectory() as directory:
+            admission_path = Path(directory) / "admission.json"
+            protocol_path = Path(directory) / "protocol.json"
+            admission_path.write_text(json.dumps(baseline))
+            protocol = plan["protocol"]
+            registered = execute(
+                "register",
+                {
+                    "admission": str(admission_path),
+                    "case_sha256": case["sha256"],
+                    "starting_state_sha256": protocol["starting_state_sha256"],
+                    "access_sha256": protocol["access_sha256"],
+                    "arms": list(pilot.ARMS),
+                    "seeds": list(pilot.SEEDS),
+                    "reviewer_seed": pilot.REVIEWER_SEED,
+                },
+            )
+            self.assertEqual(registered, protocol)
+            protocol_path.write_text(json.dumps(protocol))
+            completed = []
+            for slot in plan["slots"]:
+                queued = baseline if slot["arm"] == pilot.ARMS[0] else treatment
+                args = {
+                    "baseline_admission": baseline,
+                    "queued_admission": queued,
+                    "case": case,
+                    "fixture_sha256": fixture_sha,
+                    "consent": consent,
+                    "completed_slot_ids": list(completed),
+                    "slot_id": slot["slot_id"],
+                    "transport_mode": "mock_fixture_only",
+                }
+                validated = pilot.validate_fixture_slot(plan, plan["sha256"], **args)
+                config = execute(
+                    "arm-config",
+                    {
+                        "protocol": str(protocol_path),
+                        "expected_protocol_sha256": protocol["sha256"],
+                        "arm": slot["arm"],
+                        "seed": slot["seed"],
+                    },
+                )
+                for key in (
+                    "environment",
+                    "iteration_repeat_matching",
+                    "verification_dependency_version",
+                ):
+                    self.assertEqual(validated[key], config[key])
+                self.assertTrue(validated["fixture_preflight_valid"])
+                self.assertFalse(validated["production_launch_authorized"])
+                self.assertFalse(validated["registry_claimed"])
+                for key, value in (
+                    ("consent", None),
+                    ("transport_mode", "live"),
+                    ("fixture_sha256", "0" * 64),
+                    ("slot_id", "unknown"),
+                    ("completed_slot_ids", [slot["slot_id"]]),
+                ):
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        pilot.validate_fixture_slot(plan, plan["sha256"], **{**args, key: value})
+                changed = deepcopy(queued)
+                changed["reasoning_effort"] = "changed"
+                with self.assertRaises(ValueError):
+                    pilot.validate_fixture_slot(
+                        plan, plan["sha256"], **{**args, "queued_admission": changed}
+                    )
+                changed_plan = deepcopy(plan)
+                changed_plan["slots"].reverse()
+                with self.assertRaises(ValueError):
+                    pilot.validate_fixture_slot(changed_plan, plan["sha256"], **args)
+                completed.append(slot["slot_id"])
+            with self.assertRaises(ValueError):
+                pilot.validate_fixture_slot(
+                    plan,
+                    plan["sha256"],
+                    baseline_admission=baseline,
+                    queued_admission=baseline,
+                    case=case,
+                    fixture_sha256=fixture_sha,
+                    consent=consent,
+                    completed_slot_ids=completed,
+                    slot_id=plan["slots"][0]["slot_id"],
+                    transport_mode="mock_fixture_only",
+                )
+        for key, value in (
+            ("problem", "Foreign facts"),
+            ("mode", "chatgpt"),
+            ("prior_session_findings", [{"id": "foreign"}]),
+            ("research_method_sources", {"sources": [{"url": "https://example.org"}]}),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pilot.freeze_public_pilot(
+                    {**baseline, key: value}, case, fixture_sha256=fixture_sha
+                )
+        excessive = deepcopy(baseline)
+        excessive["hard_budget_ledger"]["cost_limit_usd"] = 6
+        excessive["maximum_estimated_cost_usd"] = 6
+        with self.assertRaises(ValueError):
+            pilot.freeze_public_pilot(excessive, case, fixture_sha256=fixture_sha)
+        foreign = deepcopy(case)
+        foreign["partition"] = "sealed_candidate"
+        with self.assertRaises(ValueError):
+            pilot.freeze_public_pilot(baseline, foreign, fixture_sha256=fixture_sha)
 
 
 if __name__ == "__main__":

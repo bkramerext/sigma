@@ -42,6 +42,35 @@ class BundleError(ValueError):
     """A project cannot be bundled or restored safely."""
 
 
+def reject_matched_arm_publication(members: dict[str, bytes]) -> None:
+    """A portable archive is not a transferable bounded experiment claim.
+
+    Reject even malformed marker values. Publication into another executable
+    project cannot prove the registry's original owner, path and session slot.
+    Export and inspection intentionally do not use this guard.
+    """
+    for name, raw in members.items():
+        if not name.startswith("research-sessions/") or not name.endswith(".json"):
+            continue
+        if name in {
+            "research-sessions/limits.json",
+            "research-sessions/sequence.json",
+            "research-sessions/obligation-ids.json",
+        }:
+            continue
+        try:
+            record = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            # Ordinary historical unreadable members retain their existing
+            # validation behavior; they are not executable session records.
+            continue
+        if isinstance(record, dict) and "matched_arm_admission" in record:
+            raise BundleError(
+                "Bounded experiment sessions may be exported for archival inspection, "
+                "but cannot be copied, imported, restored or migrated into another project."
+            )
+
+
 def private_diagnostic_member(name: str) -> bool:
     return name == "diagnostics" or name.startswith("diagnostics/")
 
@@ -472,6 +501,7 @@ def restore_members(files: dict[str, bytes], destination: str | Path) -> None:
         or sum(map(len, files.values())) > MAX_BUNDLE_BYTES
     ):
         raise BundleError("Invalid or oversized project members")
+    reject_matched_arm_publication(files)
     destination = Path(destination)
     if os.path.lexists(destination):
         raise BundleError("Project destination already exists")
@@ -533,6 +563,7 @@ def migrate(directory: str | Path, destination: str | Path) -> Path:
         if os.path.lexists(target):
             raise BundleError("Migration destination already exists")
         before = _files(source)
+        reject_matched_arm_publication(before)
         # A directory-based research writer must be stopped by the caller.
         # Detect ordinary concurrent mutations before publishing.
         contents = (
@@ -804,6 +835,7 @@ def import_bundle(
     only that internal path skips a second session rekey.
     """
     members = _normalized_import_members(_decode(payload))
+    reject_matched_arm_publication(members)
     if any(private_diagnostic_member(name) for name in members):
         raise BundleError("Private diagnostics require validated v4 transfer")
     _verify_imported_papers(members)

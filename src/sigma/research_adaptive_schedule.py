@@ -212,6 +212,136 @@ def _fresh_reopening_state(decision: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class HumanReopeningFacts:
+    admission: ReopeningAdmission
+    observed_ids: frozenset[str]
+    authorized_ids: frozenset[str]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.admission, ReopeningAdmission) or any(
+            not isinstance(ids, frozenset) or any(not isinstance(item, str) for item in ids)
+            for ids in (self.observed_ids, self.authorized_ids)
+        ):
+            raise ValueError("Invalid human reopening facts")
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceReopeningFacts:
+    admission: ReopeningAdmission
+    scope_matches: bool
+    question: str | None
+    condition_fingerprint: str
+    delivered_fingerprints: frozenset[str]
+    rejected_fingerprints: frozenset[str]
+    rejected_history_full: bool
+    all_matches_delivered: bool
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.admission, ReopeningAdmission)
+            or any(
+                type(value) is not bool
+                for value in (
+                    self.scope_matches,
+                    self.rejected_history_full,
+                    self.all_matches_delivered,
+                )
+            )
+            or (self.question is not None and not isinstance(self.question, str))
+            or not isinstance(self.condition_fingerprint, str)
+            or any(
+                not isinstance(items, frozenset) or any(not isinstance(item, str) for item in items)
+                for items in (self.delivered_fingerprints, self.rejected_fingerprints)
+            )
+            or len(self.rejected_fingerprints) > MAX_REJECTED_PREVIEW_FINGERPRINTS
+        ):
+            raise ValueError("Invalid evidence reopening facts")
+
+
+@dataclass(frozen=True, slots=True)
+class ReopeningProposal:
+    reason: str
+    question: str | None = None
+    intervention_ids: tuple[str, ...] = ()
+    observed_ids: tuple[str, ...] = ()
+    condition_fingerprints: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if any(
+            not isinstance(items, tuple)
+            or any(not isinstance(item, str) for item in items)
+            or tuple(sorted(set(items))) != items
+            for items in (self.intervention_ids, self.observed_ids, self.condition_fingerprints)
+        ):
+            raise ValueError("Invalid reopening proposal identities")
+        if self.reason == "fresh_targeted_human_guidance":
+            if (
+                not self.intervention_ids
+                or not set(self.intervention_ids) <= set(self.observed_ids)
+                or self.question is not None
+                or self.condition_fingerprints
+            ):
+                raise ValueError("Invalid guidance reopening proposal")
+        elif self.reason == "matching_dependency_available_in_final_context_preview":
+            if (
+                not isinstance(self.question, str)
+                or not self.question
+                or not self.condition_fingerprints
+                or self.intervention_ids
+                or self.observed_ids
+            ):
+                raise ValueError("Invalid evidence reopening proposal")
+        else:
+            raise ValueError("Unknown reopening proposal reason")
+
+
+def human_reopening_facts(
+    admission: ReopeningAdmission, decision: Mapping[str, Any], guidance: list[dict[str, Any]]
+) -> HumanReopeningFacts:
+    return HumanReopeningFacts(
+        admission,
+        frozenset(decision.get("observed_guidance_ids", [])),
+        frozenset(
+            item["intervention_id"]
+            for item in guidance
+            if isinstance(item.get("intervention_id"), str)
+            and isinstance(item.get("text"), str)
+            and item["text"].strip()
+        ),
+    )
+
+
+def propose_human_reopening(facts: HumanReopeningFacts) -> ReopeningProposal | None:
+    fresh = facts.authorized_ids - facts.observed_ids
+    if not facts.admission.eligible() or not fresh:
+        return None
+    return ReopeningProposal(
+        "fresh_targeted_human_guidance",
+        intervention_ids=tuple(sorted(fresh)),
+        observed_ids=tuple(sorted(facts.observed_ids | fresh)),
+    )
+
+
+def apply_reopening(decision: Mapping[str, Any], proposal: ReopeningProposal) -> dict[str, Any]:
+    """Persistence adapter: the caller owns and replaces the saved schedule."""
+    result = {
+        **_fresh_reopening_state(decision),
+        "state": "reopened",
+        "reopening_reason": proposal.reason,
+    }
+    if proposal.reason == "fresh_targeted_human_guidance":
+        result["reopening_intervention_ids"] = list(proposal.intervention_ids)
+        result["observed_guidance_ids"] = list(proposal.observed_ids)
+    else:
+        result["question"] = proposal.question
+        result["reopening_condition_fingerprints"] = list(proposal.condition_fingerprints)
+        result["reopening_qualification"] = (
+            "Preview only; actual provider delivery remains unverified."
+        )
+    return result
+
+
 def human_reopening(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
@@ -219,28 +349,13 @@ def human_reopening(
     *,
     time_remaining: bool,
 ) -> dict[str, Any] | None:
-    """Only fresh, already-authorized guidance can reopen a parked branch."""
-    if not reopening_eligible(record, branch, time_remaining=time_remaining):
+    """Compatibility adapter; production policy receives only frozen facts."""
+    admission = reopening_admission(record, branch, time_remaining=time_remaining)
+    if not admission.eligible():
         return None
     decision = branch["adaptive_schedule"]
-    seen = set(decision.get("observed_guidance_ids", []))
-    fresh = [
-        item["intervention_id"]
-        for item in guidance
-        if isinstance(item.get("intervention_id"), str)
-        and item["intervention_id"] not in seen
-        and isinstance(item.get("text"), str)
-        and item["text"].strip()
-    ]
-    if not fresh:
-        return None
-    return {
-        **_fresh_reopening_state(decision),
-        "state": "reopened",
-        "reopening_reason": "fresh_targeted_human_guidance",
-        "reopening_intervention_ids": sorted(set(fresh)),
-        "observed_guidance_ids": sorted(seen | set(fresh)),
-    }
+    proposal = propose_human_reopening(human_reopening_facts(admission, decision, guidance))
+    return apply_reopening(decision, proposal) if proposal is not None else None
 
 
 def parked(branch: Mapping[str, Any]) -> bool:
@@ -338,33 +453,18 @@ def parked_portfolio_disposition(
     )
 
 
-def evidence_reopening(
-    record: Mapping[str, Any],
+def evidence_reopening_facts(
+    admission: ReopeningAdmission,
     branch: Mapping[str, Any],
     final_context: Mapping[str, Any],
-    *,
-    time_remaining: bool,
-) -> dict[str, Any] | None:
-    """Require matching dependency and newly deliverable, grounded evidence.
-
-    A trusted final-context preview is not a provider delivery. It must be
-    reassembled and verified by the actual role dispatch. No I/O or new
-    permission is performed here.
-    """
-    if not reopening_eligible(record, branch, time_remaining=time_remaining):
-        return None
+) -> EvidenceReopeningFacts | None:
+    """Project the trusted preview into detached facts; no evidence access grant."""
     decision = branch["adaptive_schedule"]
     condition = decision.get("reopening")
     strategy = final_context.get("strategy")
     question = decision.get("blocked_question")
-    if (
-        not isinstance(condition, dict)
-        or not isinstance(strategy, dict)
-        or strategy.get("id") != branch.get("strategy_id")
-        or final_context.get("cycle") != branch["cycle"] + 1
-        or not isinstance(question, str)
-        or not question
-        or final_context.get("question") != question
+    if not isinstance(condition, dict) or not isinstance(
+        condition.get("condition_fingerprint"), str
     ):
         return None
     matches = [
@@ -372,31 +472,70 @@ def evidence_reopening(
         for row in final_context.get("context_retrieval_results", [])
         if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
     ]
-    if not matches or any(
-        row.get("dependency_outcome") != "delivered"
-        or not isinstance(row.get("condition_fingerprint"), str)
-        or row["condition_fingerprint"] == condition["condition_fingerprint"]
-        or not isinstance(row.get("source_digest"), str)
-        or not row["source_digest"]
-        or not (row.get("passage_ids") or row.get("artifact_id"))
+    delivered = bool(matches) and all(
+        row.get("dependency_outcome") == "delivered"
+        and isinstance(row.get("condition_fingerprint"), str)
+        and isinstance(row.get("source_digest"), str)
+        and row["source_digest"]
+        and (row.get("passage_ids") or row.get("artifact_id"))
         for row in matches
+    )
+    return EvidenceReopeningFacts(
+        admission=admission,
+        scope_matches=(
+            isinstance(strategy, dict)
+            and strategy.get("id") == branch.get("strategy_id")
+            and final_context.get("cycle") == branch["cycle"] + 1
+            and isinstance(question, str)
+            and bool(question)
+            and final_context.get("question") == question
+        ),
+        question=question if isinstance(question, str) else None,
+        condition_fingerprint=condition["condition_fingerprint"],
+        delivered_fingerprints=frozenset(
+            row["condition_fingerprint"]
+            for row in matches
+            if isinstance(row.get("condition_fingerprint"), str)
+        ),
+        rejected_fingerprints=frozenset(decision.get("rejected_preview_fingerprints", [])),
+        rejected_history_full=bool(decision.get("rejected_preview_history_full")),
+        all_matches_delivered=delivered,
+    )
+
+
+def propose_evidence_reopening(facts: EvidenceReopeningFacts) -> ReopeningProposal | None:
+    if (
+        not facts.admission.eligible()
+        or not facts.scope_matches
+        or not facts.question
+        or not facts.all_matches_delivered
+        or not facts.delivered_fingerprints
+        or facts.condition_fingerprint in facts.delivered_fingerprints
+        or facts.rejected_history_full
+        or facts.delivered_fingerprints <= facts.rejected_fingerprints
     ):
         return None
-    fingerprints = sorted({row["condition_fingerprint"] for row in matches})
-    rejected = set(decision.get("rejected_preview_fingerprints", []))
-    # A -> B -> A previews must not cycle indefinitely when their evidence
-    # never survives actual selection. A fresh human direction can still
-    # reopen this slot; overflowing the bounded history fails closed.
-    if decision.get("rejected_preview_history_full") or set(fingerprints) <= rejected:
+    return ReopeningProposal(
+        "matching_dependency_available_in_final_context_preview",
+        question=facts.question,
+        condition_fingerprints=tuple(sorted(facts.delivered_fingerprints)),
+    )
+
+
+def evidence_reopening(
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    final_context: Mapping[str, Any],
+    *,
+    time_remaining: bool,
+) -> dict[str, Any] | None:
+    """Compatibility adapter; actual final dispatch must still recheck evidence."""
+    admission = reopening_admission(record, branch, time_remaining=time_remaining)
+    if not admission.eligible():
         return None
-    return {
-        **_fresh_reopening_state(decision),
-        "state": "reopened",
-        "question": question,
-        "reopening_reason": "matching_dependency_available_in_final_context_preview",
-        "reopening_condition_fingerprints": fingerprints,
-        "reopening_qualification": "Preview only; actual provider delivery remains unverified.",
-    }
+    facts = evidence_reopening_facts(admission, branch, final_context)
+    proposal = propose_evidence_reopening(facts) if facts is not None else None
+    return apply_reopening(branch["adaptive_schedule"], proposal) if proposal is not None else None
 
 
 def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
@@ -424,72 +563,165 @@ def reopening_pending(branch: Mapping[str, Any], role: str, cycle: int | None) -
     )
 
 
-def recheck_reopened_dispatch(
-    branch: Mapping[str, Any], context: Mapping[str, Any]
-) -> dict[str, Any] | None:
-    """Repark a reopened slot if its actual final wire lost the reopening basis.
+@dataclass(frozen=True, slots=True)
+class ReopeningWireFacts:
+    scope_matches: bool
+    question_matches: bool
+    reason: str | None
+    supplied_guidance: frozenset[str]
+    expected_guidance: frozenset[str]
+    delivered_fingerprints: frozenset[str]
+    expected_fingerprints: tuple[str, ...]
+    all_matches_delivered: bool
+    rejected_fingerprints: frozenset[str]
+    rejected_history_full: bool
 
-    None means no special restriction applies or the basis is still present.
-    Remember a rejected preview so an unchanged preview cannot create a
-    zero-progress scheduler loop. Fresh human direction remains possible.
-    """
+    def __post_init__(self) -> None:
+        if (
+            any(
+                type(value) is not bool
+                for value in (
+                    self.scope_matches,
+                    self.question_matches,
+                    self.all_matches_delivered,
+                    self.rejected_history_full,
+                )
+            )
+            or (self.reason is not None and not isinstance(self.reason, str))
+            or any(
+                not isinstance(items, frozenset) or any(not isinstance(item, str) for item in items)
+                for items in (
+                    self.supplied_guidance,
+                    self.expected_guidance,
+                    self.delivered_fingerprints,
+                    self.rejected_fingerprints,
+                )
+            )
+            or not isinstance(self.expected_fingerprints, tuple)
+            or any(not isinstance(item, str) for item in self.expected_fingerprints)
+            or len(self.rejected_fingerprints) > MAX_REJECTED_PREVIEW_FINGERPRINTS
+        ):
+            raise ValueError("Invalid final-wire reopening facts")
+
+
+@dataclass(frozen=True, slots=True)
+class ReparkProposal:
+    reason: str
+    rejected_fingerprints: tuple[str, ...] = ()
+    rejected_history_full: bool = False
+
+    def __post_init__(self) -> None:
+        if (
+            self.reason
+            not in {
+                "guidance_not_in_final_wire",
+                "evidence_not_in_final_wire",
+                "unknown_reopening_basis",
+            }
+            or not isinstance(self.rejected_fingerprints, tuple)
+            or any(not isinstance(item, str) for item in self.rejected_fingerprints)
+            or tuple(sorted(set(self.rejected_fingerprints))) != self.rejected_fingerprints
+            or len(self.rejected_fingerprints) > MAX_REJECTED_PREVIEW_FINGERPRINTS
+            or type(self.rejected_history_full) is not bool
+            or (
+                self.reason != "evidence_not_in_final_wire"
+                and (self.rejected_fingerprints or self.rejected_history_full)
+            )
+        ):
+            raise ValueError("Invalid repark proposal")
+
+
+def reopening_wire_facts(
+    branch: Mapping[str, Any], context: Mapping[str, Any]
+) -> ReopeningWireFacts | None:
     decision = branch.get("adaptive_schedule")
     if not isinstance(decision, dict) or not reopening_pending(
         branch, "investigator", context.get("cycle")
     ):
         return None
     strategy = context.get("strategy")
-    scope_matches = isinstance(strategy, dict) and strategy.get("id") == branch.get("strategy_id")
     reason = decision.get("reopening_reason")
-    if reason == "fresh_targeted_human_guidance":
-        supplied = {
-            item.get("intervention_id")
-            for item in context.get("human_guidance", [])
-            if isinstance(item, dict)
-        }
-        expected = set(decision.get("reopening_intervention_ids", []))
-        if scope_matches and expected and expected <= supplied:
-            return None
-        return {
-            **deepcopy(decision),
-            "state": "parked",
-            "repark_reason": "guidance_not_in_final_wire",
-        }
+    matches = []
     if reason == "matching_dependency_available_in_final_context_preview":
         condition = decision["reopening"]
-        expected = decision.get("reopening_condition_fingerprints", [])
         matches = [
             row
             for row in context.get("context_retrieval_results", [])
             if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
         ]
+    return ReopeningWireFacts(
+        scope_matches=isinstance(strategy, dict)
+        and strategy.get("id") == branch.get("strategy_id"),
+        question_matches=context.get("question") == decision.get("question"),
+        reason=reason if isinstance(reason, str) else None,
+        supplied_guidance=frozenset(
+            item["intervention_id"]
+            for item in context.get("human_guidance", [])
+            if isinstance(item, dict) and isinstance(item.get("intervention_id"), str)
+        ),
+        expected_guidance=frozenset(decision.get("reopening_intervention_ids", [])),
+        delivered_fingerprints=frozenset(
+            row["condition_fingerprint"]
+            for row in matches
+            if isinstance(row.get("condition_fingerprint"), str)
+        ),
+        expected_fingerprints=tuple(decision.get("reopening_condition_fingerprints", [])),
+        all_matches_delivered=bool(matches)
+        and all(
+            row.get("dependency_outcome") == "delivered"
+            and isinstance(row.get("condition_fingerprint"), str)
+            and isinstance(row.get("source_digest"), str)
+            and row["source_digest"]
+            and (row.get("passage_ids") or row.get("artifact_id"))
+            for row in matches
+        ),
+        rejected_fingerprints=frozenset(decision.get("rejected_preview_fingerprints", [])),
+        rejected_history_full=bool(decision.get("rejected_preview_history_full")),
+    )
+
+
+def propose_repark(facts: ReopeningWireFacts) -> ReparkProposal | None:
+    if facts.reason == "fresh_targeted_human_guidance":
         if (
-            scope_matches
-            and context.get("question") == decision.get("question")
-            and matches
-            and all(
-                row.get("dependency_outcome") == "delivered"
-                and isinstance(row.get("condition_fingerprint"), str)
-                and isinstance(row.get("source_digest"), str)
-                and row["source_digest"]
-                and (row.get("passage_ids") or row.get("artifact_id"))
-                for row in matches
-            )
-            and sorted({row["condition_fingerprint"] for row in matches}) == expected
+            facts.scope_matches
+            and facts.expected_guidance
+            and facts.expected_guidance <= facts.supplied_guidance
         ):
             return None
-        rejected = sorted(set(decision.get("rejected_preview_fingerprints", [])) | set(expected))
-        return {
-            **deepcopy(decision),
-            "state": "parked",
-            "repark_reason": "evidence_not_in_final_wire",
-            "rejected_preview_fingerprints": rejected[:MAX_REJECTED_PREVIEW_FINGERPRINTS],
-            "rejected_preview_history_full": bool(
-                decision.get("rejected_preview_history_full")
-                or len(rejected) > MAX_REJECTED_PREVIEW_FINGERPRINTS
-            ),
-        }
-    return {**deepcopy(decision), "state": "parked", "repark_reason": "unknown_reopening_basis"}
+        return ReparkProposal("guidance_not_in_final_wire")
+    if facts.reason == "matching_dependency_available_in_final_context_preview":
+        if (
+            facts.scope_matches
+            and facts.question_matches
+            and facts.all_matches_delivered
+            and facts.delivered_fingerprints
+            and tuple(sorted(facts.delivered_fingerprints)) == facts.expected_fingerprints
+        ):
+            return None
+        rejected = sorted(facts.rejected_fingerprints | set(facts.expected_fingerprints))
+        return ReparkProposal(
+            "evidence_not_in_final_wire",
+            tuple(rejected[:MAX_REJECTED_PREVIEW_FINGERPRINTS]),
+            facts.rejected_history_full or len(rejected) > MAX_REJECTED_PREVIEW_FINGERPRINTS,
+        )
+    return ReparkProposal("unknown_reopening_basis")
+
+
+def apply_repark(decision: Mapping[str, Any], proposal: ReparkProposal) -> dict[str, Any]:
+    result = {**deepcopy(decision), "state": "parked", "repark_reason": proposal.reason}
+    if proposal.reason == "evidence_not_in_final_wire":
+        result["rejected_preview_fingerprints"] = list(proposal.rejected_fingerprints)
+        result["rejected_preview_history_full"] = proposal.rejected_history_full
+    return result
+
+
+def recheck_reopened_dispatch(
+    branch: Mapping[str, Any], context: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Compatibility adapter; repark if actual final wire lost its reopening basis."""
+    facts = reopening_wire_facts(branch, context)
+    proposal = propose_repark(facts) if facts is not None else None
+    return apply_repark(branch["adaptive_schedule"], proposal) if proposal is not None else None
 
 
 def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:

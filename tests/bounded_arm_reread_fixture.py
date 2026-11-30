@@ -86,6 +86,48 @@ async def assert_registered_guard_reread_denials(path: str, session_id: str) -> 
             preflight.assert_not_called()
         assert original_read(path, session_id) == initial
 
+        # A valid earlier role/worker read does not authorize a later runtime
+        # read. Introduce a proposed computation only in the corrupt snapshot;
+        # this is a negative input, not accepted or persisted research.
+        runtime_snapshot = deepcopy(corrupted)
+        branch = next(
+            item for item in runtime_snapshot["strategy_runs"] if item["strategy_id"] == strategy
+        )
+        branch["pending_investigation"] = {"python_code": "print(1)"}
+        with (
+            patch.object(sessions, "_read", return_value=deepcopy(runtime_snapshot)),
+            patch.object(sessions, "_save") as save,
+            patch.object(sessions, "_execute_pending_python") as dispatch,
+        ):
+            try:
+                await sessions._complete_pending_python(
+                    session_id, path, strategy, 1, sessions._session_state_lock(session_id)
+                )
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Corrupt bounded runtime preparation was accepted")
+            dispatch.assert_not_called()
+            save.assert_not_called()
+        with (
+            patch.object(sessions, "_read", return_value=deepcopy(runtime_snapshot)),
+            patch.object(sessions, "_save") as save,
+            patch.object(sessions, "find_session_execution") as lookup,
+            patch.object(sessions, "execute_research_code") as execute,
+        ):
+            try:
+                await sessions._execute_pending_python(
+                    session_id, path, strategy, 1, sessions._session_state_lock(session_id)
+                )
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Corrupt bounded runtime dispatch was accepted")
+            lookup.assert_not_called()
+            execute.assert_not_called()
+            save.assert_not_called()
+        assert original_read(path, session_id) == initial
+
         # One initial valid read followed by a corrupt preparation read;
         # alternatively, two valid reads followed by the optimistic preflight
         # read. Both must deny before optional retrieval, auth or probing.

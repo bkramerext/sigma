@@ -8,6 +8,7 @@ manufactures a positive admission by editing a saved record.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import os
 import unittest
@@ -48,7 +49,7 @@ from sigma.rq_case_oracles import public_cases
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as admission
 from sigma.projects import ProjectError, create_strategy, initialize_project
-from sigma.rq_matched_runs import account_registered_arm
+from sigma.rq_matched_runs import bind_registered_run
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
@@ -305,7 +306,9 @@ async def exercise_registered_arm(
         return await original_worker(*args, **kwargs)
 
     with (
-        patch.dict(os.environ, {"OPENAI_API_KEY": token}),
+        patch.dict(
+            os.environ, {"OPENAI_API_KEY": token, "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1"}
+        ),
         synthetic_transport(credential, config, transport) as verify_transport,
         probe.install(),
         patch.object(sessions, "_worker", side_effect=deferred_worker),
@@ -648,6 +651,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     transport_mode="mock_fixture_only",
                 )
                 accounts = []
+                bound_inputs = []
                 for slot, marker in zip(bridge["slots"], markers, strict=True):
                     self.assertEqual(marker, slot["registry_marker"])
                     with patch.dict(
@@ -660,15 +664,48 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             expected_purposes={"investigator", "skeptic", "supervisor"},
                             probe_external=slot["arm"] != rq_public_pilot.ARMS[0],
                         )
-                    account = account_registered_arm(
-                        accepted, result, expected_marker_digest=marker["admission_digest"]
-                    )
+                    bind_args = {
+                        "expected_bridge_sha256": bridge["sha256"],
+                        "plan": plan,
+                        "expected_plan_sha256": plan["sha256"],
+                        "baseline_admission": baseline,
+                        "case": case,
+                        "fixture_sha256": fixture_digest,
+                        "queued_by_slot": queued_by_slot,
+                        "consent": plan_consent,
+                        "pilot_slot_id": slot["pilot_slot_id"],
+                        "admission": accepted,
+                        "result": result,
+                    }
+                    bound = bind_registered_run(bridge, **bind_args)
+                    account = bound["registered_accounting"]
                     self.assertFalse(account["budget_exceeded"])
                     self.assertTrue(account["durable_reservation_inventory_complete"])
-                    self.assertFalse(account["matched_comparison_eligible"])
-                    accounts.append(account)
+                    self.assertFalse(bound["matched_v3_comparison_eligible"])
+                    self.assertFalse(bound["confirmatory_eligible"])
+                    self.assertEqual(account["saved_output_sha256"], rq_benchmarks.freeze(result))
+                    self.assertEqual(bound["registry_marker_sha256"], marker["admission_digest"])
+                    self.assertEqual(bound["logical_projection_sha256"], projection["sha256"])
+                    accounts.append(bound)
+                    bound_inputs.append(bind_args)
                 self.assertEqual(len(accounts), 4)
-                self.assertEqual(len({row["slot_id"] for row in accounts}), 4)
+                self.assertEqual(len({row["pilot_slot_id"] for row in accounts}), 4)
+                first, second = bound_inputs[:2]
+                for changed in (
+                    {**first, "expected_bridge_sha256": "0" * 64},
+                    {**first, "admission": second["admission"]},
+                    {**first, "result": second["result"]},
+                ):
+                    with self.assertRaises((ValueError, ProjectError)):
+                        bind_registered_run(bridge, **changed)
+                altered = deepcopy(first["admission"])
+                altered["strategy_runs"][0]["current_question"] += " unauthorized drift"
+                with self.assertRaises((ValueError, ProjectError)):
+                    bind_registered_run(bridge, **{**first, "admission": altered})
+                tampered = deepcopy(bridge)
+                tampered["logical_projection"]["controls_sha256"] = "0" * 64
+                with self.assertRaises((ValueError, ProjectError)):
+                    bind_registered_run(tampered, **first)
                 (root / "public-fixture-accounts.json").write_text(json.dumps(accounts))
                 with self.assertRaises(ProjectError):
                     await sessions.start_session(
