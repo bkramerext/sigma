@@ -267,3 +267,17 @@ fixture interrupts a real synthetic receipt after an accepted pair and accepted
 next Investigator, then verifies the exact settled prefix and unknown full
 reservation after durable recovery and export/import. It does not authorize a
 replacement request or claim scientific completion.
+
+The known-peer delivery fixture changes only the offline result-size ceiling
+for the initial request and unchanged resume. It retains the previously known
+same-session peer ID and saved digest, and then restores the ordinary ceiling
+before another explicit Resume. It requires the exact original pair in the
+actual reopened Investigator wire, not a new guessed peer identity. The narrow
+future contract for a genuinely new peer result would need an explicit scoped
+prerequisite request (origin role, receiving strategy, relevant authorized peer
+scope, condition identity), trusted immutable artifact attribution after commit,
+versioned revalidation before dispatch and negative tests for stale, foreign,
+retracted, unrelated and unchanged results. No permission expansion is made here.
+The T95 Chrome fixture generates a separate parked project through the real
+worker using offline HTTP, then opens it through the real API/UI and checks
+visible incomplete status, unused call slots, Resume affordance and saved bytes.

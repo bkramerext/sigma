@@ -266,6 +266,36 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
         json.dumps(incomplete_protocol, separators=(",", ":")), encoding="utf-8"
     )
 
+    # Build a second project through the real worker and strictly offline HTTP.
+    # It is not a hand-authored API response or a mutated legacy status label.
+    parked_path = root / "adaptive-parked.sigma"
+    generated = subprocess.run(
+        [
+            "uv",
+            "run",
+            "--project",
+            str(REPO),
+            "python",
+            "-c",
+            "import asyncio, sys; from pathlib import Path; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "from test_research_adaptive_schedule import create_parked_browser_fixture; "
+            "print(asyncio.run(create_parked_browser_fixture(Path(sys.argv[2]))))",
+            str(REPO / "tests"),
+            str(parked_path),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=90,
+    )
+    parked_id = generated.stdout.strip().splitlines()[-1]
+    parked_record_path = parked_path / "research-sessions" / f"{parked_id}.json"
+    parked_bytes = parked_record_path.read_bytes()
+    parked_record = json.loads(parked_bytes)
+    assert parked_record["termination_reason_code"] == "adaptive_dependencies_parked"
+
     api_port, ui_port = free_port(), free_port()
     while api_port == ui_port:
         ui_port = free_port()
@@ -508,6 +538,26 @@ with tempfile.TemporaryDirectory(prefix="sigma-t95-browser-") as temporary:
             expect(page.get_by_role("alert")).to_contain_text("AI connection changed")
             expect(row.locator(".session-status")).to_have_text("stopped")
             assert page.evaluate("window.scrollY") == scroll_before_resume
+            parked_target = f"{ui_url}/project?path={quote(str(parked_path), safe='')}"
+            page.goto(parked_target)
+            parked_row = page.locator(f'li[data-session-id="{parked_id}"]')
+            expect(parked_row.locator(".session-status")).to_have_text("stopped")
+            expect(parked_row.locator(".session-progress-inline")).to_contain_text(
+                "2/6 completed agent calls"
+            )
+            expect(parked_row.locator(".session-progress-inline")).to_contain_text(
+                "1 findings recorded"
+            )
+            expect(parked_row.locator('button[title="Resume this session"]')).to_be_visible()
+            parked_row.locator(".session-row-disclosure").click()
+            parked_summary = parked_row.get_by_role(
+                "complementary", name="Session status and next steps"
+            )
+            expect(parked_summary).to_contain_text("No runnable research direction remains")
+            expect(parked_summary).to_contain_text("Saved findings are incomplete")
+            expect(parked_summary).to_contain_text("changed evidence or targeted guidance")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert parked_record_path.read_bytes() == parked_bytes
             assert not session_starts, "Opening or viewing paused work must not start a session"
             assert not page_errors, page_errors
             page.screenshot(path="/tmp/sigma-t95-paused-mobile.png", full_page=True)
