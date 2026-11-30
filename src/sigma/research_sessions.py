@@ -89,10 +89,19 @@ from sigma.research_adaptive_schedule import (
     enabled as adaptive_schedule_enabled,
 )
 from sigma.research_adaptive_schedule import (
+    evidence_reopening as adaptive_evidence_reopening,
+)
+from sigma.research_adaptive_schedule import (
     human_reopening as adaptive_human_reopening,
 )
 from sigma.research_adaptive_schedule import (
+    intentionally_deferred as adaptive_intentionally_deferred,
+)
+from sigma.research_adaptive_schedule import (
     parked as adaptive_parked,
+)
+from sigma.research_adaptive_schedule import (
+    reopening_eligible as adaptive_reopening_eligible,
 )
 from sigma.research_budget import (
     BudgetExceeded,
@@ -7865,7 +7874,10 @@ async def start_session(
     schedule_version = os.environ.get("SIGMA_RESEARCH_SCHEDULE_POLICY", LEGACY_VERSION)
     if schedule_version not in (LEGACY_VERSION, ADAPTIVE_SCHEDULE_VERSION):
         raise ProjectError("Unknown adaptive research scheduling policy")
-    if schedule_version == ADAPTIVE_SCHEDULE_VERSION and iteration_policy != ADAPTIVE_POLICY_VERSION:
+    if (
+        schedule_version == ADAPTIVE_SCHEDULE_VERSION
+        and iteration_policy != ADAPTIVE_POLICY_VERSION
+    ):
         raise ProjectError("Adaptive scheduling requires adaptive question selection")
     context_policy = os.environ.get("SIGMA_RESEARCH_CONTEXT_POLICY", LEGACY_VERSION)
     if context_policy not in (LEGACY_VERSION, TARGETED_CONTEXT_VERSION):
@@ -14852,7 +14864,15 @@ def _commit_portfolio_review(
             cycle_limit=record["cycle_limit"],
             remaining_calls=record["call_limit"] - record["calls_used"],
             guidance_ids=[
-                item["id"] for item in record.get("interventions", []) if isinstance(item.get("id"), str)
+                item["id"]
+                for item in record.get("interventions", [])
+                if isinstance(item.get("id"), str)
+                and any(
+                    delivery.get("strategy_id") == branch["strategy_id"]
+                    and delivery.get("role") == "investigator"
+                    and delivery.get("status") != "queued"
+                    for delivery in item.get("deliveries", [])
+                )
             ],
         )
         if schedule["state"] == "continue":
@@ -17305,6 +17325,10 @@ def _protocol_completion_recovery_plan(
         }
         if branch_expected <= branch_completed:
             continue
+        if adaptive_schedule_enabled(record) and adaptive_intentionally_deferred(branch):
+            # Configured limits are ceilings for adaptive research. Repair
+            # can recover failed roles, not invent intentionally skipped work.
+            continue
         if branch.get("status") not in {"ended", "failed", "paused", "stopped"}:
             return None, "An incomplete branch is not in a recoverable terminal state."
         missing: list[tuple[str, int]] = []
@@ -17495,16 +17519,41 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                         _guidance_for_target(record, branch["strategy_id"], "investigator"),
                         time_remaining=_call_timeout_seconds(record) > 0,
                     )
+                    if reopening is None and adaptive_reopening_eligible(
+                        record, branch, time_remaining=_call_timeout_seconds(record) > 0
+                    ):
+                        question = branch["adaptive_schedule"].get("blocked_question")
+                        if isinstance(question, str) and question:
+                            try:
+                                preview = _portfolio_context(
+                                    record,
+                                    {**branch, "current_question": question},
+                                    "investigator",
+                                    branch["cycle"] + 1,
+                                )
+                                reopening = adaptive_evidence_reopening(
+                                    record,
+                                    branch,
+                                    preview,
+                                    time_remaining=_call_timeout_seconds(record) > 0,
+                                )
+                            except (ProjectError, ValueError, TypeError, KeyError):
+                                # Inaccessible or oversized evidence stays parked.
+                                reopening = None
                     if reopening is not None:
                         branch["adaptive_schedule"] = reopening
                         branch["status"] = "queued"
-                        branch["current_question"] = (
+                        branch["current_question"] = reopening.get("question") or (
                             "Review the newly supplied human direction and identify a feasible "
                             "next research step for this strategy. Do not assume the blocked "
                             "evidence is now available."
                         )
                         branch["current_action"] = "Investigator"
-                        branch["reason"] = "Reopened by fresh targeted human guidance."
+                        branch["reason"] = (
+                            "Reopened by fresh targeted human guidance."
+                            if reopening["reopening_reason"] == "fresh_targeted_human_guidance"
+                            else "Reopened by matching newly available evidence in context preview."
+                        )
                         _event(record, "iteration.reopened", branch["reason"])
             _apply_pending_peer_handoffs(record)
             for branch in runs:

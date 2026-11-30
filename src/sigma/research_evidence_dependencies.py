@@ -84,12 +84,14 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
         and strategy_id
     ):
         return
-    if record.get("strategy_id") not in (None, strategy_id):
-        return
     branches = record.get("strategy_runs")
-    if isinstance(branches, list) and not any(
-        isinstance(branch, dict) and branch.get("strategy_id") == strategy_id for branch in branches
-    ):
+    if isinstance(branches, list):
+        if not any(
+            isinstance(branch, dict) and branch.get("strategy_id") == strategy_id
+            for branch in branches
+        ):
+            return
+    elif record.get("strategy_id") not in (None, strategy_id):
         return
     for row in context.get("context_retrieval_results", []):
         if not isinstance(row, dict):

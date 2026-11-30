@@ -20,7 +20,12 @@ from research_sessions_part1 import (
 
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
-from sigma.research_adaptive_schedule import after_pair, human_reopening
+from sigma.research_adaptive_schedule import (
+    after_pair,
+    evidence_reopening,
+    human_reopening,
+    intentionally_deferred,
+)
 
 
 def checkpoint(reason="evidence_unavailable"):
@@ -39,7 +44,11 @@ def checkpoint(reason="evidence_unavailable"):
 class ScheduleTests(unittest.TestCase):
     def test_park_fresh_direction_and_hard_guards(self):
         decision = after_pair(
-            checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=4,
+            checkpoint(),
+            question=None,
+            cycle=1,
+            cycle_limit=3,
+            remaining_calls=4,
             guidance_ids=["old"],
         )
         self.assertEqual(decision["state"], "parked")
@@ -76,13 +85,90 @@ class ScheduleTests(unittest.TestCase):
         )
 
 
+    def test_changed_evidence_must_match_parked_scope_and_next_wire(self):
+        original = checkpoint()
+        original["candidates"] = [
+            {
+                "candidate_id": "candidate",
+                "question": "Test the exact supplied source",
+                "dependency": original["reopening"],
+            }
+        ]
+        original["reviews"] = [{"candidate_id": "candidate", "disposition": "blocked"}]
+        decision = after_pair(
+            original,
+            question=None,
+            cycle=1,
+            cycle_limit=3,
+            remaining_calls=4,
+            guidance_ids=[],
+        )
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+        }
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+        }
+        row = {
+            "dependency_key": "source",
+            "dependency_outcome": "delivered",
+            "condition_fingerprint": "new-condition",
+            "source_digest": "version",
+            "passage_ids": ["passage"],
+        }
+        context = {
+            "strategy": {"id": "a"},
+            "cycle": 2,
+            "question": "Test the exact supplied source",
+            "context_retrieval_results": [row],
+        }
+        self.assertTrue(intentionally_deferred(branch))
+        result = evidence_reopening(record, branch, context, time_remaining=True)
+        assert result is not None
+        self.assertEqual(result["question"], context["question"])
+        for change in (
+            {"dependency_key": "foreign"},
+            {"dependency_outcome": "budget_or_size"},
+            {"condition_fingerprint": "condition"},
+            {"passage_ids": []},
+            {"source_digest": None},
+        ):
+            self.assertIsNone(
+                evidence_reopening(
+                    record,
+                    branch,
+                    {**context, "context_retrieval_results": [{**row, **change}]},
+                    time_remaining=True,
+                )
+            )
+        self.assertIsNone(
+            evidence_reopening(
+                record, branch, {**context, "strategy": {"id": "b"}}, time_remaining=True
+            )
+        )
+        self.assertIsNone(
+            evidence_reopening(record, branch, {**context, "cycle": 1}, time_remaining=True)
+        )
+
+
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.sigma"
             view, first, credential, config = await setup(path)
-            second = create_strategy(path, "Second", "Find a different consequence.").project.strategies[-1]
-            third = create_strategy(path, "Third", "Find a distinct reframe.").project.strategies[-1]
+            second = create_strategy(
+                path, "Second", "Find a different consequence."
+            ).project.strategies[-1]
+            third = create_strategy(path, "Third", "Find a distinct reframe.").project.strategies[
+                -1
+            ]
             requests = []
 
             async def handler(request):
@@ -112,12 +198,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             with (
-                patch.dict(os.environ, {
-                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
-                    "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
-                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
-                    "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
-                }),
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
                 patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                 patch(
@@ -129,7 +218,11 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(sessions, "execution_capabilities", return_value=[]),
             ):
                 started = await sessions.start_session(
-                    str(path), first.id, str(uuid4()), view.project.id, credential["identity"],
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
                     strategy_ids=[first.id, second.id, third.id],
                     session_settings={"turn_limit": 2, "supervisor_mode": "none"},
                 )

@@ -63,10 +63,24 @@ def after_pair(
         raise ValueError("Unknown adaptive terminal reason")
     raw = checkpoint.get("reopening")
     if not isinstance(raw, dict):
-        raise ValueError("Missing adaptive reopening condition")
+        raise TypeError("Missing adaptive reopening condition")
     reopening = ReopeningCondition(**raw)
+    questions = [
+        row["question"]
+        for row in checkpoint.get("candidates", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("question"), str)
+        and isinstance(row.get("dependency"), dict)
+        and row["dependency"] == raw
+        and any(
+            review.get("candidate_id") == row.get("candidate_id")
+            and review.get("disposition") == "blocked"
+            for review in checkpoint.get("reviews", [])
+        )
+    ]
     return {
         **result,
+        "blocked_question": questions[0] if questions else None,
         "state": "parked" if reason == "evidence_unavailable" else "exhausted",
         "reason": reason,
         "reopening": {
@@ -78,18 +92,10 @@ def after_pair(
     }
 
 
-def human_reopening(
-    record: Mapping[str, Any],
-    branch: Mapping[str, Any],
-    guidance: list[dict[str, Any]],
-    *,
-    time_remaining: bool,
-) -> dict[str, Any] | None:
-    """Only fresh, already-authorized guidance can reopen this initial policy.
-
-    Changed source and peer conditions require separate verified provenance
-    adapters. A pending provider attempt cannot be abandoned by this helper.
-    """
+def reopening_eligible(
+    record: Mapping[str, Any], branch: Mapping[str, Any], *, time_remaining: bool
+) -> bool:
+    """Common lifecycle and ceiling guard; no new funding or role permission."""
     decision = branch.get("adaptive_schedule")
     if (
         not enabled(record)
@@ -106,10 +112,22 @@ def human_reopening(
         or record["call_limit"] - record["calls_used"] < 2
         or not time_remaining
     ):
-        return None
+        return False
     hard = record.get("hard_budget_ledger")
-    if isinstance(hard, dict) and hard.get("blocked_reason"):
+    return not (isinstance(hard, dict) and hard.get("blocked_reason"))
+
+
+def human_reopening(
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    guidance: list[dict[str, Any]],
+    *,
+    time_remaining: bool,
+) -> dict[str, Any] | None:
+    """Only fresh, already-authorized guidance can reopen a parked branch."""
+    if not reopening_eligible(record, branch, time_remaining=time_remaining):
         return None
+    decision = branch["adaptive_schedule"]
     seen = set(decision.get("observed_guidance_ids", []))
     fresh = [
         item["intervention_id"]
@@ -136,4 +154,73 @@ def parked(branch: Mapping[str, Any]) -> bool:
         branch.get("status") == "ended"
         and isinstance(state, dict)
         and state.get("state") == "parked"
+    )
+
+
+def evidence_reopening(
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    final_context: Mapping[str, Any],
+    *,
+    time_remaining: bool,
+) -> dict[str, Any] | None:
+    """Require matching dependency and newly deliverable, grounded evidence.
+
+    A trusted final-context preview is not a provider delivery. It must be
+    reassembled and verified by the actual role dispatch. No I/O or new
+    permission is performed here.
+    """
+    if not reopening_eligible(record, branch, time_remaining=time_remaining):
+        return None
+    decision = branch["adaptive_schedule"]
+    condition = decision.get("reopening")
+    strategy = final_context.get("strategy")
+    question = decision.get("blocked_question")
+    if (
+        not isinstance(condition, dict)
+        or not isinstance(strategy, dict)
+        or strategy.get("id") != branch.get("strategy_id")
+        or final_context.get("cycle") != branch["cycle"] + 1
+        or not isinstance(question, str)
+        or not question
+        or final_context.get("question") != question
+    ):
+        return None
+    matches = [
+        row
+        for row in final_context.get("context_retrieval_results", [])
+        if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
+    ]
+    if not matches or any(
+        row.get("dependency_outcome") != "delivered"
+        or not isinstance(row.get("condition_fingerprint"), str)
+        or row["condition_fingerprint"] == condition["condition_fingerprint"]
+        or not isinstance(row.get("source_digest"), str)
+        or not row["source_digest"]
+        or not (row.get("passage_ids") or row.get("artifact_id"))
+        for row in matches
+    ):
+        return None
+    return {
+        **decision,
+        "state": "reopened",
+        "question": question,
+        "reopening_reason": "matching_dependency_available_in_final_context_preview",
+        "reopening_condition_fingerprints": sorted(
+            {row["condition_fingerprint"] for row in matches}
+        ),
+        "reopening_qualification": "Preview only; actual provider delivery remains unverified.",
+    }
+
+
+def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
+    """Do not treat intentional skipped slots as missing protocol roles."""
+    state = branch.get("adaptive_schedule")
+    return (
+        branch.get("status") == "ended"
+        and isinstance(state, dict)
+        and state.get("state") in {"parked", "exhausted"}
+        and state.get("cycle") == branch.get("cycle")
+        and branch.get("pending_investigation") is None
+        and branch.get("pending_skeptic") is None
     )
