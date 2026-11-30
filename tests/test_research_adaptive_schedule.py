@@ -750,6 +750,97 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
     def configure(self, path, *, cap=3):
         configure_role_only(path, cap=cap)
 
+    async def test_legacy_preflight_and_recovery_ignore_new_adaptive_default(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.sigma"
+            view, strategy, credential, config = await setup(path)
+            self.configure(path, cap=2)
+            profile = profiles()["paired_control"]
+            original_save = sessions._save
+            crash_images = []
+            calls = []
+            next_question = "Continue checking the original recurrence boundary."
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if (
+                    not crash_images
+                    and record["status"] == "running"
+                    and record["strategy_runs"][0].get("pending_investigation") is not None
+                ):
+                    crash_images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected legacy provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                expected = [
+                    ("investigator", 1),
+                    ("skeptic", 1),
+                    ("investigator", 2),
+                    ("skeptic", 2),
+                ]
+                if (
+                    len(calls) >= len(expected)
+                    or (role, cycle) != expected[len(calls)]
+                    or context["strategy"]["id"] != strategy.id
+                ):
+                    raise ReplayMismatch("Unexpected or duplicate legacy role")
+                calls.append((role, cycle, context["question"]))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                if role == "skeptic":
+                    output["next_question"] = next_question
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.environment()),
+                synthetic_transport(credential, config, handler),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                started = await sessions.start_session(
+                    str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                )
+                session_id = started["id"]
+                await wait_for(path, session_id)
+                self.assertEqual(len(crash_images), 1)
+                crash = crash_images[0]
+                profile.verify_saved(crash)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(crash["steps"][0]["status"], "completed")
+                original_save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                self.assertEqual(recovered["status"], "paused")
+                profile.verify_saved(recovered)
+                os.environ.update(profiles()["combined_deterministic"].environment())
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended")
+            self.assertEqual(final["cycle_limit"], 2)
+            self.assertEqual(final["call_limit"], 4)
+            self.assertEqual(final["calls_used"], 4)
+            self.assertEqual(len(final["artifacts"]), 2)
+            self.assertEqual(final["steps"][0], crash["steps"][0])
+            self.assertEqual(calls[2], ("investigator", 2, next_question))
+            self.assertEqual(final["supervisor_ceiling_calls"], 0)
+            self.assertEqual(
+                final["hard_budget_ledger"]["calls"][0], crash["hard_budget_ledger"]["calls"][0]
+            )
+            self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 4)
+            self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+            self.assertNotIn(
+                "adaptive_schedule_diagnostics", sessions.get_session(str(path), session_id)
+            )
+            self.assertTrue(
+                all("adaptive_schedule" not in branch for branch in final["strategy_runs"])
+            )
+
     async def test_every_selected_mode_dispatches_exact_question(self):
         for mode in ("deepen", "discriminate", "challenge", "acquire", "reframe", "integrate"):
             with self.subTest(mode=mode):

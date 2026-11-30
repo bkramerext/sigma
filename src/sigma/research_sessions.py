@@ -20831,12 +20831,13 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
             for branch in record.get("strategy_runs", [])
             if branch.get("status") in {"queued", "running"}
         ]
+        scheduler_disposition = None
         if adaptive_schedule_enabled(record):
             # Persist any reopening before compilation or provider admission.
             _save(path, record)
-        scheduler_disposition = adaptive_parked_portfolio_disposition(
-            record, time_remaining=_call_timeout_seconds(record) > 0
-        )
+            scheduler_disposition = adaptive_parked_portfolio_disposition(
+                record, time_remaining=_call_timeout_seconds(record) > 0
+            )
         if scheduler_disposition is not None:
             record.update(scheduler_disposition)
             record["terminal_reason"] = record["message"]
