@@ -208,3 +208,35 @@ unmetered local Personal calls keep their original history without transferring
 their token hold to new sponsor funding. Neither a new funding source nor
 a provider error replays an ambiguous historical auxiliary request. Existing
 hard-ledger and unresolved paid-liability guards still apply.
+
+## Closure-wave dependency and ownership audit (#1003)
+
+The executable child-module dependency check in
+`test_research_iteration_contracts.py::test_child_module_dependency_direction`
+checks exact direct SIGMA imports of the policy, adapters, scheduling classifier,
+budget, targeted context, context compaction, evidence-dependency and attention/
+curation-validation modules. It also checks their internal graph for cycles.
+The check intentionally excludes I/O services: the curation service/funding
+and optional evidence service use local imports of research_sessions for
+existing persistence, lock, authorization and budget callbacks. These are
+runtime service dependencies, not pure policy dependencies. They do not
+constitute fully typed immutable interfaces; replacing those callbacks would
+be a broader refactor, not justified solely by a dependency audit.
+
+| Boundary | Caller / authoritative owner | Compatibility invariant |
+|---|---|---|
+| Adaptive checkpoint | research_sessions / accepted pair transaction | Scheduler consumes selected question and accepted step IDs; no reranking |
+| after_pair, evidence_reopening, recheck_reopened_dispatch | research_sessions / existing strategy worker | Preview is not delivery; actual wire must match; no grant of access or budget |
+| project_attention, dispatch_projection | context assembly / saved scientific ledger | Projection copies only; original IDs, disposition and prerequisite basis retained |
+| validate_curation, validate_result, restore_delta | optional curation service / saved auxiliary attempts | Scoped validated administrative proposal only; no closure authority |
+| targeted_peer_candidates, select_prior_findings | role context assembly / evidence catalog | Relevance changes selection, not permission; hard guard remains authoritative |
+| acquisition_condition, acquisition_decision | optional evidence service / durable acquisition ledger | Changed trusted condition required; unknown pending dispatch not replayed |
+| reserve_before_dispatch, settle_after_response, mark_unknown | existing session and auxiliary funding admission | Single hard budget ledger; unknown liability retained |
+| budget_diagnostics, schedule diagnostics | session/API, batch CLI, paper input | Observational projection; parked is incomplete, ceilings are not completion targets |
+
+The prerequisite traversal `prerequisite_ids` builds an ID map once and visits
+any reachable ID at most once. With V rows and E dependency references, time
+and temporary storage are O(V+E), assuming amortized constant-time hash access;
+cycles terminate via the visited set. This statement is specific to that
+traversal, not all semantic consolidation or context assembly. No optimization
+or broader policy redesign follows from the bound alone.

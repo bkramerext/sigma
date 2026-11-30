@@ -1647,5 +1647,111 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 )
 
 
+    async def test_global_gate_shared_by_legacy_and_adaptive_sessions(self):
+        """Two simultaneous real sessions share one process-wide dispatch cap."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = []
+            ownership = {}
+            for label in ("legacy", "adaptive"):
+                path = root / f"{label}.sigma"
+                view, first, credential, config = await setup(path)
+                second = create_strategy(
+                    path, f"{label} second", "Check an independent finite case."
+                ).project.strategies[-1]
+                lanes = [first.id, second.id]
+                configure_role_only(path, cap=1)
+                cases.append((label, path, view, first, lanes))
+                ownership.update({lane: label for lane in lanes})
+            active = 0
+            peak = 0
+            overlapped = asyncio.Event()
+            roles = {}
+
+            async def handler(request):
+                nonlocal active, peak
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                lane = context["strategy"]["id"]
+                label = ownership[lane]
+                sequence = roles.setdefault(lane, [])
+                expected = ["investigator", "skeptic"]
+                if len(sequence) >= 2 or role != expected[len(sequence)]:
+                    raise ReplayMismatch("Duplicate or unordered role")
+                if context["cycle"] != 1:
+                    raise ReplayMismatch("Configured per-strategy ceiling exceeded")
+                if ("adaptive_iteration" in context) != (label == "adaptive"):
+                    raise ReplayMismatch("Frozen policy leaked between sessions")
+                sequence.append(role)
+                active += 1
+                peak = max(peak, active)
+                try:
+                    if active >= 2:
+                        overlapped.set()
+                    await asyncio.wait_for(overlapped.wait(), timeout=15)
+                    await asyncio.sleep(0.025)
+                    output = investigation(1) if role == "investigator" else skeptic(1)
+                    if label == "adaptive":
+                        output["next_opportunities"] = []
+                        output["context_requests"] = []
+                        if role == "skeptic":
+                            output["prior_opportunity_outcome"] = None
+                    return httpx.Response(200, json=provider_response(output))
+                finally:
+                    active -= 1
+
+            started = []
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_GLOBAL_INFLIGHT": "2",
+                        "SIGMA_RESEARCH_SESSION_INFLIGHT": "3",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                for label, path, view, first, lanes in cases:
+                    profile = profiles()[
+                        "paired_control" if label == "legacy" else "iteration_schedule"
+                    ]
+                    with patch.dict(os.environ, profile.experiment_environment()):
+                        result = await sessions.start_session(
+                            str(path),
+                            first.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            strategy_ids=lanes,
+                        )
+                    started.append((profile, path, result["id"], lanes))
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        *(wait_for(path, sid) for _, path, sid, _ in started)
+                    ),
+                    timeout=45,
+                )
+                for profile, path, sid, lanes in started:
+                    saved = sessions._read(str(path), sid)
+                    profile.verify_saved(saved)
+                    self.assertEqual(saved["status"], "ended", saved.get("message"))
+                    self.assertEqual(saved["calls_used"], 4)
+                    self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+                    self.assertEqual(len(saved["artifacts"]), 2)
+                    self.assertEqual(
+                        {row["strategy_id"] for row in saved["artifacts"]}, set(lanes)
+                    )
+                    ledger = saved["hard_budget_ledger"]
+                    self.assertEqual(len(ledger["calls"]), 4)
+                    self.assertTrue(all(row["status"] == "settled" for row in ledger["calls"]))
+            self.assertEqual(peak, 2)
+            self.assertEqual(active, 0)
+            self.assertEqual(set(roles), set(ownership))
+            self.assertTrue(all(seq == ["investigator", "skeptic"] for seq in roles.values()))
+
+
 if __name__ == "__main__":
     unittest.main()
