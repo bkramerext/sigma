@@ -143,3 +143,52 @@ in the latest run); a slower Part 3 could be the next long pole. Average
 The latest allocation adds only seven whole-suite transfers and does not
 alter the browser groups, npm setup, PDF, Ruff or job count. Verify exact
 new head before further claims; review and integrated main remain required.
+
+## Round 3: operator-directed core and browser transfers
+
+Exact head 7dd639f8 passed all 15 jobs (core 46486961751, browser
+46486961690, Ruff 46486961666). Core log spans 118/135/152/138/169/130/93/139; browser
+117/127/110/156. Earlier round-two spans 149/135/113/109/164/120/94/118 and
+112/141/112/129. The latest core Part 5/7 pair is 169/93s; Part 1
+is now 118s (previous 149), Part 3 152s (previous 113), Part 4 138s
+(previous 109). Move the two measured independent mandatory checks to 7;
+use small Part 1 transfers so the explicitly requested destination Part 3
+is not loaded with another large suite during a slow run.
+
+| Check | From | To | Latest seconds | Earlier seconds |
+|---|---:|---:|---:|---:|
+| Mandatory adaptive scheduling boundaries | 5 | 7 | 23.747 | 34.107 |
+| Mandatory adaptive research iteration policy | 5 | 7 | 15.230 | 13.314 |
+| tests/research_state.py | 1 | 3 | 0.801 | 1.073 |
+| tests/research_supplied_evidence_integration.py | 1 | 4 | 4.349 | 10.553 |
+| Save As browser acceptance | 2 | 1 | 4.922 | 3.830 |
+| Obligation recovery and public legal pages browser acceptance | 2 | 3 | 15.697 | 13.032 |
+| Independent persistent source quality browser acceptance (E11) | 4 | 2 | 18.628 | 20.828 |
+| Hosted sponsored provider and OAuth readiness browser regression | 4 | 1 | 6.013 | 8.349 |
+
+| Core shard | Latest actual | Latest projection | Earlier projection |
+|---|---:|---:|---:|
+| 1 | 118 | 112.8 | 137.4 |
+| 2 | 135 | 135.0 | 135.0 |
+| 3 | 152 | 152.8 | 114.1 |
+| 4 | 138 | 142.3 | 119.6 |
+| 5 | 169 | 130.0 | 116.6 |
+| 6 | 130 | 130.0 | 120.0 |
+| 7 | 93 | 132.0 | 141.4 |
+| 8 | 139 | 139.0 | 118.0 |
+
+| Browser group | Latest actual | Latest projection | Earlier projection |
+|---|---:|---:|---:|
+| 1 | 117 | 127.9 | 124.2 |
+| 2 | 127 | 125.0 | 145.0 |
+| 3 | 110 | 125.7 | 125.0 |
+| 4 | 156 | 131.4 | 99.8 |
+
+The requested Group 2 to Groups 1 and 3 moves are complemented by two
+whole independent Group 4 moves (to 2 and 1), because Group 4 became the
+latest long pole. Browser average across the latest and earlier runs is
+125.5s (runner/setup variation remains); redistribution preserves work,
+not elapsed time. The latest projection uses actual latest suite times,
+and the earlier projection illustrates volatility. No test content,
+fixture split, flags, npm dependencies, workflow failure rules, artifact
+coverage, or job count changes. Actual new exact-head CI required.

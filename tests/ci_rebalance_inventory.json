@@ -12,13 +12,13 @@
     "Mandatory finite research correctness oracle": 2,
     "Mandatory combined research architecture replay": 8,
     "Mandatory offline research architecture profile validation": 6,
-    "Mandatory adaptive scheduling boundaries": 5,
+    "Mandatory adaptive scheduling boundaries": 7,
     "Mandatory targeted context selection": 5,
     "Mandatory scoped evidence dependency outcomes": 5,
     "Mandatory auxiliary curation request and replay contract": 6,
     "Mandatory obligation curation validation": 4,
     "Mandatory obligation attention projection": 7,
-    "Mandatory adaptive research iteration policy": 5,
+    "Mandatory adaptive research iteration policy": 7,
     "Mandatory paired iteration architecture contract": 2,
     "Mandatory combined obligation and context contract": 3,
     "Mandatory combined measurement contract": 3,
@@ -35,7 +35,7 @@
     },
     "Independent persistent source quality browser acceptance (E11)": {
       "before": 1,
-      "after": 4
+      "after": 2
     },
     "Project diagnostics copy/download browser acceptance (#525)": {
       "before": 1,
@@ -43,7 +43,7 @@
     },
     "Hosted sponsored provider and OAuth readiness browser regression": {
       "before": 1,
-      "after": 4
+      "after": 1
     },
     "Public Samples guest star and PDF acceptance": {
       "before": 1,
@@ -83,7 +83,7 @@
     },
     "Obligation recovery and public legal pages browser acceptance": {
       "before": 2,
-      "after": 2
+      "after": 3
     },
     "Recent Projects browser acceptance": {
       "before": 2,
@@ -91,7 +91,7 @@
     },
     "Save As browser acceptance": {
       "before": 2,
-      "after": 2
+      "after": 1
     }
   },
   "timed": {
@@ -302,6 +302,18 @@
       "before": 6,
       "after": 2,
       "seconds": 4.87
+    }
+  },
+  "normal_rebalance_round3": {
+    "tests/research_state.py": {
+      "before": 1,
+      "after": 3,
+      "seconds": 0.801
+    },
+    "tests/research_supplied_evidence_integration.py": {
+      "before": 1,
+      "after": 4,
+      "seconds": 4.349
     }
   }
 }

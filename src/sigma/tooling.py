@@ -287,6 +287,10 @@ def run_tooling(command: str) -> int:
                 owner = 1
             elif step == ["npm", "--prefix", "frontend", "run", "build"]:
                 owner = 7
+            elif "tests/research_state.py" in step:
+                owner = 3
+            elif "tests/research_supplied_evidence_integration.py" in step:
+                owner = 4
             elif "tests/crucible_scheduler_evidence.py" in step:
                 owner = 1
             elif "tests/papers_part2.py" in step:

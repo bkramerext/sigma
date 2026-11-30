@@ -182,6 +182,10 @@ def check_failures() -> None:
             owner = "1"
         elif step == ["npm", "--prefix", "frontend", "run", "build"]:
             owner = "7"
+        elif "tests/research_state.py" in step:
+            owner = "3"
+        elif "tests/research_supplied_evidence_integration.py" in step:
+            owner = "4"
         elif "tests/crucible_scheduler_evidence.py" in step:
             owner = "1"
         elif "tests/papers_part2.py" in step:
@@ -224,6 +228,8 @@ def check_failures() -> None:
     assert any(step[-2:] == ["run", "build"] for step in combined)
     # Runtime-based moves must remain disjoint, exhaustive and intentional.
     for shard, filename in (
+        ("3", "tests/research_state.py"),
+        ("4", "tests/research_supplied_evidence_integration.py"),
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),

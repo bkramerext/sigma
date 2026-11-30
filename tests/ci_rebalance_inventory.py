@@ -127,13 +127,14 @@ def check_ci_rebalance_inventory() -> None:
             f'            elif "{first}" in step:\n                owner = {owner}\n'
             f'            elif "{second}" in step:\n                owner = {owner}\n',
         )
-    for filename, move in inventory["normal_rebalance_round2"].items():
-        owner = move["after"]
-        tooling = _replace_once(
-            tooling,
-            f'            elif "{filename}" in step:\n                owner = {owner}\n',
-            "",
-        )
+    for round_name in ("normal_rebalance_round2", "normal_rebalance_round3"):
+        for filename, move in inventory[round_name].items():
+            owner = move["after"]
+            tooling = _replace_once(
+                tooling,
+                f'            elif "{filename}" in step:\n                owner = {owner}\n',
+                "",
+            )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
 
     # The wrapper must not mask failing scripts or change shell/trap semantics.
