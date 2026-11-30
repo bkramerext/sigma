@@ -631,9 +631,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(terminal.get("termination_reason_code"), expected_code)
                     self.assertEqual(terminal["artifacts"], parked["artifacts"])
                     self.assertEqual(terminal["steps"], parked["steps"])
-                    self.assertEqual(
-                        terminal["hard_budget_ledger"], parked["hard_budget_ledger"]
-                    )
+                    self.assertEqual(terminal["hard_budget_ledger"], parked["hard_budget_ledger"])
                     self.assertEqual(len(calls), 2)
                     return
                 # Reload the durable parked session through ordinary Resume.
@@ -668,7 +666,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(final["artifacts"][0], parked["artifacts"][0])
             self.assertIn("distinct finite construction", calls[2][2]["human_guidance"][0]["text"])
             self.assertEqual(final["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted")
-            self.assertNotEqual(final.get("termination_reason_code"), "adaptive_dependencies_parked")
+            self.assertNotEqual(
+                final.get("termination_reason_code"), "adaptive_dependencies_parked"
+            )
             assert_reopening_did_not_start_optional_work()
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
@@ -776,9 +776,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     or (role, cycle) in [(item[0], item[1]) for item in calls]
                 ):
                     raise ReplayMismatch("Unexpected adaptive role dispatch")
-                calls.append(
-                    (role, cycle, context, hashlib.sha256(request.content).hexdigest())
-                )
+                calls.append((role, cycle, context, hashlib.sha256(request.content).hexdigest()))
                 output = investigation(cycle) if role == "investigator" else skeptic(cycle)
                 output["next_opportunities"] = []
                 output["context_requests"] = []
@@ -820,9 +818,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(decision["mode"], mode)
             self.assertEqual(decision["question"], question)
             self.assertEqual(decision["state"], "continue")
-            self.assertEqual(
-                saved["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted"
-            )
+            self.assertEqual(saved["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted")
             self.assertNotEqual(saved["termination_reason_code"], "protocol_complete")
             self.assertEqual(
                 [step["provider_input_audit"]["request_body_sha256"] for step in saved["steps"]],
@@ -831,9 +827,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 len({step["iteration_dispatch"]["action_id"] for step in saved["steps"]}), 4
             )
-            report = sessions.get_session(str(path), started["id"])[
-                "adaptive_schedule_diagnostics"
-            ]
+            report = sessions.get_session(str(path), started["id"])["adaptive_schedule_diagnostics"]
             self.assertEqual(report["completed_pairs"], 2)
             self.assertEqual(report["pair_ceiling"], 3)
             self.assertEqual(report["hard_budget"]["settled_calls"], 4)
@@ -891,9 +885,13 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 if role == "investigator" and cycle == 1:
                     output["context_requests"] = [missing]
-                if role == "investigator" and cycle == 2 and not any(
-                    "distinct finite construction" in item["text"]
-                    for item in context.get("human_guidance", [])
+                if (
+                    role == "investigator"
+                    and cycle == 2
+                    and not any(
+                        "distinct finite construction" in item["text"]
+                        for item in context.get("human_guidance", [])
+                    )
                 ):
                     raise ReplayMismatch("Reopened role lost its actual guidance")
                 if role == "skeptic":
@@ -932,9 +930,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 parked = sessions._read(str(path), session_id)
                 self.assertEqual(parked["status"], "paused")
                 self.assertEqual(len(calls), 2)
-                self.assertEqual(
-                    parked["termination_reason_code"], "adaptive_dependencies_parked"
-                )
+                self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
                 await sessions.control_session(str(path), session_id, "resume")
                 await wait_for(path, session_id)
                 self.assertEqual(len(calls), 2)
@@ -1072,9 +1068,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                             await asyncio.wait_for(first_two.wait(), timeout=15)
                         if stop:
                             await stop_gate.wait()
-                        output = (
-                            investigation(cycle) if role == "investigator" else skeptic(cycle)
-                        )
+                        output = investigation(cycle) if role == "investigator" else skeptic(cycle)
                         output["next_opportunities"] = []
                         output["context_requests"] = []
                         if role == "skeptic":
@@ -1163,9 +1157,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(hard["input_tokens_used_or_reserved"], input_limit)
             self.assertLessEqual(hard["cost_usd_used_or_reserved"], cost_limit)
             self.assertLessEqual(hard["calls_including_unknown"], ledger["call_limit"])
-            self.assertEqual(
-                len({row["call_id"] for row in ledger["calls"]}), len(ledger["calls"])
-            )
+            self.assertEqual(len({row["call_id"] for row in ledger["calls"]}), len(ledger["calls"]))
             if stop:
                 self.assertEqual(saved["status"], "stopped")
                 self.assertEqual(len(calls), 2)
