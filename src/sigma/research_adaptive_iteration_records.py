@@ -505,9 +505,10 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
 def diagnostic_message(checkpoint: Mapping[str, Any], artifact_id: str) -> str:
     """Describe a validated saved selection, not research quality or proof."""
     selected = checkpoint["selected"]
-    reviews = ", ".join(
-        f"{row['candidate_id']}={row['disposition']}" for row in checkpoint["reviews"]
-    ) or "none"
+    reviews = (
+        ", ".join(f"{row['candidate_id']}={row['disposition']}" for row in checkpoint["reviews"])
+        or "none"
+    )
     attempt = checkpoint.get("attempt")
     observed = attempt["outcome"] if attempt else "unassessed"
     return (

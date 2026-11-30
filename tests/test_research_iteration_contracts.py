@@ -8,6 +8,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -138,7 +139,7 @@ class IterationContractTests(unittest.TestCase):
         for role, question, basis, version in (
             ("third_agent", "Check boundary", [], "legacy-v1"),
             ("investigator", "", [], "legacy-v1"),
-            ("investigator", "Check boundary", [None], "legacy-v1"),
+            ("investigator", "Check boundary", cast(list[str], [None]), "legacy-v1"),
             ("investigator", "Check boundary", [], "unknown-policy"),
         ):
             with self.assertRaises(ValueError):

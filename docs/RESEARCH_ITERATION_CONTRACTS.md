@@ -97,7 +97,7 @@ now includes real Save As and bundle export/import checks, plus cancellation and
 Resume immediately after persisted predispatch, Investigator, Skeptic, decision,
 and pair commit boundaries, including reconstruction from the pre-cancellation durable image.
 An actual interrupted dispatch fixture verifies retained unknown budget liability on recovery.
-Exact-head test execution must establish their results. No adaptive policy is enabled. No
+Exact-head test execution must establish their results. Adaptive policy is disabled by default. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.
 
@@ -118,9 +118,10 @@ cap. An unselected suggestion remains in the accepted role output. A reported
 answered/stalled prior opportunity is an attention observation, not proof.
 
 This initial wiring applies a feasible selected question within the existing
-scientific/budget guards. A terminal proposal is saved for the scheduler ticket
-#981; it does not yet park or shorten the configured protocol. #980 owns durable
-cross-turn evidence dependency fingerprints. New opt-in adaptive sessions freeze repeat_matching=1 in their existing
+scientific/budget guards. A terminal proposal is consumed by the opt-in scheduler
+(#981); the legacy scheduler retains its configured protocol. #980 owns durable
+cross-turn evidence dependency fingerprints. New opt-in adaptive sessions freeze
+repeat_matching=1 in their existing
 iteration_policy_config. Missing repeat_matching means revision 0 (exact
 matching) and keeps historical sessions unchanged. Revision 1 recognizes
 only explicitly equivalent task frames ("Check whether", "Determine whether",

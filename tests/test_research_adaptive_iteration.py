@@ -8,6 +8,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -335,7 +336,7 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(len(legacy["candidates"]), 1)
 
     def test_answered_prior_selection_reopens_only_for_changed_condition(self):
-        record = {"iteration_policy_config": policy_config()}
+        record: dict[str, Any] = {"iteration_policy_config": policy_config()}
         initial_scope = Scope("session", "strategy", 1)
         initial_pair = PairObservation(
             initial_scope,
@@ -370,7 +371,7 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertIsNone(same["selected"])
         self.assertEqual(same["reviews"][0]["disposition"], "answered")
         self.assertEqual(same["terminal_reason"], "exhausted")
-        for investigation, review in (
+        for current_investigation, review in (
             ({"assumptions": ["x is complex"]}, output),
             (
                 {
@@ -385,7 +386,7 @@ class AdaptivePolicyTests(unittest.TestCase):
             ),
         ):
             self.assertIsNotNone(
-                build_checkpoint(record, branch, self.pair, investigation, review)["selected"]
+                build_checkpoint(record, branch, self.pair, current_investigation, review)["selected"]
             )
 
     def test_supervisor_redirect_is_process_only_and_yields_to_targeted_priority(self):
@@ -433,9 +434,7 @@ class AdaptivePolicyTests(unittest.TestCase):
             {**record, "interventions": [intervention]}, branch, self.pair, {}, output
         )
         self.assertEqual(prioritized["selected"]["question"], deepen)
-        self.assertEqual(
-            {row["question"] for row in prioritized["candidates"]}, {deepen, reframe}
-        )
+        self.assertEqual({row["question"] for row in prioritized["candidates"]}, {deepen, reframe})
         for invalid in (
             {**intervention, "status": "rejected"},
             {**intervention, "status": "superseded"},
@@ -513,9 +512,11 @@ class AdaptivePolicyTests(unittest.TestCase):
             self.assertEqual(
                 policy_config(), {"candidate_limit": 4, "repeat_limit": 2, "repeat_matching": 1}
             )
-        with patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "13"}):
-            with self.assertRaises(ValueError):
-                policy_config()
+        with (
+            patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "13"}),
+            self.assertRaises(ValueError),
+        ):
+            policy_config()
         foreign = self.candidate("deepen", "Check limit", source="foreign")
         with self.assertRaises(ValueError):
             self.observation([foreign])
@@ -557,7 +558,14 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     view, strategy, credential, config = await setup(path)
                     calls = []
 
-                    async def handler(request):
+                    async def handler(
+                        request,
+                        calls=calls,
+                        question=question,
+                        mode=mode,
+                        inferior=inferior,
+                        inferior_mode=inferior_mode,
+                    ):
                         payload = json.loads(request.content)
                         role = payload["text"]["format"]["name"].removeprefix("research_")
                         context = json.loads(payload["input"])
@@ -874,12 +882,10 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     # Simulated researcher follows human priority only when it is
                     # actually delivered and explicitly prioritized in the wire.
                     guidance = context.get("human_guidance", [])
-                    has_precedence = "authorized human priority takes precedence" in payload[
-                        "instructions"
-                    ]
-                    directed = has_precedence and any(
-                        row["text"] == human_text for row in guidance
+                    has_precedence = (
+                        "authorized human priority takes precedence" in payload["instructions"]
                     )
+                    directed = has_precedence and any(row["text"] == human_text for row in guidance)
                     output["claim"] = "Local value: " + str(2**4 if directed else 2**3)
                     output["human_guidance_reviews"] = [
                         {
@@ -939,7 +945,9 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(interrupted)
                 paused = research_sessions._read(str(path), session["id"])
                 pending = deepcopy(paused["strategy_runs"][0]["pending_iteration_proposal"])
-                self.assertEqual(pending["adaptive"]["selected"]["question"], selected_question_text)
+                self.assertEqual(
+                    pending["adaptive"]["selected"]["question"], selected_question_text
+                )
                 self.assertEqual(len(calls), 2)
                 with self.assertRaises(projects.ProjectError):
                     await research_sessions.submit_intervention(
