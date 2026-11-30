@@ -240,8 +240,9 @@ class PublicCaseOracleTests(unittest.TestCase):
                 )["passed"]
             )
         with self.assertRaises(ValueError):
-
-
+            cases.evaluate_certificate(
+                case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}}
+            )
 
     def test_evaluator_local_candidate_ties_zero_cost_and_infeasibility(self):
         # These examples are public tests of the private-input interface;
@@ -252,9 +253,6 @@ class PublicCaseOracleTests(unittest.TestCase):
         )
         self.assertEqual(tied["partition"], "private_candidate")
         for selected in ([0, 1], [2]):
-            cases.evaluate_certificate(
-                case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}}
-            )
             witness = {"selected": selected, "claimed_cost": 2, "min_cost_by_size": [None, 2, 2, 4]}
             self.assertTrue(
                 cases.evaluate_certificate(

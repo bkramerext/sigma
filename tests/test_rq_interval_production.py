@@ -383,7 +383,9 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIn(critical_id, ids)
                     self.assertFalse(saved["scientific_objective_review"]["candidate_complete"])
-                    self.assertFalse(saved["skeptic_output"]["coordinator_global_closure"]["accepted"])
+                    self.assertFalse(
+                        saved["skeptic_output"]["coordinator_global_closure"]["accepted"]
+                    )
 
     async def _exercise(self, profile_name: str, *, adverse: str | None = None):
         case = next(
@@ -503,7 +505,9 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
                         and item["claim_or_question"].startswith(marker)
                     ]
                     if not peer_rows:
-                        output["claim"] = "Aggregate evidence is not yet committed; sign unresolved."
+                        output["claim"] = (
+                            "Aggregate evidence is not yet committed; sign unresolved."
+                        )
                     else:
                         # Use ONLY the actually delivered committed peer facts
                         # and the actual critical-obligation context.
@@ -570,9 +574,7 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
             profile.verify_saved(saved)
             self.assertEqual(len(requests), 8)
             self.assertEqual(len(saved["artifacts"]), 4, saved.get("message"))
-            findings = [
-                item for item in saved["artifacts"] if item["strategy_id"] == consumer.id
-            ]
+            findings = [item for item in saved["artifacts"] if item["strategy_id"] == consumer.id]
             first = requests[(consumer.id, 1, "investigator")]
             second = requests[(consumer.id, 2, "investigator")]
             source = next(
