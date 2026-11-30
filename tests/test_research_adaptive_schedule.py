@@ -184,7 +184,6 @@ class ScheduleTests(unittest.TestCase):
             evidence_reopening(record, branch, {**context, "cycle": 1}, time_remaining=True)
         )
 
-
     def test_diagnostics_preserves_actual_pairs_and_unused_caps(self):
         record = {
             "status": "paused",
@@ -213,18 +212,30 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(result["attempts_used"], 7)
         self.assertEqual(result["remaining_attempt_slots"], 5)
         self.assertEqual(result["auxiliary_attempts"], 1)
-        self.assertEqual([row["lifecycle"] for row in result["strategies"]], ["parked", "exhausted"])
+        self.assertEqual(
+            [row["lifecycle"] for row in result["strategies"]], ["parked", "exhausted"]
+        )
         self.assertIsNone(result["hard_budget"])
         self.assertFalse(result["redistribution"])
 
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_parked_session_resumes_with_fresh_targeted_guidance(self):
+        await self._run_reopening_case("guidance")
+
+    async def test_newly_committed_history_reopens_matching_dependency(self):
+        await self._run_reopening_case("new_history")
+
+    async def _run_reopening_case(self, scenario):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "parked.sigma"
             view, strategy, credential, config = await setup(path)
             calls = []
-            missing = {"kind": "historical_artifact", "target": "absent-source"}
+            missing = (
+                {"kind": "historical_query", "target": "cyclotomic discriminator"}
+                if scenario == "new_history"
+                else {"kind": "historical_artifact", "target": "absent-source"}
+            )
             question = "Evaluate the missing historical artifact"
 
             async def handler(request):
@@ -246,6 +257,20 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 if role == "investigator" and cycle == 1:
                     output["context_requests"] = [missing]
+                    if scenario == "new_history":
+                        output["claim"] = "A cyclotomic discriminator has a local consequence."
+                        output["method"] = "Derive a cyclotomic discriminator."
+                if role == "investigator" and cycle == 2 and scenario == "new_history":
+                    delivered = [
+                        item
+                        for item in context["context_retrieval_results"]
+                        if item["target"] == missing["target"]
+                    ]
+                    self.assertTrue(delivered)
+                    self.assertTrue(
+                        all(item["dependency_outcome"] == "delivered" for item in delivered)
+                    )
+                    self.assertEqual(context["question"], question)
                 if role == "skeptic":
                     output["prior_opportunity_outcome"] = None
                     if cycle == 1:
@@ -302,6 +327,22 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 session_id = started["id"]
                 await wait_for(path, session_id)
                 parked = sessions._read(str(path), session_id)
+                if scenario == "new_history":
+                    self.assertEqual(
+                        [(role, cycle) for role, cycle, _ in calls],
+                        [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
+                    )
+                    self.assertEqual(len(parked["artifacts"]), 2)
+                    self.assertEqual(
+                        parked["artifacts"][0]["adaptive_schedule"]["state"], "parked"
+                    )
+                    self.assertTrue(
+                        any(event["kind"] == "iteration.reopened" for event in parked["events"])
+                    )
+                    self.assertEqual(
+                        parked["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted"
+                    )
+                    return
                 self.assertEqual(parked["status"], "paused")
                 self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
                 public = sessions.get_session(str(path), session_id)

@@ -298,7 +298,11 @@ def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
     for branch in record.get("strategy_runs", []):
         decision = branch.get("adaptive_schedule") or {}
         state = branch.get("status")
-        if state == "ended" and decision.get("state") in {"parked", "exhausted", "budget_exhausted"}:
+        if state == "ended" and decision.get("state") in {
+            "parked",
+            "exhausted",
+            "budget_exhausted",
+        }:
             state = decision["state"]
         pairs = len(branch.get("artifacts", []))
         branches.append(
