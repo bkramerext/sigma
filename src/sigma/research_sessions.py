@@ -4090,10 +4090,14 @@ def _estimate_cost(model: str, usage: dict[str, int | None]) -> float | None:
     long_context = input_tokens > 272_000
     input_multiplier = 2 if long_context else 1
     output_multiplier = 1.5 if long_context else 1
-    input_cost = (input_tokens - cached) * prices["input"] * input_multiplier
-    cached_cost = cached * prices["cached_input"] * input_multiplier
-    output_cost = output_tokens * prices["output"] * output_multiplier
-    return round((input_cost + cached_cost + output_cost) / 1_000_000, 9)
+    try:
+        input_cost = (input_tokens - cached) * prices["input"] * input_multiplier
+        cached_cost = cached * prices["cached_input"] * input_multiplier
+        output_cost = output_tokens * prices["output"] * output_multiplier
+        cost = (input_cost + cached_cost + output_cost) / 1_000_000
+    except OverflowError:
+        return None
+    return round(cost, 9) if math.isfinite(cost) else None
 
 
 def _retain_unknown_cost_reservation(record: dict[str, Any], step: dict[str, Any]) -> None:
@@ -5171,7 +5175,10 @@ def _settle_request_budget(
     if strict:
         rows = [row for row in ledger["calls"] if row.get("call_id") == call_id]
         if len(rows) != 1 or rows[0].get("status") != "reserved":
-            return "Strict role settlement has no unique pending reservation."
+            reason = "Strict role settlement has no unique pending reservation."
+            ledger.setdefault("strict_integrity_error", reason)
+            ledger["blocked_reason"] = ledger["strict_integrity_error"]
+            return reason
     if type(input_tokens) is int and type(output_tokens) is int:
         try:
             prices = TOKEN_PRICES_PER_MILLION.get(str(step.get("model", record["model"])))
@@ -8029,6 +8036,7 @@ async def _bounded_arm_credential(marker: dict[str, Any], *, require_claim: bool
     from sigma import chatgpt_auth, personal_browser
     from sigma.openai_connection import AuthContext
 
+    rq_bounded_admission.require_integrated_ports()
     if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
         raise ProjectError("Bounded arm permits only direct local API-key transport")
     preferences = await chatgpt_auth.preferences()
@@ -8276,15 +8284,13 @@ async def start_session(
             or session_settings is None
             or frozen_session_settings.get("unlimited_turns")
             or frozen_session_settings.get("brainstorm_mode")
-            or curation_policy.get("enabled")
             or project_evidence.has_enabled_evidence(view.path)
             or cloud_research.billing_enabled()
             or os.environ.get("SIGMA_REFERENCE_COMPILATION_ENABLED", "true").strip().lower()
             in {"1", "true", "yes", "on"}
         ):
             raise ProjectError("Unsupported or changed bounded-arm admission inputs")
-        # Activation remains explicitly fenced until all independent transport
-        # and external-work ports are integrated and tested together.
+        # Integrated arms are explicitly opt-in, with no ordinary UI entrypoint.
         if not preview_only:
             rq_bounded_admission.require_integrated_ports()
     if cloud_research.billing_enabled():
@@ -19408,6 +19414,9 @@ async def _portfolio_supervisor_call(
                     rq_bounded_admission.validate_wire_reservation(
                         record, call_id, request_body, reserved_wire.output_cap, purpose="supervisor"
                     )
+                    view, _ = _snapshot(path)
+                    if _project_guard_state(view.project) != validated["guard_state_hash"]:
+                        raise ProjectError("Bounded Supervisor project inputs changed")
                     saved_ledger = record.get("hard_budget_ledger")
                     saved_marker = record.get("matched_arm_admission")
                     calls = saved_ledger.get("calls", []) if isinstance(saved_ledger, dict) else []
@@ -19453,22 +19462,25 @@ async def _portfolio_supervisor_call(
                 if reserved_wire is not None
                 else {}
             )
-            raw = await chat.respond(
-                speaker="supervisor",
-                messages=pair,
-                conversation_id=call_id,
-                model=model,
-                reasoning_effort=effort,
-                research_objective=objective,
-                repeated_text=repeated_text,
-                session_supervision=True,
-                process_guidance_codes=safe_process_policy,
-                external_session_billing=True,
-                expected_mode=expected_mode,
-                expected_identity_hash=expected_identity,
-                return_raw_response=True,
-                **wire_kwargs,
-            )
+            async with asyncio.timeout(
+                _call_timeout_seconds(record) if reserved_wire is not None else None
+            ):
+                raw = await chat.respond(
+                    speaker="supervisor",
+                    messages=pair,
+                    conversation_id=call_id,
+                    model=model,
+                    reasoning_effort=effort,
+                    research_objective=objective,
+                    repeated_text=repeated_text,
+                    session_supervision=True,
+                    process_guidance_codes=safe_process_policy,
+                    external_session_billing=True,
+                    expected_mode=expected_mode,
+                    expected_identity_hash=expected_identity,
+                    return_raw_response=True,
+                    **wire_kwargs,
+                )
             response_observed = isinstance(raw, dict)
             raw_usage = raw.get("usage")
             if isinstance(raw_usage, dict):
@@ -19598,7 +19610,14 @@ async def _portfolio_supervisor_call(
                     pending = [row for row in reserved_rows if row.get("status") == "reserved"]
                     strict_pending = len(reserved_rows) == 1 and len(pending) == 1
                     if isinstance(ledger, dict):
-                        if valid_usage and usage is not None:
+                        if reserved_wire is not None and not strict_pending:
+                            reason = "Strict Supervisor settlement lacks a unique pending reservation."
+                            ledger.setdefault("strict_integrity_error", reason)
+                            ledger["blocked_reason"] = ledger["strict_integrity_error"]
+                            assessment = None
+                            original_proposal = None
+                            failure_reason = reason
+                        elif valid_usage and usage is not None:
                             try:
                                 settle_after_response(
                                     ledger,

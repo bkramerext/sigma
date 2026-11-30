@@ -1844,6 +1844,16 @@ class BoundedArmRegistryTests(unittest.TestCase):
                 without_marker = {key: value for key, value in record.items() if key != KEY}
                 with self.assertRaises(ProjectError):
                     validate_execution_record(without_marker, str(path))
+                with self.assertRaises(ProjectError):
+                    validate_execution_record(
+                        {**without_marker, "project_id": str(uuid4())},
+                        str(root / "relocated.sigma"),
+                    )
+                altered = deepcopy(record)
+                altered["status"] = "paused"
+                altered["strategy_runs"][0]["current_question"] = "Unauthorized question"
+                with self.assertRaises(ProjectError):
+                    validate_saved_arm(altered, str(path))
                 for field, replacement in (
                     ("model", "different"),
                     ("matched_arm_initial_questions", []),
@@ -1971,6 +1981,17 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                             "api_key",
                             session_settings=settings,
                         )
+                    with patch.dict(os.environ, {"SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0"}):
+                        with self.assertRaisesRegex(ProjectError, "activation is not enabled"):
+                            await sessions.start_session(
+                                str(path),
+                                strategy.id,
+                                idempotency_key,
+                                view.project.id,
+                                "api_key",
+                                session_settings=settings,
+                                matched_arm_slot=slot_id,
+                            )
                     entry = root / ".rq-bounded-arms" / f"{slot_id}.json"
                     self.assertIs(json.loads(entry.read_text())["claimed"], False)
                     self.assertEqual(sessions._all(str(path)), [])

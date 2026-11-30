@@ -545,8 +545,9 @@ def start_registration(path: str, project_id: str, slot: str | None) -> dict[str
 
 
 def require_integrated_ports() -> None:
-    """Keep the paid entrypoint closed until the coordinated ports pass review."""
-    raise ProjectError("Bounded arm activation awaits integrated transport and external-work ports")
+    """Require explicit local opt-in; ordinary installs never enable bounded arms."""
+    if os.environ.get("SIGMA_RQ_BOUNDED_ARMS_ENABLED") != "1":
+        raise ProjectError("Bounded arm activation is not enabled")
 
 
 def strict_budget_options(marker: dict[str, Any]) -> dict[str, Any]:
