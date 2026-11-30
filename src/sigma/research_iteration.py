@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 LEGACY_VERSION = "legacy-v1"
 CONTRACT_VERSION = "paired-v1"
@@ -89,12 +89,56 @@ class LegacyInput:
             raise ValueError("Invalid iteration observation")
 
 
+ActionMode = Literal[
+    "deepen", "discriminate", "challenge", "acquire", "reframe", "integrate", "defer"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ReopeningCondition:
+    """An attention dependency, never a finding or scientific disposition."""
+
+    dependency_id: str
+    condition_fingerprint: str
+    description: str
+
+    def __post_init__(self) -> None:
+        for value in (self.dependency_id, self.condition_fingerprint, self.description):
+            _required(value)
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateAction:
+    scope: Scope
+    source_step_id: str
+    mode: ActionMode
+    question: str
+    reopening: ReopeningCondition | None = None
+
+    def __post_init__(self) -> None:
+        _required(self.source_step_id)
+        _required(self.question)
+        if self.mode not in (
+            "deepen",
+            "discriminate",
+            "challenge",
+            "acquire",
+            "reframe",
+            "integrate",
+            "defer",
+        ):
+            raise ValueError("Unknown research action mode")
+        if self.mode == "defer" and self.reopening is None:
+            raise ValueError("Deferred action requires a reopening condition")
+
+
 @dataclass(frozen=True, slots=True)
 class ContinuationDecision:
     scope: Scope
     decision: str
     question: str
     policy_version: str = LEGACY_VERSION
+    candidate: CandidateAction | None = None
 
     def __post_init__(self) -> None:
         if self.decision not in (
@@ -112,6 +156,12 @@ class ContinuationDecision:
             _required(self.question)
         elif self.question != "":
             raise ValueError("Terminal decision cannot have a dispatch question")
+        if self.candidate is not None and (
+            self.candidate.scope != self.scope
+            or self.candidate.question != self.question
+            or self.decision not in ("continue", "revise")
+        ):
+            raise ValueError("Candidate does not match the scoped continuation")
 
 
 class IterationPolicy(Protocol):
@@ -163,4 +213,16 @@ class LegacyPolicy:
             observation.calls_used,
             observation.call_limit,
         )
-        return ContinuationDecision(observation.pair.scope, decision, question)
+        candidate = (
+            CandidateAction(
+                observation.pair.scope,
+                observation.pair.skeptic.step_id,
+                "deepen" if decision == "continue" else "reframe",
+                question,
+            )
+            if decision in ("continue", "revise")
+            else None
+        )
+        return ContinuationDecision(
+            observation.pair.scope, decision, question, candidate=candidate
+        )

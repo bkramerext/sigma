@@ -118,13 +118,12 @@ from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
     LEGACY_VERSION,
-    AcceptedRole,
     LegacyInput,
     LegacyPolicy,
-    PairObservation,
     Scope,
     coordinate_decision,
 )
+from sigma.research_iteration_checkpoints import accepted_pair, dispatch_checkpoint
 from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
@@ -14101,36 +14100,11 @@ def _portfolio_decision(record: dict[str, Any]) -> dict[str, Any]:
 def _commit_portfolio_review(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], cycle: int
 ) -> dict[str, Any]:
-    pair = None
-    if record.get("iteration_contract_version") == CONTRACT_VERSION:
-        scope = Scope(session_id, branch["strategy_id"], cycle)
-        if record["id"] != scope.session_id or branch["cycle"] != scope.cycle:
-            raise ProjectError("Stale iteration pair scope")
-        accepted_roles = {
-            role: [
-                step
-                for step in record.get("steps", [])
-                if step.get("strategy_id") == scope.strategy_id
-                and step.get("cycle") == scope.cycle
-                and step.get("role") == role
-                and step.get("status") == "completed"
-            ]
-            for role in ("investigator", "skeptic")
-        }
-        if any(len(steps) != 1 for steps in accepted_roles.values()):
-            raise ProjectError("Iteration requires exactly one accepted output per role")
-        investigator_step = accepted_roles["investigator"][0]
-        skeptic_step = accepted_roles["skeptic"][0]
-        if (
-            investigator_step.get("output") != branch.get("pending_investigation")
-            or skeptic_step.get("output") != branch.get("pending_skeptic")
-        ):
-            raise ProjectError("Pending pair differs from accepted role evidence")
-        pair = PairObservation(
-            scope,
-            AcceptedRole(scope, "investigator", investigator_step["id"]),
-            AcceptedRole(scope, "skeptic", skeptic_step["id"]),
-        )
+    pair = (
+        accepted_pair(record, branch, session_id, cycle)
+        if record.get("iteration_contract_version") == CONTRACT_VERSION
+        else None
+    )
     investigation = branch.pop("pending_investigation")
     output = branch.pop("pending_skeptic")
     _reconcile_skeptic_obligations(record, investigation, output, branch["strategy_id"], cycle)
@@ -15084,13 +15058,12 @@ async def _portfolio_role_call(
                 "token_reservation": token_reserve if cloud_research.billing_enabled() else None,
             }
             if record.get("iteration_contract_version") == CONTRACT_VERSION:
-                step["iteration_dispatch"] = {
-                    "contract_version": CONTRACT_VERSION,
-                    "policy_version": LEGACY_VERSION,
-                    "action_cycle": cycle,
-                    "question": context["question"],
-                    "basis_artifact_ids": list(context["context_artifact_ids"]),
-                }
+                step["iteration_dispatch"] = dispatch_checkpoint(
+                    Scope(session_id, strategy_id, cycle),
+                    role,
+                    context["question"],
+                    context["context_artifact_ids"],
+                )
             step["provider_input_audit"] = request_audit
             _record_guidance_delivery(
                 record,

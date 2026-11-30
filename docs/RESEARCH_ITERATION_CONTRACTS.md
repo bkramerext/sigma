@@ -23,6 +23,9 @@ Before: research_sessions owns both orchestration and coordinate_decision.
 After: research_iteration owns the legacy algorithm and scoped immutable inputs;
 research_sessions adapts existing records and retains scientific and budget
 overrides. No provider, storage or scheduler import in the policy module.
+The read-only research_iteration_checkpoints adapter validates accepted role order,
+identity and output consistency. Its dispatch action identity is stable per
+session/strategy/cycle/role, distinct from the unique provider attempt ID.
 Future contracts must be introduced at actual integration seams, not as facades.
 
 ```mermaid
@@ -55,8 +58,9 @@ flowchart TD
 
 ## Outstanding acceptance
 
-Initial implementation only: typed candidate/reopening and additional B–E
-interfaces, fault injection, save-copy verification and full production-loop
+CandidateAction and ReopeningCondition now provide the first typed attention
+contract; legacy policy emits a scoped candidate when continuing. Additional
+B–E interfaces, fault injection, save-copy verification and full production-loop
 acceptance remain outstanding. No independent proposal checkpoint is claimed;
 the decision is committed with the pair. No adaptive policy is enabled. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
