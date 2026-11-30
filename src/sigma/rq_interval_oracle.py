@@ -210,10 +210,18 @@ def _withdrawn(record: dict[str, Any], finding: dict[str, Any], skeptic: dict[st
     sources = set()
     for row in record["artifacts"]:
         review = row.get("skeptic_output")
-        if isinstance(review, dict) and identifier in _retraction_ids(review):
+        mentions = isinstance(review, dict) and identifier in _retraction_ids(review)
+        later_own = (
+            row.get("strategy_id") == finding["strategy_id"]
+            and type(row.get("strategy_cycle")) is int
+            and row["strategy_cycle"] > finding["strategy_cycle"]
+        )
+        if mentions or later_own:
             source, _, accepted, _ = _committed_pair(record, row["id"])
+            if identifier not in _retraction_ids(accepted["output"]):
+                continue
             if (
-                identifier not in _retraction_ids(accepted["output"])
+                not mentions
                 or source["strategy_id"] != finding["strategy_id"]
                 or source["strategy_cycle"] <= finding["strategy_cycle"]
                 or type(source.get("sequence")) is not int

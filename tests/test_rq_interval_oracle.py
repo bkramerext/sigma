@@ -182,6 +182,12 @@ class IntervalOracleTests(unittest.TestCase):
         changed["steps"][-1]["output"]["retracted_cross_strategy_source_artifact_ids"] = []
         with self.assertRaises(ValueError):
             assess_saved_finding(case, changed, "finding")
+        changed = deepcopy(later_retraction)
+        changed["artifacts"][-1]["skeptic_output"][
+            "retracted_cross_strategy_source_artifact_ids"
+        ] = []
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, changed, "finding")
         # The case-specific evaluator must recompute from the exact saved
         # pair, not accept a report claiming a pass. Retraction is checked
         # against the whole current record, not just the selected finding.
