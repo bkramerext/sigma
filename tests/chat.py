@@ -1,6 +1,7 @@
 """Two-agent chat service and API checks with deterministic provider responses."""
 
 import asyncio
+import hashlib
 import json
 import re
 import stat
@@ -10,6 +11,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 
 from sigma import chat, chat_supervisor, chat_transcripts
@@ -205,6 +207,82 @@ def check_service() -> None:
     print(
         "PASS live-connection requests, account switching, no-store payload and bounded transcript"
     )
+
+
+def check_reserved_supervisor_wire() -> None:
+    credential = {
+        "mode": "api_key",
+        "token": "fixture-only",
+        "status": "connected",
+        "identity": "fixture-account",
+    }
+    messages = [{"speaker": "human", "text": "Check a café argument."}]
+    args = {
+        "speaker": "supervisor",
+        "messages": messages,
+        "model": "gpt-6.1-sol",
+        "reasoning_effort": "low",
+        "research_objective": "Inspect the assumptions.",
+        "repeated_text": "Observation only.",
+        "session_supervision": True,
+        "process_guidance_codes": True,
+    }
+    payload = chat.build_response_payload(**args, mode="api_key", output_cap=127)
+    body = chat.response_body(payload)
+    wire = chat.ReservedSupervisorWire.from_payload(payload)
+    assert wire.sha256 == hashlib.sha256(body).hexdigest()
+    assert wire.byte_count == len(body)
+    assert wire.output_cap == 127
+    seen: list[bytes] = []
+    response = {"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 5}}
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["content-type"] == "application/json"
+        assert request.content == body
+        seen.append(request.content)
+        return httpx.Response(200, json=response)
+
+    real_client = httpx.AsyncClient
+    kwargs = {
+        **args,
+        "conversation_id": str(uuid4()),
+        "expected_mode": "api_key",
+        "expected_identity_hash": hashlib.sha256(credential["identity"].encode()).hexdigest(),
+        "external_session_billing": True,
+        "return_raw_response": True,
+    }
+    with (
+        patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
+        patch.object(chat.cloud_workspaces, "enabled", return_value=False),
+        patch.object(chat.cloud_research, "billing_enabled", return_value=False),
+        patch.object(
+            chat.model_dispatch,
+            "private_response_if_selected",
+            side_effect=AssertionError("Unexpected private transport"),
+        ),
+        patch.object(
+            chat.httpx,
+            "AsyncClient",
+            side_effect=lambda **opts: real_client(transport=httpx.MockTransport(transport), **opts),
+        ),
+    ):
+        assert asyncio.run(chat.respond(**kwargs, reserved_wire=wire)) == response
+        for invalid in (
+            chat.ReservedSupervisorWire("0" * 64, wire.byte_count, 127),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count + 1, 127),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count, 128),
+            chat.ReservedSupervisorWire(wire.sha256, wire.byte_count, 0),
+        ):
+            try:
+                asyncio.run(chat.respond(**kwargs, reserved_wire=invalid))
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Mismatched Supervisor wire reached transport")
+        assert seen == [body]
+    print("PASS reserved Supervisor exact wire, cap and no alternate provider transport")
 
 
 def check_streamed_multisegment_completion() -> None:
@@ -589,6 +667,7 @@ def check_transcripts() -> None:
 def main() -> None:
     check_configuration()
     check_service()
+    check_reserved_supervisor_wire()
     check_response_recovery()
     check_streamed_multisegment_completion()
     check_api()

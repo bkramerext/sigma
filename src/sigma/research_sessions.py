@@ -18634,8 +18634,48 @@ async def _portfolio_supervisor_call(
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
+            hard_ledger = record.get("hard_budget_ledger")
+            reserved_wire = None
+            repeated_text = (
+                "Heavy, attentive process supervision."
+                if mode == "heavy"
+                else "Light, restrained process supervision."
+                if mode == "light"
+                else "Observation only; never inject nudges, redirects or guidance."
+            )
+            if "matched_arm_admission" in record:
+                marker = record["matched_arm_admission"]
+                cap = hard_ledger.get("output_tokens_per_call") if isinstance(hard_ledger, dict) else None
+                if (
+                    not isinstance(marker, dict)
+                    or marker.get("version") != "rq-bounded-arm-v1"
+                    or record["mode"] != "api_key"
+                    or credential.get("transport") == "personal_worker"
+                    or not isinstance(hard_ledger, dict)
+                    or hard_ledger.get("strict_output_cap") is not True
+                    or type(cap) is not int
+                    or cap <= 0
+                    or cloud_research.billing_enabled()
+                ):
+                    raise ProjectError("Bounded Supervisor requires an exact-wire API-key budget.")
+                payload = chat.build_response_payload(
+                    speaker="supervisor",
+                    messages=pair,
+                    model=model,
+                    reasoning_effort=effort,
+                    mode="api_key",
+                    research_objective=objective,
+                    repeated_text=repeated_text,
+                    session_supervision=True,
+                    process_guidance_codes=safe_process_policy,
+                    output_cap=min(chat.MAX_OUTPUT_TOKENS, cap),
+                )
+                request_body = chat.response_body(payload)
+                reserved_wire = chat.ReservedSupervisorWire.from_payload(payload)
             input_bound = len(request_body) + 8192
-            output_bound = chat.MAX_OUTPUT_TOKENS
+            output_bound = (
+                reserved_wire.output_cap if reserved_wire is not None else chat.MAX_OUTPUT_TOKENS
+            )
             token_reserve = input_bound + output_bound
             prices = TOKEN_PRICES_PER_MILLION.get(model)
             cost_reserve = (
@@ -18694,7 +18734,6 @@ async def _portfolio_supervisor_call(
                 _save(path, record)
                 return
             call_id = str(uuid4())
-            hard_ledger = record.get("hard_budget_ledger")
             if isinstance(hard_ledger, dict):
                 try:
                     reservation = reserve_before_dispatch(
@@ -18718,6 +18757,8 @@ async def _portfolio_supervisor_call(
                     _save(path, record)
                     return
                 reservation["purpose"] = "supervisor"
+                if reserved_wire is not None:
+                    reservation["request_body_sha256"] = reserved_wire.sha256
             else:
                 reservation = None
             review = {
@@ -18805,18 +18846,13 @@ async def _portfolio_supervisor_call(
                 model=model,
                 reasoning_effort=effort,
                 research_objective=objective,
-                repeated_text=(
-                    "Heavy, attentive process supervision."
-                    if mode == "heavy"
-                    else "Light, restrained process supervision."
-                    if mode == "light"
-                    else "Observation only; never inject nudges, redirects or guidance."
-                ),
+                repeated_text=repeated_text,
                 session_supervision=True,
                 process_guidance_codes=safe_process_policy,
                 external_session_billing=True,
                 expected_mode=expected_mode,
                 expected_identity_hash=expected_identity,
+                **({"reserved_wire": reserved_wire} if reserved_wire is not None else {}),
                 return_raw_response=True,
             )
             response_observed = isinstance(raw, dict)
