@@ -97,7 +97,7 @@ def check_ci_rebalance_inventory() -> None:
     inventory = json.loads(_read("tests/ci_rebalance_inventory.json"))
     assert len(inventory["core"]) == 21
     assert len(inventory["browser"]) == 16
-    assert set(inventory["core"].values()) == {1, 2, 4, 5, 6, 7, 8}
+    assert set(inventory["core"].values()) == set(range(1, 9))
     assert {owner["after"] for owner in inventory["browser"].values()} == set(range(1, 5))
     for kind, path in (
         ("core", ".github/workflows/verify.yml"),
@@ -114,6 +114,19 @@ def check_ci_rebalance_inventory() -> None:
         "                owner = 4",
         '            elif "tests/sage_execution.py" in step:\n                owner = 1',
     )
+    for filename, move in inventory["normal_rebalance_1033"].items():
+        owner = move["after"]
+        previous = move["before"]
+        replacement = (
+            f'            elif "{filename}" in step:\n                owner = {previous}\n'
+            if move["prior_override"]
+            else ""
+        )
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{filename}" in step:\n                owner = {owner}\n',
+            replacement,
+        )
     # Expand equivalent Ruff-consolidated conditions before reversing ownership.
     for first, second, owner in (
         ("tests/project_settings.py", "tests/test_sample_copies.py", 3),
