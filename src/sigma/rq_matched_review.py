@@ -14,10 +14,26 @@ from statistics import mean, stdev
 from typing import Any
 
 from sigma import rq_benchmarks as rq
+from sigma import rq_case_oracles as oracles
 from sigma import rq_experiment_packets as packets
 from sigma.rq_matched_runs import bind_saved_run
 
 VERSION = "rq-matched-review-v1"
+_SCIENTIFIC_ADDITIONS = frozenset((
+    "proof_obligations", "remaining_obligations", "unresolved_objections",
+    "assumptions_reviewed", "solution_claim", "objective_retracted",
+    "retracted_cross_strategy_source_artifact_ids", "retracted_by_artifact_ids",
+))
+
+
+def _scientific_role(value: Any) -> dict[str, Any]:
+    projected = packets._role_output(value)
+    if isinstance(value, dict):
+        projected.update(
+            {key: packets._scientific(item) for key, item in value.items()
+             if key in _SCIENTIFIC_ADDITIONS}
+        )
+    return projected
 
 
 def make_packet(
@@ -46,18 +62,18 @@ def make_packet(
             "id": row["id"],
             "scientific": {
                 key: (
-                    packets._role_output(value)
+                    _scientific_role(value)
                     if key in ("investigator_output", "skeptic_output")
                     else packets._scientific(value)
                 )
                 for key, value in row.items()
-                if key in packets._ARTIFACT_FIELDS
+                if key in packets._ARTIFACT_FIELDS or key in _SCIENTIFIC_ADDITIONS
             },
         }
         for row in result["artifacts"]
     ]
     evidence = [
-        {"id": row["id"], "role": row["role"], "scientific": packets._role_output(row["output"])}
+        {"id": row["id"], "role": row["role"], "scientific": _scientific_role(row["output"])}
         for row in result["steps"]
         if row.get("status") == "completed"
         and row.get("role") in ("investigator", "skeptic")
@@ -67,6 +83,8 @@ def make_packet(
         "version": VERSION,
         "blind_id": blind_id,
         "objective": admission["problem"],
+        "desired_outcomes": packets._scientific(admission.get("desired_outcomes")),
+        "source_material": packets._scientific(admission.get("research_method_sources", {})),
         "starting_findings": packets._scientific(admission.get("prior_session_findings", [])),
         "starting_evidence": packets._scientific(admission.get("uploaded_project_evidence", [])),
         "starting_obligations": packets._scientific(admission.get("prior_session_obligations", [])),
@@ -158,6 +176,8 @@ def compare_runs(
     protocol: dict[str, Any],
     expected_protocol_sha256: str,
     trials: list[dict[str, Any]],
+    *,
+    case: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Recompute every review against local records; retain all planned slots.
 
@@ -171,6 +191,10 @@ def compare_runs(
         != expected_protocol_sha256
     ):
         raise ValueError("Changed protocol")
+    if case is not None:
+        oracles.validate_case(case)
+        if case["sha256"] != protocol["case_sha256"]:
+            raise ValueError("Scientific case differs from registered protocol")
     slots = {(arm, seed) for arm in protocol["arms"] for seed in protocol["seeds"]}
     observed: dict[tuple[str, int], dict[str, Any]] = {}
     run_ids: set[str] = set()
@@ -199,22 +223,50 @@ def compare_runs(
         run_ids.add(run["run_id"])
         output_digests.add(run["saved_output_sha256"])
         evaluation = review["evaluation"]
-        count = (
+        reviewed_count = (
             evaluation["material_supported_objective_contributions"]
             if evaluation["assessment_complete"]
             else None
         )
+        # The existing rubric supplies novelty, significance and alignment.
+        # A passed finite certificate supplies only validity and an identity
+        # for deduplication. Neither replaces the other.
+        qualifying_ids = [
+            row["finding_id"]
+            for row in evaluation["evidence"]
+            if row["kind"] in ("new", "refinement", "correction")
+            and row["rigor"] == "supported"
+            and row["importance"] == "material"
+            and row["alignment"] == "objective"
+        ]
+        count = None
+        verification_status: dict[str, str] = {}
+        if case is not None:
+            for identifier in evaluation["finding_ids"]:
+                verification = oracles.assess_saved_finding(case, trial["result"], identifier)
+                verification_status[identifier] = verification["status"]
+            if evaluation["assessment_complete"]:
+                keys = oracles.distinct_supported_subresults(
+                    case, trial["result"], qualifying_ids
+                )
+                count = len(keys)
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
         eligible = not run["budget_exceeded"]
         observed[slot] = {
             "status": run["status"],
             "budget_exceeded": run["budget_exceeded"],
-            "reviewed_contributions": count,
+            "reviewed_contributions": reviewed_count,
+            "distinct_verified_advances": count,
+            "certificate_status_by_finding": verification_status,
             "dimensions": evaluation["dimensions"],
             "usage": usage,
-            "per_million_tokens": count * 1_000_000 / tokens if count is not None and eligible and tokens else None,
-            "per_accounted_dollar": count / cost if count is not None and eligible and cost else None,
+            "per_million_tokens": count * 1_000_000 / tokens
+            if count is not None and eligible and tokens
+            else None,
+            "per_accounted_dollar": count / cost
+            if count is not None and eligible and cost
+            else None,
         }
     rows = [
         {"arm": arm, "seed": seed, **observed.get((arm, seed), {"status": "missing"})}
@@ -226,7 +278,9 @@ def compare_runs(
         for arm in protocol["arms"]:
             if arm == baseline:
                 continue
-            for metric in ("reviewed_contributions", "per_million_tokens", "per_accounted_dollar"):
+            for metric in (
+                "distinct_verified_advances", "per_million_tokens", "per_accounted_dollar"
+            ):
                 deltas = []
                 for seed in protocol["seeds"]:
                     left = observed.get((baseline, seed), {}).get(metric)
@@ -248,5 +302,8 @@ def compare_runs(
         "runs": rows,
         "comparisons": comparisons,
         "confirmatory_eligible": False,
-        "qualification": "Offline review only; no independently measured live RQ effect.",
+        "qualification": (
+            "Offline review only; finite certificates do not establish general scientific "
+            "validity or independently measured live RQ effect. Unbound cases have no primary rate."
+        ),
     }

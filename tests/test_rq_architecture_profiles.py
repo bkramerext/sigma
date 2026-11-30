@@ -1,8 +1,10 @@
 """Offline architecture profile validation; no provider or environment mutation."""
 
+import json
 import unittest
 from copy import deepcopy
 
+from sigma import rq_case_oracles as oracles
 from sigma.research_budget import (
     mark_unknown,
     new_ledger,
@@ -305,6 +307,126 @@ class MatchedRunTests(unittest.TestCase):
                 result=result,
             )
 
+
+    def test_scientific_certificate_requires_independent_review_and_counts_once(self):
+        case = next(row for row in oracles.public_cases() if row["id"] == "onp-analog")
+        admission = self.admission()
+        admission["problem"] = case["objective"]
+        protocol = freeze_protocol(
+            admission,
+            case_sha256=case["sha256"],
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+        )
+        claim = oracles.CERTIFICATE_PREFIX + json.dumps(
+            {"case_sha256": case["sha256"], "witness": {"reachable_cut": [0, 1, 2, 3, 4]}}
+        )
+        result = deepcopy(admission)
+        result.update(status="ended", calls_used=4)
+        for cycle in (1, 2):
+            i, s = f"i{cycle}", f"s{cycle}"
+            investigator = {"claim": claim}
+            skeptic = {"response": "The cut is closed under the finite relation."}
+            result["artifacts"].append({
+                "id": f"f{cycle}",
+                "session_id": result["id"],
+                "project_id": result["project_id"],
+                "strategy_id": "s",
+                "strategy_cycle": cycle,
+                "sequence": cycle,
+                "claim_or_question": claim,
+                "investigator_output": investigator,
+                "skeptic_output": skeptic,
+                "iteration_checkpoint": {
+                    "contract_version": CONTRACT_VERSION,
+                    "investigator_step_id": i,
+                    "skeptic_step_id": s,
+                },
+            })
+            for identifier, role, output in (
+                (i, "investigator", investigator), (s, "skeptic", skeptic)
+            ):
+                result["steps"].append({
+                    "id": identifier,
+                    "role": role,
+                    "strategy_id": "s",
+                    "cycle": cycle,
+                    "status": "completed",
+                    "token_usage_status": "reported",
+                    "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                    "output": deepcopy(output),
+                })
+                ledger = result["hard_budget_ledger"]
+                reserve_before_dispatch(ledger, call_id=identifier, request_body=b"role")
+                settle_after_response(ledger, call_id=identifier, input_tokens=12, output_tokens=4)
+
+        def reviewed_trial(saved, *, importance="material"):
+            envelope = make_packet(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=3,
+                admission=admission,
+                result=saved,
+            )
+            digest = envelope["private_binding"]["packet_sha256"]
+            return {
+                "envelope": envelope,
+                "admission": admission,
+                "result": saved,
+                "reviewer_id": "reviewer",
+                "reviewer_packet_sha256": digest,
+                "assessments": [
+                    {
+                        "reviewer_id": "reviewer",
+                        "reviewer_kind": "human",
+                        "finding_id": f"f{cycle}",
+                        "kind": "correction",
+                        "rigor": "supported",
+                        "importance": importance,
+                        "alignment": "objective",
+                        "rationale": "A material finite negative result.",
+                        "evidence_ids": [f"i{cycle}", f"s{cycle}"],
+                        "reviewed_packet_sha256": digest,
+                    }
+                    for cycle in (1, 2)
+                ],
+            }
+
+        trial = reviewed_trial(result)
+        report = compare_runs(protocol, protocol["sha256"], [trial], case=case)
+        row = next(row for row in report["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["reviewed_contributions"], 2)
+        self.assertEqual(row["distinct_verified_advances"], 1)
+        self.assertEqual(row["per_million_tokens"], 1_000_000 / 64)
+        minor = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(result, importance="minor")], case=case
+        )
+        row = next(row for row in minor["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["distinct_verified_advances"], 0)
+        # Retract the first certificate, and make the second certificate
+        # objectively incorrect. A favorable reviewer cannot restore either.
+        withdrawn = deepcopy(result)
+        bad = oracles.CERTIFICATE_PREFIX + json.dumps(
+            {"case_sha256": case["sha256"], "witness": {"reachable_cut": [0]}}
+        )
+        last = withdrawn["artifacts"][-1]
+        last["claim_or_question"] = bad
+        last["investigator_output"]["claim"] = bad
+        withdrawn["steps"][-2]["output"]["claim"] = bad
+        last["skeptic_output"]["retracted_cross_strategy_source_artifact_ids"] = ["f1"]
+        withdrawn["steps"][-1]["output"] = deepcopy(last["skeptic_output"])
+        adverse = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(withdrawn)], case=case
+        )
+        row = next(row for row in adverse["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["certificate_status_by_finding"], {"f1": "retracted", "f2": "failed"})
+        self.assertEqual(row["distinct_verified_advances"], 0)
+        with self.assertRaises(ValueError):
+            compare_runs(protocol, protocol["sha256"], [trial], case=oracles.public_cases()[1])
 
 if __name__ == "__main__":
     unittest.main()

@@ -102,7 +102,9 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
                     with (
                         patch.dict(os.environ, profile.environment()),
-                        patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                        patch.object(
+                            sessions, "auth_context", new=AsyncMock(return_value=credential)
+                        ),
                         patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                         patch(
                             "sigma.research_sessions.httpx.AsyncClient",
