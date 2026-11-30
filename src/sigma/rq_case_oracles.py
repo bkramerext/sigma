@@ -153,7 +153,10 @@ def validate_case(case: dict[str, Any]) -> None:
     if case.get("sha256") != rq_benchmarks.freeze(body):
         raise ValueError("Changed case digest")
     if case.get("partition") == "private_candidate":
-        if freeze_private_cover(case.get("id"), case.get("data")) != case:
+        identifier, data = case.get("id"), case.get("data")
+        if not isinstance(identifier, str) or not isinstance(data, dict):
+            raise ValueError("Invalid private candidate manifest")
+        if freeze_private_cover(identifier, data) != case:
             raise ValueError("Unknown or changed private candidate manifest")
     elif case not in public_cases():
         raise ValueError("Unknown or changed public development manifest")
