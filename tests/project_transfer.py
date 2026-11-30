@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tarfile
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -147,23 +148,27 @@ def test_bounded_arm_archive_cannot_be_published_as_executable_copy() -> None:
             for rekey in (True, False):
                 dest = root / f"json-{index}-{rekey}.json"
                 rejected(
-                    lambda: project_bundle.import_bundle(legacy, dest, rekey_sessions=rekey),
+                    partial(project_bundle.import_bundle, legacy, dest, rekey_sessions=rekey),
                     dest,
                 )
             for independent, preserve in ((True, False), (False, True), (False, False)):
                 dest = root / f"v4-{index}-{independent}-{preserve}.sigma"
                 rejected(
-                    lambda: project_transfer.import_project(
-                        portable, dest, independent=independent, preserve_identity=preserve
+                    partial(
+                        project_transfer.import_project,
+                        portable,
+                        dest,
+                        independent=independent,
+                        preserve_identity=preserve,
                     ),
                     dest,
                 )
             dest = root / f"restore-{index}.sigma"
-            rejected(lambda: project_bundle.restore(legacy, dest), dest)
+            rejected(partial(project_bundle.restore, legacy, dest), dest)
             dest = root / f"migrate-{index}.json"
-            rejected(lambda: project_bundle.migrate(origin, dest), dest)
+            rejected(partial(project_bundle.migrate, origin, dest), dest)
             dest = root / f"independent-{index}.json"
-            rejected(lambda: project_bundle.import_independent_bundle(legacy, dest), dest)
+            rejected(partial(project_bundle.import_independent_bundle, legacy, dest), dest)
             copied = project_bundle._decode(legacy)
             new_id = str(uuid4())
             document = json.loads(copied["project.json"])
@@ -171,7 +176,8 @@ def test_bounded_arm_archive_cannot_be_published_as_executable_copy() -> None:
             copied["project.json"] = json.dumps(document).encode()
             dest = root / f"copy-{index}.json"
             rejected(
-                lambda: rebase_copy(
+                partial(
+                    rebase_copy,
                     project_bundle.portable_bundle(copied),
                     source_id=project.id,
                     new_id=new_id,
