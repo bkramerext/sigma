@@ -64,7 +64,12 @@ def _scope(row: Mapping[str, Any]) -> tuple[str, str] | None:
             return None
         project = ref.get("project_id")
         strategy = ref.get("strategy_id")
-        if not isinstance(project, str) or not project or not isinstance(strategy, str) or not strategy:
+        if (
+            not isinstance(project, str)
+            or not project
+            or not isinstance(strategy, str)
+            or not strategy
+        ):
             return None
         scopes.add((project, strategy))
     if len(scopes) != 1:
@@ -88,6 +93,15 @@ _ORDER_WORDS = {
 }
 _REVERSE_ORDER = {">": "<", "<": ">", ">=": "<=", "<=": ">="}
 _REAL_VARIABLE = r"[A-Za-z][A-Za-z0-9_]*"
+_INTEGER = r"(?:0|-?[1-9][0-9]{0,8})"
+_ORDER_PHRASES = {
+    "greater than": ">",
+    "strictly greater than": ">",
+    "less than": "<",
+    "strictly less than": "<",
+    "at least": ">=",
+    "at most": "<=",
+}
 
 
 def _semantic_proposition(
@@ -97,14 +111,17 @@ def _semantic_proposition(
     if operator not in {"prove", "whether"}:
         return original
     words = re.fullmatch(rf"({_REAL_VARIABLE}) is (.+)", body)
-    forward = re.fullmatch(rf"({_REAL_VARIABLE}) (>=|<=|>|<) 0", body)
-    reverse = re.fullmatch(rf"0 (>=|<=|>|<) ({_REAL_VARIABLE})", body)
+    forward = re.fullmatch(rf"({_REAL_VARIABLE}) (>=|<=|>|<) ({_INTEGER})", body)
+    reverse = re.fullmatch(rf"({_INTEGER}) (>=|<=|>|<) ({_REAL_VARIABLE})", body)
+    phrase = re.fullmatch(rf"({_REAL_VARIABLE}) is (.+) ({_INTEGER})", body)
     if words and words[2] in _ORDER_WORDS:
-        variable, relation = words[1], _ORDER_WORDS[words[2]]
+        variable, relation, threshold = words[1], _ORDER_WORDS[words[2]], "0"
     elif forward:
-        variable, relation = forward[1], forward[2]
+        variable, relation, threshold = forward[1], forward[2], forward[3]
     elif reverse:
-        variable, relation = reverse[2], _REVERSE_ORDER[reverse[1]]
+        variable, relation, threshold = reverse[3], _REVERSE_ORDER[reverse[2]], reverse[1]
+    elif phrase and phrase[2] in _ORDER_PHRASES:
+        variable, relation, threshold = phrase[1], _ORDER_PHRASES[phrase[2]], phrase[3]
     else:
         return original
     if not {f"{variable} is real", f"{variable} ∈ ℝ"}.intersection(assumptions):
@@ -113,7 +130,7 @@ def _semantic_proposition(
         return original
     # Prefix with a distinct operator so arbitrary literal text cannot collide
     # with a normalized proposition. No logical implication beyond this rule.
-    return f"{operator}:real_order", f"{variable} {relation} 0"
+    return f"{operator}:real_order", f"{variable} {relation} {threshold}"
 
 
 def _signature(
@@ -141,6 +158,37 @@ def _signature(
     if semantic:
         claim = _semantic_proposition(claim, sets[0])
     return scope, claim, row.get("status"), row.get("kind"), level, *sets
+
+
+def _dependencies_valid(row: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Unknown, cyclic or cross-scope dependencies cannot authorize grouping."""
+    scope = _scope(row)
+    pending = [(row["obligation_id"], False)]
+    visiting: set[str] = set()
+    finished: set[str] = set()
+    while pending:
+        identifier, leaving = pending.pop()
+        if leaving:
+            visiting.remove(identifier)
+            finished.add(identifier)
+            continue
+        if identifier in finished:
+            continue
+        if identifier in visiting or identifier not in by_id:
+            return False
+        dependency = by_id[identifier]
+        values = dependency.get("depends_on", [])
+        if (
+            _scope(dependency) != scope
+            or not isinstance(values, list)
+            or any(not isinstance(value, str) or not value for value in values)
+            or len(set(values)) != len(values)
+        ):
+            return False
+        visiting.add(identifier)
+        pending.append((identifier, True))
+        pending.extend((value, False) for value in values)
+    return True
 
 
 def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
@@ -227,8 +275,12 @@ def validate_curation(
             verification = "exact_conjunction_proof_v1"
         # Do not hide critical or current scientific requirements, even when
         # their literal propositions match.
-        if any(not _eligible(by_id[identifier], protected) for identifier in identifiers):
-            raise ValueError("Critical obligations cannot become attention aliases")
+        if any(
+            not _eligible(by_id[identifier], protected)
+            or not _dependencies_valid(by_id[identifier], by_id)
+            for identifier in identifiers
+        ):
+            raise ValueError("Critical or dependency-invalid obligations cannot become aliases")
         seen.update(identifiers)
         groups.append(
             {
@@ -279,20 +331,31 @@ def deterministic_curation(
     """Find only independently checkable groups, never model-inferred truth."""
     protected = prerequisite_ids(ledger)
     by_signature: dict[tuple[Any, ...], list[str]] = {}
+    by_id = {row["obligation_id"]: row for row in ledger}
     for row in ledger:
         signature = _signature(row, semantic=True)
-        if signature is not None and _eligible(row, protected):
+        if (
+            signature is not None
+            and _eligible(row, protected)
+            and _dependencies_valid(row, by_id)
+        ):
             by_signature.setdefault(signature, []).append(row["obligation_id"])
     operations = []
     for identifiers in sorted(sorted(group) for group in by_signature.values()):
         for start in range(0, len(identifiers), 8):
             batch = identifiers[start : start + 8]
             if len(batch) >= 2 and len(operations) < MAX_OPERATIONS:
+                exact = [_signature(by_id[identifier]) for identifier in batch]
+                reason = (
+                    "Identical scoped proposition under conservative equivalence rules."
+                    if all(item == exact[0] for item in exact)
+                    else "Equivalent real-order proposition under exact scope and evidence rules."
+                )
                 operations.append(
                     {
                         "operation": "equivalence",
                         "obligation_ids": batch,
-                        "rationale": "Equivalent scoped proposition under conservative equivalence rules.",
+                        "rationale": reason,
                     }
                 )
     return validate_curation(
@@ -304,7 +367,14 @@ def curated_dispatch_rows(
     ledger: list[dict[str, Any]], checkpoint: Mapping[str, Any]
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     aliases = restore_aliases(ledger, checkpoint)
-    return [row for row in ledger if row["obligation_id"] not in aliases], aliases
+    # Preserve the original canonical row, not a synthesized proof claim.
+    # Its attention position reflects the newest occurrence in its group.
+    positions = {row["obligation_id"]: index for index, row in enumerate(ledger)}
+    for alias, canonical in aliases.items():
+        positions[canonical] = max(positions[canonical], positions[alias])
+    selected = [row for row in ledger if row["obligation_id"] not in aliases]
+    selected.sort(key=lambda row: positions[row["obligation_id"]])
+    return selected, aliases
 
 
 def combine_checkpoints(

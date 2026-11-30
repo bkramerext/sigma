@@ -191,6 +191,17 @@ class AttentionTests(unittest.TestCase):
         self.assertEqual(len(omitted_ids), 151)
         self.assertIn("o1", {item["obligation_id"] for item in selected})
 
+    def test_feasible_actionable_work_precedes_recent_low_value_followup(self):
+        ledger = [
+            row("actionable", status="actionable"),
+            row("routine"),
+            row("nonblocking", importance={"level": "nonblocking_followup"}),
+        ]
+        before = deepcopy(ledger)
+        projection = project_attention(ledger, active_limit=1)
+        self.assertEqual(projection.active_ids, ("actionable",))
+        self.assertEqual(ledger, before)
+
     def test_invalid_identity_or_cap_rejected(self):
         with self.assertRaises(ValueError):
             project_attention([row("same"), row("same")])

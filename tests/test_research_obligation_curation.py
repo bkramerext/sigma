@@ -102,6 +102,40 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(restore_aliases(rows, reopened), {})
         self.assertEqual(rows, before)
 
+    def test_real_order_integer_threshold_and_dependency_integrity(self):
+        scope = ["x is real"]
+        rows = [
+            row("a", "Prove that x is at least 7", scope_assumptions=scope),
+            row("b", "Prove that 7 <= x", scope_assumptions=scope),
+        ]
+        self.assertEqual(restore_aliases(rows, deterministic_curation(rows)), {"b": "a"})
+        for text in ("Prove that x > 7", "Prove that x is at most 7"):
+            changed = [rows[0], {**rows[1], "text": text}]
+            self.assertEqual(deterministic_curation(changed)["groups"], [])
+        for dependencies in (["foreign"], ["a"], ["p"]):
+            changed = [{**item, "depends_on": dependencies} for item in rows]
+            if dependencies == ["p"]:
+                changed.append(
+                    row(
+                        "p",
+                        "Prove that x is positive",
+                        scope_assumptions=scope,
+                        depends_on=["q"],
+                    )
+                )
+                changed.append(
+                    row(
+                        "q",
+                        "Prove that x is finite",
+                        scope_assumptions=scope,
+                        depends_on=["p"],
+                    )
+                )
+            with self.subTest(dependencies=dependencies):
+                self.assertEqual(deterministic_curation(changed)["groups"], [])
+                with self.assertRaises(ValueError):
+                    validate_curation(changed, proposal(changed, ["a", "b"]))
+
     def test_exact_conjunction_subsumption_preserves_stronger_id_and_originals(self):
         rows = [
             row("a", "Prove that x is positive"),

@@ -305,7 +305,11 @@ def validate_result(
         ):
             raise ValueError("Invalid administrative attention target")
         row = by_id[identifier]
-        if row.get("text") != operation.exact_text or row.get("text_complete") is not True:
+        if (
+            row.get("status") not in OPEN_STATES
+            or row.get("text") != operation.exact_text
+            or row.get("text_complete") is not True
+        ):
             raise ValueError("Administrative attention proposal lacks exact supplied text")
         importance = row.get("importance")
         if operation.operation == "deprioritize" and not (

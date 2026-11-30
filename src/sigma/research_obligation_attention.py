@@ -106,9 +106,18 @@ def project_attention(
 
     protected_count = len([row for row in entries.values() if row.state == "active"])
     available = max(0, active_limit - protected_count)
-    # Retain the existing newest-first tie-break for unclassified routine work.
-    # No inferred significance ranking or semantic grouping is introduced here.
-    routine.sort(key=lambda identifier: identifier in prioritized_ids)
+    # Prefer explicitly actionable, feasible requirements to unclassified
+    # recent notes, and explicitly nonblocking follow-up last. Model priority
+    # remains advisory and can only choose from this feasible routine set.
+    def priority(identifier: str) -> tuple[bool, bool, bool]:
+        row = by_id[identifier]
+        importance = row.get("importance")
+        nonblocking = isinstance(importance, dict) and (
+            importance.get("level") == "nonblocking_followup"
+        )
+        return identifier in prioritized_ids, not nonblocking, row.get("status") == "actionable"
+
+    routine.sort(key=priority)
     selected = set(routine[-available:]) if available else set()
     for identifier in routine:
         entries[identifier] = AttentionEntry(
