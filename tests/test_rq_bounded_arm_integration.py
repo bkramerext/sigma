@@ -7,7 +7,6 @@ manufactures a positive admission by editing a saved record.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -87,28 +86,32 @@ class BoundedWireFixture:
             and row.get("request_body_bytes") == len(request.content)
             and row.get("output_token_reservation") == cap
         ]
-        self._require(len(rows) == 1, "No unique persisted reservation for actual request")
-        row = rows[0]
         # The role wire may be attached to the accepted/pending step audit;
         # Supervisor and curation retain the corresponding request journal.
-        candidates = [row]
-        for item in record.get("steps", []):
-            if item.get("id") == row["call_id"]:
-                candidates.append(item.get("provider_input_audit") or {})
-        for item in record.get("obligation_curation_attempts", []):
-            if item.get("request_id") == row["call_id"]:
-                candidates.append(item)
-        self._require(
-            any(item.get("request_body_sha256") == digest for item in candidates),
-            "Persisted exact request digest missing or mismatched",
-        )
+        def has_digest(row: Record) -> bool:
+            candidates = [row]
+            for item in record.get("steps", []):
+                if item.get("id") == row["call_id"]:
+                    candidates.append(item.get("provider_input_audit") or {})
+            for item in record.get("obligation_curation_attempts", []):
+                if item.get("request_id") == row["call_id"]:
+                    candidates.append(item)
+            return any(item.get("request_body_sha256") == digest for item in candidates)
+
+        rows = [row for row in rows if has_digest(row)]
+        self._require(len(rows) == 1, "No unique persisted exact-wire reservation")
+        row = rows[0]
+        limits = marker["limits"]
+        minimum_cost = (
+            row["input_token_bound"] * limits["input_price_per_million"]
+            + cap * limits["output_price_per_million"]
+        ) / 1_000_000
         self._require(
             row["input_token_bound"] >= len(request.content)
-            and row["cost_bound_usd"] >= 0,
+            and row["cost_bound_usd"] >= minimum_cost,
             "Underheld request reservation",
         )
         used_or_held = totals(ledger)
-        limits = marker["limits"]
         self._require(
             used_or_held["calls_including_unknown"] <= limits["call_limit"]
             and used_or_held["input_tokens_used_or_reserved"] <= limits["input_token_limit"]
@@ -180,6 +183,12 @@ class BoundedWireFixture:
             assert row["output_tokens"] == item.output_tokens
             assert row["request_body_bytes"] == item.body_bytes
             assert row["output_token_reservation"] == item.cap
+            minimum_cost = (
+                item.input_tokens * ledger["input_price_per_million"]
+                + item.output_tokens * ledger["output_price_per_million"]
+            ) / 1_000_000
+            assert row["cost_bound_usd"] >= minimum_cost
+        assert set(rows) == {item.call_id for item in self.observations}
         if overrun:
             assert ledger.get("strict_integrity_error")
             assert ledger.get("blocked_reason")
