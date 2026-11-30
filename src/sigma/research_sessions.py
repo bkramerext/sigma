@@ -174,6 +174,7 @@ from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
     LEGACY_VERSION,
+    PairObservation,
     Scope,
     coordinate_decision,
 )
@@ -206,6 +207,12 @@ from sigma.research_targeted_context import (
     targeted_peer_candidates,
 )
 from sigma.research_tools import capability_guidance, execution_capabilities
+from sigma.research_verification_observations import (
+    VERIFICATION_VERSION,
+    accepted_verification_outcomes,
+    annotate_verification_outcomes,
+    verification_enabled,
+)
 
 restrict_obligation_citations_to_supplied_context = (
     research_context_budget.restrict_obligation_citations_to_supplied_context
@@ -2669,7 +2676,8 @@ def _outcome_metrics(
     unique_steps = session_observability.unique_rows(diagnostic_steps)
     step_ids = {step["id"] for step in unique_steps if isinstance(step.get("id"), str)}
     attempts, unrecorded_calls = session_observability.attempts(
-        {**record, "steps": diagnostic_steps} if isinstance(raw_steps, list) else record
+        {**record, "steps": diagnostic_steps} if isinstance(raw_steps, list) else record,
+        include_auxiliary=True,
     )
     provider_steps = [step for step in attempts if step.get("attempt_status") != "not_dispatched"]
     simulated = record.get("simulated") is True or record.get("mode") == "mock"
@@ -2682,7 +2690,7 @@ def _outcome_metrics(
         type(saved_call_count) is int and saved_call_count >= 0 and isinstance(raw_steps, list)
     )
     inventory_complete = session_observability.inventory_complete(
-        record, attempts, unrecorded_calls
+        record, attempts, unrecorded_calls, include_auxiliary=True
     )
     budget_steps = sum(step.get("role") != "reference_compiler" for step in provider_steps)
     call_counter_disagrees = inventory_known and saved_call_count != budget_steps
@@ -2708,7 +2716,10 @@ def _outcome_metrics(
     for step in attempts:
         role = step.get("role")
         if isinstance(role, str):
-            if role != "reference_compiler" and step.get("attempt_status") != "not_dispatched":
+            if (
+                role not in ("reference_compiler", "obligation_curation")
+                and step.get("attempt_status") != "not_dispatched"
+            ):
                 roles.add(role_names.get(role, role.replace("_", " ").title()))
             if step.get("attempt_status") != "not_dispatched":
                 durations.setdefault(role, []).append(session_observability.attempt_seconds(step))
@@ -3339,6 +3350,9 @@ def _outcome_metrics(
                 for status in ("reported", "missing", "malformed")
             },
             **session_observability.budget_observation(record),
+            "purpose_accounting": session_observability.purpose_observation(
+                record, attempts, simulated=simulated
+            ),
             "provider_attempt_seconds": provider_seconds,
             "api_rate_equivalent_usd": estimate,
             "reserved_cost_usd": record.get("estimated_cost_reserved_usd"),
@@ -4852,6 +4866,15 @@ def _role_input_audit(
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
             {
+                "verification_dependency_outcomes": deepcopy(
+                    context.get("verification_dependency_outcomes", [])
+                )
+            }
+            if verification_enabled(record)
+            else {}
+        ),
+        **(
+            {
                 "obligation_attention_wire": {
                     **deepcopy(context["context_manifest"]["obligation_attention"]),
                     "wire_count": len(context.get("obligation_ledger", [])),
@@ -4913,6 +4936,30 @@ def _expand_role_input_audit(audit: dict[str, Any]) -> None:
         audit["status"] = "audit_unavailable_or_corrupt"
         return
     audit["request_body"] = body
+
+
+def _accepted_pair_verification_outcomes(
+    record: dict[str, Any], pair: PairObservation
+) -> tuple[dict[str, Any], ...]:
+    """Supply validated observations without giving the policy storage authority."""
+    if not verification_enabled(record):
+        return ()
+    steps = [
+        step
+        for step in record.get("steps", [])
+        if isinstance(step, dict) and step.get("id") == pair.skeptic.step_id
+    ]
+    if len(steps) != 1 or steps[0].get("cycle") != pair.scope.cycle:
+        return ()
+    return tuple(
+        accepted_verification_outcomes(
+            record,
+            steps[0],
+            strategy_id=pair.scope.strategy_id,
+            investigator_step_id=pair.investigator.step_id,
+            decode_audit=_expand_role_input_audit,
+        )
+    )
 
 
 def _assert_saved_role_input_matches(
@@ -5283,6 +5330,7 @@ def _save(path: str, record: dict[str, Any]) -> None:
 
 def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str, Any]) -> None:
     """A resumed session retains the exact backend build which created it."""
+    verification_enabled(updated)
     if previous.get("backend_build_commit") != updated.get("backend_build_commit"):
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
@@ -5293,6 +5341,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         "obligation_attention",
         "targeted_context_version",
         "adaptive_schedule_version",
+        "verification_dependency_version",
     ):
         if previous.get(field) != updated.get(field):
             raise ProjectError("Research iteration policy configuration cannot change")
@@ -8403,6 +8452,12 @@ async def start_session(
                             ),
                             "effort": os.environ.get("SIGMA_OBLIGATION_CURATION_EFFORT", "low"),
                         }
+            if (
+                record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION
+                and record.get("iteration_policy_config", {}).get("repeat_matching") == 1
+                and record.get("obligation_attention", {}).get("version") == ATTENTION_V2
+            ):
+                record["verification_dependency_version"] = VERIFICATION_VERSION
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -11482,6 +11537,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     )
     reconcile_retrieval_results(context, record=record)
     annotate_final_outcomes(record, context)
+    annotate_verification_outcomes(record, context)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
@@ -11502,6 +11558,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
             annotate_final_outcomes(record, context)
+            annotate_verification_outcomes(record, context)
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.
@@ -16611,7 +16668,12 @@ def _commit_portfolio_review_safely(
                 )
                 if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
                     branch["pending_iteration_proposal"]["adaptive"] = build_adaptive_checkpoint(
-                        record, branch, pair, branch["pending_investigation"], output
+                        record,
+                        branch,
+                        pair,
+                        branch["pending_investigation"],
+                        output,
+                        verification_rows=_accepted_pair_verification_outcomes(record, pair),
                     )
                 created = True
             else:

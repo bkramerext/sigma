@@ -684,6 +684,61 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     if item["status"] == "settled"
                 ),
             )
+            from sigma import session_observability as obs
+
+            inventory, gap = obs.attempts(saved, include_auxiliary=True)
+            self.assertTrue(obs.inventory_complete(saved, inventory, gap, include_auxiliary=True))
+            self.assertEqual(gap, 0)
+            projected = next(row for row in inventory if row.get("id") == attempt["request_id"])
+            self.assertEqual(projected["role"], "obligation_curation")
+            self.assertEqual(projected["attempt_status"], expected_attempt)
+            self.assertEqual(obs.receipt_state(projected), "uncertain")
+            purpose = obs.purpose_observation(saved, inventory)
+            self.assertTrue(purpose["ledger_reconciled"], purpose)
+            auxiliary = purpose["by_purpose"]["obligation_curation"]
+            self.assertEqual(auxiliary["ledger_status_counts"], {expected_reservation: 1})
+            self.assertEqual(auxiliary["receipt_counts"], {"uncertain": 1})
+            self.assertEqual(
+                auxiliary["known_settled_input_tokens"],
+                reservation["input_tokens"] if expected_attempt == "settled" else 0,
+            )
+            self.assertEqual(
+                auxiliary["known_held_cost_bound_usd"],
+                reservation["cost_bound_usd"] if expected_attempt == "unknown" else 0,
+            )
+            self.assertEqual(
+                sum(
+                    bucket["known_settled_input_tokens"] + bucket["known_settled_output_tokens"]
+                    for bucket in purpose["by_purpose"].values()
+                ),
+                saved["tokens_used"],
+            )
+            for invalid in (
+                {"purpose": "research"},
+                {"role": "supervisor"},
+                {"request_id": None},
+            ):
+                contradictory = deepcopy(saved)
+                contradictory["obligation_curation_attempts"][0].update(invalid)
+                rows, gap = obs.attempts(contradictory, include_auxiliary=True)
+                self.assertFalse(
+                    obs.inventory_complete(contradictory, rows, gap, include_auxiliary=True)
+                )
+                self.assertFalse(obs.purpose_observation(contradictory, rows)["ledger_reconciled"])
+            contradictory = deepcopy(saved)
+            changed = next(
+                item
+                for item in contradictory["hard_budget_ledger"]["calls"]
+                if item["call_id"] == attempt["request_id"]
+            )
+            if expected_attempt == "settled":
+                changed["input_tokens"] += 1
+            else:
+                changed["status"] = "settled"
+                changed["input_tokens"] = 1
+                changed["output_tokens"] = 1
+            rows, _ = obs.attempts(contradictory, include_auxiliary=True)
+            self.assertFalse(obs.purpose_observation(contradictory, rows)["ledger_reconciled"])
             if expected_attempt == "unknown":
                 self.assertEqual(saved["token_usage_status"], "partial")
                 self.assertNotIn("input_tokens", reservation)

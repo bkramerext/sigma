@@ -23,6 +23,7 @@ def _usage(inp: int, out: int) -> dict[str, int]:
 
 
 def run() -> dict[str, Any]:
+    _test_auxiliary_inventory()
     _test_economics()
     _test_independent_rq()
     _test_stage0_packets()
@@ -462,6 +463,84 @@ def run() -> dict[str, Any]:
         "rejected": 0.0,
     }
     return record
+
+
+def _test_auxiliary_inventory() -> None:
+    base = {
+        "calls_used": 2,
+        "steps": [
+            {
+                "id": "role",
+                "role": "investigator",
+                "status": "completed",
+                "token_usage": {"input_tokens": 10, "output_tokens": 2},
+            }
+        ],
+        "obligation_curation_attempts": [
+            {"request_id": "aux", "status": "fallback", "attempt_status": "unknown"},
+            {"request_id": "skip", "status": "fallback", "attempt_status": "not_dispatched"},
+        ],
+        "hard_budget_ledger": {
+            "calls": [
+                {
+                    "call_id": "role",
+                    "status": "settled",
+                    "input_tokens": 10,
+                    "output_tokens": 2,
+                    "cost_bound_usd": 0.01,
+                },
+                {
+                    "call_id": "aux",
+                    "purpose": "obligation_curation",
+                    "status": "unknown_curation_abandoned",
+                    "input_token_bound": 80,
+                    "output_token_reservation": 20,
+                    "cost_bound_usd": 0.02,
+                },
+            ],
+        },
+    }
+    before = deepcopy(base)
+    legacy, legacy_gap = obs.attempts(base)
+    assert len(legacy) == 1 and legacy_gap == 1
+    rows, gap = obs.attempts(base, include_auxiliary=True)
+    assert gap == 0 and obs.inventory_complete(base, rows, gap, include_auxiliary=True)
+    assert obs.budget_observation(base)["ledger_inventory_complete"]
+    accounting = obs.purpose_observation(base, rows)
+    assert accounting["ledger_reconciled"]
+    aux = accounting["by_purpose"]["obligation_curation"]
+    assert aux["receipt_counts"] == {"uncertain": 1, "not_dispatched": 1}
+    assert aux["known_held_input_tokens"] == 80
+    assert aux["known_settled_input_tokens"] == 0
+    assert base == before
+    conflict = deepcopy(base)
+    conflict["obligation_curation_attempts"][0]["request_id"] = "role"
+    rows, gap = obs.attempts(conflict, include_auxiliary=True)
+    assert not obs.inventory_complete(conflict, rows, gap, include_auxiliary=True)
+    assert not obs.purpose_observation(conflict, rows)["ledger_reconciled"]
+    for invalid in (
+        {"purpose": "research"},
+        {"role": "supervisor"},
+        {"request_id": None},
+        {"id": "role"},
+    ):
+        conflict = deepcopy(base)
+        conflict["obligation_curation_attempts"][0].update(invalid)
+        rows, gap = obs.attempts(conflict, include_auxiliary=True)
+        assert not obs.inventory_complete(conflict, rows, gap, include_auxiliary=True)
+        accounting = obs.purpose_observation(conflict, rows)
+        assert not accounting["ledger_reconciled"]
+        assert accounting["by_purpose"]["unattributed"]["attempt_status_counts"]
+    for invalid in (
+        {"status": "unknown_compiler_abandoned"},
+        {"status": ["unknown"]},
+        {"purpose": "not_a_real_purpose"},
+        {"status": "settled", "input_tokens": 10, "output_tokens": 2},
+    ):
+        conflict = deepcopy(base)
+        conflict["hard_budget_ledger"]["calls"][1].update(invalid)
+        rows, _ = obs.attempts(conflict, include_auxiliary=True)
+        assert not obs.purpose_observation(conflict, rows)["ledger_reconciled"]
 
 
 def _test_stage0_packets() -> None:

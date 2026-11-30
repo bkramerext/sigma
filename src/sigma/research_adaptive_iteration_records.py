@@ -104,7 +104,10 @@ def role_context(record: Mapping[str, Any], branch: Mapping[str, Any]) -> dict[s
 
 
 def _retrieval_dependencies(
-    record: Mapping[str, Any], pair: PairObservation
+    record: Mapping[str, Any],
+    pair: PairObservation,
+    *,
+    verification_rows: tuple[dict[str, Any], ...] = (),
 ) -> tuple[dict[str, ReopeningCondition], tuple[ReopeningCondition, ...], list[Any]]:
     """Only actual accepted-step retrieval audits can mark a dependency blocked."""
     known: dict[str, ReopeningCondition] = {}
@@ -113,7 +116,12 @@ def _retrieval_dependencies(
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
             continue
-        for row in (step.get("provider_input_audit") or {}).get("context_retrieval_outcomes", []):
+        audit = step.get("provider_input_audit") or {}
+        retrieval = audit.get("context_retrieval_outcomes", [])
+        # Verification facts have already been validated against the accepted
+        # Skeptic wire at the orchestration boundary, not taken from raw audit.
+        verification = verification_rows if step.get("id") == pair.skeptic.step_id else ()
+        for row in [*retrieval, *verification]:
             request_id = row.get("request_id")
             if not isinstance(request_id, str) or not request_id:
                 continue
@@ -244,6 +252,8 @@ def build_checkpoint(
     pair: PairObservation,
     investigation: Mapping[str, Any],
     output: Mapping[str, Any],
+    *,
+    verification_rows: tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
     if (
         branch["strategy_id"] != pair.scope.strategy_id
@@ -254,7 +264,9 @@ def build_checkpoint(
     config = record["iteration_policy_config"]
     policy = AdaptivePolicy(**config)
     revised = policy.repeat_matching == CONSERVATIVE_REPEAT_MATCHING
-    known, blocked, evidence = _retrieval_dependencies(record, pair)
+    known, blocked, evidence = _retrieval_dependencies(
+        record, pair, verification_rows=verification_rows
+    )
     condition = _digest(
         {
             "problem": record.get("problem"),
