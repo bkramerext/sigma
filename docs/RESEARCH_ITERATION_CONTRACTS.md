@@ -258,3 +258,12 @@ peer artifact has a different identity from an old blocked dependency; treating
 it as an equivalent prerequisite requires an explicit attributable relationship,
 not a general relaxation of peer permissions. The exact peer reopening case
 remains a distinct acceptance question.
+
+The compiler-enabled parity fixture invokes the existing real reference compiler
+integration test under frozen legacy and paired contract settings and compares
+selected/omitted reference IDs, compact guidance and digest, metered compiler
+usage and ordered scientific artifacts. The combined-profile ambiguous HTTP
+fixture interrupts a real synthetic receipt after an accepted pair and accepted
+next Investigator, then verifies the exact settled prefix and unknown full
+reservation after durable recovery and export/import. It does not authorize a
+replacement request or claim scientific completion.
