@@ -216,12 +216,47 @@ The executable child-module dependency check in
 checks exact direct SIGMA imports of the policy, adapters, scheduling classifier,
 budget, targeted context, context compaction, evidence-dependency and attention/
 curation-validation modules. It also checks their internal graph for cycles.
-The check intentionally excludes I/O services: the curation service/funding
-and optional evidence service use local imports of research_sessions for
-existing persistence, lock, authorization and budget callbacks. These are
-runtime service dependencies, not pure policy dependencies. They do not
-constitute fully typed immutable interfaces; replacing those callbacks would
-be a broader refactor, not justified solely by a dependency audit.
+The closure-wave graph covers the policy and projection modules, verification
+observations, context access/catalog, curation service, funding, transport
+and port, and the source quality/reference helpers. It includes function-local
+imports, not only module-level imports. Curation has no reverse session import:
+the Session orchestrator assembles a frozen CurationPort of explicit callable
+capabilities and owns persistence, authorization, locks and budget mutation.
+FundingHeadroom and WaveQuote carry detached preview values; the actual
+reservation and settlement use the same authoritative Session ledger. Effectful
+callbacks may update the owner's record; scientific policy receives immutable
+facts and returns proposals instead.
+
+Before the final optional-evidence I/O port, research_supplied_evidence still
+had three local reverse imports of research_sessions: acquisition membership,
+supplied alternatives and role acquisition read/save. Those imports are real
+runtime coupling, not pure policy dependencies. Full dependency acceptance
+requires removing that reverse edge and including the actual port and service
+in the executable graph; no broader refactor of existing provider or storage
+services is implied.
+
+```mermaid
+flowchart TD
+  S[Session orchestrator: state, locks, provider and persistence] --> P[Pure iteration policy and typed checkpoints]
+  S --> H[Typed scheduling facts and proposals]
+  S --> C[Scoped context and evidence observations]
+  S --> A[Curation service through explicit CurationPort]
+  A --> F[Detached funding preview and existing ledger mutation]
+  S --> B[Single research budget ledger]
+  F --> B
+  S --> E[Optional evidence service: existing acquisition journal]
+  E --> D[Typed acquisition facts and decisions]
+  S --> W[Existing durable session and artifact stores]
+```
+
+The scheduler's final role-wire recheck projects ReopeningWireFacts, invokes
+propose_repark and applies the resulting ReparkProposal in the owner. Parked
+strategy reconsideration constructs ReopeningAdmission and immutable human or
+evidence reopening facts, then applies only a validated proposal. Peer
+selection uses a scoped PeerSelectionScope; verification context annotation
+and accepted audit extraction use frozen verification observations. None of
+these scientific attention decisions gains authority to spend, fetch, alter
+accepted conclusions or commit evidence.
 
 | Boundary | Caller / authoritative owner | Compatibility invariant |
 |---|---|---|
@@ -256,8 +291,9 @@ omitted artifact IDs and the matching saved lineage digest. A guessed future
 artifact ID or a changed digest must not bypass that fence. A newly committed
 peer artifact has a different identity from an old blocked dependency; treating
 it as an equivalent prerequisite requires an explicit attributable relationship,
-not a general relaxation of peer permissions. The exact peer reopening case
-remains a distinct acceptance question.
+not a general relaxation of peer permissions. The exact peer reopening case is exercised through the actual worker by
+`test_new_attributable_peer_result_reopens_parked_pair`, including recovery
+and stale, foreign, retracted, corrupt, duplicate and unchanged controls.
 
 The compiler-enabled parity fixture invokes the existing real reference compiler
 integration test under frozen legacy and paired contract settings and compares

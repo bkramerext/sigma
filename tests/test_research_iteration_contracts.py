@@ -303,6 +303,38 @@ class IterationContractTests(unittest.TestCase):
                 "research_obligation_attention",
                 "research_obligation_curation",
             },
+            "research_context_access": {"research_evidence_catalog"},
+            "research_evidence_catalog": {"continuations", "projects"},
+            "research_verification_observations": {
+                "projects",
+                "python_sandbox",
+                "research_evidence_catalog",
+                "research_evidence_dependencies",
+            },
+            "research_curation_port": {"research_budget"},
+            "research_curation_transport": {"model_dispatch", "plan_stream", "projects"},
+            "research_curation_funding": {
+                "cloud_research",
+                "research_budget",
+                "research_curation_port",
+                "research_curation_transport",
+            },
+            "research_curation_service": {
+                "cloud_research",
+                "cloud_workspaces",
+                "model_catalog",
+                "openai_connection",
+                "projects",
+                "research_budget",
+                "research_curation_funding",
+                "research_curation_port",
+                "research_curation_requests",
+                "research_curation_transport",
+                "research_evidence_catalog",
+                "research_obligation_attention",
+            },
+            "research_reference_content": {"research_source_quality"},
+            "research_source_quality": set(),
         }
         graph = {}
         for module, allowed in dependencies.items():
