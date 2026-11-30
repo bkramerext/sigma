@@ -23,8 +23,14 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, papers, project_transfer, research_curation_service, research_sessions
-from sigma import session_log
+from sigma import (
+    chat,
+    papers,
+    project_transfer,
+    research_curation_service,
+    research_sessions,
+    session_log,
+)
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
 from sigma.research_context_budget import compact_dispatch_context
@@ -517,9 +523,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn((strategy.id, 2, "investigator"), role_slots)
                 self.assertIn((strategy.id, 2, "skeptic"), role_slots)
 
-            attempts = {
-                item["strategy_id"]: item for item in saved["obligation_curation_attempts"]
-            }
+            attempts = {item["strategy_id"]: item for item in saved["obligation_curation_attempts"]}
             self.assertEqual(len(saved["obligation_curation_attempts"]), 2)
             self.assertEqual(set(attempts), {first.id, second.id})
             unknown = attempts[first.id]
