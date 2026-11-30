@@ -21,6 +21,16 @@ from research_sessions_part1 import (
 from sigma import research_curation_service
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
+from sigma.research_budget import (
+    abandon_unknown_curation,
+    authorize_reference_compiler_recovery_after_unknown,
+    authorize_supervisor_recovery_after_unknown,
+    mark_unknown,
+    new_ledger,
+    reserve_before_dispatch,
+    settle_after_response,
+    settle_rejected,
+)
 from sigma.research_adaptive_schedule import (
     after_pair,
     diagnostics,
@@ -185,6 +195,22 @@ class ScheduleTests(unittest.TestCase):
         self.assertNotIn("reopening_intervention_ids", evidence_again)
         self.assertNotIn("repark_reason", evidence_again)
         self.assertEqual(evidence_again["observed_guidance_ids"], ["new-guidance"])
+        rejected_again = recheck_reopened_dispatch(
+            {**branch, "status": "queued", "adaptive_schedule": evidence_again}, missing
+        )
+        assert rejected_again is not None
+        self.assertEqual(
+            rejected_again["rejected_preview_fingerprints"], ["new-condition", "newer-condition"]
+        )
+        for stale in (context, changed):
+            self.assertIsNone(
+                evidence_reopening(
+                    record,
+                    {**branch, "adaptive_schedule": rejected_again},
+                    stale,
+                    time_remaining=True,
+                )
+            )
         self.assertIsNotNone(
             evidence_reopening(
                 record, {**branch, "adaptive_schedule": reparked}, changed, time_remaining=True
@@ -247,6 +273,87 @@ class ScheduleTests(unittest.TestCase):
         )
         self.assertIsNone(result["hard_budget"])
         self.assertFalse(result["redistribution"])
+
+
+    def test_budget_diagnostics_retains_all_uncertain_liability(self):
+        ledger = new_ledger(
+            call_limit=7,
+            input_token_limit=200_000,
+            output_tokens_per_call=1000,
+            cost_limit_usd=5.0,
+            input_price_per_million=2.5,
+            output_price_per_million=10.0,
+        )
+
+        def reserve(identifier, purpose):
+            entry = reserve_before_dispatch(
+                ledger, call_id=identifier, request_body=b"{}", allow_concurrent=True
+            )
+            entry["purpose"] = purpose
+            return entry
+
+        reserve("accepted", "research")
+        settle_after_response(ledger, call_id="accepted", input_tokens=12, output_tokens=3)
+        reserve("rejected", "research")
+        settle_rejected(ledger, call_id="rejected")
+        reserve("curation", "obligation_curation")
+        mark_unknown(ledger, call_id="curation")
+        abandon_unknown_curation(ledger, call_id="curation")
+        reserve("supervisor", "supervisor")
+        mark_unknown(ledger, call_id="supervisor")
+        authorize_supervisor_recovery_after_unknown(ledger, call_id="supervisor")
+        reserve("compiler", "reference_compiler")
+        mark_unknown(ledger, call_id="compiler")
+        authorize_reference_compiler_recovery_after_unknown(ledger, call_id="compiler")
+        reserve("in-flight", "research")
+        before = json.dumps(ledger, sort_keys=True)
+        decision = after_pair(
+            checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=8, guidance_ids=[]
+        )
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+            "artifacts": ["saved"],
+        }
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 12,
+            "calls_used": 4,
+            "hard_budget_ledger": ledger,
+            "strategy_runs": [branch],
+        }
+        report = diagnostics(record)["hard_budget"]
+        self.assertEqual(report["calls_including_unknown"], 6)
+        self.assertEqual(report["settled_calls"], 1)
+        self.assertEqual(report["rejected_calls"], 1)
+        self.assertEqual(report["reserved_calls"], 1)
+        self.assertEqual(report["unknown_calls"], 3)
+        self.assertEqual(report["remaining_call_slots"], 1)
+        unknown = report["liability_by_status"]["unknown"]
+        self.assertEqual(unknown["input_tokens_used_or_reserved"], 3 * (8192 + 2))
+        self.assertEqual(unknown["output_tokens_used_or_reserved"], 3000)
+        self.assertGreater(unknown["cost_usd_used_or_reserved"], 0)
+        self.assertEqual(
+            report["remaining_input_tokens"],
+            ledger["input_token_limit"] - report["input_tokens_used_or_reserved"],
+        )
+        self.assertAlmostEqual(
+            report["remaining_cost_bound_usd"],
+            ledger["cost_limit_usd"] - report["cost_usd_used_or_reserved"],
+        )
+        self.assertEqual(json.dumps(ledger, sort_keys=True), before)
+        self.assertIsNone(
+            human_reopening(
+                record,
+                branch,
+                [{"intervention_id": "new", "text": "New direction"}],
+                time_remaining=True,
+            )
+        )
 
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):

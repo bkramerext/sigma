@@ -338,6 +338,53 @@ def totals(ledger: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def budget_diagnostics(ledger: dict[str, Any]) -> dict[str, Any]:
+    """Partition authoritative ledger liability without interpreting unknown as zero.
+
+    All values are accounting bounds, not a quote or permission to dispatch.
+    The normal reservation guard remains authoritative.
+    """
+    used = totals(ledger)
+    entries = ledger["calls"]
+    groups = {
+        "settled": [],
+        "rejected": [],
+        "reserved": [],
+        "unknown": [],
+    }
+    for entry in entries:
+        status = entry["status"]
+        group = status if status in ("settled", "rejected", "reserved") else "unknown"
+        groups[group].append(entry)
+    liability = {}
+    for group, rows in groups.items():
+        input_bound, output_bound, cost_bound, count = _call_bounds({"calls": rows})
+        liability[group] = {
+            "calls": count,
+            "input_tokens_used_or_reserved": input_bound,
+            "output_tokens_used_or_reserved": output_bound,
+            "cost_usd_used_or_reserved": round(cost_bound, 9),
+        }
+    return {
+        **used,
+        "settled_calls": liability["settled"]["calls"],
+        "rejected_calls": liability["rejected"]["calls"],
+        "reserved_calls": liability["reserved"]["calls"],
+        "unknown_calls": liability["unknown"]["calls"],
+        "call_ceiling": ledger["call_limit"],
+        "input_token_ceiling": ledger["input_token_limit"],
+        "cost_ceiling_usd": ledger["cost_limit_usd"],
+        "remaining_call_slots": max(0, ledger["call_limit"] - used["calls_including_unknown"]),
+        "remaining_input_tokens": max(
+            0, ledger["input_token_limit"] - used["input_tokens_used_or_reserved"]
+        ),
+        "remaining_cost_bound_usd": max(
+            0.0, round(ledger["cost_limit_usd"] - used["cost_usd_used_or_reserved"], 9)
+        ),
+        "liability_by_status": liability,
+    }
+
+
 def abandon_unknown_curation(ledger: dict[str, Any], *, call_id: str) -> None:
     """Retain full auxiliary liability without clearing another unknown call."""
     calls = ledger.get("calls", [])
