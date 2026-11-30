@@ -20,6 +20,7 @@ from research_sessions_part1 import (
     skeptic,
     wait_for,
 )
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import project_transfer, research_curation_service
 from sigma import research_sessions as sessions
@@ -43,7 +44,6 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
-
 from sigma.rq_architecture_profiles import profiles
 
 
@@ -905,6 +905,179 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     restored["strategy_runs"][0]["adaptive_schedule"],
                     final["strategy_runs"][0]["adaptive_schedule"],
                 )
+
+
+    async def test_unlimited_three_strategy_budget_and_concurrent_user_stop(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop), TemporaryDirectory() as directory:
+                path = Path(directory) / "unlimited.sigma"
+                view, first, credential, config = await setup(path)
+                second = create_strategy(
+                    path, "Second", "Test a distinct independent boundary."
+                ).project.strategies[-1]
+                third = create_strategy(
+                    path, "Third", "Test a different finite construction."
+                ).project.strategies[-1]
+                strategy_ids = [first.id, second.id, third.id]
+                input_limit = 140_000
+                cost_limit = 10.0
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "maximum_input_tokens_per_session": input_limit,
+                        "maximum_estimated_cost_usd": cost_limit,
+                    },
+                )
+                profile = profiles()["iteration_schedule"]
+                calls = []
+                active = 0
+                peak = 0
+                first_two = asyncio.Event()
+                stop_gate = asyncio.Event()
+
+                async def handler(request):
+                    nonlocal active, peak
+                    payload = json.loads(request.content)
+                    if str(request.url) != "https://api.openai.com/v1/responses":
+                        raise ReplayMismatch("Unexpected unlimited-mode provider target")
+                    active += 1
+                    peak = max(peak, active)
+                    try:
+                        if "text" in payload:
+                            role = payload["text"]["format"]["name"].removeprefix("research_")
+                            context = json.loads(payload["input"])
+                            strategy_id = context["strategy"]["id"]
+                            cycle = context["cycle"]
+                            slot = (strategy_id, role, cycle)
+                            if (
+                                strategy_id not in strategy_ids
+                                or role not in ("investigator", "skeptic")
+                                or slot in calls
+                                or role == "skeptic"
+                                and (strategy_id, "investigator", cycle) not in calls
+                            ):
+                                raise ReplayMismatch("Foreign, repeated or out-of-order role")
+                            calls.append(slot)
+                            if role == "investigator" and cycle == 1 and not first_two.is_set():
+                                if active == 2:
+                                    first_two.set()
+                                await asyncio.wait_for(first_two.wait(), timeout=15)
+                            if stop:
+                                await stop_gate.wait()
+                            output = (
+                                investigation(cycle) if role == "investigator" else skeptic(cycle)
+                            )
+                            output["next_opportunities"] = []
+                            output["context_requests"] = []
+                            if role == "skeptic":
+                                output["prior_opportunity_outcome"] = None
+                            raw = provider_response(output)
+                        else:
+                            # None steering is observation-only, not a bypass
+                            # of the existing independently metered Supervisor.
+                            if stop:
+                                raise ReplayMismatch("Supervisor ran before the first pair")
+                            calls.append((None, "supervisor", None))
+                            raw = {
+                                "model": config["model"],
+                                "status": "completed",
+                                "output": [
+                                    {
+                                        "type": "message",
+                                        "content": [
+                                            {"type": "output_text", "text": SUPERVISOR_RESPONSE}
+                                        ],
+                                    }
+                                ],
+                            }
+                        # Each successful receipt consumes a known, strictly
+                        # bounded input amount. Even Unlimited must stop.
+                        raw["usage"] = {
+                            "input_tokens": 8192,
+                            "output_tokens": 80,
+                            "input_tokens_details": {"cached_tokens": 0},
+                        }
+                        return httpx.Response(200, json=raw)
+                    finally:
+                        active -= 1
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {**profile.environment(), "SIGMA_RESEARCH_GLOBAL_INFLIGHT": "2"},
+                    ),
+                    synthetic_transport(credential, config, handler),
+                ):
+                    started = await sessions.start_session(
+                        str(path),
+                        first.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        strategy_ids=strategy_ids,
+                        session_settings={
+                            "turn_limit": 1,
+                            "unlimited_turns": True,
+                            "supervisor_mode": "none",
+                        },
+                    )
+                    session_id = started["id"]
+                    if stop:
+                        await asyncio.wait_for(first_two.wait(), timeout=15)
+                        await sessions.control_session(str(path), session_id, "stop")
+                    await wait_for(path, session_id)
+                    saved = sessions._read(str(path), session_id)
+                profile.verify_saved(saved)
+                self.assertEqual(peak, 2)
+                self.assertEqual(active, 0)
+                self.assertEqual(saved["strategy_ids"], strategy_ids)
+                self.assertEqual(
+                    {row["strategy_id"] for row in saved["strategy_runs"]}, set(strategy_ids)
+                )
+                self.assertTrue(saved["session_settings"]["unlimited_turns"])
+                ledger = saved["hard_budget_ledger"]
+                report = diagnostics(saved)
+                hard = report["hard_budget"]
+                self.assertFalse(report["redistribution"])
+                self.assertEqual(ledger["input_token_limit"], input_limit)
+                self.assertEqual(ledger["cost_limit_usd"], cost_limit)
+                self.assertLessEqual(hard["input_tokens_used_or_reserved"], input_limit)
+                self.assertLessEqual(hard["cost_usd_used_or_reserved"], cost_limit)
+                self.assertLessEqual(hard["calls_including_unknown"], ledger["call_limit"])
+                self.assertEqual(
+                    len({row["call_id"] for row in ledger["calls"]}), len(ledger["calls"])
+                )
+                if stop:
+                    self.assertEqual(saved["status"], "stopped")
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(len(saved["artifacts"]), 0)
+                    self.assertEqual(hard["unknown_calls"], 2)
+                    self.assertGreater(
+                        hard["liability_by_status"]["unknown"]["cost_usd_used_or_reserved"], 0
+                    )
+                    self.assertIsNotNone(ledger["blocked_reason"])
+                else:
+                    self.assertNotIn(saved["status"], ("queued", "running"))
+                    self.assertGreater(saved["cycle_limit"], 1)
+                    self.assertEqual(
+                        hard["settled_calls"],
+                        len(calls),
+                        "Every actual successful transport must have exactly one settlement",
+                    )
+                    self.assertLessEqual(len(calls), input_limit // 8192)
+                    self.assertEqual(hard["unknown_calls"], 0)
+                    self.assertTrue(
+                        any(
+                            row["current_action"] in ("Budget limit", "Token limit", "Cost limit")
+                            for row in saved["strategy_runs"]
+                        ),
+                        [(row["current_action"], row.get("reason")) for row in saved["strategy_runs"]],
+                    )
+                    self.assertNotEqual(saved["termination_reason_code"], "protocol_complete")
+                    self.assertEqual(
+                        len({row["id"] for row in saved["artifacts"]}), len(saved["artifacts"])
+                    )
 
 
 if __name__ == "__main__":
