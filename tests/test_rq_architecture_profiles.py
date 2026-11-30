@@ -1,11 +1,29 @@
 """Offline architecture profile validation; no provider or environment mutation."""
 
+import base64
+import hashlib
+import json
 import unittest
+import zlib
 from copy import deepcopy
 
+from sigma import rq_case_oracles as oracles
+from sigma.research_budget import (
+    mark_unknown,
+    new_ledger,
+    reserve_before_dispatch,
+    settle_after_response,
+)
 from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
+from sigma.rq_matched_comparator import (
+    freeze_comparator,
+    replay_comparator,
+    scientific_starting_input,
+)
+from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
+from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -62,6 +80,505 @@ class ArchitectureProfileTests(unittest.TestCase):
         controls["hard_budget"]["calls"] += 2
         with self.assertRaises(ValueError):
             validate_matched(left, freeze_arm("combined_deterministic", controls))
+
+
+class MatchedRunTests(unittest.TestCase):
+    def admission(self):
+        return {
+            "id": "fixture-run",
+            "project_id": "fixture-project",
+            "guard_hash": "a" * 64,
+            "guard_state_hash": "b" * 64,
+            "problem": "Prove or refute the finite claim.",
+            "strategy_ids": ["s"],
+            "strategy_snapshot": [{"id": "s", "title": "Test", "eligibility": "eligible"}],
+            "prior_session_findings": [],
+            "prior_session_obligations": [],
+            "prior_session_failures": [],
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:01+00:00",
+            "strategy_runs": [
+                {
+                    "strategy_id": "s",
+                    "strategy_title": "Test",
+                    "strategy_text": "Refute",
+                    "status": "queued",
+                    "cycle": 0,
+                    "calls_used": 0,
+                    "artifacts": [],
+                    "current_question": "Test the claim.",
+                    "pending_investigation": None,
+                }
+            ],
+            "model": "fixture",
+            "reasoning_effort": "medium",
+            "identity_hash": "c" * 64,
+            "session_settings": {"brainstorm_mode": False},
+            "scheduler_version": 2,
+            "iteration_contract_version": CONTRACT_VERSION,
+            "research_method_sources": {"sources": []},
+            "duration_limit_minutes": 60,
+            "maximum_input_tokens_per_session": 100000,
+            "maximum_estimated_cost_usd": 5.0,
+            "output_token_limit": 4000,
+            "calls_used": 0,
+            "steps": [],
+            "artifacts": [],
+            "status": "queued",
+            "hard_budget_ledger": new_ledger(
+                call_limit=6,
+                input_token_limit=100000,
+                output_tokens_per_call=4000,
+                cost_limit_usd=5.0,
+                input_price_per_million=1.0,
+                output_price_per_million=10.0,
+            ),
+        }
+
+    def protocol(self, admission):
+        return freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+        )
+
+    def test_exact_saved_run_and_unknown_liability(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        ledger = result["hard_budget_ledger"]
+        reserve_before_dispatch(ledger, call_id="role", request_body=b"role")
+        settle_after_response(ledger, call_id="role", input_tokens=12, output_tokens=4)
+        reserve_before_dispatch(ledger, call_id="auxiliary", request_body=b"curation")
+        mark_unknown(ledger, call_id="auxiliary")
+        result.update(status="failed", calls_used=1)
+        bound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        usage = bound["usage"]
+        self.assertEqual(usage["attempts"], 2)
+        self.assertEqual(usage["known_input_tokens"], 12)
+        self.assertEqual(usage["known_output_tokens"], 4)
+        self.assertIsNone(usage["reported_total_tokens"])
+        self.assertIsNone(usage["accounted_equivalent_cost_usd"])
+        self.assertGreater(usage["held_cost_usd"], 0)
+        self.assertFalse(bound["confirmatory_eligible"])
+        for key, value in (
+            ("model", "different"),
+            ("problem", "changed"),
+            ("strategy_ids", ["other"]),
+            ("research_method_sources", {"sources": ["changed"]}),
+            ("duration_limit_minutes", 61),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bind_saved_run(
+                    protocol,
+                    expected_protocol_sha256=protocol["sha256"],
+                    arm="paired_control",
+                    seed=3,
+                    admission=admission,
+                    result={**result, key: value},
+                )
+        with self.assertRaises(ValueError):
+            self.protocol(result)
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256="0" * 64,
+                arm="paired_control",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
+
+    def test_blind_review_binding_and_missing_trials(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        ledger = result["hard_budget_ledger"]
+        reserve_before_dispatch(ledger, call_id="role", request_body=b"role")
+        settle_after_response(ledger, call_id="role", input_tokens=12, output_tokens=4)
+        result.update(status="ended", calls_used=1)
+        result["steps"] = [
+            {
+                "id": "role",
+                "role": "investigator",
+                "status": "completed",
+                "token_usage_status": "reported",
+                "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                "output": {"claim": "A finite counterexample", "model": "private"},
+            }
+        ]
+        result["artifacts"] = [
+            {"id": "finding", "claim": "A finite counterexample", "supervisor": "private"}
+        ]
+        envelope = make_packet(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        packet = envelope["packet"]
+        self.assertNotIn("private", str(packet))
+        self.assertNotIn("paired_control", str(packet))
+        self.assertEqual(ordered_packets([envelope]), [packet])
+        digest = envelope["private_binding"]["packet_sha256"]
+        assessments = [
+            {
+                "reviewer_id": "reviewer",
+                "reviewer_kind": "human",
+                "finding_id": "finding",
+                "kind": "correction",
+                "rigor": "supported",
+                "importance": "material",
+                "alignment": "objective",
+                "rationale": "Counterexample satisfies the finite assumptions.",
+                "evidence_ids": ["role"],
+                "reviewed_packet_sha256": digest,
+            }
+        ]
+        kwargs = {
+            "reviewer_packet_sha256": digest,
+            "reviewer_id": "reviewer",
+            "protocol": protocol,
+            "expected_protocol_sha256": protocol["sha256"],
+            "admission": admission,
+            "result": result,
+        }
+        evaluation = bind_review(envelope, assessments, **kwargs)["evaluation"]
+        self.assertEqual(evaluation["material_supported_objective_contributions"], 1)
+        self.assertEqual(evaluation["total_tokens"], 16)
+        changed = deepcopy(result)
+        changed["artifacts"][0]["claim"] = "Altered"
+        with self.assertRaises(ValueError):
+            bind_review(envelope, assessments, **{**kwargs, "result": changed})
+        with self.assertRaises(ValueError):
+            bind_review(envelope, assessments, **{**kwargs, "reviewer_id": "other"})
+        trial = {
+            "envelope": envelope,
+            "assessments": assessments,
+            **{
+                key: kwargs[key]
+                for key in ("reviewer_packet_sha256", "reviewer_id", "admission", "result")
+            },
+        }
+        report = compare_runs(protocol, protocol["sha256"], [trial])
+        self.assertEqual({row["status"] for row in report["runs"]}, {"ended", "missing"})
+        self.assertFalse(report["confirmatory_eligible"])
+        self.assertTrue(all(row["available_pairs"] == 0 for row in report["comparisons"]))
+        with self.assertRaises(ValueError):
+            compare_runs(protocol, protocol["sha256"], [trial, trial])
+        # A lost attempt inventory cannot be treated as complete metering.
+        lost = deepcopy(result)
+        lost["steps"] = []
+        rebound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=lost,
+        )
+        self.assertIsNone(rebound["usage"]["reported_total_tokens"])
+        self.assertFalse(rebound["usage"]["attempt_inventory_complete"])
+        absent_receipt = deepcopy(result)
+        absent_receipt["steps"][0].pop("token_usage_status")
+        unverified = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=absent_receipt,
+        )
+        self.assertIsNone(unverified["usage"]["reported_total_tokens"])
+        wrong_purpose = deepcopy(result)
+        wrong_purpose["hard_budget_ledger"]["calls"][0]["purpose"] = "obligation_curation"
+        purpose_bound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=wrong_purpose,
+        )
+        self.assertIsNone(purpose_bound["usage"]["reported_total_tokens"])
+        for key in ("pending_skeptic", "pending_iteration_proposal"):
+            stale = deepcopy(admission)
+            stale["strategy_runs"][0][key] = {"uncommitted": True}
+            with self.assertRaises(ValueError):
+                self.protocol(stale)
+        changed_admission = deepcopy(admission)
+        changed_admission["strategy_runs"][0]["current_question"] = "Different starting question"
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=3,
+                admission=changed_admission,
+                result=result,
+            )
+
+    def test_scientific_certificate_requires_independent_review_and_counts_once(self):
+        case = next(row for row in oracles.public_cases() if row["id"] == "onp-analog")
+        admission = self.admission()
+        admission["problem"] = case["objective"]
+        protocol = freeze_protocol(
+            admission,
+            case_sha256=case["sha256"],
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+        )
+        claim = oracles.CERTIFICATE_PREFIX + json.dumps(
+            {"case_sha256": case["sha256"], "witness": {"reachable_cut": [0, 1, 2, 3, 4]}}
+        )
+        result = deepcopy(admission)
+        result.update(status="ended", calls_used=4, updated_at="2026-01-01T00:00:03+00:00")
+        for cycle in (1, 2):
+            i, s = f"i{cycle}", f"s{cycle}"
+            investigator = {"claim": claim}
+            skeptic = {"response": "The cut is closed under the finite relation."}
+            result["artifacts"].append(
+                {
+                    "id": f"f{cycle}",
+                    "session_id": result["id"],
+                    "project_id": result["project_id"],
+                    "strategy_id": "s",
+                    "strategy_cycle": cycle,
+                    "sequence": cycle,
+                    "created_at": f"2026-01-01T00:00:0{cycle}+00:00",
+                    "claim_or_question": claim,
+                    "investigator_output": investigator,
+                    "skeptic_output": skeptic,
+                    "iteration_checkpoint": {
+                        "contract_version": CONTRACT_VERSION,
+                        "investigator_step_id": i,
+                        "skeptic_step_id": s,
+                    },
+                }
+            )
+            for identifier, role, output in (
+                (i, "investigator", investigator),
+                (s, "skeptic", skeptic),
+            ):
+                result["steps"].append(
+                    {
+                        "id": identifier,
+                        "role": role,
+                        "strategy_id": "s",
+                        "cycle": cycle,
+                        "status": "completed",
+                        "token_usage_status": "reported",
+                        "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                        "output": deepcopy(output),
+                    }
+                )
+                ledger = result["hard_budget_ledger"]
+                reserve_before_dispatch(ledger, call_id=identifier, request_body=b"role")
+                settle_after_response(ledger, call_id=identifier, input_tokens=12, output_tokens=4)
+
+        def reviewed_trial(saved, *, importance="material"):
+            envelope = make_packet(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=3,
+                admission=admission,
+                result=saved,
+            )
+            digest = envelope["private_binding"]["packet_sha256"]
+            return {
+                "envelope": envelope,
+                "admission": admission,
+                "result": saved,
+                "reviewer_id": "reviewer",
+                "reviewer_packet_sha256": digest,
+                "assessments": [
+                    {
+                        "reviewer_id": "reviewer",
+                        "reviewer_kind": "human",
+                        "finding_id": f"f{cycle}",
+                        "kind": "correction",
+                        "rigor": "supported",
+                        "importance": importance,
+                        "alignment": "objective",
+                        "rationale": "A material finite negative result.",
+                        "evidence_ids": [f"i{cycle}", f"s{cycle}"],
+                        "reviewed_packet_sha256": digest,
+                    }
+                    for cycle in (1, 2)
+                ],
+            }
+
+        trial = reviewed_trial(result)
+        report = compare_runs(protocol, protocol["sha256"], [trial], case=case)
+        row = next(row for row in report["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["reviewed_contributions"], 2)
+        self.assertEqual(row["distinct_verified_advances"], 1)
+        self.assertEqual(row["descriptive_session_per_million_tokens"], 1_000_000 / 64)
+        self.assertIsNone(row["per_million_tokens"])
+        self.assertIsNone(row["comparable_distinct_advances"])
+        self.assertFalse(row["comparable_session"])
+        self.assertEqual(row["first_verified_material_advance_seconds"], 1.0)
+        self.assertFalse(row["total_experiment_usage_complete"])
+        self.assertFalse(row["dispatch_output_cap_verified"])
+        exceeded = deepcopy(result)
+        exceeded["updated_at"] = "2026-01-01T02:00:00+00:00"
+        overrun = compare_runs(protocol, protocol["sha256"], [reviewed_trial(exceeded)], case=case)
+        overrun_row = next(row for row in overrun["runs"] if row["arm"] == "paired_control")
+        self.assertTrue(overrun_row["budget_exceeded"])
+        self.assertEqual(overrun_row["distinct_verified_advances"], 1)
+        self.assertIsNone(overrun_row["comparable_distinct_advances"])
+        self.assertIsNone(overrun_row["per_million_tokens"])
+        missing_time = deepcopy(result)
+        missing_time.pop("updated_at")
+        no_clock = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(missing_time)], case=case
+        )
+        clock_row = next(row for row in no_clock["runs"] if row["arm"] == "paired_control")
+        self.assertIsNone(clock_row["per_million_tokens"])
+        # Bounded synthetic receipt replay: actual compressed wire and ledger
+        # sizes agree. Missing or excessive provider ceilings must not compare.
+        metered = deepcopy(result)
+        metered["hard_budget_ledger"] = deepcopy(admission["hard_budget_ledger"])
+        for step in metered["steps"]:
+            raw = json.dumps({"input": "{}", "max_output_tokens": 4000}).encode()
+            step["provider_input_audit"] = {
+                "version": 1,
+                "encoding": "zlib+base64-json",
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                "request_body_bytes": len(raw),
+                "request_body_compressed": base64.b64encode(zlib.compress(raw)).decode(),
+            }
+            ledger = metered["hard_budget_ledger"]
+            reserve_before_dispatch(ledger, call_id=step["id"], request_body=raw)
+            settle_after_response(ledger, call_id=step["id"], input_tokens=12, output_tokens=4)
+        checked = compare_runs(protocol, protocol["sha256"], [reviewed_trial(metered)], case=case)
+        checked_row = next(row for row in checked["runs"] if row["arm"] == "paired_control")
+        self.assertTrue(checked_row["comparable_session"])
+        self.assertEqual(checked_row["per_million_tokens"], 1_000_000 / 64)
+        corrupted = deepcopy(metered)
+        corrupted["steps"][0]["provider_input_audit"]["request_body_sha256"] = "0" * 64
+        unchecked = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(corrupted)], case=case
+        )
+        unchecked_row = next(row for row in unchecked["runs"] if row["arm"] == "paired_control")
+        self.assertFalse(unchecked_row["comparable_session"])
+        self.assertIsNone(unchecked_row["per_million_tokens"])
+        # Same-length wire cap change, verified envelope but excessive maximum.
+        raw = json.dumps({"input": "{}", "max_output_tokens": 4001}).encode()
+        excessive = deepcopy(metered)
+        audit = excessive["steps"][0]["provider_input_audit"]
+        audit["request_body_sha256"] = hashlib.sha256(raw).hexdigest()
+        audit["request_body_compressed"] = base64.b64encode(zlib.compress(raw)).decode()
+        rejected = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(excessive)], case=case
+        )
+        rejected_row = next(row for row in rejected["runs"] if row["arm"] == "paired_control")
+        self.assertFalse(rejected_row["comparable_session"])
+        self.assertIsNone(rejected_row["per_million_tokens"])
+        self.assertEqual(
+            rejected_row["wire_diagnostics"]["dispatch_caps_above_reservation"], ["i1"]
+        )
+        minor = compare_runs(
+            protocol, protocol["sha256"], [reviewed_trial(result, importance="minor")], case=case
+        )
+        row = next(row for row in minor["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["distinct_verified_advances"], 0)
+        # Retract the first certificate, and make the second certificate
+        # objectively incorrect. A favorable reviewer cannot restore either.
+        withdrawn = deepcopy(result)
+        bad = oracles.CERTIFICATE_PREFIX + json.dumps(
+            {"case_sha256": case["sha256"], "witness": {"reachable_cut": [0]}}
+        )
+        last = withdrawn["artifacts"][-1]
+        last["claim_or_question"] = bad
+        last["investigator_output"]["claim"] = bad
+        withdrawn["steps"][-2]["output"]["claim"] = bad
+        last["skeptic_output"]["retracted_cross_strategy_source_artifact_ids"] = ["f1"]
+        withdrawn["steps"][-1]["output"] = deepcopy(last["skeptic_output"])
+        adverse = compare_runs(protocol, protocol["sha256"], [reviewed_trial(withdrawn)], case=case)
+        row = next(row for row in adverse["runs"] if row["arm"] == "paired_control")
+        self.assertEqual(row["certificate_status_by_finding"], {"f1": "retracted", "f2": "failed"})
+        self.assertEqual(row["distinct_verified_advances"], 0)
+        with self.assertRaises(ValueError):
+            compare_runs(protocol, protocol["sha256"], [trial], case=oracles.public_cases()[1])
+
+    def test_independent_samples_share_input_and_budget_without_new_roles(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        starting = scientific_starting_input(admission)
+        plan = freeze_comparator(
+            protocol,
+            protocol["sha256"],
+            admission,
+            kind="independent_sampling",
+            sample_count=2,
+            starting_input=starting,
+        )
+        with self.assertRaises(ValueError):
+            freeze_comparator(
+                protocol,
+                protocol["sha256"],
+                admission,
+                kind="independent_sampling",
+                sample_count=2,
+                starting_input={**starting, "prior_findings": ["Different evidence"]},
+            )
+        changed_question = deepcopy(admission)
+        changed_question["strategy_runs"][0]["current_question"] = "Different initial question"
+        with self.assertRaises(ValueError):
+            freeze_comparator(
+                protocol,
+                protocol["sha256"],
+                changed_question,
+                kind="independent_sampling",
+                sample_count=2,
+                starting_input=scientific_starting_input(changed_question),
+            )
+        samples = [
+            {
+                "receipt_id": f"sample-{index}",
+                "input_sha256": plan["input_sha256"],
+                "model": admission["model"],
+                "effort": admission["reasoning_effort"],
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "output": f"Recorded answer {index}",
+            }
+            for index in range(2)
+        ]
+        # Reserve a real input-token upper bound before each recorded sample.
+        replay = replay_comparator(plan, plan["sha256"], starting, samples)
+        self.assertEqual(len(replay["outputs"]), 2)
+        self.assertEqual(replay["accounted_bounds"]["calls_including_unknown"], 2)
+        self.assertEqual(replay["accounted_bounds"]["input_tokens_used_or_reserved"], 200)
+        self.assertFalse(replay["confirmatory_eligible"])
+        for changed in (
+            [samples[0], samples[0]],
+            [samples[0], {**samples[1], "input_sha256": "0" * 64}],
+            [samples[0], {**samples[1], "output_tokens": 4001}],
+            samples[:1],
+        ):
+            with self.assertRaises(ValueError):
+                replay_comparator(plan, plan["sha256"], starting, changed)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,636 @@
+"""Strict offline matched-run admission, usage and private output binding.
+
+The administrator captures the trusted queued record before dispatch and
+retains the frozen protocol digest independently. No provider, custody
+attestation, live execution authorization or scientific evaluator lives here.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter
+from copy import deepcopy
+from datetime import datetime
+from typing import Any, TypeGuard
+
+from sigma import rq_benchmarks as rq
+from sigma import session_observability as obs
+from sigma.research_budget import totals
+from sigma.rq_architecture_profiles import profiles
+
+VERSION = "rq-matched-run-v1"
+TERMINAL = frozenset(("ended", "failed", "stopped", "completed", "paused"))
+_BUDGET_FIELDS = (
+    "version",
+    "call_limit",
+    "input_token_limit",
+    "output_tokens_per_call",
+    "cost_limit_usd",
+    "input_price_per_million",
+    "output_price_per_million",
+)
+# Project and role configuration are observed in start_session's saved record,
+# not just declared by a benchmark manifest.
+_FIELDS = (
+    "project_id",
+    "guard_hash",
+    "guard_state_hash",
+    "problem",
+    "desired_outcomes",
+    "research_ethos",
+    "investigation_type",
+    "project_type_snapshot",
+    "strategy_ids",
+    "strategy_snapshot",
+    "model",
+    "reasoning_effort",
+    "mode",
+    "identity_hash",
+    "funding_source",
+    "cloud_sponsored",
+    "scheduler_version",
+    "agent_role_policy_version",
+    "research_instruction_profile",
+    "research_method_version",
+    "research_context_version",
+    "session_settings",
+    "cycle_limit",
+    "call_limit",
+    "output_token_limit",
+    "configured_duration_limit_minutes",
+    "duration_limit_minutes",
+    "max_concurrent_sessions",
+    "maximum_input_tokens_per_session",
+    "maximum_estimated_cost_usd",
+    "research_method_sources",
+    "uploaded_project_evidence",
+    "prior_session_findings",
+    "prior_session_obligations",
+    "prior_session_failures",
+    "approved_continuations",
+)
+_REQUIRED = (
+    "project_id",
+    "guard_hash",
+    "guard_state_hash",
+    "problem",
+    "strategy_ids",
+    "strategy_snapshot",
+    "model",
+    "reasoning_effort",
+    "identity_hash",
+    "session_settings",
+    "research_method_sources",
+    "prior_session_findings",
+    "prior_session_obligations",
+    "prior_session_failures",
+)
+
+
+def _digest(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _integer(value: Any) -> TypeGuard[int]:
+    return type(value) is int and value >= 0
+
+
+def _amount(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
+def _controls(record: dict[str, Any]) -> dict[str, Any]:
+    if any(record.get(key) is None for key in _REQUIRED):
+        raise ValueError("Missing production admission controls")
+    ledger = record.get("hard_budget_ledger")
+    if not isinstance(ledger, dict) or any(key not in ledger for key in _BUDGET_FIELDS):
+        raise ValueError("Matched experiments require a saved hard budget")
+    budget = {key: ledger[key] for key in _BUDGET_FIELDS}
+    if (
+        any(
+            not _integer(budget[key]) or budget[key] == 0
+            for key in ("call_limit", "input_token_limit", "output_tokens_per_call")
+        )
+        or not _amount(budget["cost_limit_usd"])
+        or budget["cost_limit_usd"] == 0
+        or any(
+            not _amount(budget[key])
+            for key in ("input_price_per_million", "output_price_per_million")
+        )
+        or not _integer(record.get("duration_limit_minutes"))
+        or not record["duration_limit_minutes"]
+    ):
+        raise ValueError("Invalid or missing mandatory resource ceiling")
+    strategies = record["strategy_ids"]
+    runs = record.get("strategy_runs")
+    if (
+        not isinstance(strategies, list)
+        or not strategies
+        or any(not isinstance(i, str) or not i for i in strategies)
+        or len(set(strategies)) != len(strategies)
+        or not isinstance(runs, list)
+        or [row.get("strategy_id") for row in runs] != strategies
+    ):
+        raise ValueError("Saved strategy roster does not match")
+    settings = record["session_settings"]
+    if (
+        record.get("scheduler_version") != 2
+        or not isinstance(settings, dict)
+        or settings.get("brainstorm_mode") is not False
+    ):
+        raise ValueError("Matched product runs require the paired architecture")
+    if (
+        budget["input_token_limit"] != record.get("maximum_input_tokens_per_session")
+        or budget["cost_limit_usd"] != record.get("maximum_estimated_cost_usd")
+        or budget["output_tokens_per_call"] != record.get("output_token_limit")
+    ):
+        raise ValueError("Saved hard budget disagrees with admission settings")
+    return deepcopy(
+        {
+            **{key: record.get(key) for key in _FIELDS},
+            "strategies": [
+                {key: row.get(key) for key in ("strategy_id", "strategy_title", "strategy_text")}
+                for row in runs
+            ],
+            "hard_budget": budget,
+            "review_rubric": rq.RUBRIC_VERSION,
+        }
+    )
+
+
+def freeze_protocol(
+    admission: dict[str, Any],
+    *,
+    case_sha256: str,
+    starting_state_sha256: str,
+    access_sha256: str,
+    arms: list[str],
+    seeds: list[int],
+    reviewer_seed: int,
+) -> dict[str, Any]:
+    """Freeze a trusted, pre-dispatch production admission and trial inventory.
+
+    External state/access digests must be captured by the local administrator;
+    these are not custody or access attestations. Only offline validation is
+    eligible; a self-generated digest cannot authorize real trials.
+    """
+    if (
+        not all(_digest(value) for value in (case_sha256, starting_state_sha256, access_sha256))
+        or not isinstance(arms, list)
+        or len(arms) < 2
+        or any(not isinstance(arm, str) or arm not in profiles() for arm in arms)
+        or len(set(arms)) != len(arms)
+        or not isinstance(seeds, list)
+        or not seeds
+        or any(type(seed) is not int for seed in seeds)
+        or len(set(seeds)) != len(seeds)
+        or type(reviewer_seed) is not int
+    ):
+        raise ValueError("Invalid matched protocol")
+    _require_queued(admission)
+    controls = _controls(admission)
+    body = {
+        "version": VERSION,
+        "mode": "offline_fixture_only",
+        "case_sha256": case_sha256,
+        "starting_state_sha256": starting_state_sha256,
+        "access_sha256": access_sha256,
+        "controls_sha256": rq.freeze(controls),
+        "initial_questions_sha256": rq.freeze(
+            {"questions": [row["current_question"] for row in admission["strategy_runs"]]}
+        ),
+        "external_state_access_verified": False,
+        "arms": {name: profiles()[name].experiment_environment() for name in arms},
+        "seeds": sorted(seeds),
+        "reviewer_seed": reviewer_seed,
+        "confirmatory_eligible": False,
+    }
+    return {**body, "sha256": rq.freeze(body)}
+
+
+def _require_queued(record: dict[str, Any]) -> None:
+    ledger = record.get("hard_budget_ledger")
+    if (
+        record.get("status") != "queued"
+        or record.get("calls_used") != 0
+        or record.get("steps") != []
+        or record.get("artifacts") != []
+        or not isinstance(ledger, dict)
+        or ledger.get("calls") != []
+        or record.get("obligation_curation_attempts", [])
+        or record.get("supervisor_reviews", [])
+        or (record.get("reference_compilation") or {}).get("attempts", [])
+        or record.get("simulated")
+        or record.get("cycle", 0) != 0
+        or record.get("current_step") is not None
+        or any(
+            not isinstance(row, dict)
+            or row.get("status") != "queued"
+            or row.get("cycle") != 0
+            or row.get("calls_used") != 0
+            or row.get("artifacts") != []
+            or row.get("pending_investigation") is not None
+            or row.get("pending_skeptic") is not None
+            or row.get("pending_iteration_proposal") is not None
+            or not isinstance(row.get("current_question"), str)
+            or not row["current_question"].strip()
+            for row in record.get("strategy_runs", [])
+        )
+    ):
+        raise ValueError("Capture the actual queued record before any provider attempt")
+
+
+def account_usage(record: dict[str, Any]) -> dict[str, Any]:
+    """Account every budget reservation, including failed and auxiliary calls.
+
+    Settled ledger usage is measured, rejected calls are explicit zero-liability
+    attempts (not reported token receipts), and all uncertain rows retain bounds.
+    Equivalent cost is conservative ledger accounting, not an invoice.
+    """
+    ledger = record.get("hard_budget_ledger")
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("calls"), list):
+        raise TypeError("Missing authoritative budget inventory")
+    ids: set[str] = set()
+    counts: Counter[str] = Counter()
+    known_input = known_output = held_input = held_output = 0
+    settled_cost = held_cost = 0.0
+    wire_bytes = 0
+    wire_complete = True
+    for row in ledger["calls"]:
+        if not isinstance(row, dict):
+            raise TypeError("Invalid budget row")
+        identifier, status = row.get("call_id"), row.get("status")
+        if not isinstance(identifier, str) or not identifier or identifier in ids:
+            raise ValueError("Duplicate or missing call identity")
+        ids.add(identifier)
+        if status not in (
+            "settled",
+            "rejected",
+            "reserved",
+            "unknown",
+            "unknown_supervisor_abandoned",
+            "unknown_compiler_abandoned",
+            "unknown_curation_abandoned",
+        ) or not _amount(row.get("cost_bound_usd")):
+            raise ValueError("Invalid saved budget status or amount")
+        counts[status] += 1
+        cost = row["cost_bound_usd"]
+        if status in ("settled", "rejected"):
+            inp, out = row.get("input_tokens"), row.get("output_tokens")
+            if not _integer(inp) or not _integer(out):
+                raise ValueError("Missing settled token accounting")
+            if status == "rejected" and (inp or out or cost):
+                raise ValueError("Rejected call has nonzero settlement")
+            known_input += inp
+            known_output += out
+            settled_cost += cost
+        else:
+            inp, out = row.get("input_token_bound"), row.get("output_token_reservation")
+            if not _integer(inp) or not _integer(out):
+                raise ValueError("Missing unknown-call liability")
+            held_input += inp
+            held_output += out
+            held_cost += cost
+        size = row.get("request_body_bytes")
+        if _integer(size):
+            wire_bytes += size
+        else:
+            wire_complete = False
+    bounds = totals(ledger)
+    # Match every persisted attempt to exactly one reservation. Auxiliary
+    # requests have their own saved inventory, outside obs.attempts.
+    inventory, gap = obs.attempts(record)
+    complete_inventory = obs.inventory_complete(record, inventory, gap)
+    attempts: dict[str, tuple[str, dict[str, Any]]] = {}
+    for item in inventory:
+        if item.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = item.get("id") or item.get("attempt_id")
+        role = item.get("role")
+        if not isinstance(identifier, str) or identifier in attempts or not isinstance(role, str):
+            complete_inventory = False
+            continue
+        attempts[identifier] = (role, item)
+    auxiliary = record.get("obligation_curation_attempts", [])
+    if not isinstance(auxiliary, list):
+        raise TypeError("Invalid auxiliary attempt inventory")
+    for item in auxiliary:
+        if not isinstance(item, dict):
+            raise TypeError("Invalid auxiliary attempt")
+        if item.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = item.get("request_id")
+        if not isinstance(identifier, str) or not identifier or identifier in attempts:
+            complete_inventory = False
+            continue
+        attempts[identifier] = ("obligation_curation", item)
+    missing = len(set(attempts) - ids) + gap
+    orphaned = len(ids - set(attempts))
+    complete_inventory = complete_inventory and not missing and not orphaned
+    usage_consistent = True
+    receipt_complete = True
+    by_role: dict[str, Any] = {}
+    for row in ledger["calls"]:
+        role, item = attempts.get(row["call_id"], ("unattributed", {}))
+        group = by_role.setdefault(
+            role, {"attempts": 0, "settled_tokens": 0, "held_cost_usd": 0.0, "cost_usd": 0.0}
+        )
+        group["attempts"] += 1
+        purpose = row.get("purpose")
+        if (
+            role in ("investigator", "skeptic")
+            and purpose not in (None, "research")
+            or role == "supervisor"
+            and purpose != "supervisor"
+            or role == "obligation_curation"
+            and purpose != "obligation_curation"
+            or role == "reference_compiler"
+            and purpose not in ("reference_compiler", "compiler")
+        ):
+            usage_consistent = False
+        if row["status"] == "settled":
+            raw = (
+                item.get("token_usage")
+                if role == "obligation_curation" and item.get("attempt_status") == "settled"
+                else obs.reported_usage(item)
+            )
+            if role == "obligation_curation":
+                # V1 persisted settlement has no independent response receipt;
+                # retain its known ledger subtotal, not a complete denominator.
+                if not isinstance(item.get("provider_response_id"), str):
+                    receipt_complete = False
+            elif obs.receipt_state(item) != "confirmed":
+                receipt_complete = False
+            if (
+                not isinstance(raw, dict)
+                or raw.get("input_tokens") != row["input_tokens"]
+                or raw.get("output_tokens") != row["output_tokens"]
+            ):
+                usage_consistent = False
+            group["settled_tokens"] += row["input_tokens"] + row["output_tokens"]
+            group["cost_usd"] += row["cost_bound_usd"]
+        elif row["status"] != "rejected":
+            group["held_cost_usd"] += row["cost_bound_usd"]
+    complete = (
+        complete_inventory
+        and usage_consistent
+        and receipt_complete
+        and len(ids) == counts["settled"] + counts["rejected"]
+    )
+    reported_complete = complete and bool(ids) and counts["rejected"] == 0
+    return {
+        "attempts": len(ids),
+        "status_counts": dict(counts),
+        "missing_budget_attempts_lower_bound": missing,
+        "unmatched_reservations": orphaned,
+        "attempt_inventory_complete": complete_inventory,
+        "settled_usage_consistent": usage_consistent,
+        "settled_receipts_complete": receipt_complete,
+        "by_role": by_role,
+        "known_input_tokens": known_input,
+        "known_output_tokens": known_output,
+        "reported_total_tokens": known_input + known_output if reported_complete else None,
+        "known_accounted_equivalent_cost_usd": round(settled_cost, 9),
+        "accounted_equivalent_cost_usd": round(settled_cost, 9) if complete else None,
+        "held_input_tokens": held_input,
+        "held_output_tokens": held_output,
+        "held_cost_usd": round(held_cost, 9),
+        "known_request_body_bytes": wire_bytes,
+        "request_body_bytes": wire_bytes if wire_complete and complete_inventory else None,
+        "bounds": bounds,
+        "actual_charge_usd": None,
+        "qualification": "Ledger settlement, not invoice; offline fixture usage is not live usage.",
+    }
+
+
+def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, Any]:
+    """Observe exact saved wire, never infer a provider ceiling from a reservation."""
+    from sigma.research_sessions import _expand_role_input_audit
+
+    rows, gap = obs.attempts(record)
+    cap_values: dict[str, int] = {}
+    missing_caps: list[str] = []
+    retrieval: Counter[str] = Counter()
+    role_context_bytes = 0
+    role_context_count = 0
+    role_attempt_count = 0
+    budget_rows = {row["call_id"]: row for row in record["hard_budget_ledger"]["calls"]}
+    for row in rows:
+        if row.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = row.get("id") or row.get("attempt_id")
+        if not isinstance(identifier, str):
+            continue
+        audit = row.get("provider_input_audit")
+        role = row.get("role")
+        if role in ("investigator", "skeptic"):
+            role_attempt_count += 1
+        if not isinstance(audit, dict):
+            missing_caps.append(identifier)
+            continue
+        decoded = deepcopy(audit)
+        _expand_role_input_audit(decoded)
+        body = decoded.get("request_body")
+        if (
+            decoded.get("status") == "audit_unavailable_or_corrupt"
+            or not isinstance(body, dict)
+            or obs.receipt_state(row) != "confirmed"
+            or identifier not in budget_rows
+            or decoded.get("request_body_bytes")
+            != budget_rows[identifier].get("request_body_bytes")
+        ):
+            missing_caps.append(identifier)
+            continue
+        cap = body.get("max_output_tokens")
+        if _integer(cap) and cap:
+            cap_values[identifier] = cap
+        else:
+            missing_caps.append(identifier)
+        if role not in ("investigator", "skeptic"):
+            continue
+        raw_context = body.get("input")
+        if not isinstance(raw_context, str):
+            continue
+        role_context_bytes += len(raw_context.encode("utf-8"))
+        role_context_count += 1
+        try:
+            context = json.loads(raw_context)
+        except ValueError:
+            continue
+        if not isinstance(context, dict):
+            continue
+        for item in context.get("context_retrieval_results", []):
+            if isinstance(item, dict):
+                outcome = item.get("dependency_outcome")
+                if isinstance(outcome, str):
+                    retrieval[outcome] += 1
+    for item in record.get("obligation_curation_attempts", []):
+        if isinstance(item, dict) and item.get("attempt_status") != "not_dispatched":
+            identifier = item.get("request_id")
+            if isinstance(identifier, str):
+                missing_caps.append(identifier)
+    excess = sorted(key for key, value in cap_values.items() if value > output_limit)
+    return {
+        "observed_dispatch_output_caps": cap_values,
+        "unverified_dispatch_output_cap_ids": sorted(set(missing_caps)),
+        "dispatch_caps_above_reservation": excess,
+        "all_dispatch_caps_observed": bool(cap_values) and not missing_caps and not gap,
+        "role_context_bytes_known": role_context_bytes,
+        "role_context_bytes": (
+            role_context_bytes
+            if role_context_count == role_attempt_count and not gap and role_context_count
+            else None
+        ),
+        "role_context_attempts_observed": role_context_count,
+        "retrieval_outcome_occurrences": dict(retrieval),
+        "retrieval_qualification": "Wire occurrences, not unique evidence requests or quality.",
+    }
+
+
+def _process_diagnostics(record: dict[str, Any]) -> dict[str, Any]:
+    """Descriptive process observations, not independent scientific judgments."""
+    decisions: Counter[str] = Counter()
+    schedules: Counter[str] = Counter()
+    opportunities: Counter[str] = Counter()
+    attempt_outcomes: Counter[str] = Counter()
+    identities: Counter[tuple[str, str]] = Counter()
+    methods: set[str] = set()
+    for artifact in record.get("artifacts", []):
+        decision = artifact.get("coordinator_decision")
+        if isinstance(decision, str):
+            decisions[decision] += 1
+        method = artifact.get("method")
+        if isinstance(method, str) and method.strip():
+            methods.add(method.strip())
+        schedule = artifact.get("adaptive_schedule") or {}
+        state = schedule.get("state")
+        if isinstance(state, str):
+            schedules[state] += 1
+        checkpoint = artifact.get("iteration_checkpoint") or {}
+        adaptive = (checkpoint.get("proposal") or {}).get("adaptive") or {}
+        selected = adaptive.get("selected") or {}
+        mode = selected.get("mode")
+        if isinstance(mode, str):
+            opportunities[mode] += 1
+        attempt = adaptive.get("attempt") or {}
+        outcome, identity = attempt.get("outcome"), attempt.get("identity")
+        if isinstance(outcome, str):
+            attempt_outcomes[outcome] += 1
+            if outcome in ("blocked", "stalled") and isinstance(identity, str):
+                identities[(str(artifact.get("strategy_id")), identity)] += 1
+    obligations: Counter[str] = Counter()
+    for item in record.get("prior_session_obligations", []):
+        if isinstance(item, dict):
+            status = item.get("status")
+            if isinstance(status, str):
+                obligations[status] += 1
+    return {
+        "coordinator_decisions": dict(decisions),
+        "saved_scheduler_states": dict(schedules),
+        "selected_opportunity_modes": dict(opportunities),
+        "skeptic_reported_outcomes": dict(attempt_outcomes),
+        "repeated_reported_blocked_or_stalled": sum(max(0, n - 1) for n in identities.values()),
+        "distinct_exact_method_texts": len(methods),
+        "starting_obligation_scientific_status": dict(obligations),
+        "qualification": (
+            "Saved process diagnostics; text diversity and reported stalls are not "
+            "independent scientific validity, novelty or semantic diversity."
+        ),
+    }
+
+
+def bind_saved_run(
+    protocol: dict[str, Any],
+    *,
+    expected_protocol_sha256: str,
+    arm: str,
+    seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind exact saved output to previously frozen controls; passive only."""
+    rebuilt = freeze_protocol(
+        admission,
+        case_sha256=protocol["case_sha256"],
+        starting_state_sha256=protocol["starting_state_sha256"],
+        access_sha256=protocol["access_sha256"],
+        arms=list(protocol["arms"]),
+        seeds=protocol["seeds"],
+        reviewer_seed=protocol["reviewer_seed"],
+    )
+    if rebuilt != protocol or protocol["sha256"] != expected_protocol_sha256:
+        raise ValueError("Changed or unregistered experiment protocol")
+    if arm not in protocol["arms"] or type(seed) is not int or seed not in protocol["seeds"]:
+        raise ValueError("Unregistered trial arm or seed")
+    profile = profiles()[arm]
+    profile.verify_saved(admission)
+    profile.verify_saved(result)
+    if profile.iteration:
+        frozen = admission.get("iteration_policy_config")
+        if (
+            not isinstance(frozen, dict)
+            or frozen.get("candidate_limit") != 6
+            or frozen.get("repeat_limit") != 1
+            or frozen != result.get("iteration_policy_config")
+        ):
+            raise ValueError("Saved adaptive thresholds differ from the frozen arm")
+    if (
+        not isinstance(admission.get("id"), str)
+        or not admission["id"]
+        or admission["id"] != result.get("id")
+        or result.get("status") not in TERMINAL
+        or _controls(admission) != _controls(result)
+        or result.get("model_change_history")
+    ):
+        raise ValueError("Run identity, terminal state or frozen controls differ")
+    usage = account_usage(result)
+    budget = _controls(result)["hard_budget"]
+    wire = _wire_diagnostics(result, budget["output_tokens_per_call"])
+    bounds = usage["bounds"]
+    output_overruns = [
+        row["call_id"]
+        for row in result["hard_budget_ledger"]["calls"]
+        if row["status"] == "settled" and row["output_tokens"] > budget["output_tokens_per_call"]
+    ]
+    elapsed = None
+    try:
+        start = datetime.fromisoformat(admission["started_at"])
+        end = datetime.fromisoformat(result["updated_at"])
+        if start.tzinfo is not None and end.tzinfo is not None and end >= start:
+            elapsed = (end - start).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        pass
+    exceeded = (
+        bool(output_overruns)
+        or (elapsed is not None and elapsed > admission["duration_limit_minutes"] * 60)
+        or bounds["calls_including_unknown"] > budget["call_limit"]
+        or bounds["input_tokens_used_or_reserved"] > budget["input_token_limit"]
+        or bounds["cost_usd_used_or_reserved"] > budget["cost_limit_usd"]
+    )
+    body = {
+        "version": VERSION,
+        "protocol_sha256": expected_protocol_sha256,
+        "arm": arm,
+        "seed": seed,
+        "run_id": result["id"],
+        "status": result["status"],
+        "admission_sha256": rq.freeze(admission),
+        "saved_output_sha256": rq.freeze(result),
+        "usage": usage,
+        "budget_exceeded": exceeded,
+        "output_overrun_call_ids": output_overruns,
+        "wall_seconds": elapsed,
+        "wall_cap_verified": elapsed is not None,
+        "dispatch_output_cap_verified": (
+            wire["all_dispatch_caps_observed"] and not wire["dispatch_caps_above_reservation"]
+        ),
+        "wire_diagnostics": wire,
+        "process_diagnostics": _process_diagnostics(result),
+        "confirmatory_eligible": False,
+    }
+    return {**body, "sha256": rq.freeze(body)}

@@ -12,6 +12,8 @@ from typing import Any
 
 from sigma.local_config import load_local_config
 from sigma.projects import ProjectError
+from sigma.research_adaptive_schedule import diagnostics as adaptive_diagnostics
+from sigma.research_adaptive_schedule import enabled as adaptive_enabled
 from sigma.research_sessions import (
     _protocol_completion_recovery_plan,
     _read,
@@ -94,6 +96,45 @@ def _snapshot(entry: dict[str, Any]) -> dict[str, Any]:
         max(1, int(record.get("cycle_limit", 1))),
         max(strategy_rounds + step_rounds + [1]),
     )
+    progress: dict[str, Any] = {
+        "target_turns": 12,
+        "percent_complete": round(min(12, len(completed)) * 100 / 12),
+    }
+    if adaptive_enabled(record):
+        # This is a read-only view. The fixed legacy 12-slot recovery planner
+        # is not authorized to fill intentionally skipped adaptive slots.
+        report = adaptive_diagnostics(record)
+        settings = record.get("session_settings")
+        unlimited = isinstance(settings, dict) and settings.get("unlimited_turns") is True
+        strategies = record.get("strategy_ids")
+        cycles = record.get("cycle_limit")
+        target = None
+        accepted_within_ceiling = None
+        percent = None
+        if (
+            not unlimited
+            and type(cycles) is int
+            and cycles > 0
+            and isinstance(strategies, list)
+            and strategies
+            and all(isinstance(item, str) and item for item in strategies)
+            and len(set(strategies)) == len(strategies)
+        ):
+            target = 2 * cycles * len(strategies)
+            accepted_within_ceiling = sum(
+                strategy in strategies and type(cycle) is int and 1 <= cycle <= cycles
+                for strategy, _role, cycle in completed
+            )
+            percent = min(100, accepted_within_ceiling * 100 // target)
+        progress = {
+            "target_turns": target,
+            "accepted_turns_within_ceiling": accepted_within_ceiling,
+            "percent_complete": percent,
+            "progress_basis": "accepted role slots versus a ceiling, not scientific completion",
+            "unlimited_turns": unlimited,
+            "adaptive_schedule_diagnostics": report,
+            "batch_resume_supported": False,
+        }
     return {
         "name": entry["name"],
         "project_path": entry["project_path"],
@@ -101,8 +142,7 @@ def _snapshot(entry: dict[str, Any]) -> dict[str, Any]:
         "session_id": entry["session_id"],
         "status": record.get("status"),
         "accepted_turns": len(completed),
-        "target_turns": 12,
-        "percent_complete": round(min(12, len(completed)) * 100 / 12),
+        **progress,
         "round": round_number,
         "round_limit": int(record.get("cycle_limit", 3)),
         "calls_used": int(record.get("calls_used", 0)),
@@ -129,6 +169,11 @@ def _report(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 def _validate_resume(snapshot: dict[str, Any]) -> None:
     record = snapshot["_record"]
+    if adaptive_enabled(record):
+        raise ProjectError(
+            f"{snapshot['name']}: adaptive scheduling is outside the fixed 12-slot "
+            "batch recovery contract. Use ordinary Session Resume; --dry-run reports only."
+        )
     if snapshot["accepted_turns"] >= 12:
         return
     if record.get("status") in {"queued", "running"}:
@@ -337,7 +382,8 @@ def run(
         entries = _parse_spec(Path(spec_path).expanduser().resolve())
         snapshots = [_snapshot(entry) for entry in entries]
         for item in snapshots:
-            _validate_resume(item)
+            if not (dry_run and adaptive_enabled(item["_record"])):
+                _validate_resume(item)
         if dry_run:
             print(
                 json.dumps(

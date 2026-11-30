@@ -20,6 +20,16 @@ decisions belong in replaceable pure policies, not in research_sessions.py.
 | Diagnostics | session_observability, research_metrics, rq_experiment_packets | F: actual dispatch and decision evidence |
 
 Before: research_sessions owns both orchestration and coordinate_decision.
+
+```mermaid
+flowchart TD
+  S[research_sessions orchestration and inline continuation] --> C[existing context services]
+  S --> L[existing ledger and evidence services]
+  S --> B[existing budget and provider controls]
+  S --> W[existing persistence]
+  S --> V[existing Supervisor]
+```
+
 After: research_iteration owns the legacy algorithm and scoped immutable inputs;
 research_sessions adapts existing records and retains scientific and budget
 overrides. No provider, storage or scheduler import in the policy module.
@@ -67,6 +77,9 @@ flowchart TD
 | dispatch_checkpoint, selected question, artifact references | D context builder | D projects authorized relevant evidence; it cannot mutate the policy or bypass the hard wire guard |
 | LegacyInput.obligations (tuple of scoped review text) | C attention curator, B policy | C will extend this boundary with typed projection and canonical IDs, not replace the authoritative ledger |
 | ReopeningCondition | D evidence service, E scheduler | Stable scoped dependency and fingerprint; an acquisition failure is not scientific refutation |
+| IterationObservation / Opportunity / PriorAttempt / AdaptiveProposal | research_adaptive_iteration_records.build_checkpoint and selected_question | Policy sees frozen tuples, accepted-pair scope, and typed dependencies; validates candidates without importing persistence or providers |
+| iteration_checkpoint.proposal.adaptive | research_adaptive_schedule.after_pair; rq_architecture_profiles; rq experiment replay | Scoped accepted step IDs, candidate/review inventory, selected question, version and frozen revision; scheduler may defer but cannot change disposition or rerank |
+| role_context / iteration_dispatch | research_sessions._portfolio_context / _portfolio_role_call / _role_request_payload | Existing wire and budget guard remain authoritative; human priority is delivered via existing targeted interventions, never by adding a policy-generated role |
 
 Before extraction: orchestration directly implements coordinate_decision and reads mutable session state.
 After extraction: orchestration calls the record adapter, which constructs the immutable policy input;
@@ -84,16 +97,20 @@ now includes real Save As and bundle export/import checks, plus cancellation and
 Resume immediately after persisted predispatch, Investigator, Skeptic, decision,
 and pair commit boundaries, including reconstruction from the pre-cancellation durable image.
 An actual interrupted dispatch fixture verifies retained unknown budget liability on recovery.
-Exact-head test execution must establish their results. No adaptive policy is enabled. No
+Exact-head test execution must establish their results. Adaptive policy is disabled by default. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.
 
 ## #978 adaptive policy (opt-in, under implementation)
 
 `SIGMA_RESEARCH_ITERATION_POLICY=adaptive-v1` freezes the policy version and
-candidate/repeat limits (6 and 1) on a new paired non-Brainstorm session. The
-normal default remains legacy. The separate policy module consumes immutable
-opportunities and exact scoped prior attempts; the records adapter owns wire
+candidate/repeat limits (defaults 6 and 1) on a new paired non-Brainstorm
+session. The creation-only environment settings
+SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT (1–12) and
+SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT (1–4) are validated and persisted.
+Changing these settings cannot alter an existing session. The normal default
+remains legacy. The separate policy module consumes immutable
+opportunities and scoped prior attempts; the records adapter owns wire
 suggestions, provenance, and checkpoint serialization. No additional call is
 introduced. Two optional opportunity suggestions per role, with a legacy next
 question and an evidence-linked computational follow-up, fit the six-candidate
@@ -101,11 +118,35 @@ cap. An unselected suggestion remains in the accepted role output. A reported
 answered/stalled prior opportunity is an attention observation, not proof.
 
 This initial wiring applies a feasible selected question within the existing
-scientific/budget guards. A terminal proposal is saved for the scheduler ticket
-#981; it does not yet park or shorten the configured protocol. #980 owns durable
-cross-turn evidence dependency fingerprints. Semantic equivalence beyond exact
-scoped question/condition identity, actual provider-wire acceptance, and full
-adaptive recovery/negative cases remain to be verified under #978. Do not claim
+scientific/budget guards. A terminal proposal is consumed by the opt-in scheduler
+(#981); the legacy scheduler retains its configured protocol. #980 owns durable
+cross-turn evidence dependency fingerprints. New opt-in adaptive sessions freeze
+repeat_matching=1 in their existing
+iteration_policy_config. Missing repeat_matching means revision 0 (exact
+matching) and keeps historical sessions unchanged. Revision 1 recognizes
+only explicitly equivalent task frames ("Check whether", "Determine whether",
+"Test whether"; "Check", "Examine") with identical case-sensitive proposition
+and condition fingerprint, action mode and observable target. Accepted prior
+selection supplies the provenance; no fuzzy similarity or claim-level equivalence
+is inferred. Negation, changed variables/quantifiers and changed evidence
+conditions remain distinct. New eligible evidence citations from accepted role
+outputs also change the condition fingerprint. Dependency-bound question frames
+cannot be reintroduced by an unstructured or dependency-free paraphrase.
+Revision 1 identities and repetition checks also bind the specific dependency
+ID and condition, independently of the pair-wide evidence fingerprint. Two
+otherwise identical questions tied to different sources remain distinct; the
+original revision 0 identity and serialized checkpoint shape are unchanged.
+On replay, revision 1 validates all candidate IDs, review dispositions, bound
+and terminal/reopening consistency before reusing the exact selected question.
+The next role's context adds the selected mode and reason; explicit human
+priority overrides Supervisor process guidance without granting access or funds.
+The existing iteration.adaptive_proposed event links the committed artifact,
+accepted step IDs, policy revision, selected candidate/mode and bounded
+disposition codes. Reported past outcomes are not independent verification,
+and a selected target is projected, not a demonstrated advance.
+Arbitrary paraphrases are intentionally not classified. This is a conservative
+attention rule, not a scientific disposition. Production-wire and recovery
+coverage must establish behavior at the exact reviewed head. Do not claim
 research-quality improvement from policy fixtures.
 
 

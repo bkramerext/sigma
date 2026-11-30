@@ -1,6 +1,7 @@
 """Provider-free attention projection tests; integration remains in #979."""
 
 import asyncio
+import hashlib
 import json
 import os
 import unittest
@@ -900,6 +901,8 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual_by_id[archived]["status"], "unresolved")
                 if scenario == "valid":
                     self.assertEqual(saved["status"], "ended", saved.get("message"))
+                    self.assertEqual(skeptic_context["strategy"]["id"], strategy.id)
+                    self.assertNotIn("strategy_id", skeptic_context)
                     self.assertEqual(actual_by_id[canonical]["status"], "addressed")
                     self.assertEqual(
                         actual_by_id[canonical]["justification_status"], "accepted_exact_wire"
@@ -945,6 +948,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         added = [right for _, right in pairs] + cleanup + new_distinct
         self.assertEqual((len(retained), len(added)), (151, 48))
         measurements = {}
+        compacted_audits = 0
         with TemporaryDirectory() as directory:
             for arm, treatment, active_limit in (
                 ("control48", False, 48),
@@ -1159,6 +1163,53 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     (treatment, saved.get("message"), saved.get("strategy_runs"), len(requests)),
                 )
                 self.assertEqual(len(requests), 2)
+                for step, (_, sent_context, _) in zip(saved["steps"], requests, strict=True):
+                    step_audit = step["provider_input_audit"]
+                    originals = step_audit["evidence_provenance"][
+                        "historical_omission_metadata"
+                    ].get("attention_manifest_original", {})
+                    manifest = sent_context["context_manifest"]
+                    for location, values in originals.items():
+                        owner = manifest
+                        parts = location.split(".")
+                        field = parts[-1]
+                        if location.startswith("final_evidence_selection."):
+                            owner = manifest[parts[0]][parts[1]][parts[2]]
+                            field = "ids"
+                        else:
+                            owner = manifest[parts[0]]
+                            if location == "targeted_prior_findings.ids":
+                                field = "attention_omitted_ids"
+                        digest_key = f"{field}_original_sha256"
+                        if digest_key not in owner:
+                            continue
+                        self.assertEqual(
+                            owner[digest_key],
+                            hashlib.sha256(
+                                json.dumps(values, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                            ).hexdigest(),
+                        )
+                        self.assertEqual(owner[field], values[: len(owner[field])])
+                        self.assertEqual(
+                            len(values), len(owner[field]) + owner[f"{field}_not_listed_count"]
+                        )
+                        compacted_audits += 1
+                    if originals:
+                        exported = project_transfer.decode_bundle(
+                            json.loads(project_transfer.export_project(path))
+                        )
+                        exported_session = json.loads(
+                            exported[f"research-sessions/{session['id']}.json"]
+                        )
+                        exported_step = next(
+                            item for item in exported_session["steps"] if item["id"] == step["id"]
+                        )
+                        self.assertEqual(
+                            exported_step["provider_input_audit"]["evidence_provenance"][
+                                "historical_omission_metadata"
+                            ]["attention_manifest_original"],
+                            originals,
+                        )
                 self.assertEqual(len(saved["prior_session_obligations"]), 199)
                 self.assertEqual(history_path.read_bytes(), original_bytes)
                 role, context, wire = requests[0]
@@ -1235,6 +1286,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         after_by_id[original["obligation_id"]]["text"], original["text"]
                     )
+            self.assertGreater(compacted_audits, 0)
             self.assertGreater(measurements["curated48"][2], measurements["control48"][2])
             self.assertLess(measurements["curated48"][0], measurements["control80"][0])
             self.assertLess(measurements["curated48"][1], measurements["control80"][1])
