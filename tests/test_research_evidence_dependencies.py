@@ -225,13 +225,19 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(
             acquisition_decision(
-                acquisition_history([prior]), key="key", condition="condition", request_id="request-a"
+                acquisition_history([prior]),
+                key="key",
+                condition="condition",
+                request_id="request-a",
             )[0],
             "suppress_unchanged_blocker",
         )
         self.assertEqual(
             acquisition_decision(
-                acquisition_history([prior]), key="key", condition="condition", request_id="request-b"
+                acquisition_history([prior]),
+                key="key",
+                condition="condition",
+                request_id="request-b",
             )[0],
             "bounded_transient_retry",
         )
@@ -245,7 +251,10 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
         pending = {**prior, "status": "pending"}
         self.assertEqual(
             acquisition_decision(
-                acquisition_history([pending]), key="key", condition="condition", request_id="request-b"
+                acquisition_history([pending]),
+                key="key",
+                condition="condition",
+                request_id="request-b",
             )[0],
             "suppress_uncertain_delivery",
         )
@@ -289,7 +298,13 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             acquisition_decision(
                 acquisition_history(
-                    [{"dependency_key": "key", "acquisition_condition": old, "status": "unavailable"}]
+                    [
+                        {
+                            "dependency_key": "key",
+                            "acquisition_condition": old,
+                            "status": "unavailable",
+                        }
+                    ]
                 ),
                 key="key",
                 condition=condition,
@@ -861,7 +876,9 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     changed["strategy"]["id"] = str(uuid4())
                 else:
                     snapshot.pop("verification_dependency_version")
-                annotate_verification_outcomes(verification_context_facts(snapshot, changed), changed)
+                annotate_verification_outcomes(
+                    verification_context_facts(snapshot, changed), changed
+                )
                 self.assertNotIn("verification_dependency_outcomes", changed)
             with self.assertRaises(ProjectError):
                 verification_enabled({**final, "verification_dependency_version": "unknown"})

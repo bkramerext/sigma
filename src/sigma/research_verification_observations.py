@@ -274,10 +274,9 @@ def annotate_verification_outcomes(facts: VerificationFacts, context: dict[str, 
         return
     context.pop("verification_dependency_outcomes", None)
     strategy = context.get("strategy")
-    if (
-        (isinstance(strategy, dict) and strategy.get("id") != facts.strategy_id)
-        or context.get("investigator_step_id") != facts.investigator_step_id
-    ):
+    if (isinstance(strategy, dict) and strategy.get("id") != facts.strategy_id) or context.get(
+        "investigator_step_id"
+    ) != facts.investigator_step_id:
         return
     strategy_id = facts.strategy_id
     project_id, session_id = facts.project_id, facts.session_id
