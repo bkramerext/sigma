@@ -715,11 +715,12 @@ def check_browser_pdf_ci_distribution() -> None:
     browser_workflow = (ROOT / ".github/workflows/browser-verification.yml").read_text(
         encoding="utf-8"
     )
-    assert "group: ['1', '2', '3']" in browser_workflow
-    assert "Browser acceptance (${{ matrix.group }}/3)" in browser_workflow
-    assert "Require all three browser groups to pass" in browser_workflow
+    assert "group: ['1', '2', '3', '4']" in browser_workflow
+    assert "Browser acceptance (${{ matrix.group }}/4)" in browser_workflow
+    assert "Require all four browser groups to pass" in browser_workflow
     assert "needs: browser" in browser_workflow
-    assert "matrix.group == '3'" in browser_workflow
+    for group in range(1, 5):
+        assert f"matrix.group == '{group}'" in browser_workflow
     scripts = (
         "issue525_project_diagnostics.py",
         "guest_samples.py",
@@ -737,7 +738,7 @@ def check_browser_pdf_ci_distribution() -> None:
     )
     for filename in scripts:
         assert browser_workflow.count(f"python browser_checks/{filename}") == 1, filename
-    # Both evidence uploads must include third-group collaboration output.
+    # Both evidence uploads must include the relocated collaboration output.
     assert browser_workflow.count("            /tmp/collaboration-local-accounts.log") == 2
     assert "pipefail" in browser_workflow
 

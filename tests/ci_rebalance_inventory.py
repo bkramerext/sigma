@@ -33,7 +33,7 @@ def _read(path: str) -> str:
 def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
     seen_owners = set()
     seen_timing = set()
-    blocks = re.split(r"(?=^      - (?:name: |uses:))", text, flags=re.M)
+    blocks = re.split(r"(?=^      - (?:name: |uses:))", text, flags=re.MULTILINE)
     for index, block in enumerate(blocks):
         match = re.match(r"      - name: (.+)\n", block)
         if not match:
@@ -112,7 +112,7 @@ def check_ci_rebalance_inventory() -> None:
         "                owner = 8\n"
         '            elif "tests/research_sessions_part4.py" in step:\n'
         "                owner = 4",
-        '            elif "tests/sage_execution.py" in step:\n' "                owner = 1",
+        '            elif "tests/sage_execution.py" in step:\n                owner = 1',
     )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
 
