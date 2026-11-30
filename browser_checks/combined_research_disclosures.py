@@ -196,6 +196,16 @@ def main():
                     ):
                         route.fulfill(status=404, json={"error": "Read-only disclosure fixture"})
                         return
+                    if (
+                        request.method == "GET"
+                        and target.path == "/api/projects/research-presence"
+                        and request.url.startswith(ui_url + "/api/")
+                    ):
+                        # Keep the real streaming response on the configured Vite proxy.
+                        route.continue_(
+                            headers={**request.headers, "origin": "http://127.0.0.1:5173"}
+                        )
+                        return
                     if request.url.startswith(ui_url + "/api/"):
                         # Match the isolated knowledge browser fixture: forward only
                         # local API requests with the already trusted dev origin.
