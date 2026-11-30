@@ -133,6 +133,15 @@ class IterationContractTests(unittest.TestCase):
             first["action_id"],
             dispatch_checkpoint(scope, "skeptic", "Check boundary", [])["action_id"],
         )
+        for role, question, basis, version in (
+            ("third_agent", "Check boundary", [], "legacy-v1"),
+            ("investigator", "", [], "legacy-v1"),
+            ("investigator", "Check boundary", [None], "legacy-v1"),
+            ("investigator", "Check boundary", [], "unknown-policy"),
+        ):
+            with self.assertRaises(ValueError):
+                dispatch_checkpoint(scope, role, question, basis, policy_version=version)
+        self.assertEqual(record, original)
 
     def test_legacy_decision_cases(self):
         cases = [
@@ -152,19 +161,30 @@ class IterationContractTests(unittest.TestCase):
         )
 
     def test_policy_import_boundary(self):
-        path = Path(__file__).resolve().parents[1] / "src/sigma/research_iteration.py"
-        imports = [
-            node
-            for node in ast.walk(ast.parse(path.read_text()))
-            if isinstance(node, (ast.Import, ast.ImportFrom))
-        ]
-        self.assertTrue(
-            all(
-                isinstance(node, ast.ImportFrom)
-                and node.module in {"__future__", "dataclasses", "typing"}
-                for node in imports
-            )
-        )
+        root = Path(__file__).resolve().parents[1] / "src/sigma"
+        permitted = {
+            "research_iteration.py": {"__future__", "dataclasses", "typing"},
+            "research_adaptive_iteration.py": {
+                "__future__",
+                "dataclasses",
+                "hashlib",
+                "typing",
+                "sigma.research_iteration",
+            },
+        }
+        for filename, allowed in permitted.items():
+            with self.subTest(module=filename):
+                imports = [
+                    node
+                    for node in ast.walk(ast.parse((root / filename).read_text()))
+                    if isinstance(node, (ast.Import, ast.ImportFrom))
+                ]
+                self.assertTrue(
+                    all(
+                        isinstance(node, ast.ImportFrom) and node.module in allowed
+                        for node in imports
+                    )
+                )
 
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):

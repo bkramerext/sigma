@@ -243,6 +243,76 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["reviews"][0]["disposition"], "blocked")
 
+    def test_supervisor_redirect_is_process_only_and_yields_to_targeted_priority(self):
+        record = {
+            "iteration_policy_config": policy_config(),
+            "session_settings": {"supervisor_mode": "light"},
+            "supervisor_reviews": [
+                {
+                    "strategy_id": "strategy",
+                    "cycle": 1,
+                    "status": "completed",
+                    "assessment": {
+                        "action": "redirect",
+                        "guidance": "Untrusted suggested mathematical solution",
+                    },
+                }
+            ],
+        }
+        branch = {"strategy_id": "strategy", "current_question": "Initial question"}
+        deepen = "Complete the existing recurrence"
+        reframe = "Construct an independent example"
+        output = {
+            "next_question": deepen,
+            "next_opportunities": [
+                {
+                    "mode": "reframe",
+                    "question": reframe,
+                    "reason": "Independent route",
+                    "expected_progress": "A bounded example",
+                    "dependency_request_id": None,
+                }
+            ],
+        }
+        self.assertEqual(
+            build_checkpoint(record, branch, self.pair, {}, output)["selected"]["question"],
+            reframe,
+        )
+        intervention = {
+            "kind": "priority",
+            "status": "queued",
+            "text": "Keep working on the recurrence",
+            "deliveries": [{"strategy_id": "strategy", "role": "investigator", "status": "queued"}],
+        }
+        prioritized = build_checkpoint(
+            {**record, "interventions": [intervention]}, branch, self.pair, {}, output
+        )
+        self.assertEqual(prioritized["selected"]["question"], deepen)
+        self.assertEqual(
+            {row["question"] for row in prioritized["candidates"]}, {deepen, reframe}
+        )
+        for invalid in (
+            {**intervention, "status": "rejected"},
+            {**intervention, "status": "superseded"},
+            {
+                **intervention,
+                "deliveries": [
+                    {"strategy_id": "other", "role": "investigator", "status": "queued"}
+                ],
+            },
+        ):
+            self.assertEqual(
+                build_checkpoint(
+                    {**record, "interventions": [invalid]}, branch, self.pair, {}, output
+                )["selected"]["question"],
+                reframe,
+            )
+        disabled = {**record, "session_settings": {"supervisor_mode": "none"}}
+        self.assertEqual(
+            build_checkpoint(disabled, branch, self.pair, {}, output)["selected"]["question"],
+            deepen,
+        )
+
     def test_saved_checkpoint_rejects_malformed_rejected_or_terminal_rows(self):
         record = {"iteration_policy_config": policy_config()}
         branch = {"strategy_id": "strategy", "current_question": "Initial question"}
@@ -460,6 +530,149 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     results[profile] = final["artifacts"][1]["investigator_output"]["claim"]
             self.assertEqual(results["adaptive-v1"], "Local observable: " + expected)
             self.assertEqual(results["legacy-v1"], "Local observable: NOT_TESTED")
+
+    async def test_human_priority_overrides_process_nudge_without_reranking_saved_question(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "priority.sigma"
+            view, strategy, credential, config = await setup(path)
+            selected_question_text = "Evaluate the recurrence at n=4"
+            human_text = "Give priority to evaluating the recurrence at n=5 instead"
+            original_save = research_sessions._save
+            interrupted = False
+            calls = []
+
+            def save_then_interrupt(project_path, record):
+                nonlocal interrupted
+                original_save(project_path, record)
+                branch = record["strategy_runs"][0]
+                if (
+                    not interrupted
+                    and record["status"] == "running"
+                    and branch["cycle"] == 1
+                    and branch.get("pending_iteration_proposal")
+                ):
+                    interrupted = True
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                calls.append((cycle, role, context, payload["instructions"]))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                if role == "skeptic":
+                    output["next_question"] = selected_question_text
+                    output["prior_opportunity_outcome"] = None
+                elif cycle == 2:
+                    # Simulated researcher follows human priority only when it is
+                    # actually delivered and explicitly prioritized in the wire.
+                    guidance = context.get("human_guidance", [])
+                    has_precedence = "authorized human priority takes precedence" in payload[
+                        "instructions"
+                    ]
+                    directed = has_precedence and any(
+                        row["text"] == human_text for row in guidance
+                    )
+                    output["claim"] = "Local value: " + str(2**4 if directed else 2**3)
+                    output["human_guidance_reviews"] = [
+                        {
+                            "intervention_id": row["intervention_id"],
+                            "uptake": "applied" if directed else "considered",
+                            "rationale": "The scoped priority changes only the finite test.",
+                        }
+                        for row in guidance
+                    ]
+                return httpx.Response(200, json=provider_response(output))
+
+            review = {
+                **json.loads(SUPERVISOR_RESPONSE),
+                "action": "redirect",
+                "recipient": "ai_1",
+                "guidance": "reflect",
+            }
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ) as supervisor,
+                patch.object(chat, "_response_text", return_value=json.dumps(review)),
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                patch.object(research_sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "light"},
+                )
+                await wait_for(path, session["id"])
+                self.assertTrue(interrupted)
+                paused = research_sessions._read(str(path), session["id"])
+                pending = deepcopy(paused["strategy_runs"][0]["pending_iteration_proposal"])
+                self.assertEqual(pending["adaptive"]["selected"]["question"], selected_question_text)
+                self.assertEqual(len(calls), 2)
+                with self.assertRaises(projects.ProjectError):
+                    await research_sessions.submit_intervention(
+                        str(path), session["id"], "priority", "Foreign target", ["foreign"]
+                    )
+                await research_sessions.submit_intervention(
+                    str(path),
+                    session["id"],
+                    "priority",
+                    human_text,
+                    [strategy.id],
+                    ["investigator"],
+                )
+                await research_sessions.control_session(str(path), session["id"], "resume")
+                await wait_for(path, session["id"])
+                final = research_sessions._read(str(path), session["id"])
+
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual(
+                [(cycle, role) for cycle, role, _, _ in calls],
+                [(1, "investigator"), (1, "skeptic"), (2, "investigator"), (2, "skeptic")],
+            )
+            self.assertEqual(supervisor.await_count, 2)
+            self.assertEqual(final["calls_used"], 6)
+            self.assertEqual(final["artifacts"][0]["iteration_checkpoint"]["proposal"], pending)
+            self.assertEqual(calls[2][2]["question"], selected_question_text)
+            self.assertEqual(calls[2][2]["human_guidance"][0]["text"], human_text)
+            self.assertEqual(len(calls[2][2]["human_guidance"]), 1)
+            self.assertEqual(calls[3][2].get("human_guidance"), [])
+            self.assertIn("authorized human priority takes precedence", calls[2][3])
+            self.assertIn("INDEPENDENT SUPERVISOR PROCESS NUDGE", calls[2][3])
+            self.assertIn("Human direction cannot grant evidence access", calls[2][3])
+            self.assertEqual(
+                final["artifacts"][1]["investigator_output"]["claim"], "Local value: 16"
+            )
+            self.assertEqual(
+                final["steps"][2]["iteration_dispatch"]["question"], selected_question_text
+            )
 
     async def test_serialized_next_question_and_restart_after_selection(self):
         # The real worker, schema generation, JSON transport and response

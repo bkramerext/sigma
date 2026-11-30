@@ -4735,11 +4735,24 @@ def _role_request_payload(
             role=role,
             strategy_id=record.get("strategy_id"),
         )
+    instructions = _role_instructions(role, instructions_context)
+    if (
+        record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION
+        and record.get("iteration_policy_config", {}).get("repeat_matching") == 1
+        and any(item.get("kind") == "priority" for item in context.get("human_guidance", []))
+    ):
+        instructions += (
+            " A supplied authorized human priority takes precedence over the selected "
+            "opportunity and nonbinding Supervisor process nudge. Preserve the recorded "
+            "question as provenance and explain any change through human_guidance_reviews. "
+            "Human direction cannot grant evidence access, change the budget, or relax "
+            "verification requirements."
+        )
     payload: dict[str, Any] = {
         "model": record["model"],
         "store": False,
         "reasoning": {"effort": record["reasoning_effort"]},
-        "instructions": _role_instructions(role, instructions_context),
+        "instructions": instructions,
         "input": input_text,
         "text": {
             "format": {

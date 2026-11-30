@@ -20,6 +20,16 @@ decisions belong in replaceable pure policies, not in research_sessions.py.
 | Diagnostics | session_observability, research_metrics, rq_experiment_packets | F: actual dispatch and decision evidence |
 
 Before: research_sessions owns both orchestration and coordinate_decision.
+
+```mermaid
+flowchart TD
+  S[research_sessions orchestration and inline continuation] --> C[existing context services]
+  S --> L[existing ledger and evidence services]
+  S --> B[existing budget and provider controls]
+  S --> W[existing persistence]
+  S --> V[existing Supervisor]
+```
+
 After: research_iteration owns the legacy algorithm and scoped immutable inputs;
 research_sessions adapts existing records and retains scientific and budget
 overrides. No provider, storage or scheduler import in the policy module.
@@ -67,6 +77,9 @@ flowchart TD
 | dispatch_checkpoint, selected question, artifact references | D context builder | D projects authorized relevant evidence; it cannot mutate the policy or bypass the hard wire guard |
 | LegacyInput.obligations (tuple of scoped review text) | C attention curator, B policy | C will extend this boundary with typed projection and canonical IDs, not replace the authoritative ledger |
 | ReopeningCondition | D evidence service, E scheduler | Stable scoped dependency and fingerprint; an acquisition failure is not scientific refutation |
+| IterationObservation / Opportunity / PriorAttempt / AdaptiveProposal | research_adaptive_iteration_records.build_checkpoint and selected_question | Policy sees frozen tuples, accepted-pair scope, and typed dependencies; validates candidates without importing persistence or providers |
+| iteration_checkpoint.proposal.adaptive | research_adaptive_schedule.after_pair; rq_architecture_profiles; rq experiment replay | Scoped accepted step IDs, candidate/review inventory, selected question, version and frozen revision; scheduler may defer but cannot change disposition or rerank |
+| role_context / iteration_dispatch | research_sessions._portfolio_context / _portfolio_role_call / _role_request_payload | Existing wire and budget guard remain authoritative; human priority is delivered via existing targeted interventions, never by adding a policy-generated role |
 
 Before extraction: orchestration directly implements coordinate_decision and reads mutable session state.
 After extraction: orchestration calls the record adapter, which constructs the immutable policy input;
