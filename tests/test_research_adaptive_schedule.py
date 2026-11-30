@@ -151,10 +151,35 @@ class ScheduleTests(unittest.TestCase):
                 record, {**branch, "adaptive_schedule": reparked}, context, time_remaining=True
             )
         )
+        fresh = [{"intervention_id": "new-guidance", "text": "Try a different approach"}]
+        redirected = human_reopening(
+            record, {**branch, "adaptive_schedule": reparked}, fresh, time_remaining=True
+        )
+        assert redirected is not None
+        self.assertEqual(redirected["reopening_reason"], "fresh_targeted_human_guidance")
+        self.assertNotIn("question", redirected)
+        self.assertNotIn("reopening_condition_fingerprints", redirected)
+        self.assertNotIn("reopening_qualification", redirected)
+        self.assertNotIn("repark_reason", redirected)
+        self.assertEqual(redirected["blocked_question"], context["question"])
+        self.assertEqual(redirected["rejected_preview_fingerprints"], ["new-condition"])
+        guidance_repark = recheck_reopened_dispatch(
+            {**branch, "status": "queued", "adaptive_schedule": redirected},
+            {**context, "human_guidance": []},
+        )
+        assert guidance_repark is not None
         changed = {
             **context,
             "context_retrieval_results": [{**row, "condition_fingerprint": "newer-condition"}],
         }
+        evidence_again = evidence_reopening(
+            record, {**branch, "adaptive_schedule": guidance_repark}, changed, time_remaining=True
+        )
+        assert evidence_again is not None
+        self.assertEqual(evidence_again["question"], context["question"])
+        self.assertNotIn("reopening_intervention_ids", evidence_again)
+        self.assertNotIn("repark_reason", evidence_again)
+        self.assertEqual(evidence_again["observed_guidance_ids"], ["new-guidance"])
         self.assertIsNotNone(
             evidence_reopening(
                 record, {**branch, "adaptive_schedule": reparked}, changed, time_remaining=True

@@ -118,6 +118,23 @@ def reopening_eligible(
     return not (isinstance(hard, dict) and hard.get("blocked_reason"))
 
 
+def _fresh_reopening_state(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """Retain the parked dependency and rejected previews, not the last attempt's basis."""
+    return {
+        key: value
+        for key, value in decision.items()
+        if key
+        not in {
+            "question",
+            "reopening_reason",
+            "reopening_intervention_ids",
+            "reopening_condition_fingerprints",
+            "reopening_qualification",
+            "repark_reason",
+        }
+    }
+
+
 def human_reopening(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
@@ -141,7 +158,7 @@ def human_reopening(
     if not fresh:
         return None
     return {
-        **decision,
+        **_fresh_reopening_state(decision),
         "state": "reopened",
         "reopening_reason": "fresh_targeted_human_guidance",
         "reopening_intervention_ids": sorted(set(fresh)),
@@ -206,7 +223,7 @@ def evidence_reopening(
     if fingerprints == decision.get("rejected_preview_fingerprints"):
         return None
     return {
-        **decision,
+        **_fresh_reopening_state(decision),
         "state": "reopened",
         "question": question,
         "reopening_reason": "matching_dependency_available_in_final_context_preview",
