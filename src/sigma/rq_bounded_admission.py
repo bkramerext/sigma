@@ -1,0 +1,346 @@
+"""Local, durable single-session matched-arm identity and admission fence.
+
+The registry is private local operator state, never a project export. A claim
+without a saved session remains consumed after a crash. No provider calls or
+scientific certification occur here.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from sigma.projects import ProjectError, local_projects_root
+from sigma.research_method_sources import methodology_digest
+from sigma.rq_benchmarks import freeze
+
+VERSION = "rq-bounded-arm-v1"
+KEY = "matched_arm_admission"
+_INTEGER_LIMITS = ("call_limit", "input_token_limit", "output_tokens_per_call")
+_AMOUNT_LIMITS = ("cost_limit_usd", "input_price_per_million", "output_price_per_million")
+_FIELDS = {
+    "version",
+    "slot_id",
+    "manifest_digest",
+    "source_digest",
+    "project_id",
+    "project_path",
+    "session_id",
+    "idempotency_key",
+    "model",
+    "reasoning_effort",
+    "identity_hash",
+    "mode",
+    "funding_source",
+    "deadline_at",
+    "limits",
+    "guard_state_hash",
+    "strategy_ids",
+    "settings_digest",
+    "controls_digest",
+    "admission_digest",
+}
+
+
+def _uuid(value: Any) -> bool:
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _hex(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _amount(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _deadline(value: Any) -> datetime:
+    try:
+        if not isinstance(value, str):
+            raise TypeError
+        result = datetime.fromisoformat(value)
+        if result.utcoffset() != UTC.utcoffset(None):
+            raise ValueError
+        return result
+    except (TypeError, ValueError) as exc:
+        raise ProjectError("Bounded arm requires an absolute UTC deadline") from exc
+
+
+def _path(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise ProjectError("Bounded arm project path is invalid")
+    path = Path(value)
+    root = local_projects_root()
+    if not path.is_absolute() or str(path.resolve()) != value or not path.is_relative_to(root):
+        raise ProjectError("Bounded arm requires a canonical local project path")
+    if not path.exists() or path == root:
+        raise ProjectError("Bounded arm project is unavailable")
+    return value
+
+
+def validate_marker(marker: Any) -> dict[str, Any]:
+    """Validate structure and content identity; this alone is not admission."""
+    if not isinstance(marker, dict) or set(marker) != _FIELDS or marker.get("version") != VERSION:
+        raise ProjectError("Invalid bounded arm marker")
+    if not all(
+        _uuid(marker[key]) for key in ("slot_id", "project_id", "session_id", "idempotency_key")
+    ):
+        raise ProjectError("Bounded arm identities must be canonical UUIDs")
+    if not all(
+        _hex(marker[key])
+        for key in (
+            "manifest_digest",
+            "source_digest",
+            "identity_hash",
+            "guard_state_hash",
+            "settings_digest",
+            "controls_digest",
+            "admission_digest",
+        )
+    ):
+        raise ProjectError("Invalid bounded arm digest")
+    _path(marker["project_path"])
+    _deadline(marker["deadline_at"])
+    if marker["mode"] != "api_key" or marker["funding_source"] != "api_key":
+        raise ProjectError("Bounded arms require local API-key funding")
+    if any(
+        not isinstance(marker[key], str) or not marker[key]
+        for key in ("model", "reasoning_effort")
+    ):
+        raise ProjectError("Invalid bounded arm model or effort")
+    strategies = marker["strategy_ids"]
+    if (
+        not isinstance(strategies, list)
+        or not strategies
+        or not all(_uuid(item) for item in strategies)
+        or len(set(strategies)) != len(strategies)
+    ):
+        raise ProjectError("Invalid bounded arm strategy roster")
+    limits = marker["limits"]
+    required = set(_INTEGER_LIMITS) | set(_AMOUNT_LIMITS)
+    if (
+        not isinstance(limits, dict)
+        or not required <= set(limits)
+        or set(limits) - required - {"total_output_token_limit"}
+    ):
+        raise ProjectError("Invalid bounded arm limits")
+    integer_limits = list(_INTEGER_LIMITS)
+    if "total_output_token_limit" in limits:
+        integer_limits.append("total_output_token_limit")
+    if any(type(limits[key]) is not int or limits[key] <= 0 for key in integer_limits):
+        raise ProjectError("Bounded arm token and call caps must be positive integers")
+    if not all(_amount(limits[key]) for key in _AMOUNT_LIMITS) or limits["cost_limit_usd"] <= 0:
+        raise ProjectError("Bounded arm rates and cost cap are invalid")
+    if freeze({key: value for key, value in marker.items() if key != "admission_digest"}) != marker[
+        "admission_digest"
+    ]:
+        raise ProjectError("Bounded arm marker digest differs")
+    return deepcopy(marker)
+
+
+def freeze_marker(fields: dict[str, Any]) -> dict[str, Any]:
+    """Construct a marker from independently frozen operator input, not a run."""
+    if "admission_digest" in fields:
+        raise ProjectError("Bounded arm marker already has a digest")
+    body = {**fields, "version": VERSION}
+    return validate_marker({**body, "admission_digest": freeze(body)})
+
+
+@contextmanager
+def _locked_registry(*, create: bool = False) -> Iterator[Path | None]:
+    root = local_projects_root()
+    directory = root / ".rq-bounded-arms"
+    if create:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    if not directory.exists() and not directory.is_symlink():
+        yield None
+        return
+    if (
+        directory.is_symlink()
+        or not directory.is_dir()
+        or directory.stat().st_uid != os.geteuid()
+        or directory.stat().st_mode & 0o077
+    ):
+        raise ProjectError("Bounded arm registry is not private local storage")
+    fd = os.open(directory / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield directory
+    finally:
+        os.close(fd)
+
+
+def _read_entry(path: Path) -> dict[str, Any]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            entry = json.load(stream)
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"marker", "claimed"}
+            or type(entry["claimed"]) is not bool
+        ):
+            raise ValueError
+        marker = validate_marker(entry["marker"])
+        if path.name != marker["slot_id"] + ".json":
+            raise ValueError
+        return {"marker": marker, "claimed": entry["claimed"]}
+    except (OSError, TypeError, ValueError) as exc:
+        raise ProjectError("Bounded arm registry entry is unreadable") from exc
+
+
+def _entries(directory: Path) -> list[dict[str, Any]]:
+    return [_read_entry(path) for path in sorted(directory.glob("*.json"))]
+
+
+def _write_entry(directory: Path, entry: dict[str, Any]) -> None:
+    target = directory / (entry["marker"]["slot_id"] + ".json")
+    fd, name = tempfile.mkstemp(dir=directory, prefix=".pending-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(entry, stream, sort_keys=True, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, target)
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def register_arm(marker: dict[str, Any]) -> None:
+    """Explicit local administrator registration before session admission.
+
+    One project identity and canonical path per arm; no overwrite or reset.
+    """
+    marker = validate_marker(marker)
+    if _deadline(marker["deadline_at"]) <= datetime.now(UTC):
+        raise ProjectError("Bounded arm deadline has expired")
+    with _locked_registry(create=True) as directory:
+        if directory is None:
+            raise ProjectError("Bounded arm registry unavailable")
+        for entry in _entries(directory):
+            previous = entry["marker"]
+            if any(
+                previous[key] == marker[key]
+                for key in ("slot_id", "project_id", "project_path", "session_id", "idempotency_key")
+            ):
+                raise ProjectError("Bounded arm slot or project is already registered")
+        _write_entry(directory, {"marker": marker, "claimed": False})
+
+
+def registered_arm(path: str, project_id: str) -> dict[str, Any] | None:
+    """Find a local registration by either identity or canonical project path."""
+    with _locked_registry() as directory:
+        if directory is None:
+            return None
+        for entry in _entries(directory):
+            marker = entry["marker"]
+            if marker["project_id"] == project_id or marker["project_path"] == path:
+                if marker["project_id"] != project_id or marker["project_path"] != path:
+                    raise ProjectError("Bounded arm project was relocated or rekeyed")
+                return marker
+    return None
+
+
+def claim_arm(marker: dict[str, Any]) -> None:
+    """Consume an exact registered slot durably before any external dispatch."""
+    marker = validate_marker(marker)
+    if _deadline(marker["deadline_at"]) <= datetime.now(UTC):
+        raise ProjectError("Bounded arm deadline has expired")
+    with _locked_registry() as directory:
+        if directory is None:
+            raise ProjectError("Bounded arm registry unavailable")
+        target = directory / (marker["slot_id"] + ".json")
+        entry = _read_entry(target)
+        if entry["marker"] != marker or entry["claimed"]:
+            raise ProjectError("Bounded arm slot is changed or already consumed")
+        _write_entry(directory, {"marker": marker, "claimed": True})
+
+
+def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -> None:
+    """Check frozen saved identity, funding, source and authoritative caps."""
+    for field in (
+        "project_id",
+        "project_path",
+        "idempotency_key",
+        "model",
+        "reasoning_effort",
+        "identity_hash",
+        "mode",
+        "funding_source",
+        "deadline_at",
+        "guard_state_hash",
+        "strategy_ids",
+    ):
+        if record.get(field) != marker[field]:
+            raise ProjectError("Bounded arm saved identity or configuration changed")
+    if path != marker["project_path"] or record.get("id") != marker["session_id"]:
+        raise ProjectError("Bounded arm saved session was relocated or rekeyed")
+    if (
+        record.get("cloud_sponsored") is not False
+        or record.get("scheduler_version") != 2
+        or not record.get("strategy_runs")
+        or freeze({"settings": record.get("session_settings")}) != marker["settings_digest"]
+    ):
+        raise ProjectError("Bounded arm saved execution policy changed")
+    sources = record.get("research_method_sources")
+    if (
+        not isinstance(sources, dict)
+        or sources.get("sha256") != marker["source_digest"]
+        or methodology_digest(sources) != marker["source_digest"]
+    ):
+        raise ProjectError("Bounded arm frozen source snapshot changed")
+    ledger = record.get("hard_budget_ledger")
+    limits = marker["limits"]
+    if (
+        not isinstance(ledger, dict)
+        or ledger.get("strict_output_cap") is not True
+        or any(ledger.get(key) != value for key, value in limits.items())
+        or ("total_output_token_limit" in ledger) != ("total_output_token_limit" in limits)
+        or record.get("call_limit") != limits["call_limit"]
+        or record.get("output_token_limit") != limits["output_tokens_per_call"]
+        or record.get("maximum_input_tokens_per_session") != limits["input_token_limit"]
+        or record.get("maximum_estimated_cost_usd") != limits["cost_limit_usd"]
+    ):
+        raise ProjectError("Bounded arm authoritative hard budget changed")
+
+
+def validate_saved_arm(
+    record: dict[str, Any], path: str, *, check_deadline: bool = True
+) -> dict[str, Any]:
+    """Positive validation at resume and dispatch, not a permission from a key."""
+    marker = validate_marker(record.get(KEY))
+    with _locked_registry() as directory:
+        if directory is None:
+            raise ProjectError("Bounded arm registry unavailable")
+        entry = _read_entry(directory / (marker["slot_id"] + ".json"))
+        if entry["marker"] != marker or not entry["claimed"]:
+            raise ProjectError("Bounded arm claim is absent or changed")
+    validate_record(marker, record, path)
+    if check_deadline and _deadline(marker["deadline_at"]) <= datetime.now(UTC):
+        raise ProjectError("Bounded arm deadline has expired")
+    return marker
