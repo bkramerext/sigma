@@ -17,7 +17,13 @@ from typing import Any, TypeGuard, cast
 
 from sigma import rq_benchmarks as rq
 from sigma import session_observability as obs
-from sigma.research_budget import BudgetExceeded, new_ledger, reserve_before_dispatch, totals
+from sigma.research_budget import (
+    INPUT_TOKEN_OVERHEAD_PER_CALL,
+    BudgetExceeded,
+    new_ledger,
+    reserve_before_dispatch,
+    totals,
+)
 from sigma.rq_architecture_profiles import profiles
 
 VERSION = "rq-matched-run-v1"
@@ -537,6 +543,15 @@ def saved_response_identities(record: dict[str, Any]) -> tuple[set[str], bool]:
     return identities, complete and not gap and ledger_ids == observed_calls
 
 
+def _unique_request_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Ambiguous duplicate external request field")
+        fields[key] = value
+    return fields
+
+
 def _recorded_external_request(
     row: dict[str, Any], budget: dict[str, Any]
 ) -> tuple[int | None, bool]:
@@ -550,18 +565,34 @@ def _recorded_external_request(
     if sha256(raw).hexdigest() != digest:
         raise ValueError("Changed external request evidence")
     try:
-        request = json.loads(body)
+        request = json.loads(body, object_pairs_hook=_unique_request_fields)
     except ValueError as exc:
-        raise ValueError("Malformed external request body") from exc
+        raise ValueError("Malformed or ambiguous external request body") from exc
     if not isinstance(request, dict):
-        raise ValueError("Malformed external request body")
-    cap = request.get("max_output_tokens")
-    if not _integer(cap) or cap < 1:
-        return None, False
+        raise TypeError("Malformed external request body")
+    value = request.get("max_output_tokens")
+    cap = value if _integer(value) and value > 0 else None
     if row["purpose"] == "independent_review":
         # Reviewer resources are outside the frozen treatment cap.
         return cap, False
-    exceeded = cap > budget["output_tokens_per_call"]
+    # A missing output cap cannot erase independently observable input liability.
+    input_bound = len(raw) + INPUT_TOKEN_OVERHEAD_PER_CALL
+    input_cost = input_bound * budget["input_price_per_million"] / 1_000_000
+    exceeded = (
+        input_bound > budget["input_token_limit"]
+        or input_cost > budget["cost_limit_usd"] + 1e-9
+    )
+    if row["status"] in ("settled", "rejected"):
+        exceeded = exceeded or row["input_tokens"] > input_bound
+    else:
+        exceeded = (
+            exceeded
+            or row["input_token_bound"] < input_bound
+            or row["cost_bound_usd"] + 1e-9 < input_cost
+        )
+    if cap is None:
+        return None, exceeded
+    exceeded = exceeded or cap > budget["output_tokens_per_call"]
     # Reuse the actual reservation formula on an empty ledger. Even an empty
     # arm could not admit this request if this check fails. It cannot establish
     # the state of the shared arm immediately before historical dispatch.
@@ -645,9 +676,7 @@ def account_experiment_usage(
         categories = recorded["categories"]
     elif expected_sha256 is not None:
         raise ValueError("Missing registered overhead inventory")
-    request_evidence_enabled = (
-        recorded is not None and recorded["version"] == OVERHEAD_VERSION_V2
-    )
+    request_evidence_enabled = recorded is not None and recorded["version"] == OVERHEAD_VERSION_V2
     external_request_cap_exceeded = False
     overhead: dict[str, Any] = {}
     treatment_calls: list[dict[str, Any]] = []

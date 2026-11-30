@@ -832,6 +832,25 @@ class MatchedRunTests(unittest.TestCase):
                 self.assertTrue(caps["inventory_complete"])
                 self.assertFalse(accounted["combined_pre_dispatch_cap_verified"])
                 self.assertNotIn("request_body", json.dumps(accounted))
+        for text, expected_exceeded in (("fixture", False), ("x" * 100_000, True)):
+            body = json.dumps({"input": text})
+            row.update(
+                request_body=body,
+                request_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+            )
+            accounted = account(recorded)
+            self.assertEqual(accounted["treatment_budget_exceeded"], expected_exceeded)
+            caps = accounted["external_by_purpose"]["synthesis"]["recorded_request_caps"]
+            self.assertEqual(caps["missing"], 1)
+            self.assertEqual(caps["violations"], int(expected_exceeded))
+            self.assertFalse(caps["inventory_complete"])
+        ambiguous = '{"max_output_tokens":4001,"max_output_tokens":4000}'
+        row.update(
+            request_body=ambiguous,
+            request_body_sha256=hashlib.sha256(ambiguous.encode()).hexdigest(),
+        )
+        with self.assertRaisesRegex(ValueError, "ambiguous external request body"):
+            account(recorded)
         row.update(request(4000))
         row["request_body_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "Changed external request"):
@@ -857,6 +876,17 @@ class MatchedRunTests(unittest.TestCase):
         recorded["categories"]["tool"]["calls"] = [held]
         self.assertTrue(account(recorded)["treatment_budget_exceeded"])
         self.assertEqual(account(recorded)["treatment_known_and_held"]["held_input_tokens"], 90)
+        body = json.dumps({"input": "fixture"})
+        held.update(
+            request_body=body,
+            request_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        )
+        missing_cap = account(recorded)
+        self.assertTrue(missing_cap["treatment_budget_exceeded"])
+        caps = missing_cap["external_by_purpose"]["tool"]["recorded_request_caps"]
+        self.assertEqual(caps["missing"], 1)
+        self.assertEqual(caps["violations"], 1)
+        self.assertEqual(missing_cap["treatment_known_and_held"]["held_input_tokens"], 90)
 
     def test_external_receipt_cannot_reuse_saved_response_identity(self):
         admission = self.admission()
@@ -1493,6 +1523,58 @@ class MatchedRunTests(unittest.TestCase):
         checked_row = next(row for row in checked["runs"] if row["arm"] == "paired_control")
         self.assertTrue(checked_row["comparable_session"])
         self.assertEqual(checked_row["per_million_tokens"], 1_000_000 / 64)
+        # Same otherwise eligible saved session and review, with a small
+        # synthesis settlement but a retained request above the frozen ceiling.
+        external_trial = reviewed_trial(metered)
+        review = bind_review(
+            external_trial["envelope"],
+            external_trial["assessments"],
+            reviewer_packet_sha256=external_trial["reviewer_packet_sha256"],
+            reviewer_id=external_trial["reviewer_id"],
+            protocol=protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            admission=admission,
+            result=metered,
+        )
+        body = json.dumps({"input": "fixture synthesis", "max_output_tokens": 4001})
+        receipt = {"id": "external-synthesis", "usage": {"input_tokens": 12, "output_tokens": 4}}
+        overhead = {
+            "version": OVERHEAD_VERSION_V2,
+            "run_sha256": external_trial["envelope"]["private_binding"]["run"]["sha256"],
+            "packet_sha256": external_trial["reviewer_packet_sha256"],
+            "review_sha256": review["sha256"],
+            "categories": {
+                key: {"inventory_status": "unknown", "calls": []}
+                for key in ("retrieval", "tool", "synthesis", "independent_review")
+            },
+        }
+        overhead["categories"]["synthesis"] = {
+            "inventory_status": "complete",
+            "calls": [
+                {
+                    "call_id": "synthesis",
+                    "purpose": "synthesis",
+                    "status": "settled",
+                    "input_tokens": 12,
+                    "output_tokens": 4,
+                    "cost_bound_usd": 0.001,
+                    "receipt": receipt,
+                    "receipt_sha256": rq.freeze(receipt),
+                    "request_body": body,
+                    "request_body_sha256": hashlib.sha256(body.encode()).hexdigest(),
+                }
+            ],
+        }
+        external_trial["recorded_overhead"] = overhead
+        external_trial["expected_overhead_sha256"] = rq.freeze(overhead)
+        external_report = compare_runs(protocol, protocol["sha256"], [external_trial], case=case)
+        external_row = next(
+            row for row in external_report["runs"] if row["arm"] == "paired_control"
+        )
+        self.assertTrue(external_row["experiment_accounting"]["treatment_budget_exceeded"])
+        self.assertFalse(external_row["comparable_session"])
+        self.assertIsNone(external_row["per_million_tokens"])
+        self.assertNotIn("fixture synthesis", json.dumps(external_report))
         corrupted = deepcopy(metered)
         corrupted["steps"][0]["provider_input_audit"]["request_body_sha256"] = "0" * 64
         unchecked = compare_runs(
