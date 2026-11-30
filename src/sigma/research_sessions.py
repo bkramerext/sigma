@@ -20820,8 +20820,10 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
         if adaptive_schedule_enabled(record):
             # Persist any reopening before compilation or provider admission.
             _save(path, record)
-        if not active and adaptive_schedule_enabled(record) and any(
-            adaptive_parked(branch) for branch in record.get("strategy_runs", [])
+        if (
+            not active
+            and adaptive_schedule_enabled(record)
+            and any(adaptive_parked(branch) for branch in record.get("strategy_runs", []))
         ):
             record["status"] = "paused"
             record["current_action"] = "Deferred · evidence unavailable"

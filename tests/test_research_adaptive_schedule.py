@@ -333,9 +333,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
                     )
                     self.assertEqual(len(parked["artifacts"]), 2)
-                    self.assertEqual(
-                        parked["artifacts"][0]["adaptive_schedule"]["state"], "parked"
-                    )
+                    self.assertEqual(parked["artifacts"][0]["adaptive_schedule"]["state"], "parked")
                     self.assertTrue(
                         any(event["kind"] == "iteration.reopened" for event in parked["events"])
                     )
@@ -363,7 +361,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(calls), 2)
                 unchanged = sessions._read(str(path), session_id)
                 self.assertEqual(unchanged["status"], "paused")
-                self.assertEqual(unchanged["termination_reason_code"], "adaptive_dependencies_parked")
+                self.assertEqual(
+                    unchanged["termination_reason_code"], "adaptive_dependencies_parked"
+                )
                 await sessions.submit_intervention(
                     str(path),
                     session_id,
