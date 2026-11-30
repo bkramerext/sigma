@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from sigma import rq_benchmarks as rq
-from sigma.rq_case_oracles import public_cases
 from sigma.rq_architecture_profiles import profiles
+from sigma.rq_case_oracles import public_cases
 from sigma.rq_matched_comparator import (
     freeze_comparator,
     replay_comparator,
@@ -75,9 +75,9 @@ def bind_onp_order(
         ):
             raise ValueError("Invalid historical snapshot digest")
         snapshots[label] = digest
-    if len(set(snapshots.values())) != 2 or {
-        row["sha256"] for row in public_cases()
-    }.intersection(snapshots.values()):
+    if len(set(snapshots.values())) != 2 or {row["sha256"] for row in public_cases()}.intersection(
+        snapshots.values()
+    ):
         raise ValueError("Distinct nonpublic historical snapshots required")
 
     # Exact pinned YELLOW rq-onp-order-v1 contract. Rebuild the entire order
