@@ -174,11 +174,9 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             raise ValueError("Unregistered arm or seed")
         if protocol["arms"][arm] != profiles()[arm].experiment_environment():
             raise ValueError("Changed architecture configuration")
-        if (
-            protocol["version"] == VERSION_V3
-            and protocol.get("verification_dependency_version")
-            != expected_verification_versions(list(protocol["arms"]))
-        ):
+        if protocol["version"] == VERSION_V3 and protocol.get(
+            "verification_dependency_version"
+        ) != expected_verification_versions(list(protocol["arms"])):
             raise ValueError("Changed verification dependency configuration")
         return {
             "arm": arm,
@@ -186,7 +184,11 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             "environment": protocol["arms"][arm],
             "iteration_repeat_matching": protocol.get("iteration_repeat_matching", {}).get(arm),
             **(
-                {"verification_dependency_version": protocol["verification_dependency_version"][arm]}
+                {
+                    "verification_dependency_version": protocol["verification_dependency_version"][
+                        arm
+                    ]
+                }
                 if protocol["version"] == VERSION_V3
                 else {}
             ),
