@@ -261,7 +261,9 @@ def settle(
             return False
         rows = [row for row in strict_ledger["calls"] if row.get("call_id") == identifier]
         if len(rows) != 1 or rows[0].get("status") != "reserved":
-            strict_ledger.setdefault("strict_integrity_error", "Bounded curation settlement changed")
+            strict_ledger.setdefault(
+                "strict_integrity_error", "Bounded curation settlement changed"
+            )
             strict_ledger["blocked_reason"] = strict_ledger["strict_integrity_error"]
             return False
     estimate = estimate_cost(attempt["model"], usage) if usage is not None else None

@@ -128,7 +128,9 @@ def _own_saved_reservation(
     hard = record.get("hard_budget_ledger")
     if not isinstance(rows, list) or not isinstance(hard, dict):
         return False
-    attempts = [row for row in rows if isinstance(row, dict) and row.get("request_id") == identifier]
+    attempts = [
+        row for row in rows if isinstance(row, dict) and row.get("request_id") == identifier
+    ]
     calls = hard.get("calls")
     if not isinstance(calls, list):
         return False

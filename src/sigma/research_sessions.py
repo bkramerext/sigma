@@ -89,16 +89,22 @@ from sigma.research_adaptive_schedule import (
     after_pair as adaptive_schedule_after_pair,
 )
 from sigma.research_adaptive_schedule import (
+    apply_reopening as adaptive_apply_reopening,
+)
+from sigma.research_adaptive_schedule import (
+    apply_repark as adaptive_apply_repark,
+)
+from sigma.research_adaptive_schedule import (
     diagnostics as adaptive_schedule_diagnostics,
 )
 from sigma.research_adaptive_schedule import (
     enabled as adaptive_schedule_enabled,
 )
 from sigma.research_adaptive_schedule import (
-    evidence_reopening as adaptive_evidence_reopening,
+    evidence_reopening_facts as adaptive_evidence_reopening_facts,
 )
 from sigma.research_adaptive_schedule import (
-    human_reopening as adaptive_human_reopening,
+    human_reopening_facts as adaptive_human_reopening_facts,
 )
 from sigma.research_adaptive_schedule import (
     intentionally_deferred as adaptive_intentionally_deferred,
@@ -107,13 +113,22 @@ from sigma.research_adaptive_schedule import (
     parked_portfolio_disposition as adaptive_parked_portfolio_disposition,
 )
 from sigma.research_adaptive_schedule import (
-    recheck_reopened_dispatch as adaptive_recheck_reopened_dispatch,
+    propose_evidence_reopening as adaptive_propose_evidence_reopening,
 )
 from sigma.research_adaptive_schedule import (
-    reopening_eligible as adaptive_reopening_eligible,
+    propose_human_reopening as adaptive_propose_human_reopening,
+)
+from sigma.research_adaptive_schedule import (
+    propose_repark as adaptive_propose_repark,
+)
+from sigma.research_adaptive_schedule import (
+    reopening_admission as adaptive_reopening_admission,
 )
 from sigma.research_adaptive_schedule import (
     reopening_pending as adaptive_reopening_pending,
+)
+from sigma.research_adaptive_schedule import (
+    reopening_wire_facts as adaptive_reopening_wire_facts,
 )
 from sigma.research_budget import (
     BudgetExceeded,
@@ -15721,9 +15736,12 @@ async def _portfolio_role_call(
                 _save(path, record)
                 return False
             if role == "investigator" and adaptive_schedule_enabled(record):
-                repark = adaptive_recheck_reopened_dispatch(branch, context)
+                wire_facts = adaptive_reopening_wire_facts(branch, context)
+                repark = adaptive_propose_repark(wire_facts) if wire_facts is not None else None
                 if repark is not None:
-                    branch["adaptive_schedule"] = repark
+                    branch["adaptive_schedule"] = adaptive_apply_repark(
+                        branch["adaptive_schedule"], repark
+                    )
                     branch["status"] = "ended"
                     branch["current_question"] = ""
                     branch["current_action"] = "Deferred · reopening basis unavailable"
@@ -21126,14 +21144,22 @@ def _reconsider_parked_strategies(record: dict[str, Any]) -> None:
     runs = record.get("strategy_runs", [])
     if adaptive_schedule_enabled(record):
         for branch in runs:
-            reopening = adaptive_human_reopening(
-                record,
-                branch,
-                _guidance_for_target(record, branch["strategy_id"], "investigator"),
-                time_remaining=_call_timeout_seconds(record) > 0,
-            )
-            if reopening is None and adaptive_reopening_eligible(
+            admission = adaptive_reopening_admission(
                 record, branch, time_remaining=_call_timeout_seconds(record) > 0
+            )
+            guidance = _guidance_for_target(record, branch["strategy_id"], "investigator")
+            proposal = (
+                adaptive_propose_human_reopening(
+                    adaptive_human_reopening_facts(admission, branch["adaptive_schedule"], guidance)
+                )
+                if admission.eligible()
+                else None
+            )
+            if (
+                proposal is None
+                and adaptive_reopening_admission(
+                    record, branch, time_remaining=_call_timeout_seconds(record) > 0
+                ).eligible()
             ):
                 question = branch["adaptive_schedule"].get("blocked_question")
                 if isinstance(question, str) and question:
@@ -21144,16 +21170,22 @@ def _reconsider_parked_strategies(record: dict[str, Any]) -> None:
                             "investigator",
                             branch["cycle"] + 1,
                         )
-                        reopening = adaptive_evidence_reopening(
-                            record,
-                            branch,
-                            preview,
-                            time_remaining=_call_timeout_seconds(record) > 0,
+                        admission = adaptive_reopening_admission(
+                            record, branch, time_remaining=_call_timeout_seconds(record) > 0
+                        )
+                        evidence_facts = adaptive_evidence_reopening_facts(
+                            admission, branch, preview
+                        )
+                        proposal = (
+                            adaptive_propose_evidence_reopening(evidence_facts)
+                            if evidence_facts is not None
+                            else None
                         )
                     except (ProjectError, ValueError, TypeError, KeyError):
                         # Inaccessible or oversized evidence stays parked.
-                        reopening = None
-            if reopening is not None:
+                        proposal = None
+            if proposal is not None:
+                reopening = adaptive_apply_reopening(branch["adaptive_schedule"], proposal)
                 branch["adaptive_schedule"] = reopening
                 branch["status"] = "queued"
                 branch["current_question"] = reopening.get("question") or (

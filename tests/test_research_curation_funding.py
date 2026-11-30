@@ -18,7 +18,7 @@ from sigma import research_curation_funding as funding
 from sigma import research_curation_service as service
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError
-from sigma.research_budget import BudgetExceeded, new_ledger
+from sigma.research_budget import BudgetExceeded, new_ledger, reserve_before_dispatch, totals
 from sigma.research_curation_port import CurationPort, WaveQuote, bounded_arm_cap, bounded_wire_cap
 from sigma.research_curation_transport import liability
 from sigma.research_evidence_catalog import EvidenceContext
@@ -239,6 +239,7 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
         for scenario in (
             "valid",
             "timeout",
+            "overrun",
             "oversized",
             "missing_ledger",
             "foreign_model",
@@ -284,11 +285,10 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             cost_limit_usd=1,
             input_price_per_million=1,
             output_price_per_million=2,
+            strict_output_cap=True,
         )
-        # RED supplies this validated marker and BLUE the strict
-        # ledger gate in integrated production; this fixture tests
-        # the real curation service seam independently.
-        hard["strict_output_cap"] = True
+        # Actual strict ledger; RED owns positive registry admission.
+        # The injected test validators exercise only this service boundary.
         saved["hard_budget_ledger"] = hard
         if scenario == "oversized":
             saved["obligation_attention"]["request_policy"]["output_token_bound"] = 2048
@@ -351,7 +351,10 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 200,
                 json={
                     "status": "completed",
-                    "usage": {"input_tokens": 20, "output_tokens": 10},
+                    "usage": {
+                        "input_tokens": 20,
+                        "output_tokens": 1025 if scenario == "overrun" else 10,
+                    },
                     "output": [{"content": [{"type": "output_text", "text": json.dumps(result)}]}],
                 },
             )
@@ -406,7 +409,9 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             refresh_accounting=Mock(),
             validate_arm=None if scenario == "missing_validator" else fixture_validate_arm,
             validate_arm_credential=Mock(),
-            validate_arm_wire=None if scenario == "missing_wire_validator" else fixture_validate_wire,
+            validate_arm_wire=(
+                None if scenario == "missing_wire_validator" else fixture_validate_wire
+            ),
         )
         with (
             patch.object(service.cloud_research, "billing_enabled", return_value=False),
@@ -423,12 +428,25 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 "fixture", "session", "s", 2, asyncio.Lock(), port=port
             )
             discovery.assert_not_awaited()
-        if scenario in ("valid", "timeout"):
+        if scenario in ("valid", "timeout", "overrun"):
             self.assertEqual(len(requests), 1)
             attempt = saved["obligation_curation_attempts"][0]
             self.assertEqual(
-                attempt["attempt_status"], "settled" if scenario == "valid" else "unknown"
+                attempt["attempt_status"], "unknown" if scenario == "timeout" else "settled"
             )
+            if scenario == "overrun":
+                hard = saved["hard_budget_ledger"]
+                self.assertEqual(hard["calls"][0]["status"], "settled")
+                self.assertEqual(hard["calls"][0]["output_tokens"], 1025)
+                self.assertAlmostEqual(hard["calls"][0]["cost_bound_usd"], 0.00207)
+                self.assertEqual(hard["blocked_reason"], hard["strict_integrity_error"])
+                self.assertEqual(saved["tokens_reserved"], 0)
+                self.assertNotIn("delta", attempt)
+                before = deepcopy(saved)
+                service.recover_interrupted_curation(saved, now=port.now)
+                self.assertEqual(saved, before)
+                with self.assertRaises(BudgetExceeded):
+                    reserve_before_dispatch(hard, call_id="no-replay", request_body=b"{}")
             if scenario == "timeout":
                 self.assertTrue(saved["hard_budget_ledger"]["blocked_reason"])
                 before = deepcopy(saved)
@@ -467,20 +485,20 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             bounded_arm_cap({"hard_budget_ledger": {"strict_output_cap": True}})
 
     def test_known_integrity_failure_reconciles_settled_charge(self):
-        # Exercise the strict ledger consumer contract before the independent
-        # budget PR lands. The actual strict implementation has its own tests.
         saved = record("api_key")
         hard = new_ledger(
             call_limit=8,
             input_token_limit=100_000,
             output_tokens_per_call=1024,
+            total_output_token_limit=4096,
             cost_limit_usd=1,
             input_price_per_million=1,
             output_price_per_million=2,
+            strict_output_cap=True,
         )
-        hard["strict_output_cap"] = True
         saved["hard_budget_ledger"] = hard
         auxiliary = attempt("api_key", hosted=False)
+        sibling = {**auxiliary, "request_id": "sibling"}
         quote = liability(
             7,
             requested_output_bound=1024,
@@ -489,40 +507,40 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             prices=PRICES,
         )
         funding.reserve_local(saved, auxiliary, b"fixture", quote)
-
-        def settled_then_fenced(ledger, **kwargs):
-            entry = ledger["calls"][0]
-            entry.update(
-                status="settled", input_tokens=20, output_tokens=1025, cost_bound_usd=0.00207
-            )
-            ledger["strict_integrity_error"] = "fixture known overrun"
-            ledger["blocked_reason"] = ledger["strict_integrity_error"]
-            raise BudgetExceeded(ledger["blocked_reason"])
-
+        funding.reserve_local(saved, sibling, b"fixture", quote)
         usage: dict[str, int | None] = {
             "input_tokens": 20,
             "output_tokens": 1025,
             "cached_input_tokens": 0,
         }
-        with patch.object(funding, "settle_after_response", side_effect=settled_then_fenced):
-            accepted = funding.settle(
-                saved,
-                auxiliary,
-                usage=usage,
-                rejected=False,
-                prices=PRICES,
-                now=lambda: "fixture-time",
-                estimate_cost=lambda *args: 0.00207,
-            )
+        accepted = funding.settle(
+            saved,
+            auxiliary,
+            usage=usage,
+            rejected=False,
+            prices=PRICES,
+            now=lambda: "fixture-time",
+            estimate_cost=lambda *args: 0.00207,
+        )
         self.assertFalse(accepted)
         self.assertEqual(auxiliary["attempt_status"], "settled")
         self.assertEqual(auxiliary["token_usage"], usage)
-        self.assertEqual(saved["tokens_reserved"], 0)
-        self.assertEqual(saved["estimated_cost_reserved_usd"], 0)
+        self.assertEqual(saved["tokens_reserved"], quote.token_hold)
         self.assertEqual(hard["calls"][0]["output_tokens"], 1025)
-        self.assertEqual(hard["blocked_reason"], "fixture known overrun")
+        self.assertAlmostEqual(hard["calls"][0]["cost_bound_usd"], 0.00207)
+        integrity = hard["strict_integrity_error"]
+        self.assertEqual(hard["blocked_reason"], integrity)
         self.assertNotIn("delta", auxiliary)
+        charged = deepcopy(hard["calls"][0])
+        service.recover_interrupted_curation(saved, now=lambda: "fixture-time")
+        self.assertEqual(sibling["attempt_status"], "unknown")
+        self.assertEqual(hard["calls"][1]["status"], "unknown")
+        self.assertEqual(hard["calls"][0], charged)
+        self.assertEqual(hard["blocked_reason"], integrity)
+        self.assertEqual(totals(hard)["output_tokens_used_or_reserved"], 2049)
         checkpoint = deepcopy(saved)
+        service.recover_interrupted_curation(saved, now=lambda: "fixture-time")
+        self.assertEqual(saved, checkpoint)
         self.assertFalse(
             funding.settle(
                 saved,
@@ -534,6 +552,9 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 estimate_cost=lambda *args: 0.00207,
             )
         )
+        self.assertEqual(saved, checkpoint)
+        with self.assertRaises(BudgetExceeded):
+            reserve_before_dispatch(hard, call_id="no-replay", request_body=b"{}")
         self.assertEqual(saved, checkpoint)
 
 
