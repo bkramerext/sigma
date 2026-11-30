@@ -167,10 +167,12 @@ def assess_saved_finding(
     role_output = investigator.get("output")
     saved_output = finding.get("investigator_output")
     if not isinstance(role_output, dict) or not isinstance(saved_output, dict):
-        raise ValueError("Accepted Investigator evidence is missing")
+        raise TypeError("Accepted Investigator evidence is missing")
     claim = role_output.get("claim")
-    if not isinstance(claim, str) or claim != saved_output.get("claim") or claim != finding.get(
-        "claim_or_question"
+    if (
+        not isinstance(claim, str)
+        or claim != saved_output.get("claim")
+        or claim != finding.get("claim_or_question")
     ):
         raise ValueError("Certificate claim differs from accepted evidence")
     if freeze_case(case["id"], case["intervals"]) != case:
@@ -184,9 +186,10 @@ def assess_saved_finding(
         "reviewed_output_sha256": rq_benchmarks.freeze(output),
         "qualification": "Finite certificate check only; independent scientific review required.",
     }
-    if finding.get("retracted_by_artifact_ids") or finding.get(
-        "coordinator_decision"
-    ) == "stop_retracted_claim":
+    if (
+        finding.get("retracted_by_artifact_ids")
+        or finding.get("coordinator_decision") == "stop_retracted_claim"
+    ):
         return {**envelope, "status": "retracted", "verification": None}
     if not claim.startswith(CERTIFICATE_PREFIX):
         return {**envelope, "status": "not_supplied", "verification": None}

@@ -37,7 +37,7 @@ class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
             + ". Use finish, start, original-index order for prefix optima. "
             + "Compare greedy and exact weighted selection. Produce a finite certificate: "
             + CERTIFICATE_PREFIX
-            + 'JSON with case_sha256, selected_indices, claimed_optimum, prefix_optima. '
+            + "JSON with case_sha256, selected_indices, claimed_optimum, prefix_optima. "
             + "Case digest: "
             + case["sha256"]
         )
@@ -52,7 +52,9 @@ class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             self.enterContext(
                 patch.object(
-                    global_research_settings, "_path", return_value=Path(directory) / "settings.json"
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
                 )
             )
             for arm in ("paired_control", "iteration"):

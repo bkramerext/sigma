@@ -124,7 +124,9 @@ class IntervalOracleTests(unittest.TestCase):
             candidate["steps"][0]["output"]["claim"] = text
             result = assess_saved_finding(case, candidate, "finding")
             self.assertEqual(result["status"], expected)
-            self.assertNotEqual(result["reviewed_output_sha256"], verified["reviewed_output_sha256"])
+            self.assertNotEqual(
+                result["reviewed_output_sha256"], verified["reviewed_output_sha256"]
+            )
 
     def test_invalid_identity_and_malformed_indices_rejected(self):
         case = freeze_case("zero-weight", [(0, 1, 0), (1, 2, 0)])
