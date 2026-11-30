@@ -34,6 +34,8 @@ class AcceptedRole:
     step_id: str
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scope, Scope):
+            raise TypeError("Accepted role requires a typed scope")
         _required(self.step_id)
         if self.role not in ("investigator", "skeptic"):
             raise ValueError("Invalid paired role")
@@ -46,6 +48,10 @@ class PairObservation:
     skeptic: AcceptedRole
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scope, Scope) or not all(
+            isinstance(role, AcceptedRole) for role in (self.investigator, self.skeptic)
+        ):
+            raise TypeError("Pair requires typed accepted roles and scope")
         if (
             self.investigator.scope != self.scope
             or self.skeptic.scope != self.scope
@@ -68,6 +74,8 @@ class LegacyInput:
     call_limit: int
 
     def __post_init__(self) -> None:
+        if not isinstance(self.pair, PairObservation):
+            raise TypeError("Iteration requires a typed pair")
         if (
             type(self.obligations) is not tuple
             or any(type(item) is not str for item in self.obligations)
@@ -116,6 +124,10 @@ class CandidateAction:
     reopening: ReopeningCondition | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scope, Scope) or (
+            self.reopening is not None and not isinstance(self.reopening, ReopeningCondition)
+        ):
+            raise TypeError("Candidate requires typed scope and reopening condition")
         _required(self.source_step_id)
         _required(self.question)
         if self.mode not in (
@@ -141,6 +153,10 @@ class ContinuationDecision:
     candidate: CandidateAction | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scope, Scope) or (
+            self.candidate is not None and not isinstance(self.candidate, CandidateAction)
+        ):
+            raise TypeError("Continuation requires typed scope and candidate")
         if self.decision not in (
             "continue",
             "revise",
@@ -160,6 +176,7 @@ class ContinuationDecision:
             self.candidate.scope != self.scope
             or self.candidate.question != self.question
             or self.decision not in ("continue", "revise")
+            or self.candidate.mode == "defer"
         ):
             raise ValueError("Candidate does not match the scoped continuation")
 

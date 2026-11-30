@@ -15945,40 +15945,57 @@ async def _execute_pending_python(
         raise asyncio.CancelledError
 
 
+def _fail_portfolio_review(
+    record: dict[str, Any], branch: dict[str, Any], exc: Exception
+) -> None:
+    branch["status"] = "failed"
+    branch["current_action"] = "Failed · reviewing evidence"
+    branch["reason"] = str(exc).strip()[:1000] or "Coordinator could not review saved output."
+    branch["pending_skeptic"] = None
+    if "pending_iteration_proposal" in branch:
+        branch["rejected_iteration_proposal"] = branch.pop("pending_iteration_proposal")
+    _event(
+        record,
+        "strategy.failed",
+        f"{branch['strategy_title']}: {branch['reason']}",
+    )
+
+
 def _commit_portfolio_review_safely(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], path: str
 ) -> None:
     if record.get("iteration_contract_version") == CONTRACT_VERSION:
-        cycle = branch["cycle"]
-        pair = accepted_pair(record, branch, session_id, cycle)
-        if "pending_iteration_proposal" not in branch:
-            # Keep accepted role evidence unchanged until the artifact transaction.
-            output = deepcopy(branch["pending_skeptic"])
-            _reconcile_skeptic_obligations(
-                record, branch["pending_investigation"], output, branch["strategy_id"], cycle
-            )
-            branch["pending_iteration_proposal"] = proposal_checkpoint(
-                pair,
-                output,
-                record.get("cycle_limit", 3),
-                record["calls_used"],
-                record.get("call_limit", CALL_LIMIT),
-            )
+        created = False
+        try:
+            cycle = branch["cycle"]
+            pair = accepted_pair(record, branch, session_id, cycle)
+            if "pending_iteration_proposal" not in branch:
+                # Keep accepted role evidence unchanged until the artifact transaction.
+                output = deepcopy(branch["pending_skeptic"])
+                _reconcile_skeptic_obligations(
+                    record, branch["pending_investigation"], output, branch["strategy_id"], cycle
+                )
+                branch["pending_iteration_proposal"] = proposal_checkpoint(
+                    pair,
+                    output,
+                    record.get("cycle_limit", 3),
+                    record["calls_used"],
+                    record.get("call_limit", CALL_LIMIT),
+                )
+                created = True
+            else:
+                restore_proposal(pair, branch["pending_iteration_proposal"])
+        except (ValueError, TypeError, KeyError, ProjectError) as exc:
+            _fail_portfolio_review(record, branch, exc)
+            return
+        if created:
+            # Storage failure is not a scientific failure. Let the existing
+            # worker recovery handle it, without consuming the accepted pair.
             _save(path, record)
-        else:
-            restore_proposal(pair, branch["pending_iteration_proposal"])
     try:
         _commit_portfolio_review(record, session_id, branch, branch["cycle"])
     except Exception as exc:  # noqa: BLE001 — malformed coordinator output must not strand peers
-        branch["status"] = "failed"
-        branch["current_action"] = "Failed · reviewing evidence"
-        branch["reason"] = str(exc).strip()[:1000] or "Coordinator could not review saved output."
-        branch["pending_skeptic"] = None
-        _event(
-            record,
-            "strategy.failed",
-            f"{branch['strategy_title']}: {branch['reason']}",
-        )
+        _fail_portfolio_review(record, branch, exc)
 
 
 def _portfolio_failure_message(runs: list[dict[str, Any]]) -> str:

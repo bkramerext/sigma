@@ -58,13 +58,32 @@ flowchart TD
 5. Copy/import uses existing record traversal and remapping; nested IDs are
    exact references, not hashes containing previous project/session IDs.
 
+## Boundary consumers and compatibility
+
+| Contract | Consumer | Compatibility rule |
+|---|---|---|
+| PairObservation, LegacyInput, IterationPolicy | B iteration policy | Accepted roles and scoped immutable inputs; no provider or ledger mutation |
+| ContinuationDecision, CandidateAction, ReopeningCondition | E scheduler; B policy | Proposals cannot close claims; E owns dispatch, lifecycle, and budget gates |
+| dispatch_checkpoint, selected question, artifact references | D context builder | D projects authorized relevant evidence; it cannot mutate the policy or bypass the hard wire guard |
+| LegacyInput.obligations (tuple of scoped review text) | C attention curator, B policy | C will extend this boundary with typed projection and canonical IDs, not replace the authoritative ledger |
+| ReopeningCondition | D evidence service, E scheduler | Stable scoped dependency and fingerprint; an acquisition failure is not scientific refutation |
+
+Before extraction: orchestration directly implements coordinate_decision and reads mutable session state.
+After extraction: orchestration calls the record adapter, which constructs the immutable policy input;
+the pure policy does not import the adapter. The adapter owns serialization and scoped identity
+validation, while the existing scheduler retains final scientific/budget overrides and persistence.
+B–E extend these actual seams as their requirements introduce new behavior. Each extension must
+update this table and tests, not introduce a parallel state store.
+
 ## Outstanding acceptance
 
 CandidateAction and ReopeningCondition now provide the first typed attention
 contract; legacy policy emits a scoped candidate when continuing. Additional
-B–E interfaces and full production-loop acceptance remain outstanding. The CI suite
+B–E implementation-specific extensions belong to their owning tickets. The CI suite
 now includes real Save As and bundle export/import checks, plus cancellation and
 Resume immediately after persisted predispatch, Investigator, Skeptic, decision,
-and pair commit boundaries. Exact-head test execution must establish their results. No adaptive policy is enabled. No
+and pair commit boundaries, including reconstruction from the pre-cancellation durable image.
+An actual interrupted dispatch fixture verifies retained unknown budget liability on recovery.
+Exact-head test execution must establish their results. No adaptive policy is enabled. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.

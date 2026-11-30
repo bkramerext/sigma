@@ -280,19 +280,27 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_and_resume_at_committed_boundaries(self):
         with TemporaryDirectory() as directory:
-            for phase in ("before_dispatch", "investigator", "skeptic", "decision", "committed_pair"):
-                with self.subTest(phase=phase):
-                    await self.exercise_resume_boundary(Path(directory), phase)
+            for phase in (
+                "before_dispatch",
+                "investigator",
+                "skeptic",
+                "decision",
+                "committed_pair",
+            ):
+                for restart in (False, True):
+                    with self.subTest(phase=phase, restart=restart):
+                        await self.exercise_resume_boundary(Path(directory), phase, restart)
 
-    async def exercise_resume_boundary(self, root, phase):
-        path = root / f"{phase}.sigma"
+    async def exercise_resume_boundary(self, root, phase, restart):
+        path = root / f"{phase}-{restart}.sigma"
         view, strategy, credential, config = await setup(path)
         original_save = research_sessions._save
         interrupted = False
+        crash_snapshot = None
         calls = []
 
         def save_then_interrupt(project_path, record):
-            nonlocal interrupted
+            nonlocal interrupted, crash_snapshot
             original_save(project_path, record)
             if interrupted or record["status"] != "running":
                 return
@@ -311,6 +319,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             )
             if hit:
                 interrupted = True
+                crash_snapshot = research_sessions._read(str(path), record["id"])
                 raise asyncio.CancelledError
 
         async def provider(record, role, _context, timeout_seconds=None, step_id=None):
@@ -346,6 +355,11 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             )
             await wait_for(path, session["id"])
             self.assertTrue(interrupted, phase)
+            if restart:
+                # Restore the exact durable pre-crash image, not cancellation cleanup.
+                self.assertIsNotNone(crash_snapshot)
+                original_save(str(path), crash_snapshot)
+                research_sessions._recover(research_sessions._read(str(path), session["id"]))
             paused = research_sessions._read(str(path), session["id"])
             self.assertEqual(paused["status"], "paused")
             preserved = [
@@ -353,9 +367,13 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(
                 len(preserved),
-                {"before_dispatch": 0, "investigator": 1, "skeptic": 2, "decision": 2, "committed_pair": 2}[
-                    phase
-                ],
+                {
+                    "before_dispatch": 0,
+                    "investigator": 1,
+                    "skeptic": 2,
+                    "decision": 2,
+                    "committed_pair": 2,
+                }[phase],
             )
             pending = paused["strategy_runs"][0].get("pending_iteration_proposal")
             if phase == "decision":
@@ -391,6 +409,74 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         for artifact in final["artifacts"]:
             checkpoint = artifact["iteration_checkpoint"]
             self.assertEqual(checkpoint["next_question"], artifact["next_question"])
+
+
+    async def test_dispatched_unknown_restart_retains_liability(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "unknown.sigma"
+            view, strategy, credential, config = await setup(path)
+            limits = {
+                **research_sessions.DEFAULT_LIMITS,
+                "maximum_estimated_cost_usd": 10.0,
+                "maximum_input_tokens_per_session": 600_000,
+            }
+            limits = research_sessions.save_limits(str(path), limits)
+            crash_snapshot = None
+
+            async def provider(record, role, context, timeout_seconds=None, step_id=None):
+                nonlocal crash_snapshot
+                del timeout_seconds
+                self.assertEqual(role, "investigator")
+                crash_snapshot = research_sessions._read(str(path), record["id"])
+                step = crash_snapshot["steps"][-1]
+                self.assertEqual(step["id"], step_id)
+                self.assertEqual(step["iteration_dispatch"]["question"], context["question"])
+                self.assertIsNotNone(crash_snapshot["hard_budget_ledger"])
+                raise asyncio.CancelledError
+
+            with (
+                patch.dict(os.environ, {"SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1"}),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    research_sessions, "_call", new=AsyncMock(side_effect=provider)
+                ) as transport,
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    expected_limits=limits,
+                    session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                )
+                await wait_for(path, session["id"])
+                self.assertIsNotNone(crash_snapshot)
+                research_sessions._save(str(path), crash_snapshot)
+                recovered = research_sessions._recover(
+                    research_sessions._read(str(path), session["id"])
+                )
+                self.assertEqual(recovered["status"], "paused")
+                step = recovered["steps"][0]
+                self.assertEqual(step["status"], "interrupted")
+                self.assertEqual(
+                    step["iteration_dispatch"], crash_snapshot["steps"][0]["iteration_dispatch"]
+                )
+                ledger = recovered["hard_budget_ledger"]
+                self.assertEqual(ledger["calls"][0]["call_id"], step["id"])
+                self.assertEqual(ledger["calls"][0]["status"], "unknown")
+                self.assertEqual(
+                    ledger["blocked_reason"], "Provider call outcome or usage is unknown"
+                )
+                self.assertEqual(recovered["artifacts"], [])
+                await asyncio.sleep(0)
+                self.assertEqual(transport.await_count, 1)
 
 
 if __name__ == "__main__":
