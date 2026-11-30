@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -104,6 +105,25 @@ def _eligible(row: Mapping[str, Any], protected: set[str]) -> bool:
     )
 
 
+def _strictly_subsumes(stronger: tuple[Any, ...], weaker: tuple[Any, ...]) -> bool:
+    """A narrow, checkable conjunction rule; not a natural-language theorem prover.
+
+    Both obligations must require proof, have the same exact scope and basis,
+    and the weaker proposition must be an exact explicitly delimited conjunct.
+    Other alleged implications remain distinct, even if a model endorses them.
+    """
+    if stronger[:1] != weaker[:1] or stronger[2:] != weaker[2:]:
+        return False
+    operator, body = stronger[1]
+    weak_operator, weak_body = weaker[1]
+    if operator != "prove" or weak_operator != "prove":
+        return False
+    if re.fullmatch(r"\([^()\n]+\)(?: and \([^()\n]+\)){1,7}", body) is None:
+        return False
+    conjuncts = re.findall(r"\(([^()\n]+)\)", body)
+    return weak_body in conjuncts and body != weak_body
+
+
 def validate_curation(
     ledger: Sequence[Mapping[str, Any]], raw: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -130,11 +150,31 @@ def validate_curation(
             or protected.intersection(identifiers)
         ):
             raise ValueError("Invalid, overlapping or protected attention group")
-        if operation.operation != "equivalence":
-            raise ValueError("Subsumption requires a verified implication certificate")
         signatures = [_signature(by_id[item]) for item in identifiers]
-        if signatures[0] is None or any(item != signatures[0] for item in signatures):
-            raise ValueError("Obligation equivalence is not established")
+        if any(item is None for item in signatures):
+            raise ValueError("Obligation scope or proposition is incomplete")
+        canonical = identifiers[0]
+        verification = "exact_scoped_proposition_v1"
+        if operation.operation == "equivalence":
+            if any(item != signatures[0] for item in signatures):
+                raise ValueError("Obligation equivalence is not established")
+        else:
+            # The canonical attention entry must be the *stronger* obligation,
+            # not simply the lexicographically first identity.
+            strong = [
+                identifier
+                for index, identifier in enumerate(identifiers)
+                if (signature := signatures[index]) is not None
+                and all(
+                    other is not None and _strictly_subsumes(signature, other)
+                    for position, other in enumerate(signatures)
+                    if position != index
+                )
+            ]
+            if len(strong) != 1:
+                raise ValueError("Subsumption requires a verified implication certificate")
+            canonical = strong[0]
+            verification = "exact_conjunction_proof_v1"
         # Do not hide critical or current scientific requirements, even when
         # their literal propositions match.
         if any(not _eligible(by_id[identifier], protected) for identifier in identifiers):
@@ -142,10 +182,10 @@ def validate_curation(
         seen.update(identifiers)
         groups.append(
             {
-                "canonical_id": identifiers[0],
-                "alias_ids": identifiers[1:],
+                "canonical_id": canonical,
+                "alias_ids": [identifier for identifier in identifiers if identifier != canonical],
                 "rationale": operation.rationale,
-                "verification": "exact_scoped_proposition_v1",
+                "verification": verification,
             }
         )
     groups.sort(key=lambda group: group["canonical_id"])
@@ -166,7 +206,11 @@ def restore_aliases(
         "base_revision": checkpoint.get("base_revision"),
         "operations": [
             {
-                "operation": "equivalence",
+                "operation": (
+                    "subsumption"
+                    if group.get("verification") == "exact_conjunction_proof_v1"
+                    else "equivalence"
+                ),
                 "obligation_ids": [group["canonical_id"], *group["alias_ids"]],
                 "rationale": group["rationale"],
             }
@@ -211,3 +255,42 @@ def curated_dispatch_rows(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     aliases = restore_aliases(ledger, checkpoint)
     return [row for row in ledger if row["obligation_id"] not in aliases], aliases
+
+
+def combine_checkpoints(
+    ledger: Sequence[Mapping[str, Any]],
+    deterministic: Mapping[str, Any],
+    proposed: Mapping[str, Any],
+    *,
+    protected_ids: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Retain verified default groups; prioritize stronger verified proposals.
+
+    Any human-reactivated member stays individually visible. Overlapping groups
+    are not chained or partially applied. Both original checkpoints are
+    validated before the combined administrative operation is constructed.
+    """
+    restore_aliases(ledger, deterministic)
+    restore_aliases(ledger, proposed)
+    seen: set[str] = set(protected_ids)
+    operations = []
+    for checkpoint in (proposed, deterministic):
+        for group in checkpoint["groups"]:
+            identifiers = [group["canonical_id"], *group["alias_ids"]]
+            if seen.intersection(identifiers) or len(operations) >= MAX_OPERATIONS:
+                continue
+            seen.update(identifiers)
+            operations.append(
+                {
+                    "operation": (
+                        "subsumption"
+                        if group["verification"] == "exact_conjunction_proof_v1"
+                        else "equivalence"
+                    ),
+                    "obligation_ids": identifiers,
+                    "rationale": group["rationale"],
+                }
+            )
+    return validate_curation(
+        ledger, {"base_revision": ledger_revision(ledger), "operations": operations}
+    )

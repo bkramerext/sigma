@@ -155,7 +155,11 @@ from sigma.research_obligation_attention import (
     DEFAULT_ACTIVE_LIMIT,
     dispatch_projection,
 )
-from sigma.research_obligation_curation import curated_dispatch_rows, deterministic_curation
+from sigma.research_obligation_curation import (
+    combine_checkpoints,
+    curated_dispatch_rows,
+    deterministic_curation,
+)
 from sigma.research_tools import capability_guidance, execution_capabilities
 
 restrict_obligation_citations_to_supplied_context = (
@@ -10461,6 +10465,24 @@ def _agent_context(
         if attention_config.get("model_curation_enabled") is True:
             curation_ledger = deepcopy(obligations)
         curation_checkpoint = deterministic_curation(obligations)
+        # Only an already-authorized, targeted human intervention can override
+        # administrative attention; no model text can activate this command.
+        reactivated = frozenset(
+            match.group(1)
+            for guidance in _guidance_for_target(record, strategy_id, role)
+            if (
+                match := re.fullmatch(
+                    r"(?i:reactivate obligation) ([A-Za-z0-9_.:-]{1,128})",
+                    guidance["text"].strip(),
+                )
+            )
+            and any(
+                row["obligation_id"] == match.group(1)
+                and row.get("status") in obligation_lifecycle.OPEN_STATES
+                for row in obligations
+            )
+        )
+        proposed_checkpoint = curation_checkpoint
         prioritized_ids: frozenset[str] = frozenset()
         deprioritized_ids: frozenset[str] = frozenset()
         curation_source = "deterministic"
@@ -10480,18 +10502,36 @@ def _agent_context(
                     checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
                         obligations, attempt, active_limit=attention_config["active_limit"]
                     )
-                    if checkpoint["groups"]:
-                        curation_checkpoint = checkpoint
+                    proposed_checkpoint = checkpoint
                     curation_source = "validated_auxiliary"
                 except (KeyError, TypeError, ValueError, AttributeError):
                     curation_source = "deterministic_fallback"
+        curation_checkpoint = combine_checkpoints(
+            obligations, curation_checkpoint, proposed_checkpoint, protected_ids=reactivated
+        )
         curated_rows, aliases = curated_dispatch_rows(obligations, curation_checkpoint)
+        # A request to prioritize an equivalent alias may prioritize its
+        # canonical note. Deprioritize only when every grouped member was
+        # explicitly authorized; never hide a human-reactivated obligation.
+        prioritized_ids = frozenset(aliases.get(item, item) for item in prioritized_ids)
+        deprioritized_ids = frozenset(
+            item
+            for item in deprioritized_ids
+            if item not in aliases
+            and all(
+                alias in deprioritized_ids
+                for alias, canonical in aliases.items()
+                if canonical == item
+            )
+        ) - prioritized_ids - reactivated
         obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
             curated_rows,
             active_limit=attention_config["active_limit"],
             prioritized_ids=prioritized_ids,
             deprioritized_ids=deprioritized_ids,
+            protected_ids=reactivated,
         )
+        attention_diagnostic["human_reactivated_ids"] = sorted(reactivated)
         attention_diagnostic["curation_source"] = curation_source
         omitted_obligation_ids.extend(sorted(aliases))
         omitted_obligation_count = len(omitted_obligation_ids)

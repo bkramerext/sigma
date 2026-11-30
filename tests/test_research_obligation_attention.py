@@ -66,6 +66,23 @@ class AttentionTests(unittest.TestCase):
             },
         )
 
+    def test_human_reactivation_preserves_blocked_and_unknown_requirements(self):
+        ledger = [
+            row("older", status="blocked", depends_on=["prerequisite"]),
+            row("prerequisite"),
+            row("newer"),
+            row("uncertain", status="unknown"),
+        ]
+        selected, _, diagnostic = dispatch_projection(
+            ledger, active_limit=1, protected_ids=frozenset({"older"})
+        )
+        self.assertEqual(
+            {item["obligation_id"] for item in selected},
+            {"older", "prerequisite", "uncertain"},
+        )
+        self.assertEqual(diagnostic["protected_overflow"], 1)
+        self.assertEqual(ledger[0]["status"], "blocked")
+
     def test_onp_shaped_capacity_does_not_delete_history(self):
         ledger = [row(f"o{n}") for n in range(1, 152)]
         ledger.extend(

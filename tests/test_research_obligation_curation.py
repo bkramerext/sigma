@@ -5,6 +5,7 @@ import unittest
 from copy import deepcopy
 
 from sigma.research_obligation_curation import (
+    combine_checkpoints,
     curated_dispatch_rows,
     deterministic_curation,
     ledger_revision,
@@ -52,6 +53,33 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(restore_aliases(ledger, json.loads(json.dumps(checkpoint))), {"b": "a"})
         self.assertEqual(ledger, original)
         self.assertEqual([item["status"] for item in ledger], ["unresolved", "unresolved"])
+
+    def test_exact_conjunction_subsumption_preserves_stronger_id_and_originals(self):
+        rows = [
+            row("a", "Prove that x is positive"),
+            row("b", "Prove that x is finite"),
+            row("z", "Prove that (x is positive) and (x is finite)"),
+        ]
+        before = deepcopy(rows)
+        checkpoint = validate_curation(rows, proposal(rows, ["a", "b", "z"], "subsumption"))
+        self.assertEqual(restore_aliases(rows, checkpoint), {"a": "z", "b": "z"})
+        selected, aliases = curated_dispatch_rows(rows, checkpoint)
+        self.assertEqual([item["obligation_id"] for item in selected], ["z"])
+        self.assertEqual(rows, before)
+        self.assertEqual(aliases["a"], "z")
+        for change in (
+            {"scope_assumptions": ["x < 0"]},
+            {"text": "Prove that (x is positive) or (x is finite)"},
+            {"text": "Prove that (x is not positive) and (x is finite)"},
+            {"text": "Verify whether (x is positive) and (x is finite)"},
+        ):
+            changed = [*rows[:2], {**rows[2], **change}]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_curation(changed, proposal(changed, ["a", "b", "z"], "subsumption"))
+        reopened = combine_checkpoints(
+            rows, deterministic_curation(rows), checkpoint, protected_ids=frozenset({"a"})
+        )
+        self.assertEqual(restore_aliases(rows, reopened), {})
 
     def test_deterministic_groups_do_not_transfer_closure(self):
         ledger = [

@@ -134,3 +134,22 @@ snapshot is not itself model context: the attention policy and hard wire guard
 still apply. A synthetic 199-row snapshot test checks this distinction. Routine
 dependency deferral is reversible when the prerequisite receives an
 accepted exact-wire disposition; critical obligations remain visible.
+
+### Optional administrative curation model
+
+The opt-in `SIGMA_OBLIGATION_MODEL_CURATION=true` setting freezes the
+model (default `gpt-6-luna`), effort (default `low`), and bounded request
+policy in the saved Session. Server configuration variables
+`SIGMA_CURATION_MAXIMUM_CALLS`, `SIGMA_CURATION_MINIMUM_CHANGED_ROWS`,
+`SIGMA_CURATION_MINIMUM_CYCLE_GAP`, `SIGMA_CURATION_MAXIMUM_ROWS`,
+`SIGMA_CURATION_MAXIMUM_PAYLOAD_BYTES` and
+`SIGMA_CURATION_OUTPUT_TOKEN_BOUND` override the reviewed defaults. This
+uses the current authorized provider, not a separate funding connection.
+Streaming transports reserve the reviewed model's full output ceiling.
+No administrative call can resolve a scientific obligation. Supported
+subsumption is restricted to exact explicitly parenthesized conjuncts of
+a proof requirement with identical scope, dependencies and evidence basis.
+Other proposed implications remain separate. An authorized targeted human
+intervention whose entire text is `Reactivate obligation ID` makes that
+open requirement and its dependencies visible for the next target dispatch.
+The accepted scientific ledger is unchanged.

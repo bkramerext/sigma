@@ -153,6 +153,7 @@ def dispatch_projection(
     active_limit: int,
     prioritized_ids: frozenset[str] = frozenset(),
     deprioritized_ids: frozenset[str] = frozenset(),
+    protected_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Select dispatch copies only; retain prerequisites and negative dispositions.
 
@@ -164,21 +165,24 @@ def dispatch_projection(
         active_limit=active_limit,
         prioritized_ids=prioritized_ids,
         deprioritized_ids=deprioritized_ids,
+        protected_ids=protected_ids,
     )
     active = set(projection.active_ids)
-    protected = prerequisite_ids(ledger) | {
+    protected = set(protected_ids) | prerequisite_ids(ledger) | {
         item.obligation_id for item in projection.entries if item.reason == "protected"
     }
     selected = []
     omitted = []
     for row in ledger:
         identifier = row["obligation_id"]
-        if identifier in active or identifier in protected or row.get("status") == "retracted":
+        if identifier in active or identifier in protected or row.get("status") in {
+            "retracted", "unknown"
+        }:
             selected.append(
                 {
                     **row,
                     "attention_protected": identifier in protected
-                    or row.get("status") == "retracted",
+                    or row.get("status") in {"retracted", "unknown"},
                 }
             )
         else:
