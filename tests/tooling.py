@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
 
+from ci_rebalance_inventory import check_ci_rebalance_inventory
+
 from sigma.cli import main as cli_main
 from sigma.projects import ROOT
 from sigma.tooling import _safe_independent_test_step, _zstd_setup_steps, run_tooling
@@ -44,6 +46,7 @@ def check_zstd_setup() -> None:
 
 
 def check_failures() -> None:
+    check_ci_rebalance_inventory()
     check_zstd_setup()
     assert _safe_independent_test_step(
         ["uv", "run", "--locked", "--no-sync", "python", "tests/gce_host.py"]
