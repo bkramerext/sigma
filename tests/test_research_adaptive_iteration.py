@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from provider_replay import ReplayMismatch, synthetic_transport
 from research_sessions_part1 import (
     REAL_CLIENT,
     investigation,
@@ -614,6 +615,134 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     results[profile] = final["artifacts"][1]["investigator_output"]["claim"]
             self.assertEqual(results["adaptive-v1"], "Local observable: " + expected)
             self.assertEqual(results["legacy-v1"], "Local observable: NOT_TESTED")
+
+    async def test_unavailable_skeptic_dependency_yields_to_feasible_wire_question(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "blocked-alternative.sigma"
+            view, strategy, credential, config = await setup(path)
+            research_sessions.save_limits(
+                str(path),
+                {
+                    **research_sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 2,
+                    "model_calls": 4,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            missing = {"kind": "historical_artifact", "target": "absent-source"}
+            blocked_question = "Check the absent historical artifact"
+            paraphrase = "Examine the absent historical artifact"
+            alternative = "Derive the next recurrence value from the given starting value"
+            calls = []
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                expected = [
+                    ("investigator", 1),
+                    ("skeptic", 1),
+                    ("investigator", 2),
+                    ("skeptic", 2),
+                ]
+                if (
+                    len(calls) >= len(expected)
+                    or (role, cycle) != expected[len(calls)]
+                    or context["strategy"]["id"] != strategy.id
+                ):
+                    raise ReplayMismatch("Unexpected or duplicated role")
+                calls.append((role, cycle, context["question"]))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "investigator" and cycle == 1:
+                    output["context_requests"] = [missing]
+                    output["next_opportunities"] = [
+                        {
+                            "mode": "deepen",
+                            "question": alternative,
+                            "reason": "This calculation requires no absent source",
+                            "expected_progress": "A concrete recurrence value",
+                            "dependency_request_id": None,
+                        }
+                    ]
+                elif role == "investigator" and cycle == 2:
+                    output["claim"] = (
+                        "The local recurrence value is 8"
+                        if context["question"] == alternative
+                        else "Missing evidence prevents this step"
+                    )
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    if cycle == 1:
+                        retrieval = next(
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == missing["target"]
+                        )
+                        if retrieval["dependency_outcome"] == "delivered":
+                            raise ReplayMismatch("Absent source falsely delivered")
+                        output["next_question"] = paraphrase
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "challenge",
+                                "question": blocked_question,
+                                "reason": "The missing original is necessary",
+                                "expected_progress": "Check the exact original",
+                                "dependency_request_id": retrieval["request_id"],
+                            }
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                session = await research_sessions.start_session(
+                    str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                )
+                await wait_for(path, session["id"])
+                final = research_sessions._read(str(path), session["id"])
+
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual(final["calls_used"], 4)
+            self.assertEqual(final["supervisor_ceiling_calls"], 0)
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[2], ("investigator", 2, alternative))
+            first = final["artifacts"][0]
+            self.assertEqual(first["skeptic_output"]["next_question"], paraphrase)
+            self.assertEqual(
+                first["skeptic_output"]["next_opportunities"][0]["question"], blocked_question
+            )
+            adaptive = first["iteration_checkpoint"]["proposal"]["adaptive"]
+            self.assertEqual(adaptive["selected"]["question"], alternative)
+            reviews = {row["candidate_id"]: row["disposition"] for row in adaptive["reviews"]}
+            blocked = next(
+                row for row in adaptive["candidates"] if row["question"] == blocked_question
+            )
+            self.assertEqual(reviews[blocked["candidate_id"]], "blocked")
+            self.assertNotIn(paraphrase, [row["question"] for row in adaptive["candidates"]])
+            self.assertEqual(
+                final["steps"][2]["iteration_dispatch"]["question"], alternative
+            )
+            self.assertEqual(
+                final["artifacts"][1]["investigator_output"]["claim"],
+                "The local recurrence value is 8",
+            )
 
     async def test_human_priority_overrides_process_nudge_without_reranking_saved_question(self):
         with TemporaryDirectory() as directory:
