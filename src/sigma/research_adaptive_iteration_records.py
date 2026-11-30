@@ -167,6 +167,8 @@ def _attempts(
                         previous_selected["condition_fingerprint"],
                         previous_selected["mode"],
                         previous_selected["expected_progress"],
+                        (previous_selected.get("dependency") or {}).get("dependency_id"),
+                        (previous_selected.get("dependency") or {}).get("condition_fingerprint"),
                     )
                 )
             elif not strict:
@@ -194,6 +196,8 @@ def _attempts(
                     previous["condition_fingerprint"],
                     previous["mode"],
                     previous["expected_progress"],
+                    (previous.get("dependency") or {}).get("dependency_id"),
+                    (previous.get("dependency") or {}).get("condition_fingerprint"),
                 )
             )
     return tuple(attempts), current
@@ -279,6 +283,7 @@ def build_checkpoint(
             reason,
             expected,
             condition,
+            policy.repeat_matching,
         )
         if candidate.identity in seen:
             return
@@ -394,7 +399,7 @@ def build_checkpoint(
         "policy_version": POLICY_VERSION,
         "candidate_limit": policy.candidate_limit,
         "repeat_limit": policy.repeat_limit,
-        "repeat_matching": policy.repeat_matching,
+        **({"repeat_matching": policy.repeat_matching} if revised else {}),
         "selected": serialize(selected) if selected else None,
         "candidates": [serialize(item) for item in candidates],
         "reviews": [
@@ -417,7 +422,9 @@ def build_checkpoint(
     }
 
 
-def _restore_opportunity(pair: PairObservation, saved: Mapping[str, Any]) -> Opportunity:
+def _restore_opportunity(
+    pair: PairObservation, saved: Mapping[str, Any], revision: int = 0
+) -> Opportunity:
     source = saved["source_step_id"]
     if source not in (pair.investigator.step_id, pair.skeptic.step_id):
         raise ValueError("Foreign selected opportunity source")
@@ -433,6 +440,7 @@ def _restore_opportunity(pair: PairObservation, saved: Mapping[str, Any]) -> Opp
         saved["reason"],
         saved["expected_progress"],
         saved["condition_fingerprint"],
+        revision,
     )
     if (
         opportunity.identity != saved["identity"]
@@ -462,7 +470,9 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
         raw_candidates = checkpoint["candidates"]
         if not isinstance(raw_candidates, list) or len(raw_candidates) > policy.candidate_limit:
             raise ValueError("Saved candidate cap exceeded")
-        candidates = tuple(_restore_opportunity(pair, item) for item in raw_candidates)
+        candidates = tuple(
+            _restore_opportunity(pair, item, revision) for item in raw_candidates
+        )
         ids = [item.candidate_id for item in candidates]
         reviews = tuple(CandidateReview(**row) for row in checkpoint["reviews"])
         if [row.candidate_id for row in reviews] != ids:
@@ -472,7 +482,7 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
         reopening = checkpoint.get("reopening")
         proposal = AdaptiveProposal(
             pair,
-            _restore_opportunity(pair, selected) if selected is not None else None,
+            _restore_opportunity(pair, selected, revision) if selected is not None else None,
             checkpoint["reason"],
             reviews,
             checkpoint.get("terminal_reason"),

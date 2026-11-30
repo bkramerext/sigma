@@ -29,8 +29,14 @@ class Opportunity:
     reason: str
     expected_progress: str
     condition_fingerprint: str
+    identity_revision: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.identity_revision) is not int or self.identity_revision not in (
+            0,
+            CONSERVATIVE_REPEAT_MATCHING,
+        ):
+            raise ValueError("Unknown opportunity identity revision")
         if not isinstance(self.action, CandidateAction):
             raise TypeError("Opportunity requires a typed candidate")
         for value in (self.reason, self.expected_progress, self.condition_fingerprint):
@@ -48,6 +54,14 @@ class Opportunity:
             f"{self.action.scope.strategy_id}\x00{self.action.question.strip()}\x00"
             f"{self.condition_fingerprint}"
         )
+        if self.identity_revision == CONSERVATIVE_REPEAT_MATCHING:
+            dependency = self.action.reopening
+            text += (
+                f"\x00dependency\x00{dependency.dependency_id}\x00"
+                f"{dependency.condition_fingerprint}"
+                if dependency
+                else "\x00no-dependency"
+            )
         return sha256(text.encode()).hexdigest()
 
     @property
@@ -82,6 +96,8 @@ class PriorAttempt:
     condition_fingerprint: str | None = None
     mode: str | None = None
     expected_progress: str | None = None
+    dependency_id: str | None = None
+    dependency_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -101,6 +117,12 @@ class PriorAttempt:
             isinstance(value, str) and value.strip() for value in metadata
         ):
             raise ValueError("Prior equivalence requires complete scoped provenance")
+        dependency = (self.dependency_id, self.dependency_fingerprint)
+        if any(value is not None for value in dependency) and (
+            self.strategy_id is None
+            or not all(isinstance(value, str) and value.strip() for value in dependency)
+        ):
+            raise ValueError("Prior dependency requires complete scoped provenance")
 
     def matches(self, item: Opportunity, *, equivalence: bool) -> bool:
         if self.strategy_id is not None and (
@@ -108,6 +130,13 @@ class PriorAttempt:
             or self.condition_fingerprint != item.condition_fingerprint
         ):
             return False
+        if equivalence and self.strategy_id is not None:
+            dep = item.action.reopening
+            if (self.dependency_id, self.dependency_fingerprint) != (
+                dep.dependency_id if dep else None,
+                dep.condition_fingerprint if dep else None,
+            ):
+                return False
         if self.identity == item.identity:
             return (
                 not equivalence

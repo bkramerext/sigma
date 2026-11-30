@@ -131,6 +131,10 @@ is inferred. Negation, changed variables/quantifiers and changed evidence
 conditions remain distinct. New eligible evidence citations from accepted role
 outputs also change the condition fingerprint. Dependency-bound question frames
 cannot be reintroduced by an unstructured or dependency-free paraphrase.
+Revision 1 identities and repetition checks also bind the specific dependency
+ID and condition, independently of the pair-wide evidence fingerprint. Two
+otherwise identical questions tied to different sources remain distinct; the
+original revision 0 identity and serialized checkpoint shape are unchanged.
 On replay, revision 1 validates all candidate IDs, review dispositions, bound
 and terminal/reopening consistency before reusing the exact selected question.
 The next role's context adds the selected mode and reason; explicit human

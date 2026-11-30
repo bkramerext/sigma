@@ -242,6 +242,98 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["reviews"][0]["disposition"], "blocked")
 
+    def test_specific_dependency_prevents_false_repeat_or_candidate_collapse(self):
+        dep_a = ReopeningCondition("source-a", "same-a", "Read source A")
+        dep_b = ReopeningCondition("source-b", "same-b", "Read source B")
+        question = "Check whether the source establishes the boundary"
+
+        def candidate(dependency):
+            original = self.candidate("challenge", question, dependency=dependency)
+            return Opportunity(
+                original.action, original.reason, original.expected_progress, "same", 1
+            )
+
+        first, other = candidate(dep_a), candidate(dep_b)
+        self.assertNotEqual(first.identity, other.identity)
+        self.assertNotEqual(first.candidate_id, other.candidate_id)
+        prior = PriorAttempt(
+            first.identity,
+            "answered",
+            "strategy",
+            question,
+            "same",
+            "challenge",
+            first.expected_progress,
+            dep_a.dependency_id,
+            dep_a.condition_fingerprint,
+        )
+        policy = AdaptivePolicy(repeat_matching=1)
+        result = policy.propose(self.observation([first, other], [prior]))
+        self.assertEqual(result.selected, other)
+        self.assertEqual(result.reviews[0].disposition, "answered")
+        changed = candidate(ReopeningCondition("source-a", "new-a", "Read revised source A"))
+        self.assertEqual(policy.propose(self.observation([changed], [prior])).selected, changed)
+        # Historical exact identities retain the original representation.
+        legacy_a = self.candidate("challenge", question, dependency=dep_a)
+        legacy_b = self.candidate("challenge", question, dependency=dep_b)
+        self.assertEqual(legacy_a.identity, legacy_b.identity)
+
+        record = {
+            "iteration_policy_config": policy_config(),
+            "steps": [
+                {
+                    "id": "s2",
+                    "provider_input_audit": {
+                        "context_retrieval_outcomes": [
+                            {
+                                "request_id": "a",
+                                "dependency_key": "source-a",
+                                "condition_fingerprint": "same-a",
+                                "status": "not_found",
+                            },
+                            {
+                                "request_id": "b",
+                                "dependency_key": "source-b",
+                                "condition_fingerprint": "same-b",
+                                "status": "delivered",
+                                "dependency_outcome": "delivered",
+                            },
+                        ]
+                    },
+                }
+            ],
+        }
+        branch = {"strategy_id": "strategy", "current_question": "Initial"}
+        output = {
+            "next_question": question,
+            "next_opportunities": [
+                {
+                    "mode": "challenge",
+                    "question": question,
+                    "reason": "Check this source",
+                    "expected_progress": "Check the supplied passage",
+                    "dependency_request_id": identifier,
+                }
+                for identifier in ("a", "b")
+            ],
+        }
+        saved = build_checkpoint(record, branch, self.pair, {}, output)
+        self.assertEqual(len(saved["candidates"]), 2)
+        self.assertEqual(saved["selected"]["dependency"]["dependency_id"], "source-b")
+        self.assertEqual(
+            [row["disposition"] for row in saved["reviews"]], ["blocked", "selected"]
+        )
+        self.assertEqual(selected_question(self.pair, saved), question)
+        legacy = build_checkpoint(
+            {**record, "iteration_policy_config": {"candidate_limit": 6, "repeat_limit": 1}},
+            branch,
+            self.pair,
+            {},
+            output,
+        )
+        self.assertNotIn("repeat_matching", legacy)
+        self.assertEqual(len(legacy["candidates"]), 1)
+
     def test_answered_prior_selection_reopens_only_for_changed_condition(self):
         record = {"iteration_policy_config": policy_config()}
         initial_scope = Scope("session", "strategy", 1)
@@ -634,7 +726,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             missing = {"kind": "historical_artifact", "target": "absent-source"}
             blocked_question = "Check the absent historical artifact"
             paraphrase = "Examine the absent historical artifact"
-            alternative = "Derive the next recurrence value from the given starting value"
+            alternative = "Given a(1)=1 and a(n+1)=2*a(n), compute a(4)"
             calls = []
 
             async def handler(request):
@@ -673,7 +765,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     ]
                 elif role == "investigator" and cycle == 2:
                     output["claim"] = (
-                        "The local recurrence value is 8"
+                        f"The local recurrence value is {2**3}"
                         if context["question"] == alternative
                         else "Missing evidence prevents this step"
                     )
