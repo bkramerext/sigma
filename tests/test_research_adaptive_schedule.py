@@ -29,6 +29,7 @@ from sigma import (
     project_evidence,
     project_transfer,
     research_batch,
+    research_context_access,
     research_curation_service,
     research_supplied_evidence,
 )
@@ -1645,6 +1646,672 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     len({row["id"] for row in saved["artifacts"]}), len(saved["artifacts"])
                 )
+
+    async def test_global_gate_shared_by_legacy_and_adaptive_sessions(self):
+        """Two simultaneous real sessions share one process-wide dispatch cap."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = []
+            ownership = {}
+            for label in ("legacy", "adaptive"):
+                path = root / f"{label}.sigma"
+                view, first, credential, config = await setup(path)
+                second = create_strategy(
+                    path, f"{label} second", "Check an independent finite case."
+                ).project.strategies[-1]
+                lanes = [first.id, second.id]
+                configure_role_only(path, cap=1)
+                cases.append((label, path, view, first, lanes))
+                ownership.update({lane: label for lane in lanes})
+            active = 0
+            peak = 0
+            overlapped = asyncio.Event()
+            roles = {}
+
+            async def handler(request):
+                nonlocal active, peak
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                lane = context["strategy"]["id"]
+                label = ownership[lane]
+                sequence = roles.setdefault(lane, [])
+                expected = ["investigator", "skeptic"]
+                if len(sequence) >= 2 or role != expected[len(sequence)]:
+                    raise ReplayMismatch("Duplicate or unordered role")
+                if context["cycle"] != 1:
+                    raise ReplayMismatch("Configured per-strategy ceiling exceeded")
+                if ("adaptive_iteration" in context) != (label == "adaptive"):
+                    raise ReplayMismatch("Frozen policy leaked between sessions")
+                sequence.append(role)
+                active += 1
+                peak = max(peak, active)
+                try:
+                    if active >= 2:
+                        overlapped.set()
+                    await asyncio.wait_for(overlapped.wait(), timeout=15)
+                    await asyncio.sleep(0.025)
+                    output = investigation(1) if role == "investigator" else skeptic(1)
+                    if label == "adaptive":
+                        output["next_opportunities"] = []
+                        output["context_requests"] = []
+                        if role == "skeptic":
+                            output["prior_opportunity_outcome"] = None
+                    return httpx.Response(200, json=provider_response(output))
+                finally:
+                    active -= 1
+
+            started = []
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_GLOBAL_INFLIGHT": "2",
+                        "SIGMA_RESEARCH_SESSION_INFLIGHT": "3",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                for label, path, view, first, lanes in cases:
+                    profile = profiles()[
+                        "paired_control" if label == "legacy" else "iteration_schedule"
+                    ]
+                    with patch.dict(os.environ, profile.experiment_environment()):
+                        result = await sessions.start_session(
+                            str(path),
+                            first.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            strategy_ids=lanes,
+                        )
+                    started.append((profile, path, result["id"], lanes))
+                await asyncio.wait_for(
+                    asyncio.gather(*(wait_for(path, sid) for _, path, sid, _ in started)),
+                    timeout=45,
+                )
+                for profile, path, sid, lanes in started:
+                    saved = sessions._read(str(path), sid)
+                    profile.verify_saved(saved)
+                    self.assertEqual(saved["status"], "ended", saved.get("message"))
+                    self.assertEqual(saved["calls_used"], 4)
+                    self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+                    self.assertEqual(len(saved["artifacts"]), 2)
+                    self.assertEqual({row["strategy_id"] for row in saved["artifacts"]}, set(lanes))
+                    ledger = saved["hard_budget_ledger"]
+                    self.assertEqual(len(ledger["calls"]), 4)
+                    self.assertTrue(all(row["status"] == "settled" for row in ledger["calls"]))
+            self.assertEqual(peak, 2)
+            self.assertEqual(active, 0)
+            self.assertEqual(set(roles), set(ownership))
+            self.assertTrue(all(seq == ["investigator", "skeptic"] for seq in roles.values()))
+
+    async def test_combined_wire_recovery_at_all_pair_boundaries(self):
+        """Full frozen combined profile, actual HTTP validation, durable crash image."""
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            for phase in ("predispatch", "investigator", "skeptic", "decision", "commit"):
+                with self.subTest(arm=arm, phase=phase):
+                    await self._exercise_combined_boundary(phase, arm)
+
+    async def _exercise_combined_boundary(self, phase, arm):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined-boundary.sigma"
+            view, strategy, credential, config = await setup(path)
+            self.configure(path, cap=2)
+            profile = profiles()[arm]
+            original_save = sessions._save
+            images = []
+            requests = []
+            next_question = "Evaluate a distinct finite recurrence boundary."
+            expected = [
+                ("investigator", 1),
+                ("skeptic", 1),
+                ("investigator", 2),
+                ("skeptic", 2),
+            ]
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if images or record["status"] != "running":
+                    return
+                branch = record["strategy_runs"][0]
+                hit = (
+                    phase == "predispatch"
+                    and not record["steps"]
+                    or phase == "investigator"
+                    and branch.get("pending_investigation") is not None
+                    or phase == "skeptic"
+                    and branch.get("pending_skeptic") is not None
+                    or phase == "decision"
+                    and branch.get("pending_iteration_proposal") is not None
+                    or phase == "commit"
+                    and len(record["artifacts"]) == 1
+                )
+                if hit:
+                    images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                if (
+                    len(requests) >= len(expected)
+                    or (role, cycle) != expected[len(requests)]
+                    or context["strategy"]["id"] != strategy.id
+                    or cycle == 2
+                    and context["question"] != next_question
+                ):
+                    raise ReplayMismatch("Unexpected, duplicated or redirected role")
+                requests.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = next_question if cycle == 1 else ""
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                started = await sessions.start_session(
+                    str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                )
+                session_id = started["id"]
+                await wait_for(path, session_id)
+                self.assertEqual(len(images), 1, phase)
+                crash = images[0]
+                profile.verify_saved(crash)
+                accepted_count = {
+                    "predispatch": 0,
+                    "investigator": 1,
+                    "skeptic": 2,
+                    "decision": 2,
+                    "commit": 2,
+                }[phase]
+                self.assertEqual(len(requests), accepted_count)
+                self.assertEqual(len(crash["steps"]), accepted_count)
+                self.assertTrue(all(row["status"] == "completed" for row in crash["steps"]))
+                self.assertEqual(len(crash["artifacts"]), int(phase == "commit"))
+                original_save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                self.assertEqual(recovered["status"], "paused")
+                self.assertEqual(recovered["hard_budget_ledger"], crash["hard_budget_ledger"])
+                os.environ.update(profiles()["paired_control"].environment())
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual([(role, cycle) for role, cycle, _ in requests], expected)
+            self.assertEqual(final["calls_used"], 4)
+            self.assertEqual(len(final["artifacts"]), 2)
+            self.assertEqual(final["steps"][:accepted_count], crash["steps"])
+            self.assertEqual(final["artifacts"][: len(crash["artifacts"])], crash["artifacts"])
+            self.assertEqual(
+                final["hard_budget_ledger"]["calls"][:accepted_count],
+                crash["hard_budget_ledger"]["calls"],
+            )
+            self.assertEqual(
+                [row["provider_input_audit"]["request_body_sha256"] for row in final["steps"]],
+                [digest for _, _, digest in requests],
+            )
+            self.assertEqual(len({row["id"] for row in final["steps"]}), 4)
+            self.assertEqual(len({row["id"] for row in final["artifacts"]}), 2)
+            self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 4)
+            self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+            if phase == "decision":
+                pending = crash["strategy_runs"][0]["pending_iteration_proposal"]
+                self.assertEqual(final["artifacts"][0]["iteration_checkpoint"]["proposal"], pending)
+
+            imported = Path(directory) / "roundtrip.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = sessions._all(str(imported))[0]
+            profile.verify_saved(restored)
+            self.assertEqual(restored["hard_budget_ledger"], final["hard_budget_ledger"])
+            self.assertEqual(
+                [row["iteration_checkpoint"] for row in restored["artifacts"]],
+                [row["iteration_checkpoint"] for row in final["artifacts"]],
+            )
+            self.assertEqual(
+                [row["iteration_dispatch"] for row in restored["steps"]],
+                [row["iteration_dispatch"] for row in final["steps"]],
+            )
+
+    async def test_combined_ambiguous_http_dispatch_preserves_accepted_history(self):
+        """Recover a real in-flight transport without replay or erased liability."""
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            with self.subTest(arm=arm):
+                await self._exercise_ambiguous_http_dispatch(arm)
+
+    async def _exercise_ambiguous_http_dispatch(self, arm):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined-unknown.sigma"
+            view, strategy, credential, config = await setup(path)
+            self.configure(path, cap=3)
+            profile = profiles()[arm]
+            requests = []
+            images = []
+            next_question = "Check a separate finite construction."
+            expected = [
+                ("investigator", 1),
+                ("skeptic", 1),
+                ("investigator", 2),
+                ("skeptic", 2),
+            ]
+            session_id = ""
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                if (
+                    len(requests) >= len(expected)
+                    or (role, cycle) != expected[len(requests)]
+                    or context["strategy"]["id"] != strategy.id
+                    or cycle == 2
+                    and context["question"] != next_question
+                ):
+                    raise ReplayMismatch("Unexpected or repeated role")
+                requests.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                if role == "skeptic" and cycle == 2:
+                    images.append(sessions._read(str(path), session_id))
+                    raise asyncio.CancelledError
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = next_question
+                return httpx.Response(200, json=provider_response(output))
+
+            async def defer_worker(*_args):
+                return None
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+            ):
+                with patch.object(sessions, "_worker", new=defer_worker):
+                    started = await sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                    )
+                session_id = started["id"]
+                worker = asyncio.create_task(sessions._worker(session_id, str(path)))
+                sessions._tasks[session_id] = worker
+                await wait_for(path, session_id)
+                self.assertEqual(len(images), 1)
+                crash = images[0]
+                self.assertEqual([(role, cycle) for role, cycle, _ in requests], expected)
+                self.assertEqual(len(crash["artifacts"]), 1)
+                self.assertEqual(len(crash["steps"]), 4)
+                self.assertEqual(crash["steps"][-1]["status"], "running")
+                self.assertEqual(crash["hard_budget_ledger"]["calls"][-1]["status"], "reserved")
+                self.assertIsNotNone(crash["strategy_runs"][0]["pending_investigation"])
+                sessions._save(str(path), crash)
+                recovered = sessions._recover(sessions._read(str(path), session_id))
+                await asyncio.sleep(0)
+                self.assertEqual(len(requests), 4)
+
+            profile.verify_saved(recovered)
+            self.assertEqual(recovered["status"], "paused")
+            self.assertEqual(recovered["artifacts"], crash["artifacts"])
+            self.assertEqual(recovered["steps"][:3], crash["steps"][:3])
+            step = recovered["steps"][-1]
+            self.assertEqual(step["id"], crash["steps"][-1]["id"])
+            self.assertEqual(step["status"], "interrupted")
+            self.assertEqual(step["attempt_status"], "unknown")
+            self.assertEqual(step["iteration_dispatch"], crash["steps"][-1]["iteration_dispatch"])
+            self.assertEqual(step["provider_input_audit"]["request_body_sha256"], requests[-1][2])
+            ledger = recovered["hard_budget_ledger"]
+            prior_calls = crash["hard_budget_ledger"]["calls"]
+            self.assertEqual(ledger["calls"][:3], prior_calls[:3])
+            uncertain = ledger["calls"][-1]
+            self.assertEqual(uncertain["call_id"], step["id"])
+            self.assertEqual(uncertain["status"], "unknown")
+            self.assertEqual(uncertain["cost_bound_usd"], prior_calls[-1]["cost_bound_usd"])
+            self.assertEqual(uncertain["input_token_bound"], prior_calls[-1]["input_token_bound"])
+            self.assertGreater(uncertain["cost_bound_usd"], 0)
+            self.assertEqual(ledger["blocked_reason"], "Provider call outcome or usage is unknown")
+            report = diagnostics(recovered)["hard_budget"]
+            self.assertEqual(report["settled_calls"], 3)
+            self.assertEqual(report["unknown_calls"], 1)
+            self.assertEqual(recovered["calls_used"], 4)
+            imported = Path(directory) / "unknown-roundtrip.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = sessions._all(str(imported))[0]
+            profile.verify_saved(restored)
+            self.assertEqual(restored["hard_budget_ledger"], ledger)
+            self.assertEqual(restored["source_session_id"], recovered["id"])
+            self.assertNotEqual(restored["id"], recovered["id"])
+            self.assertNotEqual(restored["project_id"], recovered["project_id"])
+            self.assertEqual(restored["project_path"], str(imported.resolve()))
+            # Independent import rebinds project/session ownership, but local
+            # artifact IDs and the exact scientific contents remain unchanged.
+            original = recovered["artifacts"][0]
+            copied = restored["artifacts"][0]
+            self.assertEqual(len(restored["artifacts"]), 1)
+            self.assertEqual(original["project_id"], recovered["project_id"])
+            self.assertEqual(original["session_id"], recovered["id"])
+            self.assertEqual(copied["project_id"], restored["project_id"])
+            self.assertEqual(copied["session_id"], restored["id"])
+            self.assertEqual(
+                copied,
+                {
+                    **original,
+                    "project_id": restored["project_id"],
+                    "session_id": restored["id"],
+                },
+            )
+
+    async def test_compiled_guide_and_legacy_paired_contract_parity(self):
+        """Use the existing real compiler-enabled worker fixture in both contracts."""
+        from reference_compiler_integration import verify_compilation
+
+        control = profiles()["paired_control"]
+        observations = []
+        with TemporaryDirectory() as directory:
+            for version in ("legacy-v1", "paired-v1"):
+                path = Path(directory) / f"compiled-{version}.sigma"
+                with patch.dict(
+                    os.environ,
+                    {
+                        **control.experiment_environment(),
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": version,
+                    },
+                ):
+                    await verify_compilation(path, multiple_strategies=True)
+                saved = sessions._all(str(path))[0]
+                self.assertEqual(saved["iteration_contract_version"], version)
+                self.assertEqual(len(saved["strategy_runs"]), 2)
+                self.assertEqual(len(saved["artifacts"]), 4)
+                self.assertEqual(saved["calls_used"], 8)
+                stage = saved["reference_compilation"]
+                self.assertEqual(stage["status"], "completed")
+                self.assertEqual(len(stage["attempts"]), 1)
+                self.assertEqual(
+                    saved["outcome"]["source_material"]["compilation"]["guidance"],
+                    stage["guidance"],
+                )
+                titles = {
+                    row["strategy_id"]: row["strategy_title"] for row in saved["strategy_runs"]
+                }
+                outcomes = sorted(
+                    (
+                        titles[row["strategy_id"]],
+                        row["strategy_cycle"],
+                        row["claim_or_question"],
+                        row["method"],
+                        row["coordinator_decision"],
+                        row["next_question"],
+                    )
+                    for row in saved["artifacts"]
+                )
+                observations.append(
+                    (
+                        stage["guidance"],
+                        stage["guidance_sha256"],
+                        stage["selected_source_ids"],
+                        stage["omitted_source_ids"],
+                        stage["token_usage"],
+                        outcomes,
+                    )
+                )
+        self.assertEqual(observations[0], observations[1])
+
+    async def test_attributable_peer_reopens_after_result_budget_changes(self):
+        """Existing known peer identity, actual omission then exact delivered argument."""
+        for arm in ("combined_deterministic", "combined_deterministic_v2"):
+            with self.subTest(arm=arm):
+                await self._exercise_attributable_peer_reopening(arm)
+
+    async def _exercise_attributable_peer_reopening(self, arm):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "peer-reopen.sigma"
+            view, first, credential, config = await setup(path)
+            peer = create_strategy(
+                path, "Peer recurrence", "Check the independent recurrence boundary."
+            ).project.strategies[-1]
+            self.configure(path, cap=3)
+            profile = profiles()[arm]
+            question = "Check the recurrence boundary using the exact peer argument."
+            seen = {}
+            target = None
+            blocked_fingerprint = None
+            session_id = ""
+
+            async def handler(request):
+                nonlocal target, blocked_fingerprint
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                lane = context["strategy"]["id"]
+                cycle = context["cycle"]
+                slot = (lane, role, cycle)
+                if slot in seen or lane not in {first.id, peer.id}:
+                    raise ReplayMismatch("Duplicate or foreign role")
+                if role == "skeptic" and (lane, "investigator", cycle) not in seen:
+                    raise ReplayMismatch("Unpaired role")
+                seen[slot] = (context, hashlib.sha256(request.content).hexdigest())
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                if role == "investigator":
+                    if lane == peer.id:
+                        self.assertEqual(cycle, 1)
+                        output["claim"] = "A recurrence boundary has an independent finite test."
+                        output["method"] = "Check the recurrence boundary."
+                    elif cycle == 2:
+                        rows = [
+                            row
+                            for row in context["other_strategy_evidence"]
+                            if row["strategy_id"] == peer.id
+                        ]
+                        self.assertEqual(len(rows), 1)
+                        target = rows[0]["artifact_id"]
+                        output["context_requests"] = [{"kind": "peer_artifact", "target": target}]
+                    elif cycle == 3:
+                        self.assertEqual(context["question"], question)
+                        matches = [
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == target
+                        ]
+                        self.assertTrue(matches)
+                        self.assertTrue(
+                            all(
+                                row["dependency_outcome"] == "delivered"
+                                and row["source_strategy_id"] == peer.id
+                                and row["artifact_id"] == target
+                                and row["source_digest"]
+                                and row["condition_fingerprint"] != blocked_fingerprint
+                                for row in matches
+                            )
+                        )
+                        saved = sessions._read(str(path), session_id)
+                        original = next(row for row in saved["artifacts"] if row["id"] == target)
+                        delivered = next(
+                            row
+                            for row in context["other_strategy_evidence"]
+                            if row["artifact_id"] == target
+                        )
+                        self.assertEqual(
+                            delivered["investigator_output"], original["investigator_output"]
+                        )
+                        self.assertEqual(delivered["skeptic_output"], original["skeptic_output"])
+                        self.assertEqual(
+                            delivered["approval_status"],
+                            "peer_work_not_researcher_approved_transfer",
+                        )
+                else:
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = ""
+                    if lane == first.id and cycle == 1:
+                        output["next_question"] = question
+                    elif lane == first.id and cycle == 2:
+                        matches = [
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == target
+                        ]
+                        self.assertEqual(len(matches), 1)
+                        result = matches[0]
+                        self.assertEqual(result["status"], "omitted_result_budget")
+                        self.assertEqual(result["dependency_outcome"], "budget_or_size")
+                        blocked_fingerprint = result["condition_fingerprint"]
+                        output["context_requests"] = [{"kind": "peer_artifact", "target": target}]
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "integrate",
+                                "question": question,
+                                "reason": "The exact peer argument is needed.",
+                                "expected_progress": "Check an attributable finite argument.",
+                                "dependency_request_id": result["request_id"],
+                            }
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            async def defer_worker(*_args):
+                return None
+
+            # Only the bounded peer-result representation is constrained;
+            # no authorization, saved digest or hard funding guard is patched.
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                synthetic_transport(credential, config, handler),
+            ):
+                with patch.object(sessions, "_worker", new=defer_worker):
+                    started = await sessions.start_session(
+                        str(path),
+                        first.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        strategy_ids=[first.id, peer.id],
+                    )
+                session_id = started["id"]
+                with patch.object(research_context_access, "MAX_HISTORY_RESULT_BYTES", 1):
+                    worker = asyncio.create_task(sessions._worker(session_id, str(path)))
+                    sessions._tasks[session_id] = worker
+                    await wait_for(path, session_id)
+                    parked = sessions._read(str(path), session_id)
+                    self.assertEqual(parked["status"], "paused", parked.get("message"))
+                    self.assertEqual(
+                        parked["termination_reason_code"], "adaptive_dependencies_parked"
+                    )
+                    self.assertEqual(len(seen), 6)
+                    self.assertEqual(len(parked["artifacts"]), 3)
+                    branch = parked["strategy_runs"][0]
+                    self.assertEqual(branch["adaptive_schedule"]["state"], "parked")
+                    self.assertEqual(
+                        branch["adaptive_schedule"]["reopening"]["condition_fingerprint"],
+                        blocked_fingerprint,
+                    )
+                    await sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                    self.assertEqual(len(seen), 6)
+                    self.assertEqual(sessions._read(str(path), session_id)["status"], "paused")
+                # Restore the ordinary result representation ceiling. The peer
+                # artifact and prior role's accepted lineage remain identical.
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+
+            profile.verify_saved(final)
+            self.assertEqual(final["status"], "ended", final.get("message"))
+            self.assertEqual(len(seen), 8)
+            self.assertEqual(len(final["artifacts"]), 4)
+            self.assertEqual(final["artifacts"][:3], parked["artifacts"])
+            self.assertEqual(
+                final["hard_budget_ledger"]["calls"][:6], parked["hard_budget_ledger"]["calls"]
+            )
+            self.assertEqual(diagnostics(final)["hard_budget"]["settled_calls"], 8)
+            self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+            self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
+            for step in final["steps"]:
+                slot = (step["strategy_id"], step["role"], step["cycle"])
+                self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[slot][1])
+
+
+async def create_parked_browser_fixture(path):
+    """Create a genuinely parked project with offline HTTP for real browser verification."""
+    view, strategy, credential, config = await setup(path)
+    configure_role_only(path)
+    profile = profiles()["combined_deterministic"]
+    request_spec = {"kind": "historical_artifact", "target": "missing-browser-source"}
+    question = "Check the unavailable source against the finite boundary."
+    seen = []
+
+    async def handler(request):
+        if str(request.url) != "https://api.openai.com/v1/responses":
+            raise ReplayMismatch("Unexpected provider endpoint")
+        payload = json.loads(request.content)
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        context = json.loads(payload["input"])
+        if context["cycle"] != 1 or context["strategy"]["id"] != strategy.id:
+            raise ReplayMismatch("Unexpected role slot")
+        seen.append(role)
+        output = investigation(1) if role == "investigator" else skeptic(1)
+        output["next_opportunities"] = []
+        output["context_requests"] = [request_spec]
+        if role == "skeptic":
+            result = next(
+                row
+                for row in context["context_retrieval_results"]
+                if row["target"] == request_spec["target"]
+            )
+            assert result["dependency_outcome"] != "delivered"
+            output["next_question"] = question
+            output["prior_opportunity_outcome"] = None
+            output["next_opportunities"] = [
+                {
+                    "mode": "acquire",
+                    "question": question,
+                    "reason": "The source is necessary for this test.",
+                    "expected_progress": "An attributable finite check.",
+                    "dependency_request_id": result["request_id"],
+                }
+            ]
+        return httpx.Response(200, json=provider_response(output))
+
+    with (
+        patch.dict(os.environ, profile.experiment_environment()),
+        synthetic_transport(credential, config, handler),
+    ):
+        started = await sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        await wait_for(path, started["id"])
+        saved = sessions._read(str(path), started["id"])
+    profile.verify_saved(saved)
+    assert seen == ["investigator", "skeptic"]
+    assert saved["status"] == "paused"
+    assert saved["termination_reason_code"] == "adaptive_dependencies_parked"
+    assert len(saved["artifacts"]) == 1
+    assert saved["calls_used"] == 2 and saved["call_limit"] == 6
+    return saved["id"]
 
 
 if __name__ == "__main__":

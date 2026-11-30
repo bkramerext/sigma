@@ -3,7 +3,9 @@
 import json
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
+from sigma import research_obligation_curation as curation
 from sigma.research_obligation_attention import ATTENTION_V2
 from sigma.research_obligation_curation import (
     combine_checkpoints,
@@ -43,6 +45,52 @@ def proposal(ledger, ids, operation="equivalence"):
 
 
 class CurationTests(unittest.TestCase):
+    def test_sparse_dense_dependency_validation_scaling(self):
+        # Measure actual validation work, not timing-sensitive wall-clock gates.
+        # 199-row ONP-scale fixture: a shared prerequisite graph plus leaf pairs.
+        # Every candidate has a valid scoped dependency on the common graph.
+        for shared, leaves in ((24, 24), (48, 48), (99, 100)):
+            for dense in (False, True):
+                with self.subTest(shared=shared, leaves=leaves, dense=dense):
+                    ledger = [
+                        row(
+                            f"p{index}",
+                            f"Verify prerequisite {index}",
+                            depends_on=[
+                                f"p{parent}"
+                                for parent in range(0 if dense else max(0, index - 1), index)
+                            ],
+                        )
+                        for index in range(shared)
+                    ]
+                    ledger.extend(
+                        row(
+                            f"l{index}",
+                            f"Prove finite bound {index // 2}",
+                            depends_on=[f"p{shared - 1}"],
+                        )
+                        for index in range(leaves)
+                    )
+                    before = deepcopy(ledger)
+                    with patch.object(curation, "_scope", wraps=curation._scope) as scope:
+                        checkpoint = deterministic_curation(ledger, policy_version=ATTENTION_V2)
+                    count = scope.call_count
+                    self.assertEqual(ledger, before)
+                    self.assertEqual(
+                        restore_aliases(ledger, checkpoint, policy_version=ATTENTION_V2),
+                        {
+                            group["alias_ids"][0]: group["canonical_id"]
+                            for group in checkpoint["groups"]
+                        },
+                    )
+                    self.assertEqual(len(checkpoint["groups"]), min(leaves // 2, 24))
+                    self.assertGreaterEqual(count, shared * leaves)
+                    edges = sum(len(item["depends_on"]) for item in ledger)
+                    print(
+                        f"Curation scaling: rows={len(ledger)} edges={edges} "
+                        f"dense={dense} scope_calls={count}"
+                    )
+
     def test_canonical_identity_and_replay_preserve_originals(self):
         ledger = [
             row("b", "Verify whether x is finite"),

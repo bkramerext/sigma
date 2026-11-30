@@ -6,7 +6,10 @@ import json
 import unittest
 import zlib
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from sigma import rq_benchmarks as rq
 from sigma import rq_case_oracles as oracles
 from sigma.research_budget import (
     mark_unknown,
@@ -23,7 +26,9 @@ from sigma.rq_matched_comparator import (
     scientific_starting_input,
 )
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
+from sigma.rq_matched_runs import VERSION, VERSION_V2, bind_saved_run, freeze_protocol
+from sigma.rq_matched_workflow import bind_onp_order
+from sigma.rq_matched_workflow import main as workflow_main
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -145,6 +150,273 @@ class MatchedRunTests(unittest.TestCase):
             seeds=[3],
             reviewer_seed=5,
         )
+
+    def test_onp_order_binding_is_planning_only_and_preserves_stage(self):
+        protocol = freeze_protocol(
+            self.admission(),
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "combined_deterministic_v2"],
+            seeds=[1, 2, 3, 4],
+            reviewer_seed=5,
+        )
+        # Pinned canonical YELLOW order for these two synthetic digests.
+        slots = [
+            ("blocked", 3, 1),
+            ("pre_stagnation", 4, 0),
+            ("blocked", 2, 0),
+            ("pre_stagnation", 2, 0),
+            ("blocked", 4, 0),
+            ("blocked", 1, 1),
+            ("pre_stagnation", 3, 1),
+            ("pre_stagnation", 1, 1),
+        ]
+        arms = ["paired_control", "combined_deterministic_v2"]
+        body = {
+            "version": "rq-onp-order-v1",
+            "phase": "exploratory",
+            "seed": 99620261129,
+            "planning_only": True,
+            "held_out": False,
+            "confirmatory_eligible": False,
+            "arm_count": 16,
+            "blocks": [
+                {
+                    "stage": stage,
+                    "snapshot_sha256": ("e" if stage == "blocked" else "a") * 64,
+                    "block": block,
+                    "arms": [arms[first], arms[1 - first]],
+                }
+                for stage, block, first in slots
+            ],
+        }
+        order = {**body, "sha256": rq.freeze(body)}
+        bound = bind_onp_order(protocol, order, order["sha256"], "blocked")
+        self.assertEqual([row["block"] for row in bound["blocks"]], [3, 2, 4, 1])
+        self.assertFalse(bound["confirmatory_eligible"])
+        with self.assertRaises(ValueError):
+            bind_onp_order(protocol, order, order["sha256"], "pre_stagnation")
+        with self.assertRaises(ValueError):
+            bind_onp_order(protocol, order, "0" * 64, "blocked")
+        changed = deepcopy(body)
+        changed["blocks"].reverse()
+        for invalid in ({**body, "seed": 0}, changed):
+            digest = rq.freeze(invalid)
+            with self.assertRaises(ValueError):
+                bind_onp_order(protocol, {**invalid, "sha256": digest}, digest, "blocked")
+        for bad_digest in ("invalid", oracles.public_cases()[0]["sha256"]):
+            invalid = deepcopy(body)
+            for row in invalid["blocks"]:
+                if row["stage"] == "pre_stagnation":
+                    row["snapshot_sha256"] = bad_digest
+            digest = rq.freeze(invalid)
+            with self.assertRaises(ValueError):
+                bind_onp_order(protocol, {**invalid, "sha256": digest}, digest, "blocked")
+        legacy = {key: value for key, value in protocol.items() if key != "sha256"}
+        legacy["version"] = VERSION
+        legacy.pop("iteration_repeat_matching")
+        legacy["sha256"] = rq.freeze(legacy)
+        with self.assertRaises(ValueError):
+            bind_onp_order(legacy, order, order["sha256"], "blocked")
+
+    def test_local_offline_workflow_register_packet_compare_and_reject_overwrite(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def write(name, obj):
+                path = root / name
+                path.write_text(json.dumps(obj))
+                return str(path)
+
+            def invoke(action, spec, name):
+                out = root / name
+                self.assertEqual(
+                    workflow_main([action, "--spec", write("spec.json", spec), "--out", str(out)]),
+                    0,
+                )
+                return out, json.loads(out.read_text())
+
+            admission = self.admission()
+            result = deepcopy(admission)
+            result["status"] = "failed"
+            admission_path = write("admission.json", admission)
+            result_path = write("result.json", result)
+            registration, protocol = invoke(
+                "register",
+                {
+                    "admission": admission_path,
+                    "case_sha256": "d" * 64,
+                    "starting_state_sha256": "e" * 64,
+                    "access_sha256": "f" * 64,
+                    "arms": ["paired_control", "iteration"],
+                    "seeds": [3],
+                    "reviewer_seed": 5,
+                },
+                "protocol.json",
+            )
+            common = {
+                "protocol": str(registration),
+                "expected_protocol_sha256": protocol["sha256"],
+            }
+            packet_path, envelope = invoke(
+                "packet",
+                {
+                    **common,
+                    "arm": "paired_control",
+                    "seed": 3,
+                    "admission": admission_path,
+                    "result": result_path,
+                },
+                "packet.json",
+            )
+            _, configuration = invoke(
+                "arm-config", {**common, "arm": "iteration", "seed": 3}, "arm.json"
+            )
+            self.assertEqual(configuration["iteration_repeat_matching"], 1)
+            _, visible = invoke(
+                "review-export",
+                {
+                    **common,
+                    "trials": [
+                        {
+                            "envelope": str(packet_path),
+                            "admission": admission_path,
+                            "result": result_path,
+                        }
+                    ],
+                },
+                "visible.json",
+            )
+            self.assertEqual(visible, [envelope["packet"]])
+            self.assertNotIn("private_binding", visible[0])
+            another_admission = deepcopy(admission)
+            another_admission["id"] = "another-run"
+            another_result = deepcopy(result)
+            another_result["id"] = another_admission["id"]
+            another_admission_path = write("another-admission.json", another_admission)
+            another_result_path = write("another-result.json", another_result)
+            another_packet, _ = invoke(
+                "packet",
+                {
+                    **common,
+                    "arm": "paired_control",
+                    "seed": 3,
+                    "admission": another_admission_path,
+                    "result": another_result_path,
+                },
+                "another-packet.json",
+            )
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "review-export",
+                    {
+                        **common,
+                        "trials": [
+                            {
+                                "envelope": str(packet_path),
+                                "admission": admission_path,
+                                "result": result_path,
+                            },
+                            {
+                                "envelope": str(another_packet),
+                                "admission": another_admission_path,
+                                "result": another_result_path,
+                            },
+                        ],
+                    },
+                    "duplicate.json",
+                )
+            self.assertFalse((root / "duplicate.json").exists())
+            report_spec = {
+                **common,
+                "trials": [
+                    {
+                        "envelope": str(packet_path),
+                        "admission": admission_path,
+                        "result": result_path,
+                        "assessments": write("assessment.json", []),
+                        "reviewer_id": "fixture-reviewer",
+                        "reviewer_packet_sha256": envelope["private_binding"]["packet_sha256"],
+                    }
+                ],
+            }
+            report_path, report = invoke("compare", report_spec, "report.json")
+            self.assertEqual({row["status"] for row in report["runs"]}, {"failed", "missing"})
+            self.assertFalse(report["confirmatory_eligible"])
+            self.assertEqual(report_path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(SystemExit):
+                invoke("compare", report_spec, "report.json")
+            self.assertEqual(json.loads(report_path.read_text()), report)
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "compare",
+                    {**report_spec, "expected_protocol_sha256": "0" * 64},
+                    "bad.json",
+                )
+            self.assertFalse((root / "bad.json").exists())
+
+    def test_versioned_iteration_revision_preserves_legacy_protocol(self):
+        admission = self.admission()
+        admission["iteration_policy_version"] = "adaptive-v1"
+        admission["iteration_policy_config"] = {"candidate_limit": 6, "repeat_limit": 1}
+        legacy = freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+            version=VERSION,
+        )
+        result = deepcopy(admission)
+        result["status"] = "ended"
+        old = bind_saved_run(
+            legacy,
+            expected_protocol_sha256=legacy["sha256"],
+            arm="iteration",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        self.assertEqual(old["version"], VERSION)
+        self.assertNotIn("iteration_repeat_matching", legacy)
+        protocol = self.protocol(admission)
+        self.assertEqual(protocol["version"], VERSION_V2)
+        self.assertEqual(
+            protocol["iteration_repeat_matching"], {"paired_control": None, "iteration": 1}
+        )
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="iteration",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
+        admission["iteration_policy_config"]["repeat_matching"] = 1
+        result["iteration_policy_config"]["repeat_matching"] = 1
+        updated = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="iteration",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        self.assertEqual(updated["version"], VERSION_V2)
+        result["iteration_policy_config"]["repeat_matching"] = 0
+        with self.assertRaises(ValueError):
+            bind_saved_run(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="iteration",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
 
     def test_exact_saved_run_and_unknown_liability(self):
         admission = self.admission()

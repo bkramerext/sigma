@@ -7,6 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import test_rq_architecture_profiles as matched_profiles
+
 from sigma import rq_case_oracles as cases
 from sigma.rq_interval_oracle import (
     CERTIFICATE_PREFIX,
@@ -15,6 +17,8 @@ from sigma.rq_interval_oracle import (
     freeze_case,
     public_case,
 )
+from sigma.rq_matched_runs import freeze_protocol
+from sigma.rq_matched_workflow import bind_onp_order
 from sigma.rq_onp_audit import VERSION, audit_ledger, audit_private
 from sigma.rq_trial_order import freeze_onp_order, freeze_trial_order
 
@@ -560,6 +564,37 @@ class OnpAuditTests(unittest.TestCase):
                 )
         with self.assertRaises(ValueError):
             freeze_onp_order("exploratory", {"pre_stagnation": "1" * 64, "blocked": "1" * 64})
+
+    def test_generated_onp_order_binds_both_registered_stages(self):
+        # Public fixture identities only; no historical ONP or live execution.
+        admission = matched_profiles.ArchitectureProfileTests().admission()
+        arms = ["paired_control", "combined_deterministic_v2"]
+        for snapshots in (
+            {"pre_stagnation": "a" * 64, "blocked": "e" * 64},
+            {"pre_stagnation": "1" * 64, "blocked": "2" * 64},
+        ):
+            order = freeze_onp_order("exploratory", snapshots)
+            for stage, snapshot in snapshots.items():
+                protocol = freeze_protocol(
+                    admission,
+                    case_sha256="d" * 64,
+                    starting_state_sha256=snapshot,
+                    access_sha256="f" * 64,
+                    arms=arms,
+                    seeds=[1, 2, 3, 4],
+                    reviewer_seed=5,
+                )
+                bound = bind_onp_order(protocol, order, order["sha256"], stage)
+                self.assertEqual(bound["order_sha256"], order["sha256"])
+                self.assertEqual(bound["protocol_sha256"], protocol["sha256"])
+                self.assertEqual(
+                    bound["blocks"], [row for row in order["blocks"] if row["stage"] == stage]
+                )
+                self.assertTrue(bound["planning_only"])
+                self.assertFalse(bound["confirmatory_eligible"])
+                other = "blocked" if stage == "pre_stagnation" else "pre_stagnation"
+                with self.assertRaises(ValueError):
+                    bind_onp_order(protocol, order, order["sha256"], other)
 
 
 if __name__ == "__main__":

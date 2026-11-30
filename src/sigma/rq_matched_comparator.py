@@ -62,6 +62,7 @@ def freeze_comparator(
         arms=list(protocol["arms"]),
         seeds=protocol["seeds"],
         reviewer_seed=protocol["reviewer_seed"],
+        version=protocol["version"],
     )
     if (
         protocol.get("sha256") != expected_protocol_sha256
