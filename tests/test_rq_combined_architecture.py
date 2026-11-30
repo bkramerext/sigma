@@ -10,6 +10,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -87,7 +88,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             ]
             requests = {}
             original_save = sessions._save
-            crash_snapshot = None
+            crash_images: list[dict[str, Any]] = []
             if restart:
                 sessions.save_limits(
                     str(path),
@@ -99,11 +100,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             def save_then_interrupt(project_path, record):
-                nonlocal crash_snapshot
                 original_save(project_path, record)
                 if (
                     restart
-                    and crash_snapshot is None
+                    and not crash_images
                     and record["status"] == "running"
                     and len(record["artifacts"]) == 3
                     and all(step.get("status") != "running" for step in record["steps"])
@@ -112,7 +112,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         for branch in record["strategy_runs"]
                     )
                 ):
-                    crash_snapshot = sessions._read(str(path), record["id"])
+                    crash_images.append(sessions._read(str(path), record["id"]))
                     raise asyncio.CancelledError
 
             async def handler(request):
@@ -211,7 +211,8 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await wait_for(path, started["id"])
                 if restart:
-                    assert crash_snapshot is not None, "Expected committed parked-pair boundary"
+                    self.assertEqual(len(crash_images), 1, "Expected committed parked-pair boundary")
+                    crash_snapshot = crash_images[0]
                     self.assertEqual(len(requests), 6)
                     preserved = [row["id"] for row in crash_snapshot["artifacts"]]
                     self.assertEqual(len(preserved), 3)
@@ -266,7 +267,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(requests), 16)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
             if restart:
-                assert crash_snapshot is not None
+                crash_snapshot = crash_images[0]
                 before = crash_snapshot["hard_budget_ledger"]
                 after = saved["hard_budget_ledger"]
                 self.assertEqual(saved["artifacts"][:3], crash_snapshot["artifacts"])
