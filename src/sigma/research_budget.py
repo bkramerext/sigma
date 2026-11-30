@@ -190,16 +190,18 @@ def new_ledger(
         not strict_output_cap and total_output_token_limit is not None
     ):
         raise BudgetExceeded("Invalid strict budget configuration")
-    if min(call_limit, input_token_limit, output_tokens_per_call) < 1:
+    if not strict_output_cap and min(call_limit, input_token_limit, output_tokens_per_call) < 1:
         raise ValueError("Research budget limits must be positive")
-    if min(cost_limit_usd, input_price_per_million, output_price_per_million) < 0:
+    if not strict_output_cap and min(
+        cost_limit_usd, input_price_per_million, output_price_per_million
+    ) < 0:
         raise ValueError("Research budget prices and cost limit cannot be negative")
     ledger: dict[str, Any] = {
         "version": LEDGER_VERSION,
         "call_limit": call_limit,
         "input_token_limit": input_token_limit,
         "output_tokens_per_call": output_tokens_per_call,
-        "cost_limit_usd": round(cost_limit_usd, 9),
+        "cost_limit_usd": cost_limit_usd if strict_output_cap else round(cost_limit_usd, 9),
         "input_price_per_million": input_price_per_million,
         "output_price_per_million": output_price_per_million,
         "calls": [],
@@ -230,6 +232,63 @@ def _call_bounds(ledger: dict[str, Any]) -> tuple[int, int, float, int]:
     return input_bound, output_bound, cost_bound, calls
 
 
+def _validate_strict_calls(ledger: dict[str, Any]) -> None:
+    """Refuse malformed or underheld saved liabilities before any new claim."""
+    rows = ledger.get("calls")
+    if not isinstance(rows, list):
+        raise BudgetExceeded("Invalid strict budget call history")
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise BudgetExceeded("Invalid strict budget call row")
+        identifier = row.get("call_id")
+        status = row.get("status")
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or identifier in seen
+            or status not in (
+                "reserved",
+                "settled",
+                "rejected",
+                "unknown",
+                "unknown_supervisor_abandoned",
+                "unknown_compiler_abandoned",
+                "unknown_curation_abandoned",
+            )
+            or any(
+                type(row.get(key)) is not int or row[key] < 0
+                for key in ("request_body_bytes", "input_token_bound", "output_token_reservation")
+            )
+            or row["input_token_bound"] != row["request_body_bytes"] + INPUT_TOKEN_OVERHEAD_PER_CALL
+            or not 1 <= row["output_token_reservation"] <= ledger["output_tokens_per_call"]
+            or not _finite_amount(row.get("cost_bound_usd"))
+        ):
+            raise BudgetExceeded("Invalid strict budget call liability")
+        seen.add(identifier)
+        if status in ("settled", "rejected"):
+            if any(
+                type(row.get(key)) is not int or row[key] < 0
+                for key in ("input_tokens", "output_tokens")
+            ):
+                raise BudgetExceeded("Invalid strict budget settled usage")
+            inp, out = row["input_tokens"], row["output_tokens"]
+            if (
+                inp > row["input_token_bound"]
+                or out > row["output_token_reservation"]
+                or (status == "rejected" and (inp or out))
+            ):
+                raise BudgetExceeded("Invalid strict budget settled liability")
+        else:
+            inp, out = row["input_token_bound"], row["output_token_reservation"]
+        try:
+            minimum_cost = _cost_bound(ledger, inp, out)
+        except OverflowError as exc:
+            raise BudgetExceeded("Invalid strict budget call cost") from exc
+        if not _finite_amount(minimum_cost) or row["cost_bound_usd"] < minimum_cost:
+            raise BudgetExceeded("Underheld strict budget call cost")
+
+
 def reserve_before_dispatch(
     ledger: dict[str, Any],
     *,
@@ -251,6 +310,10 @@ def reserve_before_dispatch(
     _assert_integrity_recoverable(ledger)
     if ledger.get("blocked_reason"):
         raise BudgetExceeded("Research arm is blocked by an unknown or invalid provider call")
+    if strict:
+        if not isinstance(call_id, str) or not call_id or type(request_body) is not bytes:
+            raise BudgetExceeded("Invalid strict budget request identity")
+        _validate_strict_calls(ledger)
     if not allow_concurrent and any(item.get("status") == "reserved" for item in ledger["calls"]):
         raise BudgetExceeded("A prior provider call is still in flight or unsettled")
     if any(item.get("call_id") == call_id for item in ledger["calls"]):
@@ -403,9 +466,7 @@ def _settle_strict_response(
         ("input_price_per_million", input_price_per_million),
         ("output_price_per_million", output_price_per_million),
     ):
-        if reported is not None and (
-            not _finite_amount(reported) or reported != ledger[key]
-        ):
+        if reported is not None and (not _finite_amount(reported) or reported != ledger[key]):
             rate_mismatch = True
             if _finite_amount(reported):
                 prices[key] = max(ledger[key], reported)

@@ -128,7 +128,6 @@ def test_rejected_call_releases_hard_tokens_but_counts_attempt() -> None:
         raise AssertionError("A research call ceiling was reduced")
 
 
-
 def _strict_budget_fixture(**overrides: Any) -> dict[str, Any]:
     settings: dict[str, Any] = {
         "call_limit": 5,
@@ -248,9 +247,7 @@ def test_strict_budget_reserves_optional_aggregate_output_and_unknown_liability(
 
 def test_strict_budget_overrun_keeps_actual_charge_and_fences_recovery() -> None:
     ledger = _strict_budget_fixture()
-    reserve_before_dispatch(
-        ledger, call_id="role", request_body=b"{}", output_token_reservation=40
-    )
+    reserve_before_dispatch(ledger, call_id="role", request_body=b"{}", output_token_reservation=40)
     sibling = reserve_before_dispatch(
         ledger, call_id="aux", request_body=b"{}", allow_concurrent=True
     )
@@ -313,6 +310,32 @@ def test_strict_budget_invalid_usage_and_rate_changes_fail_closed() -> None:
         lambda: reserve_before_dispatch(corrupt, call_id="no-call", request_body=b"{}")
     )
     assert corrupt["calls"] == []
+    valid = _strict_budget_fixture()
+    reserve_before_dispatch(valid, call_id="prior", request_body=b"{}")
+    settle_after_response(valid, call_id="prior", input_tokens=10, output_tokens=20)
+    for key, value in (
+        ("input_tokens", True),
+        ("output_tokens", -1),
+        ("cost_bound_usd", float("nan")),
+        ("cost_bound_usd", 0.0),
+        ("input_token_bound", 0),
+        ("output_token_reservation", 101),
+        ("status", "unrecognized"),
+    ):
+        malformed = deepcopy(valid)
+        malformed["calls"][0][key] = value
+        _assert_budget_refused(
+            lambda malformed=malformed: reserve_before_dispatch(
+                malformed, call_id="next", request_body=b"{}"
+            )
+        )
+        assert len(malformed["calls"]) == 1
+    duplicate = deepcopy(valid)
+    duplicate["calls"].append(deepcopy(duplicate["calls"][0]))
+    _assert_budget_refused(
+        lambda: reserve_before_dispatch(duplicate, call_id="next", request_body=b"{}")
+    )
+    assert len(duplicate["calls"]) == 2
 
 
 def test_transient_provider_failure_classes_are_bounded_and_permanent_errors_not_retried():
