@@ -8,9 +8,11 @@ scientific certification occur here.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import math
 import os
+import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -93,7 +95,7 @@ def _path(value: Any) -> str:
     root = local_projects_root()
     if not path.is_absolute() or str(path.resolve()) != value or not path.is_relative_to(root):
         raise ProjectError("Bounded arm requires a canonical local project path")
-    if not path.exists() or path == root:
+    if path == root:
         raise ProjectError("Bounded arm project is unavailable")
     return value
 
@@ -151,9 +153,8 @@ def validate_marker(marker: Any) -> dict[str, Any]:
         raise ProjectError("Bounded arm token and call caps must be positive integers")
     if not all(_amount(limits[key]) for key in _AMOUNT_LIMITS) or limits["cost_limit_usd"] <= 0:
         raise ProjectError("Bounded arm rates and cost cap are invalid")
-    if freeze({key: value for key, value in marker.items() if key != "admission_digest"}) != marker[
-        "admission_digest"
-    ]:
+    body = {key: value for key, value in marker.items() if key != "admission_digest"}
+    if freeze(body) != marker["admission_digest"]:
         raise ProjectError("Bounded arm marker digest differs")
     return deepcopy(marker)
 
@@ -172,6 +173,11 @@ def _locked_registry(*, create: bool = False) -> Iterator[Path | None]:
     directory = root / ".rq-bounded-arms"
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(root_fd)
+        finally:
+            os.close(root_fd)
     if not directory.exists() and not directory.is_symlink():
         yield None
         return
@@ -184,27 +190,52 @@ def _locked_registry(*, create: bool = False) -> Iterator[Path | None]:
         raise ProjectError("Bounded arm registry is not private local storage")
     fd = os.open(directory / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+        ):
+            raise ProjectError("Bounded arm registry lock is invalid")
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield directory
     finally:
         os.close(fd)
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate registry field")
+        result[key] = value
+    return result
+
+
 def _read_entry(path: Path) -> dict[str, Any]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, "r", encoding="utf-8") as stream:
-            entry = json.load(stream)
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+                or info.st_size > 128_000
+            ):
+                raise ValueError("Invalid registry file")
+            entry = json.load(stream, object_pairs_hook=_unique_object)
         if (
             not isinstance(entry, dict)
-            or set(entry) != {"marker", "claimed"}
+            or set(entry) != {"marker", "claimed", "credential_digest"}
+            or not _hex(entry["credential_digest"])
             or type(entry["claimed"]) is not bool
         ):
             raise ValueError
         marker = validate_marker(entry["marker"])
         if path.name != marker["slot_id"] + ".json":
             raise ValueError
-        return {"marker": marker, "claimed": entry["claimed"]}
+        return {**entry, "marker": marker}
     except (OSError, TypeError, ValueError) as exc:
         raise ProjectError("Bounded arm registry entry is unreadable") from exc
 
@@ -231,7 +262,14 @@ def _write_entry(directory: Path, entry: dict[str, Any]) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def register_arm(marker: dict[str, Any]) -> None:
+def credential_fingerprint(token: str) -> str:
+    """Private registry binding; never persist the bearer credential."""
+    if not isinstance(token, str) or not token:
+        raise ProjectError("Bounded arm requires an explicit API-key credential")
+    return hashlib.sha256(("rq-bounded-arm-credential-v1:" + token).encode()).hexdigest()
+
+
+def register_arm(marker: dict[str, Any], *, credential_digest: str) -> None:
     """Explicit local administrator registration before session admission.
 
     One project identity and canonical path per arm; no overwrite or reset.
@@ -239,6 +277,8 @@ def register_arm(marker: dict[str, Any]) -> None:
     marker = validate_marker(marker)
     if _deadline(marker["deadline_at"]) <= datetime.now(UTC):
         raise ProjectError("Bounded arm deadline has expired")
+    if not _hex(credential_digest) or not Path(marker["project_path"]).exists():
+        raise ProjectError("Bounded arm private credential or project is unavailable")
     with _locked_registry(create=True) as directory:
         if directory is None:
             raise ProjectError("Bounded arm registry unavailable")
@@ -249,7 +289,10 @@ def register_arm(marker: dict[str, Any]) -> None:
                 for key in ("slot_id", "project_id", "project_path", "session_id", "idempotency_key")
             ):
                 raise ProjectError("Bounded arm slot or project is already registered")
-        _write_entry(directory, {"marker": marker, "claimed": False})
+        _write_entry(
+            directory,
+            {"marker": marker, "claimed": False, "credential_digest": credential_digest},
+        )
 
 
 def registered_arm(path: str, project_id: str) -> dict[str, Any] | None:
@@ -278,7 +321,63 @@ def claim_arm(marker: dict[str, Any]) -> None:
         entry = _read_entry(target)
         if entry["marker"] != marker or entry["claimed"]:
             raise ProjectError("Bounded arm slot is changed or already consumed")
-        _write_entry(directory, {"marker": marker, "claimed": True})
+        _write_entry(directory, {**entry, "claimed": True})
+
+
+def admission_controls_digest(record: dict[str, Any]) -> str:
+    """Frozen scientific input and policy, excluding mutable run outcomes."""
+    fields = (
+        "problem",
+        "desired_outcomes",
+        "research_ethos",
+        "investigation_type",
+        "project_type_snapshot",
+        "strategy_snapshot",
+        "session_settings",
+        "scheduler_version",
+        "cycle_limit",
+        "configured_duration_limit_minutes",
+        "duration_limit_minutes",
+        "research_method_sources",
+        "prior_session_findings",
+        "prior_session_obligations",
+        "prior_session_failures",
+        "approved_continuations",
+        "iteration_contract_version",
+        "iteration_policy_version",
+        "iteration_policy_config",
+        "obligation_attention",
+        "targeted_context_version",
+        "adaptive_schedule_version",
+        "verification_dependency_version",
+        "research_instruction_profile",
+        "agent_role_policy_version",
+    )
+    return freeze(
+        {
+            **{key: record.get(key) for key in fields},
+            "strategies": [
+                {key: row.get(key) for key in ("strategy_id", "strategy_title", "strategy_text")}
+                for row in record.get("strategy_runs", [])
+            ],
+        }
+    )
+
+
+def validate_credential(marker: dict[str, Any], token: str, identity: str) -> None:
+    """Check actual transport credential against the independently frozen private slot."""
+    if hashlib.sha256(identity.encode()).hexdigest() != marker["identity_hash"]:
+        raise ProjectError("Bounded arm credential identity changed")
+    with _locked_registry() as directory:
+        if directory is None:
+            raise ProjectError("Bounded arm registry unavailable")
+        entry = _read_entry(directory / (marker["slot_id"] + ".json"))
+        if (
+            entry["marker"] != marker
+            or not entry["claimed"]
+            or entry["credential_digest"] != credential_fingerprint(token)
+        ):
+            raise ProjectError("Bounded arm private credential changed")
 
 
 def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -> None:
@@ -305,6 +404,7 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
         or record.get("scheduler_version") != 2
         or not record.get("strategy_runs")
         or freeze({"settings": record.get("session_settings")}) != marker["settings_digest"]
+        or admission_controls_digest(record) != marker["controls_digest"]
     ):
         raise ProjectError("Bounded arm saved execution policy changed")
     sources = record.get("research_method_sources")
@@ -318,6 +418,7 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
     limits = marker["limits"]
     if (
         not isinstance(ledger, dict)
+        or ledger.get("version") != 1
         or ledger.get("strict_output_cap") is not True
         or any(ledger.get(key) != value for key, value in limits.items())
         or ("total_output_token_limit" in ledger) != ("total_output_token_limit" in limits)
@@ -344,3 +445,19 @@ def validate_saved_arm(
     if check_deadline and _deadline(marker["deadline_at"]) <= datetime.now(UTC):
         raise ProjectError("Bounded arm deadline has expired")
     return marker
+
+
+def validate_execution_record(record: dict[str, Any], path: str) -> dict[str, Any] | None:
+    """Fence stripped markers on registered local projects as well as marked records."""
+    if KEY in record:
+        return validate_saved_arm(record, path)
+    try:
+        local_projects_root()
+    except ProjectError:
+        # Ordinary non-local deployments have no local registry. A marked
+        # record takes the strict path above and can never use this fallback.
+        return None
+    project_id = record.get("project_id")
+    if isinstance(project_id, str) and registered_arm(path, project_id) is not None:
+        raise ProjectError("A registered bounded arm cannot execute without its saved marker")
+    return None

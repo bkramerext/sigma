@@ -1701,10 +1701,14 @@ class BoundedArmRegistryTests(unittest.TestCase):
         from sigma.research_method_sources import methodology_digest
         from sigma.rq_bounded_admission import (
             KEY,
+            admission_controls_digest,
             claim_arm,
+            credential_fingerprint,
             freeze_marker,
             register_arm,
             registered_arm,
+            validate_credential,
+            validate_execution_record,
             validate_saved_arm,
         )
 
@@ -1732,9 +1736,16 @@ class BoundedArmRegistryTests(unittest.TestCase):
                 "idempotency_key": str(uuid4()),
                 "manifest_digest": "a" * 64,
                 "source_digest": sources["sha256"],
-                "identity_hash": "b" * 64,
+                "identity_hash": hashlib.sha256(b"api_key").hexdigest(),
                 "guard_state_hash": "c" * 64,
-                "controls_digest": "d" * 64,
+                "controls_digest": admission_controls_digest(
+                    {
+                        "scheduler_version": 2,
+                        "strategy_runs": [{}],
+                        "session_settings": settings,
+                        "research_method_sources": sources,
+                    }
+                ),
                 "settings_digest": rq.freeze({"settings": settings}),
                 "strategy_ids": [str(uuid4())],
                 "model": "gpt-6-luna",
@@ -1746,10 +1757,11 @@ class BoundedArmRegistryTests(unittest.TestCase):
             }
             with patch("sigma.rq_bounded_admission.local_projects_root", return_value=root):
                 marker = freeze_marker(fields)
-                register_arm(marker)
+                fingerprint = credential_fingerprint("synthetic-test-credential")
+                register_arm(marker, credential_digest=fingerprint)
                 self.assertEqual(registered_arm(str(path), fields["project_id"]), marker)
                 with self.assertRaises(ProjectError):
-                    register_arm(marker)
+                    register_arm(marker, credential_digest=fingerprint)
 
                 def attempt_claim():
                     try:
@@ -1759,27 +1771,37 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     return True
 
                 with ThreadPoolExecutor(max_workers=2) as workers:
-                    self.assertEqual(sorted(workers.map(lambda _: attempt_claim(), range(2))), [
-                        False,
-                        True,
-                    ])
+                    self.assertEqual(
+                        sorted(workers.map(lambda _: attempt_claim(), range(2))), [False, True]
+                    )
                 # A crash after the claim cannot grant a fresh claim.
                 with self.assertRaises(ProjectError):
                     claim_arm(marker)
 
                 record = {
-                    **{key: marker[key] for key in (
-                        "project_id", "project_path", "idempotency_key", "model",
-                        "reasoning_effort", "identity_hash", "mode", "funding_source",
-                        "deadline_at", "guard_state_hash", "strategy_ids",
-                    )},
+                    **{
+                        key: marker[key]
+                        for key in (
+                            "project_id",
+                            "project_path",
+                            "idempotency_key",
+                            "model",
+                            "reasoning_effort",
+                            "identity_hash",
+                            "mode",
+                            "funding_source",
+                            "deadline_at",
+                            "guard_state_hash",
+                            "strategy_ids",
+                        )
+                    },
                     "id": marker["session_id"],
                     "cloud_sponsored": False,
                     "scheduler_version": 2,
                     "strategy_runs": [{}],
                     "session_settings": settings,
                     "research_method_sources": sources,
-                    "hard_budget_ledger": {**limits, "strict_output_cap": True},
+                    "hard_budget_ledger": {**limits, "version": 1, "strict_output_cap": True},
                     "call_limit": limits["call_limit"],
                     "output_token_limit": limits["output_tokens_per_call"],
                     "maximum_input_tokens_per_session": limits["input_token_limit"],
@@ -1787,6 +1809,12 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     KEY: marker,
                 }
                 self.assertEqual(validate_saved_arm(record, str(path)), marker)
+                validate_credential(marker, "synthetic-test-credential", "api_key")
+                with self.assertRaises(ProjectError):
+                    validate_credential(marker, "different-credential", "api_key")
+                without_marker = {key: value for key, value in record.items() if key != KEY}
+                with self.assertRaises(ProjectError):
+                    validate_execution_record(without_marker, str(path))
                 for field, replacement in (
                     ("model", "different"),
                     ("deadline_at", "2027-01-01T00:00:00+00:00"),
