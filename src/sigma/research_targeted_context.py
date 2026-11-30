@@ -66,9 +66,7 @@ def select_prior_findings(
     omissions. Never return foreign IDs as available citation targets.
     """
     counts = Counter(
-        row["id"]
-        for row in rows
-        if isinstance(row, dict) and isinstance(row.get("id"), str)
+        row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
     )
     eligible = [
         row
@@ -79,6 +77,7 @@ def select_prior_findings(
         and (row.get("strategy_id") == receiving_strategy or row["id"] in approved_ids)
     ]
     terms = relevance_terms(question)
+
     def order(row: dict[str, Any]) -> tuple[int, int]:
         session, sequence = row.get("session_number"), row.get("sequence")
         return (
