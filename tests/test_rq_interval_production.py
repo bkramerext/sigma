@@ -17,7 +17,9 @@ from research_sessions_part1 import (
     skeptic,
     wait_for,
 )
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
+from sigma import chat, global_research_settings
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy, initialize_project
 from sigma.rq_architecture_profiles import profiles
@@ -48,6 +50,11 @@ class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
         config = {"available": True, "model": MODEL, "reasoning_effort": "high"}
         outcomes = {}
         with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings, "_path", return_value=Path(directory) / "settings.json"
+                )
+            )
             for arm in ("paired_control", "iteration"):
                 path = Path(directory) / f"{arm}.sigma"
                 view = initialize_project(
@@ -130,6 +137,14 @@ class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
                             transport=httpx.MockTransport(handler), **kwargs
                         ),
                     ),
+                    patch.object(
+                        chat,
+                        "respond",
+                        new=AsyncMock(
+                            return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                        ),
+                    ),
+                    patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                     patch.object(sessions, "execution_capabilities", return_value=[]),
                 ):
                     started = await sessions.start_session(
@@ -146,6 +161,8 @@ class IntervalProductionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(saved["artifacts"]), 3, saved.get("message"))
                 self.assertEqual(len(requests), 6)
                 self.assertEqual(saved["cycle_limit"], 3)
+                self.assertEqual(saved["calls_used"], 9)
+                self.assertEqual(len(saved["supervisor_reviews"]), 3)
                 reports = [
                     assess_saved_finding(case, saved, artifact["id"])
                     for artifact in saved["artifacts"]
