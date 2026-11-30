@@ -115,10 +115,10 @@ def check_ci_rebalance_inventory() -> None:
         '            elif "tests/sage_execution.py" in step:\n                owner = 1',
     )
     for filename, move in inventory["normal_rebalance_round2"].items():
+        owner = move["after"]
         tooling = _replace_once(
             tooling,
-            f'            elif "{filename}" in step:\n'
-            f"                owner = {move['after']}\n",
+            f'            elif "{filename}" in step:\n                owner = {owner}\n',
             "",
         )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
