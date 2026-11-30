@@ -6,7 +6,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from sigma import research_obligation_curation as curation
-from sigma.research_obligation_attention import ATTENTION_V2
+from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION, dispatch_projection
 from sigma.research_obligation_curation import (
     combine_checkpoints,
     curated_dispatch_rows,
@@ -45,6 +45,37 @@ def proposal(ledger, ids, operation="equivalence"):
 
 
 class CurationTests(unittest.TestCase):
+    def test_dispatch_projections_detach_nested_authoritative_state(self):
+        for version in (ATTENTION_VERSION, ATTENTION_V2):
+            with self.subTest(version=version):
+                ledger = [
+                    row(
+                        "a",
+                        "Check whether x is finite",
+                        importance={"level": "undetermined"},
+                    )
+                ]
+                original = deepcopy(ledger)
+                checkpoint = deterministic_curation(ledger, policy_version=version)
+                curated, aliases = curated_dispatch_rows(ledger, checkpoint, policy_version=version)
+                self.assertEqual(curated, original)
+                self.assertEqual(aliases, {})
+                selected, omitted, _ = dispatch_projection(
+                    curated, active_limit=5, policy_version=version
+                )
+                self.assertEqual(selected, [{**original[0], "attention_protected": False}])
+                self.assertEqual(omitted, [])
+                selected[0]["source_refs"][0]["artifact_id"] = "foreign"
+                selected[0]["scope_assumptions"].append("changed")
+                selected[0]["importance"]["level"] = "objective_blocking"
+                self.assertEqual(curated, original)
+                self.assertEqual(ledger, original)
+                curated[0]["source_refs"][0]["artifact_id"] = "other"
+                curated[0]["scope_assumptions"].clear()
+                curated[0]["importance"]["level"] = "nonblocking_followup"
+                self.assertEqual(ledger, original)
+                self.assertEqual(deterministic_curation(ledger, policy_version=version), checkpoint)
+
     def test_sparse_dense_dependency_validation_scaling(self):
         # Measure actual validation work, not timing-sensitive wall-clock gates.
         # 199-row ONP-scale fixture: a shared prerequisite graph plus leaf pairs.

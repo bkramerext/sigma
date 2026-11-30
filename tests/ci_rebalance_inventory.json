@@ -14,7 +14,7 @@
     "Mandatory offline research architecture profile validation": 6,
     "Mandatory adaptive scheduling boundaries": 7,
     "Mandatory targeted context selection": 2,
-    "Mandatory scoped evidence dependency outcomes": 2,
+    "Mandatory scoped evidence dependency outcomes": 3,
     "Mandatory auxiliary curation request and replay contract": 6,
     "Mandatory obligation curation validation": 4,
     "Mandatory obligation attention projection": 7,
@@ -26,7 +26,7 @@
     "Mandatory combined Supervisor and output-bound evaluation contract": 6,
     "Mandatory combined authorized acquisition and exact source permissions": 2,
     "Mandatory canonical matched Supervisor Stage-0 dry-run": 6,
-    "Mandatory strict production replay": 6
+    "Mandatory strict production replay": 5
   },
   "browser": {
     "Persistent research knowledge browser acceptance": {
@@ -374,6 +374,26 @@
       "before": 5,
       "after": 2,
       "seconds": 5.898
+    }
+  },
+  "normal_rebalance_1033": {
+    "tests/session_log.py": {
+      "before": 4,
+      "after": 5,
+      "prior_override": false,
+      "seconds": 6.97
+    },
+    "tests/research_supplied_evidence_integration.py": {
+      "before": 4,
+      "after": 3,
+      "prior_override": true,
+      "seconds": 8.69
+    },
+    "tests/cloud_research_sponsored_api.py": {
+      "before": 7,
+      "after": 5,
+      "prior_override": false,
+      "seconds": 22.36
     }
   }
 }

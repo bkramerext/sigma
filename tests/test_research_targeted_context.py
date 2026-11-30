@@ -1,9 +1,12 @@
 """Question-specific context and peer isolation tests."""
 
+import base64
 import hashlib
 import json
 import os
 import unittest
+import zlib
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -19,6 +22,7 @@ from research_sessions_part1 import (
     wait_for,
 )
 
+from sigma import research_metrics
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_context_access import _HISTORY_FIELDS
@@ -239,6 +243,189 @@ class TargetedWireTests(unittest.IsolatedAsyncioTestCase):
                         actual["investigator_output"]["assumptions"],
                         [f"Assumption {accepted['cycle']}"],
                     )
+
+    async def test_peer_transfer_metric_counts_accepted_wire_reviews_only(self):
+        """Exercise positive and negative transfers through the real paired worker."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "transfer-counts.sigma"
+            view, source, credential, config = await setup(path)
+            narrow = create_strategy(
+                path, "Narrow route", "Check the same finite boundary under a restricted premise."
+            ).project.strategies[-1]
+            reject = create_strategy(
+                path, "Distinct route", "Check whether the finite boundary has a domain mismatch."
+            ).project.strategies[-1]
+            dispositions = {narrow.id: "narrow", reject.id: "reject"}
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 3,
+                    "model_calls": 6,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            observed = {}
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle, strategy = context["cycle"], context["strategy"]["id"]
+                key = (strategy, role, cycle)
+                self.assertNotIn(key, observed)
+                observed[key] = context
+                if role == "investigator":
+                    output = investigation(cycle)
+                    output["claim"] = f"Finite boundary recurrence candidate for {strategy}."
+                    output["method"] = (
+                        "Check the finite boundary recurrence under stated assumptions."
+                    )
+                else:
+                    output = skeptic(cycle)
+                    output["next_question"] = "Test the finite boundary recurrence assumptions."
+                    if strategy == source.id and cycle == 2:
+                        peers = {
+                            row["strategy_id"]: row for row in context["other_strategy_evidence"]
+                        }
+                        self.assertTrue(set(dispositions) <= set(peers))
+                        output["cross_strategy_relations"] = [
+                            {
+                                "strategy_id": target,
+                                "artifact_id": peers[target]["artifact_id"],
+                                "relation": "complements",
+                                "rationale": "Compare the stated finite boundary assumptions.",
+                            }
+                            for target in dispositions
+                        ]
+                    if context.get("peer_handoffs"):
+                        self.assertIn(strategy, dispositions)
+                        self.assertEqual(cycle, 3)
+                        output["peer_handoff_reviews"] = [
+                            {
+                                "handoff_id": handoff["handoff_id"],
+                                "disposition": dispositions[strategy],
+                                "assumption_comparison": "The source has only a restricted premise.",
+                                "rationale": "The shared boundary requires local assumption testing.",
+                            }
+                            for handoff in context["peer_handoffs"]
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    source.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=[source.id, narrow.id, reject.id],
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(len(observed), 18)
+            self.assertEqual(len(saved["artifacts"]), 9)
+            for target in dispositions:
+                for role in ("investigator", "skeptic"):
+                    self.assertEqual(len(observed[(target, role, 3)]["peer_handoffs"]), 1)
+
+            def measure(record):
+                return research_metrics.from_saved_record(
+                    record,
+                    expand_audit=sessions._expand_role_input_audit,
+                    estimate_cost=sessions._estimate_cost,
+                )["peer_transfer_counts"]
+
+            before = deepcopy(saved)
+            counted = measure(saved)
+            self.assertEqual(counted["model_reported_useful_known_subtotal"], 1, counted)
+            self.assertEqual(counted["rejected_known_subtotal"], 1)
+            self.assertEqual(counted["unresolved_known_subtotal"], 0)
+            self.assertEqual(counted["model_reported_useful_total"], 1)
+            self.assertEqual(saved, before)
+            # Corrupted wire cannot turn an existing accepted review into
+            # known delivery; a missing receipt is unknown, not a zero total.
+            corrupted = deepcopy(saved)
+            narrow_step = next(
+                row
+                for row in corrupted["steps"]
+                if row["strategy_id"] == narrow.id
+                and row["role"] == "skeptic"
+                and row["cycle"] == 3
+            )
+            narrow_step["provider_input_audit"]["request_body_compressed"] = "invalid"
+            unavailable = measure(corrupted)
+            self.assertEqual(unavailable["model_reported_useful_known_subtotal"], 0)
+            self.assertEqual(unavailable["rejected_known_subtotal"], 1)
+            self.assertIsNone(unavailable["model_reported_useful_total"])
+            # A saved review does not authorize an unrelated artifact identity.
+            foreign = deepcopy(saved)
+            review_pair = next(
+                row
+                for row in foreign["artifacts"]
+                if row["strategy_id"] == narrow.id and row["strategy_cycle"] == 3
+            )
+            review_pair["peer_handoffs_prompted"][0]["source_artifact_id"] = str(uuid4())
+            inaccessible = measure(foreign)
+            self.assertEqual(inaccessible["model_reported_useful_known_subtotal"], 0)
+            self.assertIsNone(inaccessible["model_reported_useful_total"])
+            for variant in ("missing", "empty", "retracted", "duplicate_source"):
+                changed = deepcopy(saved)
+                step = next(
+                    row
+                    for row in changed["steps"]
+                    if row["strategy_id"] == narrow.id
+                    and row["role"] == "skeptic"
+                    and row["cycle"] == 3
+                )
+                pair = next(
+                    row
+                    for row in changed["artifacts"]
+                    if row["strategy_id"] == narrow.id and row["strategy_cycle"] == 3
+                )
+                if variant == "missing":
+                    changed["steps"].remove(step)
+                    changed["calls_used"] -= 1
+                elif variant == "empty":
+                    step["output"]["peer_handoff_reviews"] = []
+                    audit = step["provider_input_audit"]
+                    sessions._expand_role_input_audit(audit)
+                    payload = audit.pop("request_body")
+                    context = json.loads(payload["input"])
+                    context["peer_handoffs"] = []
+                    payload["input"] = json.dumps(context, ensure_ascii=False)
+                    raw = sessions._serialized_role_request(payload)
+                    audit.update(
+                        request_body_compressed=base64.b64encode(zlib.compress(raw)).decode(),
+                        request_body_sha256=hashlib.sha256(raw).hexdigest(),
+                        request_body_bytes=len(raw),
+                    )
+                elif variant == "retracted":
+                    pair["peer_handoffs_prompted"][0]["retracted"] = True
+                else:
+                    source_id = pair["peer_handoffs_prompted"][0]["source_artifact_id"]
+                    original = next(row for row in changed["artifacts"] if row["id"] == source_id)
+                    changed["artifacts"].append(deepcopy(original))
+                measured = measure(changed)
+                self.assertEqual(
+                    measured["model_reported_useful_known_subtotal"], 0, (variant, measured)
+                )
+                self.assertIsNone(measured["model_reported_useful_total"], variant)
+                if variant in ("missing", "empty"):
+                    self.assertGreater(measured["unreconciled_peer_pair_count"], 0, variant)
 
     async def test_requested_oversized_saved_history_delivered_as_incomplete_extract(self):
         """Exercise an actual role request against a saved >48KB historical artifact."""
