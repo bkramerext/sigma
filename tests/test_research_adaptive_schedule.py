@@ -1,5 +1,7 @@
 """Provider-free scheduling decisions and actual worker pair dispatch."""
 
+import asyncio
+import hashlib
 import json
 import os
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from provider_replay import ReplayMismatch, synthetic_transport
 from research_sessions_part1 import (
     REAL_CLIENT,
     investigation,
@@ -18,9 +21,18 @@ from research_sessions_part1 import (
     wait_for,
 )
 
-from sigma import research_curation_service
+from sigma import project_transfer, research_curation_service
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
+from sigma.research_adaptive_schedule import (
+    after_pair,
+    diagnostics,
+    evidence_reopening,
+    human_reopening,
+    intentionally_deferred,
+    recheck_reopened_dispatch,
+    reopening_pending,
+)
 from sigma.research_budget import (
     abandon_unknown_curation,
     authorize_reference_compiler_recovery_after_unknown,
@@ -31,15 +43,8 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
-from sigma.research_adaptive_schedule import (
-    after_pair,
-    diagnostics,
-    evidence_reopening,
-    human_reopening,
-    intentionally_deferred,
-    recheck_reopened_dispatch,
-    reopening_pending,
-)
+
+from sigma.rq_architecture_profiles import profiles
 
 
 def checkpoint(reason="evidence_unavailable"):
@@ -630,6 +635,276 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             branch = next(row for row in saved["strategy_runs"] if row["strategy_id"] == first.id)
             self.assertEqual(branch["adaptive_schedule"]["state"], "exhausted")
             self.assertNotEqual(saved.get("termination_reason_code"), "protocol_complete")
+
+
+class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    """Real saved worker, strict offline HTTP, no Supervisor allowance."""
+
+    def configure(self, path, *, cap=3):
+        sessions.save_limits(
+            str(path),
+            {
+                **sessions.NEW_DEFAULT_LIMITS,
+                "research_rounds": 1,
+                "turns_per_round": cap,
+                "model_calls": 2 * cap,
+                "maximum_input_tokens_per_session": 600_000,
+                "maximum_estimated_cost_usd": 10.0,
+            },
+        )
+
+    async def test_every_selected_mode_dispatches_exact_question(self):
+        for mode in ("deepen", "discriminate", "challenge", "acquire", "reframe", "integrate"):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                path = Path(directory) / "modes.sigma"
+                view, strategy, credential, config = await setup(path)
+                self.configure(path)
+                profile = profiles()["iteration_schedule"]
+                question = f"Perform the distinct {mode} test of the boundary assumption."
+                calls = []
+
+                async def handler(request):
+                    payload = json.loads(request.content)
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    context = json.loads(payload["input"])
+                    cycle = context["cycle"]
+                    if (
+                        str(request.url) != "https://api.openai.com/v1/responses"
+                        or role not in ("investigator", "skeptic")
+                        or context["strategy"]["id"] != strategy.id
+                        or (role, cycle) in [(item[0], item[1]) for item in calls]
+                    ):
+                        raise ReplayMismatch("Unexpected adaptive role dispatch")
+                    calls.append(
+                        (role, cycle, context, hashlib.sha256(request.content).hexdigest())
+                    )
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                    output["next_opportunities"] = []
+                    output["context_requests"] = []
+                    if role == "skeptic":
+                        output["prior_opportunity_outcome"] = None
+                        output["next_question"] = ""
+                        if cycle == 1:
+                            output["next_opportunities"] = [
+                                {
+                                    "mode": mode,
+                                    "question": question,
+                                    "reason": "A concrete local research opportunity.",
+                                    "expected_progress": "A separate bounded test.",
+                                    "dependency_request_id": None,
+                                }
+                            ]
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    patch.dict(os.environ, profile.environment()),
+                    synthetic_transport(credential, config, handler),
+                ):
+                    started = await sessions.start_session(
+                        str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                    )
+                    await wait_for(path, started["id"])
+                    saved = sessions._read(str(path), started["id"])
+                profile.verify_saved(saved)
+                self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+                self.assertEqual(saved["call_limit"], 6)
+                self.assertEqual(saved["calls_used"], 4)
+                self.assertEqual(
+                    [(role, cycle) for role, cycle, _, _ in calls],
+                    [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
+                )
+                self.assertEqual(calls[2][2]["question"], question)
+                self.assertEqual(len(saved["artifacts"]), 2)
+                decision = saved["artifacts"][0]["adaptive_schedule"]
+                self.assertEqual(decision["mode"], mode)
+                self.assertEqual(decision["question"], question)
+                self.assertEqual(decision["state"], "continue")
+                self.assertEqual(
+                    saved["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted"
+                )
+                self.assertNotEqual(saved["termination_reason_code"], "protocol_complete")
+                self.assertEqual(
+                    [step["provider_input_audit"]["request_body_sha256"] for step in saved["steps"]],
+                    [item[3] for item in calls],
+                )
+                self.assertEqual(
+                    len({step["iteration_dispatch"]["action_id"] for step in saved["steps"]}), 4
+                )
+                report = sessions.get_session(str(path), started["id"])[
+                    "adaptive_schedule_diagnostics"
+                ]
+                self.assertEqual(report["completed_pairs"], 2)
+                self.assertEqual(report["pair_ceiling"], 3)
+                self.assertEqual(report["hard_budget"]["settled_calls"], 4)
+                self.assertFalse(report["redistribution"])
+
+    async def test_restart_after_persisted_reopening_and_user_stop(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop), TemporaryDirectory() as directory:
+                path = Path(directory) / "restart.sigma"
+                view, strategy, credential, config = await setup(path)
+                self.configure(path)
+                profile = profiles()["combined_deterministic"]
+                original_save = sessions._save
+                crash_images = []
+                calls = []
+                missing = {"kind": "historical_artifact", "target": "absent-source"}
+
+                def save_then_interrupt(project_path, record):
+                    original_save(project_path, record)
+                    if (
+                        not crash_images
+                        and record["status"] in {"running", "queued"}
+                        and record["strategy_runs"][0].get("adaptive_schedule", {}).get("state")
+                        == "reopened"
+                    ):
+                        crash_images.append(sessions._read(str(path), record["id"]))
+                        raise asyncio.CancelledError
+
+                async def handler(request):
+                    payload = json.loads(request.content)
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    context = json.loads(payload["input"])
+                    cycle = context["cycle"]
+                    if (
+                        role not in ("investigator", "skeptic")
+                        or context["strategy"]["id"] != strategy.id
+                        or (role, cycle) in [(item[0], item[1]) for item in calls]
+                    ):
+                        raise ReplayMismatch("Unexpected duplicate or foreign reopened role")
+                    calls.append((role, cycle, hashlib.sha256(request.content).hexdigest()))
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                    output["next_opportunities"] = []
+                    output["context_requests"] = []
+                    output["human_guidance_reviews"] = [
+                        {
+                            "intervention_id": item["intervention_id"],
+                            "uptake": "considered",
+                            "rationale": "Use the newly authorized direction.",
+                        }
+                        for item in context.get("human_guidance", [])
+                    ]
+                    if role == "investigator" and cycle == 1:
+                        output["context_requests"] = [missing]
+                    if role == "investigator" and cycle == 2:
+                        if not any(
+                            "distinct finite construction" in item["text"]
+                            for item in context.get("human_guidance", [])
+                        ):
+                            raise ReplayMismatch("Reopened role lost its actual guidance")
+                    if role == "skeptic":
+                        output["next_question"] = ""
+                        output["prior_opportunity_outcome"] = None
+                        if cycle == 1:
+                            result = next(
+                                item
+                                for item in context["context_retrieval_results"]
+                                if item["target"] == missing["target"]
+                            )
+                            if result["dependency_outcome"] == "delivered":
+                                raise ReplayMismatch("Missing source falsely delivered")
+                            output["context_requests"] = [missing]
+                            output["next_opportunities"] = [
+                                {
+                                    "mode": "acquire",
+                                    "question": "Check the missing historical artifact.",
+                                    "reason": "The source is necessary for this local test.",
+                                    "expected_progress": "A grounded comparison.",
+                                    "dependency_request_id": result["request_id"],
+                                }
+                            ]
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    patch.dict(os.environ, profile.environment()),
+                    synthetic_transport(credential, config, handler),
+                    patch.object(sessions, "_save", side_effect=save_then_interrupt),
+                ):
+                    started = await sessions.start_session(
+                        str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                    )
+                    session_id = started["id"]
+                    await wait_for(path, session_id)
+                    parked = sessions._read(str(path), session_id)
+                    self.assertEqual(parked["status"], "paused")
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(
+                        parked["termination_reason_code"], "adaptive_dependencies_parked"
+                    )
+                    await sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                    self.assertEqual(len(calls), 2)
+                    await sessions.submit_intervention(
+                        str(path),
+                        session_id,
+                        "priority",
+                        "Try a distinct finite construction without that source.",
+                        [strategy.id],
+                        ["investigator"],
+                    )
+                    await sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                    self.assertEqual(len(crash_images), 1)
+                    crash = crash_images[0]
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(crash["artifacts"], parked["artifacts"])
+                    self.assertEqual(crash["hard_budget_ledger"], parked["hard_budget_ledger"])
+                    original_save(str(path), crash)
+                    sessions._recover(sessions._read(str(path), session_id))
+                    paused = sessions._read(str(path), session_id)
+                    self.assertEqual(paused["status"], "paused")
+                    self.assertEqual(
+                        paused["strategy_runs"][0]["adaptive_schedule"]["state"], "reopened"
+                    )
+                    # Changed process configuration must not select another policy.
+                    os.environ["SIGMA_RESEARCH_SCHEDULE_POLICY"] = "legacy-v1"
+                    if stop:
+                        await sessions.control_session(str(path), session_id, "stop")
+                        await wait_for(path, session_id)
+                    else:
+                        await sessions.control_session(str(path), session_id, "resume")
+                        await wait_for(path, session_id)
+                    final = sessions._read(str(path), session_id)
+                profile.verify_saved(final)
+                self.assertEqual(final["artifacts"][0], parked["artifacts"][0])
+                self.assertEqual(
+                    final["hard_budget_ledger"]["calls"][:2], parked["hard_budget_ledger"]["calls"]
+                )
+                self.assertEqual(
+                    [step["id"] for step in final["steps"][:2]],
+                    [step["id"] for step in parked["steps"]],
+                )
+                if stop:
+                    self.assertEqual(final["status"], "stopped")
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(len(final["artifacts"]), 1)
+                    self.assertEqual(final["hard_budget_ledger"], parked["hard_budget_ledger"])
+                else:
+                    self.assertEqual(
+                        [(role, cycle) for role, cycle, _ in calls],
+                        [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
+                    )
+                    self.assertEqual(len(final["artifacts"]), 2)
+                    self.assertEqual(final["calls_used"], 4)
+                imported = Path(directory) / "roundtrip.sigma"
+                project_transfer.import_project(
+                    json.loads(project_transfer.export_project(path)), imported
+                )
+                restored = sessions._all(str(imported))[0]
+                profile.verify_saved(restored)
+                self.assertEqual(restored["hard_budget_ledger"], final["hard_budget_ledger"])
+                self.assertEqual(
+                    [row["adaptive_schedule"] for row in restored["artifacts"]],
+                    [row["adaptive_schedule"] for row in final["artifacts"]],
+                )
+                self.assertEqual(
+                    [row["iteration_dispatch"] for row in restored["steps"]],
+                    [row["iteration_dispatch"] for row in final["steps"]],
+                )
+                self.assertEqual(
+                    restored["strategy_runs"][0]["adaptive_schedule"],
+                    final["strategy_runs"][0]["adaptive_schedule"],
+                )
 
 
 if __name__ == "__main__":
