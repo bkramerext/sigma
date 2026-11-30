@@ -21,6 +21,7 @@ from sigma import (
     project_transfer,
     research_batch,
     research_sessions,
+    research_source_quality,
     research_supplied_evidence,
 )
 from sigma.projects import create_strategy, initialize_project
@@ -30,6 +31,7 @@ from sigma.research_evidence_dependencies import (
     acquisition_decision,
     annotate_final_outcomes,
     blocked_outcome,
+    dependency_key,
     legacy_acquisition_conditions,
 )
 from sigma.rq_architecture_profiles import profiles
@@ -718,6 +720,41 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 final["optional_external_evidence_requests"],
             )
             self.assertEqual(members[evidence["snapshot_path"]], source_bytes)
+            imported = Path(directory) / "imported.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
+            )
+            restored = research_sessions._all(str(imported))[0]
+            self.assertEqual(restored["source_session_id"], session_id)
+            self.assertNotEqual(restored["id"], session_id)
+            self.assertNotEqual(restored["project_id"], final["project_id"])
+            self.assertEqual(
+                restored["optional_external_evidence_requests"],
+                final["optional_external_evidence_requests"],
+            )
+            copied = restored["optional_external_evidence"][-1]
+            self.assertEqual(copied["id"], evidence["id"])
+            self.assertEqual(copied["content_sha256"], evidence["content_sha256"])
+            self.assertEqual(copied["excerpt_sha256"], evidence["excerpt_sha256"])
+            self.assertEqual(
+                copied["snapshot_path"],
+                evidence["snapshot_path"].replace(session_id, restored["id"]),
+            )
+            self.assertEqual(
+                project_evidence._read(str(imported), copied["snapshot_path"]), source_bytes
+            )
+            recovered_passages = research_source_quality.lookup_saved_passages(
+                restored, query=url, limit=2, byte_limit=8000
+            )
+            self.assertEqual(recovered_passages["status"], "available")
+            self.assertEqual(
+                {row["id"] for row in recovered_passages["passages"]},
+                set(delivered["passage_ids"]),
+            )
+            new_key = dependency_key(
+                restored["project_id"], restored["id"], first.id, "external_evidence", url
+            )
+            self.assertNotEqual(new_key, delivered["dependency_key"])
             first_pair = next(row for row in final["artifacts"] if row["strategy_id"] == first.id)
             self.assertEqual(first_pair["adaptive_schedule"]["state"], "parked")
             self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
