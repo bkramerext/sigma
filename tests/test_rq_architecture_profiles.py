@@ -1710,6 +1710,7 @@ class BoundedArmRegistryTests(unittest.TestCase):
             validate_credential,
             validate_execution_record,
             validate_saved_arm,
+            validate_wire_reservation,
         )
 
         with TemporaryDirectory() as directory:
@@ -1809,6 +1810,29 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     KEY: marker,
                 }
                 self.assertEqual(validate_saved_arm(record, str(path)), marker)
+                wire = b"{}"
+                call_id = str(uuid4())
+                row = {
+                    "call_id": call_id,
+                    "status": "reserved",
+                    "purpose": "role",
+                    "request_body_bytes": len(wire),
+                    "request_body_sha256": hashlib.sha256(wire).hexdigest(),
+                    "output_token_reservation": 256,
+                }
+                record["hard_budget_ledger"]["calls"] = [row]
+                validate_wire_reservation(record, call_id, wire, 256)
+                for key, value in (
+                    ("purpose", "supervisor"),
+                    ("request_body_bytes", 3),
+                    ("status", "unknown"),
+                    ("output_token_reservation", 255),
+                    ("request_body_sha256", "0" * 64),
+                ):
+                    with self.subTest(reservation_field=key), self.assertRaises(ProjectError):
+                        record["hard_budget_ledger"]["calls"] = [{**row, key: value}]
+                        validate_wire_reservation(record, call_id, wire, 256)
+                record["hard_budget_ledger"]["calls"] = [row]
                 validate_credential(marker, "synthetic-test-credential", "api_key")
                 with self.assertRaises(ProjectError):
                     validate_credential(marker, "different-credential", "api_key")

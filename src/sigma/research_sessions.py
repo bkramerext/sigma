@@ -5167,6 +5167,17 @@ def _settle_request_budget(
             )
         except BudgetExceeded as exc:
             step["hard_budget_status"] = "usage_exceeded_reservation"
+            if (
+                ledger.get("strict_output_cap") is True
+                and any(
+                    row.get("call_id") == call_id and row.get("status") == "settled"
+                    for row in ledger["calls"]
+                )
+                and not cloud_research.billing_enabled()
+            ):
+                record["tokens_reserved"] = max(
+                    0, int(record.get("tokens_reserved", 0)) - reserved_total
+                )
             return str(exc)
         # The cloud provider settlement already releases its single durable
         # token reservation. A second decrement here can accidentally release
@@ -5628,6 +5639,7 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
             "guard_state_hash",
             "identity_hash",
             "idempotency_key",
+            rq_bounded_admission.KEY,
             "outcome_conclusion_version",
         }
     }
@@ -7997,7 +8009,11 @@ async def _bounded_arm_credential(marker: dict[str, Any]) -> Any:
     from sigma import chatgpt_auth, personal_browser
     from sigma.openai_connection import AuthContext
 
-    if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
+    if (
+        cloud_workspaces.enabled()
+        or cloud_research.billing_enabled()
+        or personal_browser.enabled()
+    ):
         raise ProjectError("Bounded arm permits only direct local API-key transport")
     preferences = await chatgpt_auth.preferences()
     if preferences.get("mode") != "api_key":
@@ -9483,7 +9499,8 @@ async def control_session(
             current_limits = get_limits(path)
             previous_cost_limit = record.get("maximum_estimated_cost_usd")
             resumed_cost_limit = (
-                previous_cost_limit if arm_marker is not None
+                previous_cost_limit
+                if arm_marker is not None
                 else current_limits["maximum_estimated_cost_usd"]
             )
             if previous_cost_limit != resumed_cost_limit:
@@ -9496,7 +9513,8 @@ async def control_session(
                 )
             previous_output_limit = record.get("output_token_limit")
             resumed_output_limit = (
-                previous_output_limit if arm_marker is not None
+                previous_output_limit
+                if arm_marker is not None
                 else current_limits["output_tokens_per_call"]
             )
             if previous_output_limit != resumed_output_limit:
@@ -9864,12 +9882,19 @@ async def _call_provider(
     _require_current_local_backend()
     request_id = str(uuid4())
     started = time.monotonic()
-    arm_marker = rq_bounded_admission.validate_execution_record(record, record["project_path"])
-    credential = (
-        await _bounded_arm_credential(arm_marker)
-        if arm_marker is not None
-        else await auth_context()
-    )
+    try:
+        arm_marker = rq_bounded_admission.validate_execution_record(
+            record, record.get("project_path")
+        )
+        credential = (
+            await _bounded_arm_credential(arm_marker)
+            if arm_marker is not None
+            else await auth_context()
+        )
+    except ProjectError as exc:
+        if rq_bounded_admission.KEY in record:
+            raise rq_bounded_admission.BoundedDispatchDenied(str(exc)) from exc
+        raise
     if credential["mode"] != record["mode"]:
         raise ProjectError("AI provider transport mode changed before dispatch.")
     schema_model = _role_schema_model(role, context)
@@ -9980,10 +10005,21 @@ async def _call_provider(
     from sigma import model_dispatch
 
     if arm_marker is not None:
-        latest = _read(record["project_path"], record["id"])
-        rq_bounded_admission.validate_saved_arm(latest, record["project_path"])
-        _assert_saved_role_input_matches(latest, role, payload, step_id)
-        rq_bounded_admission.validate_wire_reservation(latest, step_id, _serialized_role_request(payload), payload["max_output_tokens"])
+        try:
+            latest = _read(record["project_path"], record["id"])
+            if rq_bounded_admission.validate_saved_arm(latest, record["project_path"]) != arm_marker:
+                raise ProjectError("Bounded arm changed before role transport")
+            if latest.get("status") not in {"queued", "running"}:
+                raise ProjectError("Bounded arm stopped before role transport")
+            _assert_saved_role_input_matches(latest, role, payload, step_id)
+            rq_bounded_admission.validate_wire_reservation(
+                latest, step_id, _serialized_role_request(payload), payload["max_output_tokens"]
+            )
+            timeout_seconds = min(timeout_seconds, _call_timeout_seconds(latest))
+            if timeout_seconds <= 0:
+                raise ProjectError("Bounded arm deadline expired before role transport")
+        except ProjectError as exc:
+            raise rq_bounded_admission.BoundedDispatchDenied(str(exc)) from exc
         personal_raw = None
     else:
         personal_raw = await model_dispatch.private_response_if_selected(
@@ -15605,6 +15641,8 @@ async def _portfolio_role_call(
     # Reassemble after the await to include newly delivered human interventions.
     async with state_lock:
         initial = _read(path, session_id)
+        if rq_bounded_admission.validate_execution_record(initial, path) != arm_marker:
+            raise ProjectError("Bounded arm changed before role preparation")
         if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
             return False
         initial_branch = next(
@@ -15626,6 +15664,8 @@ async def _portfolio_role_call(
     # and model checks. This is optimistic preflight; frozen identity/model
     # bindings are validated again after acquiring the short state lock.
     record_for_preflight = _read(path, session_id)
+    if rq_bounded_admission.validate_execution_record(record_for_preflight, path) != arm_marker:
+        raise ProjectError("Bounded arm changed before role preflight")
     if record_for_preflight["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
         return False
     try:
@@ -15711,6 +15751,8 @@ async def _portfolio_role_call(
         )
         async with state_lock:
             record = _read(path, session_id)
+            if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
+                raise ProjectError("Bounded arm changed before role reservation")
             if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
                 return False
             # A disconnected browser requests a graceful stop, never task
@@ -15943,6 +15985,9 @@ async def _portfolio_role_call(
                     _event(record, "call.not_dispatched", str(exc), role)
                     _save(path, record)
                     return False
+                if arm_marker is not None:
+                    budget_reservation["purpose"] = "role"
+                    budget_reservation["request_body_sha256"] = _digest(serialized_request)
                 request_audit["budget_reservation"] = budget_reservation
                 token_reserve = (
                     budget_reservation["input_token_bound"]
@@ -16254,6 +16299,45 @@ async def _portfolio_role_call(
             response_received = True
             _validate_guidance_acknowledgments(human_guidance, output)
             usage = response_usage
+        except rq_bounded_admission.BoundedDispatchDenied as exc:
+            # This exception is raised only before HTTP transport starts.
+            async with state_lock:
+                record = _read(path, session_id)
+                ledger = record["hard_budget_ledger"]
+                cancel_before_dispatch(ledger, call_id=step_id)
+                branch = next(
+                    item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id
+                )
+                step = next(item for item in record["steps"] if item["id"] == step_id)
+                record["calls_used"] = max(0, record["calls_used"] - 1)
+                branch["calls_used"] = max(0, branch["calls_used"] - 1)
+                record["tokens_reserved"] = max(0, record["tokens_reserved"] - token_reserve)
+                record["estimated_cost_reserved_usd"] = max(
+                    0.0, float(record.get("estimated_cost_reserved_usd") or 0) - float(reserve or 0)
+                )
+                step.update(
+                    status="failed",
+                    attempt_status="not_dispatched",
+                    failure_kind="bounded_preflight_denied",
+                    token_usage_status="unavailable",
+                    finished_at=_now(),
+                )
+                step["provider_input_audit"]["status"] = "not_dispatched"
+                branch.update(
+                    status="paused", current_action="Bounded dispatch denied", reason=str(exc)
+                )
+                record["status"] = "paused"
+                record["message"] = str(exc)
+                record["current_action"] = "Paused · bounded dispatch denied"
+                record["stopped_at"] = _now()
+                record["current_steps"] = [
+                    item["id"] for item in record["steps"] if item.get("status") == "running"
+                ]
+                record["current_step"] = None
+                _refresh_token_accounting(record)
+                _event(record, "call.not_dispatched", str(exc), role)
+                _save(path, record)
+            return False
         except asyncio.CancelledError:
             if cloud_research.billing_enabled():
                 cloud_research.mark_call_unknown(session_id, step_id)
@@ -21844,6 +21928,9 @@ async def _worker(session_id: str, path: str) -> None:
                 return
         if not await _await_session_execution_slot(session_id, path):
             return
+        async with _session_state_lock(session_id):
+            initial = _read(path, session_id)
+            rq_bounded_admission.validate_execution_record(initial, path)
         # All newly started sessions use the branch-aware path, including a
         # one-strategy session. The legacy worker below remains only for
         # persisted records created before per-strategy state existed.

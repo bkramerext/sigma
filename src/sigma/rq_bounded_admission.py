@@ -26,6 +26,10 @@ from sigma.projects import ProjectError, local_projects_root
 from sigma.research_method_sources import methodology_digest
 from sigma.rq_benchmarks import freeze
 
+class BoundedDispatchDenied(ProjectError):
+    """A bounded role was refused before starting provider transport."""
+
+
 VERSION = "rq-bounded-arm-v1"
 KEY = "matched_arm_admission"
 _INTEGER_LIMITS = ("call_limit", "input_token_limit", "output_tokens_per_call")
@@ -330,6 +334,8 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
         "problem",
         "desired_outcomes",
         "research_ethos",
+        "research_method_version",
+        "research_context_version",
         "investigation_type",
         "project_type_snapshot",
         "strategy_snapshot",
@@ -352,6 +358,7 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
         "verification_dependency_version",
         "research_instruction_profile",
         "agent_role_policy_version",
+        "obligation_lifecycle_version",
     )
     return freeze(
         {
@@ -403,6 +410,11 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
         record.get("cloud_sponsored") is not False
         or record.get("scheduler_version") != 2
         or not record.get("strategy_runs")
+        or record.get("imported_via_bundle") is True
+        or record.get("uploaded_project_evidence")
+        or record.get("supplied_evidence_compilation")
+        or record.get("interventions")
+        or record.get("model_change_history")
         or freeze({"settings": record.get("session_settings")}) != marker["settings_digest"]
         or admission_controls_digest(record) != marker["controls_digest"]
     ):
@@ -420,7 +432,10 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
         not isinstance(ledger, dict)
         or ledger.get("version") != 1
         or ledger.get("strict_output_cap") is not True
-        or any(ledger.get(key) != value for key, value in limits.items())
+        or any(
+            type(ledger.get(key)) is not type(value) or ledger.get(key) != value
+            for key, value in limits.items()
+        )
         or ("total_output_token_limit" in ledger) != ("total_output_token_limit" in limits)
         or record.get("call_limit") != limits["call_limit"]
         or record.get("output_token_limit") != limits["output_tokens_per_call"]
@@ -442,6 +457,8 @@ def validate_saved_arm(
         if entry["marker"] != marker or not entry["claimed"]:
             raise ProjectError("Bounded arm claim is absent or changed")
     validate_record(marker, record, path)
+    if check_deadline and record["hard_budget_ledger"].get("strict_integrity_error"):
+        raise ProjectError("Bounded arm has a permanent budget integrity failure")
     if check_deadline and _deadline(marker["deadline_at"]) <= datetime.now(UTC):
         raise ProjectError("Bounded arm deadline has expired")
     return marker
@@ -458,7 +475,9 @@ def validate_execution_record(record: dict[str, Any], path: str) -> dict[str, An
         # record takes the strict path above and can never use this fallback.
         return None
     project_id = record.get("project_id")
-    if isinstance(project_id, str) and registered_arm(path, project_id) is not None:
+    if not isinstance(path, str) or not isinstance(project_id, str):
+        return None
+    if registered_arm(path, project_id) is not None:
         raise ProjectError("A registered bounded arm cannot execute without its saved marker")
     return None
 
@@ -507,7 +526,12 @@ def validate_wire_reservation(
         or not isinstance(call_id, str)
         or len(calls) != 1
         or calls[0].get("status") != "reserved"
+        or calls[0].get("purpose") != "role"
+        or calls[0].get("request_body_bytes") != len(wire)
+        or type(output_cap) is not int
+        or output_cap <= 0
+        or output_cap > ledger["output_tokens_per_call"]
         or calls[0].get("output_token_reservation") != output_cap
         or calls[0].get("request_body_sha256") != hashlib.sha256(wire).hexdigest()
     ):
-        raise ProjectError("Bounded role wire does not have an exact active reservation")
+        raise BoundedDispatchDenied("Bounded role wire does not have an exact active reservation")
