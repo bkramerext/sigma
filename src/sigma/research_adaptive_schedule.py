@@ -1,0 +1,351 @@
+"""Adaptive scheduling decisions at an already accepted pair boundary.
+
+No model calls, scientific verdicts, budget mutations or additional strategies.
+Use existing branch status values for compatibility; schedule state separately
+describes an intentionally parked or exhausted branch.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from sigma.research_budget import totals
+from sigma.research_iteration import ReopeningCondition
+
+VERSION = "adaptive-schedule-v1"
+
+
+def enabled(record: Mapping[str, Any]) -> bool:
+    return record.get("adaptive_schedule_version") == VERSION
+
+
+def after_pair(
+    checkpoint: Mapping[str, Any],
+    *,
+    question: str | None,
+    cycle: int,
+    cycle_limit: int,
+    remaining_calls: int,
+    guidance_ids: list[str],
+) -> dict[str, Any]:
+    """Consume a validated B checkpoint; never rerank or grant funding."""
+    selected = checkpoint.get("selected")
+    basis = checkpoint.get("basis_step_ids")
+    if (
+        not isinstance(basis, list)
+        or len(basis) != 2
+        or any(not isinstance(identifier, str) or not identifier for identifier in basis)
+    ):
+        raise ValueError("Invalid scheduling basis")
+    result: dict[str, Any] = {
+        "version": VERSION,
+        "basis_step_ids": list(basis),
+        "cycle": cycle,
+        "redistribution": False,
+    }
+    if cycle >= cycle_limit or remaining_calls < 2:
+        return {**result, "state": "budget_exhausted", "reason": "configured_pair_or_call_ceiling"}
+    if question:
+        if not isinstance(selected, dict) or selected.get("question") != question:
+            raise ValueError("Selected scheduling question does not match accepted checkpoint")
+        return {
+            **result,
+            "state": "continue",
+            "reason": "accepted_opportunity",
+            "candidate_id": selected["candidate_id"],
+            "mode": selected["mode"],
+            "question": question,
+        }
+    if selected is not None:
+        raise ValueError("Invalid empty scheduling opportunity")
+    reason = checkpoint.get("terminal_reason")
+    if reason not in {"evidence_unavailable", "exhausted", "objective_reported"}:
+        raise ValueError("Unknown adaptive terminal reason")
+    raw = checkpoint.get("reopening")
+    if not isinstance(raw, dict):
+        raise TypeError("Missing adaptive reopening condition")
+    reopening = ReopeningCondition(**raw)
+    questions = [
+        row["question"]
+        for row in checkpoint.get("candidates", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("question"), str)
+        and isinstance(row.get("dependency"), dict)
+        and row["dependency"] == raw
+        and any(
+            review.get("candidate_id") == row.get("candidate_id")
+            and review.get("disposition") == "blocked"
+            for review in checkpoint.get("reviews", [])
+        )
+    ]
+    return {
+        **result,
+        "blocked_question": questions[0] if questions else None,
+        "state": "parked" if reason == "evidence_unavailable" else "exhausted",
+        "reason": reason,
+        "reopening": {
+            "dependency_id": reopening.dependency_id,
+            "condition_fingerprint": reopening.condition_fingerprint,
+            "description": reopening.description,
+        },
+        "observed_guidance_ids": sorted(set(guidance_ids)),
+    }
+
+
+def reopening_eligible(
+    record: Mapping[str, Any], branch: Mapping[str, Any], *, time_remaining: bool
+) -> bool:
+    """Common lifecycle and ceiling guard; no new funding or role permission."""
+    decision = branch.get("adaptive_schedule")
+    if (
+        not enabled(record)
+        or record.get("status") not in {"queued", "running"}
+        or record.get("turn_limit_stop_requested")
+        or record.get("provider_usage_limited")
+        or branch.get("status") != "ended"
+        or not isinstance(decision, dict)
+        or decision.get("state") != "parked"
+        or decision.get("cycle") != branch.get("cycle")
+        or branch.get("pending_investigation") is not None
+        or branch.get("pending_skeptic") is not None
+        or branch["cycle"] >= record["cycle_limit"]
+        or record["call_limit"] - record["calls_used"] < 2
+        or not time_remaining
+    ):
+        return False
+    hard = record.get("hard_budget_ledger")
+    return not (isinstance(hard, dict) and hard.get("blocked_reason"))
+
+
+def human_reopening(
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    guidance: list[dict[str, Any]],
+    *,
+    time_remaining: bool,
+) -> dict[str, Any] | None:
+    """Only fresh, already-authorized guidance can reopen a parked branch."""
+    if not reopening_eligible(record, branch, time_remaining=time_remaining):
+        return None
+    decision = branch["adaptive_schedule"]
+    seen = set(decision.get("observed_guidance_ids", []))
+    fresh = [
+        item["intervention_id"]
+        for item in guidance
+        if isinstance(item.get("intervention_id"), str)
+        and item["intervention_id"] not in seen
+        and isinstance(item.get("text"), str)
+        and item["text"].strip()
+    ]
+    if not fresh:
+        return None
+    return {
+        **decision,
+        "state": "reopened",
+        "reopening_reason": "fresh_targeted_human_guidance",
+        "reopening_intervention_ids": sorted(set(fresh)),
+        "observed_guidance_ids": sorted(seen | set(fresh)),
+    }
+
+
+def parked(branch: Mapping[str, Any]) -> bool:
+    state = branch.get("adaptive_schedule")
+    return (
+        branch.get("status") == "ended"
+        and isinstance(state, dict)
+        and state.get("state") == "parked"
+    )
+
+
+def evidence_reopening(
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    final_context: Mapping[str, Any],
+    *,
+    time_remaining: bool,
+) -> dict[str, Any] | None:
+    """Require matching dependency and newly deliverable, grounded evidence.
+
+    A trusted final-context preview is not a provider delivery. It must be
+    reassembled and verified by the actual role dispatch. No I/O or new
+    permission is performed here.
+    """
+    if not reopening_eligible(record, branch, time_remaining=time_remaining):
+        return None
+    decision = branch["adaptive_schedule"]
+    condition = decision.get("reopening")
+    strategy = final_context.get("strategy")
+    question = decision.get("blocked_question")
+    if (
+        not isinstance(condition, dict)
+        or not isinstance(strategy, dict)
+        or strategy.get("id") != branch.get("strategy_id")
+        or final_context.get("cycle") != branch["cycle"] + 1
+        or not isinstance(question, str)
+        or not question
+        or final_context.get("question") != question
+    ):
+        return None
+    matches = [
+        row
+        for row in final_context.get("context_retrieval_results", [])
+        if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
+    ]
+    if not matches or any(
+        row.get("dependency_outcome") != "delivered"
+        or not isinstance(row.get("condition_fingerprint"), str)
+        or row["condition_fingerprint"] == condition["condition_fingerprint"]
+        or not isinstance(row.get("source_digest"), str)
+        or not row["source_digest"]
+        or not (row.get("passage_ids") or row.get("artifact_id"))
+        for row in matches
+    ):
+        return None
+    fingerprints = sorted({row["condition_fingerprint"] for row in matches})
+    if fingerprints == decision.get("rejected_preview_fingerprints"):
+        return None
+    return {
+        **decision,
+        "state": "reopened",
+        "question": question,
+        "reopening_reason": "matching_dependency_available_in_final_context_preview",
+        "reopening_condition_fingerprints": fingerprints,
+        "reopening_qualification": "Preview only; actual provider delivery remains unverified.",
+    }
+
+
+def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
+    """Do not treat intentional skipped slots as missing protocol roles."""
+    state = branch.get("adaptive_schedule")
+    return (
+        branch.get("status") == "ended"
+        and isinstance(state, dict)
+        and state.get("state") in {"parked", "exhausted"}
+        and state.get("cycle") == branch.get("cycle")
+        and branch.get("pending_investigation") is None
+        and branch.get("pending_skeptic") is None
+    )
+
+
+def recheck_reopened_dispatch(
+    branch: Mapping[str, Any], context: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Repark a reopened slot if its actual final wire lost the reopening basis.
+
+    None means no special restriction applies or the basis is still present.
+    Remember a rejected preview so an unchanged preview cannot create a
+    zero-progress scheduler loop. Fresh human direction remains possible.
+    """
+    decision = branch.get("adaptive_schedule")
+    if (
+        not isinstance(decision, dict)
+        or decision.get("state") != "reopened"
+        or context.get("cycle") != decision.get("cycle", -1) + 1
+    ):
+        return None
+    strategy = context.get("strategy")
+    scope_matches = isinstance(strategy, dict) and strategy.get("id") == branch.get("strategy_id")
+    reason = decision.get("reopening_reason")
+    if reason == "fresh_targeted_human_guidance":
+        supplied = {
+            item.get("intervention_id")
+            for item in context.get("human_guidance", [])
+            if isinstance(item, dict)
+        }
+        expected = set(decision.get("reopening_intervention_ids", []))
+        if scope_matches and expected and expected <= supplied:
+            return None
+        return {**decision, "state": "parked", "repark_reason": "guidance_not_in_final_wire"}
+    if reason == "matching_dependency_available_in_final_context_preview":
+        condition = decision["reopening"]
+        expected = decision.get("reopening_condition_fingerprints", [])
+        matches = [
+            row
+            for row in context.get("context_retrieval_results", [])
+            if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
+        ]
+        if (
+            scope_matches
+            and context.get("question") == decision.get("question")
+            and matches
+            and all(
+                row.get("dependency_outcome") == "delivered"
+                and isinstance(row.get("condition_fingerprint"), str)
+                and isinstance(row.get("source_digest"), str)
+                and row["source_digest"]
+                and (row.get("passage_ids") or row.get("artifact_id"))
+                for row in matches
+            )
+            and sorted({row["condition_fingerprint"] for row in matches}) == expected
+        ):
+            return None
+        return {
+            **decision,
+            "state": "parked",
+            "repark_reason": "evidence_not_in_final_wire",
+            "rejected_preview_fingerprints": expected,
+        }
+    return {**decision, "state": "parked", "repark_reason": "unknown_reopening_basis"}
+
+
+def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Read-only execution accounting, independent of scientific assessment."""
+    pair_cap = int(record.get("cycle_limit", 0))
+    call_cap = int(record.get("call_limit", 0))
+    used = int(record.get("calls_used", 0))
+    branches = []
+    for branch in record.get("strategy_runs", []):
+        decision = branch.get("adaptive_schedule") or {}
+        state = branch.get("status")
+        if state == "ended" and decision.get("state") in {
+            "parked",
+            "exhausted",
+            "budget_exhausted",
+        }:
+            state = decision["state"]
+        pairs = len(branch.get("artifacts", []))
+        branches.append(
+            {
+                "strategy_id": branch["strategy_id"],
+                "lifecycle": state,
+                "completed_pairs": pairs,
+                "pair_ceiling": pair_cap,
+                "unused_pair_slots": max(0, pair_cap - pairs),
+                "reason": branch.get("reason"),
+                "decision": decision.get("state"),
+                "reopening": decision.get("reopening"),
+                "reopening_reason": decision.get("reopening_reason"),
+                "repark_reason": decision.get("repark_reason"),
+            }
+        )
+    ledger = record.get("hard_budget_ledger")
+    hard = None
+    if isinstance(ledger, dict):
+        entries = ledger["calls"]
+        hard = {
+            **totals(ledger),
+            "settled_calls": sum(row["status"] == "settled" for row in entries),
+            "rejected_calls": sum(row["status"] == "rejected" for row in entries),
+            "reserved_calls": sum(row["status"] == "reserved" for row in entries),
+            "unknown_calls": sum(
+                row["status"] in {"unknown", "unknown_curation_abandoned"} for row in entries
+            ),
+            "call_ceiling": ledger["call_limit"],
+            "cost_ceiling_usd": ledger["cost_limit_usd"],
+        }
+    return {
+        "version": VERSION,
+        "portfolio_lifecycle": record.get("status"),
+        "termination_reason": record.get("termination_reason_code"),
+        "completed_pairs": sum(row["completed_pairs"] for row in branches),
+        "pair_ceiling": pair_cap * len(branches),
+        "attempts_used": used,
+        "attempt_ceiling": call_cap,
+        "remaining_attempt_slots": max(0, call_cap - used),
+        "auxiliary_attempts": len(record.get("obligation_curation_attempts", [])),
+        "hard_budget": hard,
+        "redistribution": False,
+        "strategies": branches,
+        "qualification": "Ceilings are not completion targets; deferred is not resolved.",
+    }
