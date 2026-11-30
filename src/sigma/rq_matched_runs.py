@@ -204,7 +204,7 @@ def freeze_protocol(
             {"questions": [row["current_question"] for row in admission["strategy_runs"]]}
         ),
         "external_state_access_verified": False,
-        "arms": {name: profiles()[name].environment() for name in arms},
+        "arms": {name: profiles()[name].experiment_environment() for name in arms},
         "seeds": sorted(seeds),
         "reviewer_seed": reviewer_seed,
         "confirmatory_eligible": False,
@@ -413,6 +413,15 @@ def bind_saved_run(
     profile = profiles()[arm]
     profile.verify_saved(admission)
     profile.verify_saved(result)
+    if profile.iteration:
+        frozen = admission.get("iteration_policy_config")
+        if (
+            not isinstance(frozen, dict)
+            or frozen.get("candidate_limit") != 6
+            or frozen.get("repeat_limit") != 1
+            or frozen != result.get("iteration_policy_config")
+        ):
+            raise ValueError("Saved adaptive thresholds differ from the frozen arm")
     if (
         not isinstance(admission.get("id"), str)
         or not admission["id"]

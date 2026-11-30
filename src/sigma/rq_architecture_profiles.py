@@ -67,6 +67,14 @@ class Profile:
             },
         }
 
+    def experiment_environment(self) -> dict[str, str]:
+        """Pin adaptive thresholds without changing historic arm digests."""
+        return {
+            **self.environment(),
+            "SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "6",
+            "SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT": "1",
+        }
+
     def attention_version(self) -> str:
         return "attention-v2" if self.attention_v2 else ATTENTION_VERSION
 

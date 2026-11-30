@@ -101,7 +101,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         return httpx.Response(200, json=provider_response(output))
 
                     with (
-                        patch.dict(os.environ, profile.environment()),
+                        patch.dict(os.environ, profile.experiment_environment()),
                         patch.object(
                             sessions, "auth_context", new=AsyncMock(return_value=credential)
                         ),
@@ -249,7 +249,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             with (
-                patch.dict(os.environ, profile.environment()),
+                patch.dict(os.environ, profile.experiment_environment()),
                 patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(
@@ -457,7 +457,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             with (
-                patch.dict(os.environ, profile.environment()),
+                patch.dict(os.environ, profile.experiment_environment()),
                 patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(
