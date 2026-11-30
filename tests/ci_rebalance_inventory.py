@@ -114,6 +114,13 @@ def check_ci_rebalance_inventory() -> None:
         "                owner = 4",
         '            elif "tests/sage_execution.py" in step:\n                owner = 1',
     )
+    for filename, move in inventory["normal_rebalance_round2"].items():
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{filename}" in step:\n'
+            f"                owner = {move['after']}\n",
+            "",
+        )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
 
     # The wrapper must not mask failing scripts or change shell/trap semantics.

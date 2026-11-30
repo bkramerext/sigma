@@ -96,3 +96,50 @@ after verification. Do not rerun merely to collect metrics. If regressions
 or required-check failures occur, Coordinator can revert this single
 change set to the preserved baseline allocation and three browser groups,
 with the normal review/CI gates. No product/default/provider changes.
+
+## Round 2: measured-load feedback (operator-directed)
+
+Exact green head `4268845c8efd508ecf5bfe0b6f387bf179eb443e` passed all 15
+jobs: core 46481395455, browser 46481396035, Ruff 46481395265. First/last
+job log spans (seconds) for core 1–8: 139, 122, 96, 144, 117, 158, 186, 166; mean 141.
+Browser spans 134/128/124/124, aggregate 2, PDF 84, Ruff 16. Core workflow
+log span 186.8s and browser including aggregate 144.0s. Queue-inclusive
+workflow times are unavailable from the connector; these are log spans.
+
+The first-round estimate was too optimistic: Part 7's mandatory finite
+replay and obligation attention ran 35.692s and 55.545s respectively,
+while Part 3 completed in 96s. Redistribute based on this actual successful
+run, not the older predicted totals. Every move below preserves the exact
+command, flags, local isolated environment or independent workflow step,
+and preserves source order within its new shard. No browser changes.
+
+| Whole check | From | To | Measured seconds |
+|---|---:|---:|---:|
+| tests/project_settings.py | 7 | 3 | 2.851 |
+| tests/test_sample_copies.py | 7 | 3 | 2.371 |
+| tests/reference_compiler_integration.py | 8 | 2 | 14.075 |
+| tests/cloud_auth_part2.py | 8 | 5 | 7.295 |
+| tests/papers_part1.py | 6 | 5 | 12.432 |
+| tests/recents.py | 6 | 2 | 4.870 |
+| Mandatory question-dependent finite research replay | 7 | 3 | 35.692 |
+
+| Core | Round 1 actual log span | Round 2 arithmetic projection |
+|---|---:|---:|
+| 1 | 139 | 139.0 |
+| 2 | 122 | 140.9 |
+| 3 | 96 | 136.9 |
+| 4 | 144 | 144.0 |
+| 5 | 117 | 136.7 |
+| 6 | 158 | 140.7 |
+| 7 | 186 | 145.1 |
+| 8 | 166 | 144.6 |
+
+Projected range 136.7–145.1s,
+versus 96–186s. This is a same-run arithmetic projection, not a prediction
+of runner speed or guarantee of a 145s maximum. Earlier run timings were
+variable (e.g. research session Part 1 and papers Part 2 were slower than
+in the latest run); a slower Part 3 could be the next long pole. Average
+141s means redistribution alone cannot guarantee every shard under 140s.
+The latest allocation adds only seven whole-suite transfers and does not
+alter the browser groups, npm setup, PDF, Ruff or job count. Verify exact
+new head before further claims; review and integrated main remain required.

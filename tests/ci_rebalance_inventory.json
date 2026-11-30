@@ -8,7 +8,7 @@
   "core": {
     "Mandatory auxiliary funding portability": 4,
     "Mandatory auxiliary curation transport contract": 5,
-    "Mandatory question-dependent finite research replay": 7,
+    "Mandatory question-dependent finite research replay": 3,
     "Mandatory finite research correctness oracle": 2,
     "Mandatory combined research architecture replay": 8,
     "Mandatory offline research architecture profile validation": 6,
@@ -270,6 +270,38 @@
         "mode": "strict",
         "label": "save-as-browser-acceptance"
       }
+    }
+  },
+  "normal_rebalance_round2": {
+    "tests/project_settings.py": {
+      "before": 7,
+      "after": 3,
+      "seconds": 2.851
+    },
+    "tests/test_sample_copies.py": {
+      "before": 7,
+      "after": 3,
+      "seconds": 2.371
+    },
+    "tests/reference_compiler_integration.py": {
+      "before": 8,
+      "after": 2,
+      "seconds": 14.075
+    },
+    "tests/cloud_auth_part2.py": {
+      "before": 8,
+      "after": 5,
+      "seconds": 7.295
+    },
+    "tests/papers_part1.py": {
+      "before": 6,
+      "after": 5,
+      "seconds": 12.432
+    },
+    "tests/recents.py": {
+      "before": 6,
+      "after": 2,
+      "seconds": 4.87
     }
   }
 }

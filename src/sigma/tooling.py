@@ -297,6 +297,18 @@ def run_tooling(command: str) -> int:
                 owner = 8
             elif "tests/research_sessions_part4.py" in step:
                 owner = 4
+            elif "tests/project_settings.py" in step:
+                owner = 3
+            elif "tests/test_sample_copies.py" in step:
+                owner = 3
+            elif "tests/reference_compiler_integration.py" in step:
+                owner = 2
+            elif "tests/cloud_auth_part2.py" in step:
+                owner = 5
+            elif "tests/papers_part1.py" in step:
+                owner = 5
+            elif "tests/recents.py" in step:
+                owner = 2
             elif "tests/storage.py" in step:
                 owner = 2
             elif "pyright" in step:
