@@ -1,0 +1,63 @@
+# Paired research iteration architecture (#977)
+
+## Boundary and ownership
+
+This extraction does not change research decisions or add agents. The existing
+scheduler owns provider execution, budget checks and durable commits. Research
+decisions belong in replaceable pure policies, not in research_sessions.py.
+
+| Responsibility | Existing owner / entry point | Intended consumer |
+|---|---|---|
+| Pair execution | research_sessions._portfolio_strategy_pipeline, _portfolio_role_call_with_recovery, _portfolio_role_call | AcceptedRole / PairObservation; B, E |
+| Continuation | research_sessions._commit_portfolio_review | research_iteration.LegacyPolicy / IterationPolicy; B |
+| Scheduling | _portfolio_worker, _portfolio_run_selected, research_budget | E: lifecycle and limits |
+| Context | _portfolio_context, _agent_context, _role_request_payload; research_context_access, research_context_budget | D: selected question and scoped references |
+| Evidence | research_evidence_catalog, research_supplied_evidence, _complete_pending_python | D: acquisition outcomes |
+| Obligation attention | obligation_lifecycle, project_obligation_ids, _obligation_ledger | C: attention only; existing ledger owns disposition |
+| Knowledge | research_state, research_continuity, saved artifacts | Scoped read-only observations |
+| Supervisor | session_supervisor, _portfolio_supervisor_call | B: process signals |
+| Persistence | _save, _read, _save_unlocked, project_bundle, project_copy | Existing checkpoints; E |
+| Diagnostics | session_observability, research_metrics, rq_experiment_packets | F: actual dispatch and decision evidence |
+
+Before: research_sessions owns both orchestration and coordinate_decision.
+After: research_iteration owns the legacy algorithm and scoped immutable inputs;
+research_sessions adapts existing records and retains scientific and budget
+overrides. No provider, storage or scheduler import in the policy module.
+Future contracts must be introduced at actual integration seams, not as facades.
+
+```mermaid
+flowchart TD
+  S[research_sessions orchestration] --> P[research_iteration pure policy]
+  S --> C[existing context services]
+  S --> L[existing ledger and evidence services]
+  S --> B[existing budget and provider controls]
+  S --> W[existing persistence]
+  S --> V[existing Supervisor]
+```
+
+## Checkpoint order
+
+1. New paired standard sessions freeze iteration_contract_version (paired-v1;
+   SIGMA_RESEARCH_ITERATION_CONTRACT=legacy-v1 opts out). Existing sessions
+   lacking the field and Brainstorm retain their prior behavior. Save rejects
+   mutation of the frozen version.
+2. Existing dispatch step and reservation persist before provider I/O. Step
+   metadata includes action cycle, selected question and context artifact IDs;
+   existing session/strategy/role/cycle and step identifiers supply scope.
+3. Accepted role output is saved before coordinator commit. Pair observation
+   binds the accepted step IDs for the same strategy and cycle.
+4. Pure policy proposes legacy behavior; existing scientific and budget
+   checks still apply. Final decision and question persist with the artifact
+   and branch cursor in the existing session commit. Existing pending-pair
+   recovery resumes the commit without replaying accepted roles.
+5. Copy/import uses existing record traversal and remapping; nested IDs are
+   exact references, not hashes containing previous project/session IDs.
+
+## Outstanding acceptance
+
+Initial implementation only: typed candidate/reopening and additional B–E
+interfaces, fault injection, save-copy verification and full production-loop
+acceptance remain outstanding. No independent proposal checkpoint is claimed;
+the decision is committed with the pair. No adaptive policy is enabled. No
+research-quality improvement is claimed. B replaces the proposal, not scientific
+validity gates. C–E must not duplicate authoritative scientific state.

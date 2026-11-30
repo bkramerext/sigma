@@ -115,6 +115,16 @@ from sigma.research_evidence_catalog import (
     step_permissions,
 )
 from sigma.research_feedback import ComputationFeedback, validate_feedback
+from sigma.research_iteration import (
+    CONTRACT_VERSION,
+    LEGACY_VERSION,
+    AcceptedRole,
+    LegacyInput,
+    LegacyPolicy,
+    PairObservation,
+    Scope,
+)
+from sigma.research_iteration import coordinate_decision as coordinate_decision
 from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
@@ -1359,37 +1369,6 @@ def _validate_limits(raw: dict[str, Any]) -> dict[str, Any]:
     if result["model_calls"] < 2:
         raise ProjectError("Research must allow one Investigator/Skeptic pair")
     return result
-
-
-def coordinate_decision(
-    assessment: str,
-    stop_reason: str,
-    next_question: str,
-    obligations: list[str],
-    cycle: int,
-    cycle_limit: int,
-    calls_used: int,
-    call_limit: int,
-) -> tuple[str, str]:
-    """Choose a concrete next branch; skepticism alone is not a stop signal."""
-    question = next_question.strip() or next(
-        (item.strip() for item in obligations if item.strip()), ""
-    )
-    # A Skeptic that explicitly requests continuation cannot terminate its
-    # strategy just because it used a contradictory stop-reason label.
-    # Preserve the next question, especially for counterexamples to *earlier*
-    # candidate arguments that do not refute the current strategy.
-    if assessment == "stop" and stop_reason == "decisive_counterexample":
-        return "stop_decisive_counterexample", ""
-    if assessment == "stop" and stop_reason == "productive_conclusion":
-        return "stop_productive_conclusion", ""
-    if cycle >= cycle_limit or calls_used >= call_limit:
-        return "stop_budget_exhausted", ""
-    if assessment == "stop" or stop_reason == "no_progress":
-        return ("revise", question) if question else ("stop_no_progress", "")
-    if assessment == "revise":
-        return ("revise", question) if question else ("stop_no_progress", "")
-    return ("continue", question) if question else ("stop_no_progress", "")
 
 
 def _retracted_counterexample(response: str) -> bool:
@@ -5150,6 +5129,8 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
     """A resumed session retains the exact backend build which created it."""
     if previous.get("backend_build_commit") != updated.get("backend_build_commit"):
         raise ProjectError("Research session creation build cannot change")
+    if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
+        raise ProjectError("Research iteration contract version cannot change")
 
 
 def _save_unlocked(path: str, record: dict[str, Any]) -> None:
@@ -7687,6 +7668,9 @@ async def start_session(
 
     require_capacity()
     frozen_session_settings = _session_configuration(session_settings)
+    iteration_contract = os.environ.get("SIGMA_RESEARCH_ITERATION_CONTRACT", CONTRACT_VERSION)
+    if iteration_contract not in (CONTRACT_VERSION, LEGACY_VERSION):
+        raise ProjectError("Unknown research iteration contract version")
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8107,6 +8091,8 @@ async def start_session(
             if paired_scheduler:
                 record["agent_role_policy_version"] = 2
                 record["research_instruction_profile"] = LEAN_INSTRUCTION_PROFILE
+                if not frozen_session_settings.get("brainstorm_mode"):
+                    record["iteration_contract_version"] = iteration_contract
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -14115,6 +14101,25 @@ def _portfolio_decision(record: dict[str, Any]) -> dict[str, Any]:
 def _commit_portfolio_review(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], cycle: int
 ) -> dict[str, Any]:
+    pair = None
+    if record.get("iteration_contract_version") == CONTRACT_VERSION:
+        scope = Scope(session_id, branch["strategy_id"], cycle)
+        accepted_roles = {
+            role: [
+                AcceptedRole(scope, role, step["id"])
+                for step in record.get("steps", [])
+                if step.get("strategy_id") == scope.strategy_id
+                and step.get("cycle") == scope.cycle
+                and step.get("role") == role
+                and step.get("status") == "completed"
+            ]
+            for role in ("investigator", "skeptic")
+        }
+        if any(len(steps) != 1 for steps in accepted_roles.values()):
+            raise ProjectError("Iteration requires exactly one accepted output per role")
+        pair = PairObservation(
+            scope, accepted_roles["investigator"][0], accepted_roles["skeptic"][0]
+        )
     investigation = branch.pop("pending_investigation")
     output = branch.pop("pending_skeptic")
     _reconcile_skeptic_obligations(record, investigation, output, branch["strategy_id"], cycle)
@@ -14131,16 +14136,31 @@ def _commit_portfolio_review(
         "coordinator.started",
         f"Coordinator is applying {branch['strategy_title']}'s Skeptic review for round {cycle}.",
     )
-    decision, next_question = coordinate_decision(
-        output["assessment"],
-        output["stop_reason"],
-        output["next_question"],
-        output["remaining_obligations"],
-        cycle,
-        record.get("cycle_limit", 3),
-        record["calls_used"],
-        record.get("call_limit", CALL_LIMIT),
-    )
+    if pair is not None:
+        proposal = LegacyPolicy().propose(
+            LegacyInput(
+                pair,
+                output["assessment"],
+                output["stop_reason"],
+                output["next_question"],
+                tuple(output["remaining_obligations"]),
+                record.get("cycle_limit", 3),
+                record["calls_used"],
+                record.get("call_limit", CALL_LIMIT),
+            )
+        )
+        decision, next_question = proposal.decision, proposal.question
+    else:
+        decision, next_question = coordinate_decision(
+            output["assessment"],
+            output["stop_reason"],
+            output["next_question"],
+            output["remaining_obligations"],
+            cycle,
+            record.get("cycle_limit", 3),
+            record["calls_used"],
+            record.get("call_limit", CALL_LIMIT),
+        )
     reviewed_argument = _reviewed_argument(investigation, output)
     scientific_review = _scientific_candidate_evaluation(
         record,
@@ -14509,6 +14529,15 @@ def _commit_portfolio_review(
         "rationale": output["contribution_rationale"],
         "basis_artifact_ids": referenced_ids,
     }
+    if pair is not None:
+        artifact["iteration_checkpoint"] = {
+            "contract_version": CONTRACT_VERSION,
+            "policy_version": LEGACY_VERSION,
+            "investigator_step_id": pair.investigator.step_id,
+            "skeptic_step_id": pair.skeptic.step_id,
+            "decision": decision,
+            "next_question": next_question,
+        }
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)
     branch["artifacts"].append(artifact_id)
@@ -15043,6 +15072,14 @@ async def _portfolio_role_call(
                 else None,
                 "token_reservation": token_reserve if cloud_research.billing_enabled() else None,
             }
+            if record.get("iteration_contract_version") == CONTRACT_VERSION:
+                step["iteration_dispatch"] = {
+                    "contract_version": CONTRACT_VERSION,
+                    "policy_version": LEGACY_VERSION,
+                    "action_cycle": cycle,
+                    "question": context["question"],
+                    "basis_artifact_ids": list(context["context_artifact_ids"]),
+                }
             step["provider_input_audit"] = request_audit
             _record_guidance_delivery(
                 record,
