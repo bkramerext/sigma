@@ -1,0 +1,372 @@
+"""Private, passive review transport for matched production records.
+
+Use the existing independent rubric and scientific projection. All imports
+rebuild from trusted local records; the administrator keeps the registration
+and reviewer identities independently. No live execution, automatic review,
+or claim that a digest authenticates the custodian or human reviewer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from copy import deepcopy
+from datetime import datetime
+from statistics import mean, stdev
+from typing import Any
+
+from sigma import rq_benchmarks as rq
+from sigma import rq_case_oracles as oracles
+from sigma import rq_experiment_packets as packets
+from sigma.rq_matched_runs import bind_saved_run
+
+VERSION = "rq-matched-review-v1"
+_SCIENTIFIC_ADDITIONS = frozenset(
+    (
+        "proof_obligations",
+        "remaining_obligations",
+        "unresolved_objections",
+        "assumptions_reviewed",
+        "solution_claim",
+        "objective_retracted",
+        "retracted_cross_strategy_source_artifact_ids",
+        "retracted_by_artifact_ids",
+    )
+)
+
+
+def _scientific_role(value: Any) -> dict[str, Any]:
+    projected = packets._role_output(value)
+    if isinstance(value, dict):
+        projected.update(
+            {
+                key: packets._scientific(item)
+                for key, item in value.items()
+                if key in _SCIENTIFIC_ADDITIONS
+            }
+        )
+    return projected
+
+
+def make_packet(
+    protocol: dict[str, Any],
+    *,
+    expected_protocol_sha256: str,
+    arm: str,
+    seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    run = bind_saved_run(
+        protocol,
+        expected_protocol_sha256=expected_protocol_sha256,
+        arm=arm,
+        seed=seed,
+        admission=admission,
+        result=result,
+    )
+    # Opaque identifier and randomized packet order use a separate private
+    # reviewer seed. This is blinding, not an authenticated identity.
+    blind_id = hashlib.sha256(f"{protocol['reviewer_seed']}:{run['sha256']}".encode()).hexdigest()
+    rq.replay_output(result)  # Reject ambiguous evidence identities.
+    findings = [
+        {
+            "id": row["id"],
+            "scientific": {
+                key: (
+                    _scientific_role(value)
+                    if key in ("investigator_output", "skeptic_output")
+                    else packets._scientific(value)
+                )
+                for key, value in row.items()
+                if key in packets._ARTIFACT_FIELDS or key in _SCIENTIFIC_ADDITIONS
+            },
+        }
+        for row in result["artifacts"]
+    ]
+    evidence = [
+        {"id": row["id"], "role": row["role"], "scientific": _scientific_role(row["output"])}
+        for row in result["steps"]
+        if row.get("status") == "completed"
+        and row.get("role") in ("investigator", "skeptic")
+        and isinstance(row.get("output"), dict)
+    ]
+    packet = {
+        "version": VERSION,
+        "blind_id": blind_id,
+        "objective": admission["problem"],
+        "desired_outcomes": packets._scientific(admission.get("desired_outcomes")),
+        "source_material": packets._scientific(admission.get("research_method_sources", {})),
+        "starting_findings": packets._scientific(admission.get("prior_session_findings", [])),
+        "starting_evidence": packets._scientific(admission.get("uploaded_project_evidence", [])),
+        "starting_obligations": packets._scientific(admission.get("prior_session_obligations", [])),
+        "findings": findings,
+        "accepted_role_evidence": evidence,
+        "rubric": rq.RUBRIC_VERSION,
+        "review_status": "awaiting_independent_human_review",
+    }
+    packets._bounded(packet)
+    binding = {
+        "version": VERSION,
+        "run": run,
+        "packet_sha256": rq.freeze(packet),
+    }
+    packets._bounded(binding)
+    return {"packet": packet, "private_binding": binding}
+
+
+def bind_review(
+    envelope: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    *,
+    reviewer_packet_sha256: str,
+    reviewer_id: str,
+    protocol: dict[str, Any],
+    expected_protocol_sha256: str,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Rebuild exact visible material and recompute rubric, never import scores."""
+    run = envelope["private_binding"]["run"]
+    expected = make_packet(
+        protocol,
+        expected_protocol_sha256=expected_protocol_sha256,
+        arm=run["arm"],
+        seed=run["seed"],
+        admission=admission,
+        result=result,
+    )
+    if (
+        expected != envelope
+        or reviewer_packet_sha256 != expected["private_binding"]["packet_sha256"]
+    ):
+        raise ValueError("Changed packet or saved output")
+    if not isinstance(reviewer_id, str) or not reviewer_id.strip():
+        raise ValueError("An independent human reviewer identity is required")
+    packet = expected["packet"]
+    findings = {row["id"] for row in packet["findings"]}
+    evidence = findings | {row["id"] for row in packet["accepted_role_evidence"]}
+    if not isinstance(assessments, list):
+        raise TypeError("Expected explicit independent assessments")
+    for row in assessments:
+        if (
+            not rq._assessment(row, evidence)
+            or row.get("reviewer_kind") != "human"
+            or row.get("reviewer_id") != reviewer_id
+            or row.get("finding_id") not in findings
+            or row.get("reviewed_packet_sha256") != reviewer_packet_sha256
+        ):
+            raise ValueError("Assessment is not bound to visible evidence and reviewer")
+    evaluation = rq.evaluate(
+        assessments,
+        finding_ids=findings,
+        evidence_ids=evidence,
+        total_tokens=run["usage"]["reported_total_tokens"],
+    )
+    body = {
+        "version": VERSION,
+        "run_sha256": run["sha256"],
+        "reviewer_id": reviewer_id,
+        "packet_sha256": reviewer_packet_sha256,
+        "evaluation": evaluation,
+    }
+    packets._bounded(body)
+    return {**body, "sha256": rq.freeze(body)}
+
+
+def ordered_packets(envelopes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Administrator exports only visible packets, not private arm bindings."""
+    visible = [deepcopy(row["packet"]) for row in envelopes]
+    if len({row["blind_id"] for row in visible}) != len(visible):
+        raise ValueError("Duplicate blinded packet")
+    for packet in visible:
+        packets._bounded(packet)
+    return sorted(visible, key=lambda row: row["blind_id"])
+
+
+def compare_runs(
+    protocol: dict[str, Any],
+    expected_protocol_sha256: str,
+    trials: list[dict[str, Any]],
+    *,
+    case: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Recompute every review against local records; retain all planned slots.
+
+    Missing/failed arms stay in the inventory. No outcome-based exclusion.
+    Distinct contribution adjudication beyond the existing qualitative rubric,
+    independent reviewer verification and genuine trial eligibility remain open.
+    """
+    if (
+        protocol["sha256"] != expected_protocol_sha256
+        or rq.freeze({key: value for key, value in protocol.items() if key != "sha256"})
+        != expected_protocol_sha256
+    ):
+        raise ValueError("Changed protocol")
+    if case is not None:
+        oracles.validate_case(case)
+        if case["sha256"] != protocol["case_sha256"]:
+            raise ValueError("Scientific case differs from registered protocol")
+    slots = {(arm, seed) for arm in protocol["arms"] for seed in protocol["seeds"]}
+    observed: dict[tuple[str, int], dict[str, Any]] = {}
+    run_ids: set[str] = set()
+    output_digests: set[str] = set()
+    for trial in trials:
+        envelope = trial["envelope"]
+        run = envelope["private_binding"]["run"]
+        slot = (run["arm"], run["seed"])
+        if (
+            slot not in slots
+            or slot in observed
+            or run["run_id"] in run_ids
+            or run["saved_output_sha256"] in output_digests
+        ):
+            raise ValueError("Duplicate or unregistered trial")
+        review = bind_review(
+            envelope,
+            trial["assessments"],
+            reviewer_packet_sha256=trial["reviewer_packet_sha256"],
+            reviewer_id=trial["reviewer_id"],
+            protocol=protocol,
+            expected_protocol_sha256=expected_protocol_sha256,
+            admission=trial["admission"],
+            result=trial["result"],
+        )
+        run_ids.add(run["run_id"])
+        output_digests.add(run["saved_output_sha256"])
+        evaluation = review["evaluation"]
+        reviewed_count = (
+            evaluation["material_supported_objective_contributions"]
+            if evaluation["assessment_complete"]
+            else None
+        )
+        # The existing rubric supplies novelty, significance and alignment.
+        # A passed finite certificate supplies only validity and an identity
+        # for deduplication. Neither replaces the other.
+        qualifying_ids = [
+            row["finding_id"]
+            for row in evaluation["evidence"]
+            if row["kind"] in ("new", "refinement", "correction")
+            and row["rigor"] == "supported"
+            and row["importance"] == "material"
+            and row["alignment"] == "objective"
+        ]
+        count = None
+        meaningful_times: list[float] = []
+        verification_status: dict[str, str] = {}
+        if case is not None:
+            for identifier in evaluation["finding_ids"]:
+                verification = oracles.assess_saved_finding(case, trial["result"], identifier)
+                verification_status[identifier] = verification["status"]
+            if evaluation["assessment_complete"]:
+                keys = oracles.distinct_supported_subresults(case, trial["result"], qualifying_ids)
+                count = len(keys)
+                for finding in trial["result"]["artifacts"]:
+                    identifier = finding["id"]
+                    if (
+                        identifier not in qualifying_ids
+                        or verification_status[identifier] != "passed"
+                    ):
+                        continue
+                    try:
+                        started = datetime.fromisoformat(trial["admission"]["started_at"])
+                        committed = datetime.fromisoformat(finding["created_at"])
+                        if (
+                            started.tzinfo is not None
+                            and committed.tzinfo is not None
+                            and committed >= started
+                        ):
+                            meaningful_times.append((committed - started).total_seconds())
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        usage = run["usage"]
+        tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
+        eligible = (
+            not run["budget_exceeded"]
+            and run["wall_cap_verified"]
+            and run["dispatch_output_cap_verified"]
+            and run["status"] in ("ended", "completed")
+            and count is not None
+            and tokens is not None
+            and cost is not None
+        )
+        observed[slot] = {
+            "status": run["status"],
+            "budget_exceeded": run["budget_exceeded"],
+            "reviewed_contributions": reviewed_count,
+            "comparable_session": eligible,
+            "comparable_distinct_advances": count if eligible else None,
+            "distinct_verified_advances": count,
+            "general_rq_advance_count": None,
+            "certificate_inventory_complete": (
+                bool(verification_status)
+                and all(
+                    status in ("passed", "failed", "retracted")
+                    for status in verification_status.values()
+                )
+            ),
+            "certificate_status_by_finding": verification_status,
+            "dimensions": evaluation["dimensions"],
+            "usage": usage,
+            "wire_diagnostics": run["wire_diagnostics"],
+            "process_diagnostics": run["process_diagnostics"],
+            "dispatch_output_cap_verified": run["dispatch_output_cap_verified"],
+            "first_verified_material_advance_seconds": (
+                min(meaningful_times) if meaningful_times else None
+            ),
+            "review_and_synthesis_usage": None,
+            "total_experiment_usage_complete": False,
+            "descriptive_session_per_million_tokens": count * 1_000_000 / tokens
+            if count is not None and tokens
+            else None,
+            "per_million_tokens": count * 1_000_000 / tokens
+            if count is not None and eligible and tokens
+            else None,
+            "per_accounted_dollar": count / cost
+            if count is not None and eligible and cost
+            else None,
+        }
+    rows = [
+        {"arm": arm, "seed": seed, **observed.get((arm, seed), {"status": "missing"})}
+        for arm, seed in sorted(slots)
+    ]
+    comparisons = []
+    baseline = "paired_control"
+    if baseline in protocol["arms"]:
+        for arm in protocol["arms"]:
+            if arm == baseline:
+                continue
+            for metric in (
+                "comparable_distinct_advances",
+                "per_million_tokens",
+                "per_accounted_dollar",
+            ):
+                deltas = []
+                for seed in protocol["seeds"]:
+                    left = observed.get((baseline, seed), {}).get(metric)
+                    right = observed.get((arm, seed), {}).get(metric)
+                    if left is not None and right is not None:
+                        deltas.append(right - left)
+                comparisons.append(
+                    {
+                        "arm": arm,
+                        "metric": metric,
+                        "available_pairs": len(deltas),
+                        "complete_pairs_only": True,
+                        "planned_pairs": len(protocol["seeds"]),
+                        "mean_delta": mean(deltas) if deltas else None,
+                        "sample_stddev": stdev(deltas) if len(deltas) > 1 else None,
+                    }
+                )
+    return {
+        "protocol_sha256": expected_protocol_sha256,
+        "runs": rows,
+        "comparisons": comparisons,
+        "confirmatory_eligible": False,
+        "qualification": (
+            "Rates use only reconciled saved session usage, not total experiment cost. "
+            "Review/synthesis usage unavailable. Offline finite certificates do not establish "
+            "general scientific validity or independently measured live RQ effect. "
+            "Only complete cap-verified session pairs contribute to deltas; "
+            "finite certificate counts are not general research quality."
+        ),
+    }

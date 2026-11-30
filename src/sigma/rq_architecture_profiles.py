@@ -15,10 +15,12 @@ from sigma.research_adaptive_iteration import POLICY_VERSION
 from sigma.research_adaptive_schedule import VERSION as SCHEDULE_VERSION
 from sigma.research_curation_requests import RequestPolicy
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION
-from sigma.research_obligation_attention import ATTENTION_VERSION, DEFAULT_ACTIVE_LIMIT
+from sigma.research_obligation_attention import DEFAULT_ACTIVE_LIMIT
 from sigma.research_targeted_context import TARGETED_CONTEXT_VERSION
 
 VERSION = "rq-architecture-profiles-v1"
+# Historic v1 arm identities must survive introduction of a new policy version.
+ATTENTION_VERSION = "attention-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,11 +30,14 @@ class Profile:
     targeted: bool = False
     schedule: bool = False
     auxiliary: bool = False
+    attention_v2: bool = False
 
     def __post_init__(self) -> None:
         if any(type(value) is not bool for value in asdict(self).values()):
             raise ValueError("Profile flags must be boolean")
-        if (self.schedule and not self.iteration) or (self.auxiliary and not self.attention):
+        if (self.schedule and not self.iteration) or (
+            (self.auxiliary or self.attention_v2) and not self.attention
+        ):
             raise ValueError("Profile dependency missing")
 
     def environment(self) -> dict[str, str]:
@@ -42,7 +47,9 @@ class Profile:
             "SIGMA_RESEARCH_ITERATION_POLICY": (
                 POLICY_VERSION if self.iteration else LEGACY_VERSION
             ),
-            "SIGMA_OBLIGATION_ATTENTION": ATTENTION_VERSION if self.attention else LEGACY_VERSION,
+            "SIGMA_OBLIGATION_ATTENTION": (
+                self.attention_version() if self.attention else LEGACY_VERSION
+            ),
             "SIGMA_OBLIGATION_ATTENTION_LIMIT": str(DEFAULT_ACTIVE_LIMIT),
             "SIGMA_RESEARCH_CONTEXT_POLICY": (
                 TARGETED_CONTEXT_VERSION if self.targeted else LEGACY_VERSION
@@ -59,6 +66,17 @@ class Profile:
                 if key != "enabled"
             },
         }
+
+    def experiment_environment(self) -> dict[str, str]:
+        """Pin adaptive thresholds without changing historic arm digests."""
+        return {
+            **self.environment(),
+            "SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "6",
+            "SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT": "1",
+        }
+
+    def attention_version(self) -> str:
+        return "attention-v2" if self.attention_v2 else ATTENTION_VERSION
 
     def verify_saved(self, record: dict[str, Any]) -> None:
         """Reject a saved run whose frozen policy differs from its declared arm."""
@@ -78,7 +96,7 @@ class Profile:
         if not isinstance(attention, dict) or any(
             attention.get(key) != value
             for key, value in {
-                "version": ATTENTION_VERSION,
+                "version": self.attention_version(),
                 "active_limit": DEFAULT_ACTIVE_LIMIT,
                 "model_curation_enabled": self.auxiliary,
                 "request_policy": asdict(RequestPolicy(enabled=self.auxiliary)),
@@ -98,6 +116,9 @@ def profiles() -> dict[str, Profile]:
         "iteration_schedule": Profile(iteration=True, schedule=True),
         "combined_deterministic": Profile(True, True, True, True),
         "combined_auxiliary": Profile(True, True, True, True, True),
+        "attention_v2": Profile(attention=True, attention_v2=True),
+        "combined_deterministic_v2": Profile(True, True, True, True, attention_v2=True),
+        "combined_auxiliary_v2": Profile(True, True, True, True, True, attention_v2=True),
     }
 
 

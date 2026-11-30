@@ -7,7 +7,9 @@ behavior and provenance, not measured research quality or scientific validity.
 import asyncio
 import json
 import os
+import shutil
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -32,9 +34,146 @@ from sigma.projects import create_strategy
 from sigma.research_adaptive_iteration import AdaptivePolicy
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
+from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
 
 class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_matched_legacy_and_isolated_profiles_through_real_entrypoint(self):
+        """Same frozen project bytes, role transport, budget and starting question."""
+        with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
+            path = Path(directory) / "matched.sigma"
+            view, first, credential, config = await setup(path)
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "maximum_estimated_cost_usd": 10.0,
+                    "maximum_input_tokens_per_session": 1_000_000,
+                },
+            )
+            pristine = Path(directory) / "pristine"
+            shutil.copytree(path, pristine)
+            arms = [
+                "paired_control",
+                "iteration",
+                "attention",
+                "targeted",
+                "iteration_schedule",
+                "combined_deterministic",
+                "combined_auxiliary",
+            ]
+            protocol = None
+            run_ids = set()
+            original_save = sessions._save
+            for arm in arms:
+                with self.subTest(arm=arm):
+                    shutil.rmtree(path)
+                    shutil.copytree(pristine, path)
+                    profile = profiles()[arm]
+                    admitted = []
+                    requests = []
+
+                    def capture(project_path, record, *, capture_list=admitted):
+                        original_save(project_path, record)
+                        if record["status"] == "queued" and not capture_list:
+                            capture_list.append(deepcopy(record))
+
+                    async def handler(request, *, seen=requests):
+                        payload = json.loads(request.content)
+                        context = json.loads(payload["input"])
+                        role = payload["text"]["format"]["name"].removeprefix("research_")
+                        cycle = context["cycle"]
+                        seen.append((role, cycle, context["question"]))
+                        output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                        if "adaptive_iteration" in context:
+                            output["next_opportunities"] = []
+                            if role == "skeptic":
+                                output["prior_opportunity_outcome"] = None
+                        if "context_retrieval_results" in context:
+                            output["context_requests"] = []
+                        return httpx.Response(200, json=provider_response(output))
+
+                    with (
+                        patch.dict(os.environ, profile.experiment_environment()),
+                        patch.object(
+                            sessions, "auth_context", new=AsyncMock(return_value=credential)
+                        ),
+                        patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                        patch(
+                            "sigma.research_sessions.httpx.AsyncClient",
+                            side_effect=lambda **kwargs: REAL_CLIENT(
+                                transport=httpx.MockTransport(handler), **kwargs
+                            ),
+                        ),
+                        patch.object(
+                            chat,
+                            "respond",
+                            new=AsyncMock(
+                                return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                            ),
+                        ),
+                        patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                        patch.object(sessions, "execution_capabilities", return_value=[]),
+                        patch.object(sessions, "_save", side_effect=capture),
+                        patch.object(
+                            sessions,
+                            "select_method_sources",
+                            return_value={"sources": [], "status": "selected"},
+                        ),
+                    ):
+                        started = await sessions.start_session(
+                            str(path),
+                            first.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                        )
+                        await wait_for(path, started["id"])
+                        saved = sessions._read(str(path), started["id"])
+                    self.assertEqual(len(admitted), 1)
+                    admission = admitted[0]
+                    profile.verify_saved(saved)
+                    self.assertEqual(saved["status"], "ended", saved.get("message"))
+                    self.assertEqual(len(saved["artifacts"]), 1, saved.get("message"))
+                    self.assertEqual(
+                        [item[:2] for item in requests], [("investigator", 1), ("skeptic", 1)]
+                    )
+                    self.assertNotIn(started["id"], run_ids)
+                    run_ids.add(started["id"])
+                    if protocol is None:
+                        protocol = freeze_protocol(
+                            admission,
+                            case_sha256="a" * 64,
+                            starting_state_sha256=admission["guard_hash"],
+                            access_sha256="b" * 64,
+                            arms=arms,
+                            seeds=[1],
+                            reviewer_seed=7,
+                        )
+                    bound = bind_saved_run(
+                        protocol,
+                        expected_protocol_sha256=protocol["sha256"],
+                        arm=arm,
+                        seed=1,
+                        admission=admission,
+                        result=saved,
+                    )
+                    self.assertTrue(bound["usage"]["attempt_inventory_complete"])
+                    self.assertFalse(bound["budget_exceeded"])
+                    wire = bound["wire_diagnostics"]
+                    self.assertEqual(wire["role_context_attempts_observed"], 2)
+                    self.assertGreater(wire["role_context_bytes"], 0)
+                    self.assertEqual(len(wire["observed_dispatch_output_caps"]), 2)
+            self.assertEqual(len(run_ids), len(arms))
+
     async def test_combined_profile_three_strategy_dispatch(self):
         await self._exercise_combined(restart=False)
 
@@ -114,7 +253,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             with (
-                patch.dict(os.environ, profile.environment()),
+                patch.dict(os.environ, profile.experiment_environment()),
                 patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(
@@ -226,18 +365,20 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             requests = {}
             original_save = sessions._save
             crash_images: list[dict[str, Any]] = []
-            if restart:
-                sessions.save_limits(
-                    str(path),
-                    {
-                        **sessions.NEW_DEFAULT_LIMITS,
-                        "maximum_estimated_cost_usd": 10.0,
-                        "maximum_input_tokens_per_session": 1_000_000,
-                    },
-                )
+            admissions: list[dict[str, Any]] = []
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "maximum_estimated_cost_usd": 10.0,
+                    "maximum_input_tokens_per_session": 1_000_000,
+                },
+            )
 
             def save_then_interrupt(project_path, record):
                 original_save(project_path, record)
+                if record["status"] == "queued" and not admissions:
+                    admissions.append(deepcopy(record))
                 if (
                     restart
                     and not crash_images
@@ -320,7 +461,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=provider_response(output))
 
             with (
-                patch.dict(os.environ, profile.environment()),
+                patch.dict(os.environ, profile.experiment_environment()),
                 patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
                 patch.object(
@@ -411,6 +552,29 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn((third.id, "investigator", 3), requests)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
+            if not restart:
+                self.assertEqual(len(admissions), 1)
+                admission = admissions[0]
+                protocol = freeze_protocol(
+                    admission,
+                    case_sha256="a" * 64,
+                    starting_state_sha256=admission["guard_hash"],
+                    access_sha256="b" * 64,
+                    arms=["paired_control", "combined_deterministic"],
+                    seeds=[1],
+                    reviewer_seed=7,
+                )
+                bound = bind_saved_run(
+                    protocol,
+                    expected_protocol_sha256=protocol["sha256"],
+                    arm="combined_deterministic",
+                    seed=1,
+                    admission=admission,
+                    result=saved,
+                )
+                self.assertEqual(bound["run_id"], started["id"])
+                self.assertTrue(bound["usage"]["attempt_inventory_complete"])
+                self.assertFalse(bound["budget_exceeded"])
             if restart:
                 crash_snapshot = crash_images[0]
                 before = crash_snapshot["hard_budget_ledger"]
