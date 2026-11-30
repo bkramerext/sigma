@@ -62,8 +62,10 @@ def check_headroom(
         payload = sessions._role_request_payload(record, role, context)
         wire = sessions._serialized_role_request(payload)
         ceiling = sessions.MODEL_OUTPUT_LIMITS[record["model"]]
-        estimate = ceiling if preview is not None else min(
-            ceiling, max(1, int(record.get("output_token_limit") or 4000))
+        estimate = (
+            ceiling
+            if preview is not None
+            else min(ceiling, max(1, int(record.get("output_token_limit") or 4000)))
         )
         next_tokens += len(wire) + 8192 + estimate
         if preview is not None:
@@ -109,8 +111,7 @@ def check_headroom(
         if remaining is not None and float(remaining) + 1e-9 < quote.cost_hold + next_cost:
             raise BudgetExceeded("Insufficient hosted user allowance for next research wave")
         if not snapshot.get("global_cap_exempt") and (
-            float(snapshot["global_remaining_usd"]) + 1e-9
-            < quote.cost_hold + next_liability
+            float(snapshot["global_remaining_usd"]) + 1e-9 < quote.cost_hold + next_liability
         ):
             raise BudgetExceeded("Insufficient global liability capacity for next research wave")
         if not cloud_research._admin_has_unlimited_spend():

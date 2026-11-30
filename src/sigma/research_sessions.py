@@ -10480,7 +10480,8 @@ def _agent_context(
                     checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
                         obligations, attempt, active_limit=attention_config["active_limit"]
                     )
-                    curation_checkpoint = checkpoint
+                    if checkpoint["groups"]:
+                        curation_checkpoint = checkpoint
                     curation_source = "validated_auxiliary"
                 except (KeyError, TypeError, ValueError, AttributeError):
                     curation_source = "deterministic_fallback"
