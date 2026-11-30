@@ -74,9 +74,7 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
     project_id = record.get("project_id")
     session_id = record.get("id")
     strategy = context.get("strategy")
-    strategy_id = (
-        strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
-    )
+    strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
     if not (
         isinstance(project_id, str)
         and project_id
@@ -90,8 +88,7 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
         return
     branches = record.get("strategy_runs")
     if isinstance(branches, list) and not any(
-        isinstance(branch, dict) and branch.get("strategy_id") == strategy_id
-        for branch in branches
+        isinstance(branch, dict) and branch.get("strategy_id") == strategy_id for branch in branches
     ):
         return
     for row in context.get("context_retrieval_results", []):

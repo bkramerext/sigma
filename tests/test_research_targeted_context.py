@@ -63,7 +63,9 @@ class TargetedContextTests(unittest.TestCase):
             "artifacts": [local, *rows],
         }
         eligible = targeted_peer_candidates(record, "a", rows)
-        self.assertEqual([row["id"] for row in eligible], ["relevant", "unrelated", "contradiction"])
+        self.assertEqual(
+            [row["id"] for row in eligible], ["relevant", "unrelated", "contradiction"]
+        )
         selected, omitted = sessions._select_peer_artifacts(
             eligible,
             query="spectral determinant",

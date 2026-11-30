@@ -10618,11 +10618,11 @@ def _agent_context(
                 receiving_strategy=strategy_id,
                 question=str(record.get("current_question") or ""),
                 required_ids=required_ids,
-                approved_ids={
-                    source["artifact_id"] for source in packet.get("sources", [])
-                }
-                if isinstance(packet, dict)
-                else set(),
+                approved_ids=(
+                    {source["artifact_id"] for source in packet.get("sources", [])}
+                    if isinstance(packet, dict)
+                    else set()
+                ),
             )
         )
     prior_session_artifact_ids = [
@@ -13163,7 +13163,9 @@ def _select_context_artifacts(
     if query is not None:
         optional_ids = sorted(optional_ids, key=rank)
     if targeted:
-        optional_ids = [item_id for item_id in optional_ids if history_relevance(terms, by_id[item_id])]
+        optional_ids = [
+            item_id for item_id in optional_ids if history_relevance(terms, by_id[item_id])
+        ]
     selected: list[dict[str, Any]] = []
     optional_selected_ids: list[str] = []
     mandatory_bytes = 0

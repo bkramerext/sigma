@@ -79,14 +79,15 @@ def select_prior_findings(
         and (row.get("strategy_id") == receiving_strategy or row["id"] in approved_ids)
     ]
     terms = relevance_terms(question)
-    latest = next(
-        (
-            row["id"]
-            for row in eligible
-            if row.get("strategy_id") == receiving_strategy
-        ),
-        None,
-    )
+    def order(row: dict[str, Any]) -> tuple[int, int]:
+        session, sequence = row.get("session_number"), row.get("sequence")
+        return (
+            session if type(session) is int else 0,
+            sequence if type(sequence) is int else 0,
+        )
+
+    local = [row for row in eligible if row.get("strategy_id") == receiving_strategy]
+    latest = max(local, key=order)["id"] if local else None
     selected = [
         row
         for row in eligible
