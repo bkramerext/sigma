@@ -224,5 +224,41 @@ class PublicCaseOracleTests(unittest.TestCase):
             cases.evaluate_certificate(case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}})
 
 
+    def test_evaluator_local_candidate_ties_zero_cost_and_infeasibility(self):
+        # These examples are public tests of the private-input interface;
+        # they are NOT actual held-out benchmark cases.
+        tied = cases.freeze_private_cover(
+            "public-interface-tie",
+            {"universe": 2, "sets": [[0], [1], [0, 1]], "costs": [0, 2, 2], "conflicts": []},
+        )
+        self.assertEqual(tied["partition"], "private_candidate")
+        for selected in ([0, 1], [2]):
+            witness = {"selected": selected, "claimed_cost": 2,
+                       "min_cost_by_size": [None, 2, 2, 4]}
+            self.assertTrue(
+                cases.evaluate_certificate(tied, {"case_sha256": tied["sha256"], "witness": witness})["passed"]
+            )
+        impossible = cases.freeze_private_cover(
+            "public-interface-infeasible",
+            {"universe": 2, "sets": [[0], [1]], "costs": [1, 1], "conflicts": [[0, 1]]},
+        )
+        witness = {"selected": [], "claimed_cost": None, "min_cost_by_size": [None, None, None]}
+        self.assertTrue(
+            cases.evaluate_certificate(impossible, {"case_sha256": impossible["sha256"], "witness": witness})["passed"]
+        )
+        self.assertFalse(
+            cases.evaluate_certificate(impossible, {"case_sha256": impossible["sha256"], "witness": {**witness, "claimed_cost": 0}})["passed"]
+        )
+        changed = deepcopy(tied)
+        changed["data"]["costs"][0] = False
+        with self.assertRaises(ValueError):
+            cases.validate_case(changed)
+        with self.assertRaises(ValueError):
+            cases.freeze_private_cover(
+                "oversize",
+                {"universe": 1, "sets": [[0]] * 17, "costs": [1] * 17, "conflicts": []},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

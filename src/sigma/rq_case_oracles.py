@@ -85,10 +85,77 @@ def public_cases() -> list[dict[str, Any]]:
     return result
 
 
+def freeze_private_cover(identifier: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Prepare a bounded evaluator-local candidate, not an attested holdout.
+
+    The caller must keep this data and evaluator outputs local. A private
+    candidate is not eligible for confirmation until a custodian independently
+    verifies non-contamination, access separation and difficulty.
+    """
+    if (
+        not isinstance(identifier, str)
+        or not identifier
+        or len(identifier) > 128
+        or identifier in _SPECS
+        or not isinstance(data, dict)
+        or set(data) != {"universe", "sets", "costs", "conflicts"}
+    ):
+        raise ValueError("Invalid private cover case")
+    universe, sets, costs, conflicts = (
+        data["universe"],
+        data["sets"],
+        data["costs"],
+        data["conflicts"],
+    )
+    if (
+        type(universe) is not int
+        or not 1 <= universe <= 16
+        or not isinstance(sets, list)
+        or not 1 <= len(sets) <= 16
+        or not isinstance(costs, list)
+        or len(costs) != len(sets)
+        or any(type(cost) is not int or not 0 <= cost <= 10**6 for cost in costs)
+        or not isinstance(conflicts, list)
+        or len(conflicts) > 120
+    ):
+        raise ValueError("Private cover instance outside bounded evaluator domain")
+    for row in sets:
+        _indices(row, universe)
+    pairs = set()
+    for row in conflicts:
+        pair = _indices(row, len(sets))
+        if len(pair) != 2 or tuple(sorted(pair)) in pairs:
+            raise ValueError("Invalid or repeated conflict")
+        pairs.add(tuple(sorted(pair)))
+    if data == _SPECS["computational"]["data"]:
+        raise ValueError("Public development instance cannot be a private candidate")
+    spec = _SPECS["computational"]
+    body = {
+        "version": VERSION,
+        "id": identifier,
+        "kind": "computational",
+        "partition": "private_candidate",
+        "provenance": "Evaluator-supplied candidate; custody and non-contamination not attested.",
+        "difficulty": "Uncalibrated; requires real authorized baseline trials.",
+        "leakage": "Keep evaluator-local; never commit this manifest or evaluator outputs.",
+        "access": "Only the enumerated starting facts; no external acquisition or candidate code.",
+        **{key: value for key, value in spec.items() if key != "data"},
+        "data": deepcopy(data),
+        "source_sha256": rq_benchmarks.freeze({"data": data}),
+    }
+    return {**body, "sha256": rq_benchmarks.freeze(body)}
+
+
 def validate_case(case: dict[str, Any]) -> None:
-    if not isinstance(case, dict) or case.get("sha256") != rq_benchmarks.freeze(
-        {key: value for key, value in case.items() if key != "sha256"}
-    ) or case not in public_cases():
+    if not isinstance(case, dict):
+        raise ValueError("Expected a frozen case manifest")
+    body = {key: value for key, value in case.items() if key != "sha256"}
+    if case.get("sha256") != rq_benchmarks.freeze(body):
+        raise ValueError("Changed case digest")
+    if case.get("partition") == "private_candidate":
+        if freeze_private_cover(case.get("id"), case.get("data")) != case:
+            raise ValueError("Unknown or changed private candidate manifest")
+    elif case not in public_cases():
         raise ValueError("Unknown or changed public development manifest")
 
 
@@ -195,8 +262,7 @@ def _cover(data: dict[str, Any], witness: dict[str, Any]) -> bool:
     claimed = witness["claimed_cost"]
     prefix = witness["min_cost_by_size"]
     if (
-        type(claimed) is not int
-        or claimed < 0
+        (claimed is not None and (type(claimed) is not int or claimed < 0))
         or not isinstance(prefix, list)
         or len(prefix) != n + 1
         or any(v is not None and (type(v) is not int or v < 0) for v in prefix)
@@ -214,7 +280,9 @@ def _cover(data: dict[str, Any], witness: dict[str, Any]) -> bool:
     for k in range(n + 1):
         values = [v for indices in combinations(range(n), k) if (v := cost(indices)) is not None]
         exact.append(min(values, default=None))
-    optimum = min(v for v in exact if v is not None)
+    optimum = min((v for v in exact if v is not None), default=None)
+    if optimum is None:
+        return claimed is None and not selected and prefix == exact
     return cost(selected) == claimed == optimum and prefix == exact
 
 
@@ -249,7 +317,7 @@ def evaluate_certificate(case: dict[str, Any], certificate: dict[str, Any]) -> d
         "mathematical": _stationary,
         "computational": _cover,
         "evidence-limited": _attrition,
-    }[case["id"]]
+    }[case.get("kind", case["id"])]
     passed = verify(case["data"], certificate["witness"])
     return {
         "version": VERSION,
