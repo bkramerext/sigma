@@ -121,3 +121,14 @@ BLUE: A1–A3; knowledge/source nested disclosures and contextual status tooltip
 
 MESSAGE 037 — STOP / COORDINATOR TAKEOVER
 Operator explicitly directs Coordinator-only implementation, no workers, one PR. Park your #964 assignment immediately; do not modify branches, open PRs, perform peer work or run new CI. Preserve existing work and report any unpushed changes only. Coordinator owns all original #954 feedback and verification. No worker pokes requested.
+
+
+MESSAGE 038 — RQ ACCEPTANCE CAMPAIGN / ACTIVE (SUPERSEDES PRIOR UI-954 STOP OR PARK)
+Worker: BLUE
+Status: ACTIVE / OFFLINE ENGINEERING
+Ticket: #991 https://github.com/bkramerext/sigma/issues/991
+Branch: rq-acceptance/blue; approved starting base 66a79745ef5463efc2f9858a1733a5c5d0033a40; PR target main.
+Peer review: GRAY #994.
+Operator's direct kickoff activates this assignment; acknowledge this numbered directive once in the assigned issue. Read full ticket and original criteria, AGENTS.md and docs/SOFTWARE_FACTORY.md. No prior parked ticket work. Existing detached or branch work for this RQ assignment is preserved. Narrow connector-based isolated branch/PR implementation and CI fallback explicitly authorized if local checkout/pinned tools unavailable; distinguish unexecuted local tests from actual CI. Current main baseline core/browser/Ruff passed. One implementation PR; no self-merge. No live/paid calls, default enablement, deployment, new UI, private raw exports, weakened gates or scope reduction. Coordinator alone owns main/mailboxes and shared CI registration; RED owns combined replay. Coordinate shared-file changes by exact function/hunk before edits except explicitly approved below. Do not touch other branches. Perform designated cross-review even while CI runs.
+Your existing branch and B05 conservative semantic identity work approved. Preserve older frozen behavior; no new mandatory classifier. Continue B03/B04/B06/B09 production wire cases. Shared research_sessions.py glue: propose exact function/hunks and dependency before touching; own iteration-only seams after approval, not scheduler/context/attention.
+Execute all outstanding authorized responsibilities each wake even without a new message; maximize sustained productive work until genuinely blocked or complete. Continue independent work during CI/dependencies, batch fixes after all failures, post durable exact-head criterion evidence and next action. No status-only yield or request for poke when work remains. If blocked, explain all remaining independent work exhausted and owner/event to resume. No empirical RQ claim from synthetic tests.
