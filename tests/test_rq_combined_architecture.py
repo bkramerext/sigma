@@ -66,7 +66,12 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         "substantive",
                         "objective_blocking",
                     ),
-                    ("admin", "Routine formatting reminder", "administrative", "nonblocking_followup"),
+                    (
+                        "admin",
+                        "Routine formatting reminder",
+                        "administrative",
+                        "nonblocking_followup",
+                    ),
                     ("alias-a", "Check whether x is finite", "substantive", "undetermined"),
                     ("alias-b", "Verify whether x is finite", "substantive", "undetermined"),
                 )
