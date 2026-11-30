@@ -182,3 +182,37 @@ inventories retain their previous interpretation. This is a post-hoc audit
 of independently retained evidence, NOT verification of actual pre-dispatch
 ordering, concurrent combined headroom, non-provider tool computation or
 custody. The complete combined enforcement gate remains false.
+
+### General case expert adjudication (offline)
+
+The optional compare case may instead use `rq-general-case-v1`, frozen before
+outcomes using `sigma.rq_case_adjudication.freeze_case(definition)`. The
+definition contains exactly version, case_id, category (onp, mathematical,
+computational, evidence-limited), partition (development,
+historical_exploratory, sealed_candidate), objective, evaluator_id (versioned
+expert rubric identifier), rubric (existing rq-independent-v1), advances
+(list of distinct {id, criterion} objects), starting_state_sha256,
+access_sha256, source_snapshot_sha256 and custody_commitment_sha256. The
+function adds the canonical sha256. Register that digest as case_sha256;
+starting-state and access digests and actual admission objective must match.
+Source and custody hashes are declarations, not authenticated provenance.
+Never include evaluator-only answers in researcher inputs or public files.
+
+The administrator separately provides the frozen case criteria to the blinded
+reviewer. In the existing human assessment rows, additionally supply
+reviewed_case_sha256, advance_id (one predeclared ID per finding, or null)
+and advance_verdict (supported, unsupported, unknown, not_applicable).
+Supported requires a new/refined/corrected material objective contribution
+with supported rigor, citing its own committed Investigator/Skeptic pair.
+Unsupported names a predeclared advance that the finding fails to establish;
+not_applicable names no advance. Unknown or missing assessment suppresses
+the entire count. The existing packet digest and human reviewer identity
+binding still applies. Duplicate assessment rows, mismatched case or evidence,
+and unbound committed pairs are rejected; accepted later withdrawals remove
+advances. Multiple valid findings for the same advance count once. Distinct
+criterion definitions and reviewer independence require actual custodian/expert
+judgment; a digest cannot certify either. The report includes a descriptive
+general_rq_advance_count and adjudication status, separate from deterministic
+finite certificates. No general-case primary comparison rates are emitted
+until a separate complete aggregate denominator and empirical eligibility
+gate exists. This is not authorization or a claim of live research quality.

@@ -1,15 +1,20 @@
 """Public exact-oracle controls, not live research results."""
 
+import base64
 import hashlib
 import json
 import unittest
+import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import test_rq_architecture_profiles as matched_profiles
 
+from sigma import rq_benchmarks as rq
+from sigma import rq_case_adjudication as adjudication
 from sigma import rq_case_oracles as cases
+from sigma.research_budget import reserve_before_dispatch, settle_after_response
 from sigma.rq_interval_oracle import (
     CERTIFICATE_PREFIX,
     assess_saved_finding,
@@ -17,6 +22,7 @@ from sigma.rq_interval_oracle import (
     freeze_case,
     public_case,
 )
+from sigma.rq_matched_review import compare_runs, make_packet
 from sigma.rq_matched_runs import freeze_protocol
 from sigma.rq_matched_workflow import bind_onp_order
 from sigma.rq_onp_audit import VERSION, audit_ledger, audit_private
@@ -595,6 +601,219 @@ class OnpAuditTests(unittest.TestCase):
                 other = "blocked" if stage == "pre_stagnation" else "pre_stagnation"
                 with self.assertRaises(ValueError):
                     bind_onp_order(protocol, order, order["sha256"], other)
+
+
+
+class GeneralCaseAdjudicationTests(unittest.TestCase):
+    def test_general_case_counts_distinct_committed_expert_advances(self):
+        # Invented public development fixture, not a private or measured trial.
+        admission = matched_profiles.MatchedRunTests().admission()
+        definition = {
+            "version": adjudication.VERSION,
+            "case_id": "public-adjudication-fixture",
+            "category": "mathematical",
+            "partition": "development",
+            "objective": admission["problem"],
+            "evaluator_id": "fixture-expert-rubric-v1",
+            "rubric": rq.RUBRIC_VERSION,
+            "starting_state_sha256": "e" * 64,
+            "access_sha256": "f" * 64,
+            "source_snapshot_sha256": "a" * 64,
+            "custody_commitment_sha256": "b" * 64,
+            "advances": [{"id": "a", "criterion": "Establish a specific bounded claim."}],
+        }
+        case = adjudication.freeze_case(definition)
+        protocol = freeze_protocol(
+            admission,
+            case_sha256=case["sha256"],
+            starting_state_sha256=definition["starting_state_sha256"],
+            access_sha256=definition["access_sha256"],
+            arms=["paired_control", "iteration"],
+            seeds=[3],
+            reviewer_seed=5,
+        )
+        changed = deepcopy(definition)
+        changed["advances"].append(deepcopy(changed["advances"][0]))
+        with self.assertRaises(ValueError):
+            adjudication.freeze_case(changed)
+        changed = deepcopy(definition)
+        changed["advances"].append({**changed["advances"][0], "id": "b"})
+        with self.assertRaises(ValueError):
+            adjudication.freeze_case(changed)
+        changed = deepcopy(case)
+        changed["advances"][0]["criterion"] = "Changed after outcomes."
+        with self.assertRaises(ValueError):
+            adjudication.validate_case(changed, protocol)
+        changed = adjudication.freeze_case({**definition, "access_sha256": "0" * 64})
+        with self.assertRaises(ValueError):
+            adjudication.validate_case(changed, {**protocol, "case_sha256": changed["sha256"]})
+
+        saved = deepcopy(admission)
+        saved.update(status="ended", calls_used=4, updated_at="2026-01-01T00:00:03+00:00")
+        for cycle in (1, 2):
+            i, s = f"i{cycle}", f"s{cycle}"
+            investigator = {"claim": "A bounded fixture claim."}
+            skeptic = {"response": "Assess the fixture argument."}
+            saved["artifacts"].append(
+                {
+                    "id": f"f{cycle}",
+                    "session_id": saved["id"],
+                    "project_id": saved["project_id"],
+                    "strategy_id": "s",
+                    "strategy_cycle": cycle,
+                    "sequence": cycle,
+                    "claim_or_question": investigator["claim"],
+                    "investigator_output": investigator,
+                    "skeptic_output": skeptic,
+                    "iteration_checkpoint": {
+                        "contract_version": admission["iteration_contract_version"],
+                        "investigator_step_id": i,
+                        "skeptic_step_id": s,
+                    },
+                }
+            )
+            for identifier, role, output in (
+                (i, "investigator", investigator),
+                (s, "skeptic", skeptic),
+            ):
+                raw = json.dumps({"input": "{}", "max_output_tokens": 4000}).encode()
+                saved["steps"].append(
+                    {
+                        "id": identifier,
+                        "role": role,
+                        "strategy_id": "s",
+                        "cycle": cycle,
+                        "status": "completed",
+                        "token_usage_status": "reported",
+                        "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                        "output": deepcopy(output),
+                        "provider_input_audit": {
+                            "version": 1,
+                            "encoding": "zlib+base64-json",
+                            "kind": "exact_provider_request_body",
+                            "status": "provider_response_received",
+                            "request_body_sha256": hashlib.sha256(raw).hexdigest(),
+                            "request_body_bytes": len(raw),
+                            "request_body_compressed": base64.b64encode(
+                                zlib.compress(raw)
+                            ).decode(),
+                        },
+                    }
+                )
+                ledger = saved["hard_budget_ledger"]
+                reserve_before_dispatch(ledger, call_id=identifier, request_body=raw)
+                settle_after_response(ledger, call_id=identifier, input_tokens=12, output_tokens=4)
+
+        def trial(result):
+            envelope = make_packet(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=3,
+                admission=admission,
+                result=result,
+            )
+            packet_sha = envelope["private_binding"]["packet_sha256"]
+            return {
+                "envelope": envelope,
+                "admission": admission,
+                "result": result,
+                "reviewer_id": "fixture-reviewer",
+                "reviewer_packet_sha256": packet_sha,
+                "assessments": [
+                    {
+                        "reviewer_id": "fixture-reviewer",
+                        "reviewer_kind": "human",
+                        "finding_id": f"f{cycle}",
+                        "kind": "correction",
+                        "rigor": "supported",
+                        "importance": "material",
+                        "alignment": "objective",
+                        "rationale": "Fixture expert judgment, not actual scientific evidence.",
+                        "evidence_ids": [f"i{cycle}", f"s{cycle}"],
+                        "reviewed_packet_sha256": packet_sha,
+                        "reviewed_case_sha256": case["sha256"],
+                        "advance_id": "a",
+                        "advance_verdict": "supported",
+                    }
+                    for cycle in (1, 2)
+                ],
+            }
+
+        def row(item):
+            report = compare_runs(protocol, protocol["sha256"], [item], case=case)
+            self.assertFalse(report["confirmatory_eligible"])
+            self.assertNotIn(definition["advances"][0]["criterion"], json.dumps(report))
+            result = next(entry for entry in report["runs"] if entry["arm"] == "paired_control")
+            self.assertFalse(result["comparable_session"])
+            self.assertIsNone(result["distinct_verified_advances"])
+            self.assertIsNone(result["comparable_distinct_advances"])
+            self.assertIsNone(result["per_million_tokens"])
+            self.assertIsNone(result["per_accounted_dollar"])
+            return result
+
+        observed = row(trial(saved))
+        self.assertTrue(observed["dispatch_output_cap_verified"])
+        self.assertEqual(observed["general_rq_advance_count"], 1)
+        self.assertTrue(observed["general_case_adjudication"]["adjudication_complete"])
+        self.assertFalse(observed["general_case_adjudication"]["holdout_custody_verified"])
+        for field, value in (
+            ("advance_id", "invented"),
+            ("reviewed_case_sha256", "0" * 64),
+            ("reviewed_packet_sha256", "0" * 64),
+            ("reviewer_id", "different"),
+            ("evidence_ids", ["i2", "s2"]),
+            ("rigor", "unsupported"),
+        ):
+            bad = trial(saved)
+            bad["assessments"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                row(bad)
+        duplicate = trial(saved)
+        duplicate["assessments"].append(deepcopy(duplicate["assessments"][0]))
+        with self.assertRaises(ValueError):
+            row(duplicate)
+        missing = trial(saved)
+        missing["assessments"].pop()
+        self.assertIsNone(row(missing)["general_rq_advance_count"])
+        uncertain = trial(saved)
+        uncertain["assessments"][0]["advance_verdict"] = "unknown"
+        self.assertIsNone(row(uncertain)["general_rq_advance_count"])
+        unsupported = trial(saved)
+        for assessment in unsupported["assessments"]:
+            assessment.update(rigor="unsupported", advance_verdict="unsupported")
+        self.assertEqual(row(unsupported)["general_rq_advance_count"], 0)
+        retracted = deepcopy(saved)
+        retracted["artifacts"][-1]["skeptic_output"].update(
+            objective_retracted=True,
+            retracted_cross_strategy_source_artifact_ids=["f1"],
+        )
+        retracted["steps"][-1]["output"] = deepcopy(retracted["artifacts"][-1]["skeptic_output"])
+        withdrawn = row(trial(retracted))
+        self.assertEqual(withdrawn["general_rq_advance_count"], 0)
+        self.assertEqual(
+            withdrawn["general_case_adjudication"]["status_by_finding"],
+            {"f1": "retracted", "f2": "retracted"},
+        )
+        uncertain_withdrawal = trial(retracted)
+        uncertain_withdrawal["assessments"][0]["advance_verdict"] = "unknown"
+        self.assertIsNone(row(uncertain_withdrawal)["general_rq_advance_count"])
+        reused = deepcopy(saved)
+        reused["artifacts"].append({**deepcopy(reused["artifacts"][0]), "id": "reused"})
+        with self.assertRaises(ValueError):
+            row(trial(reused))
+        altered = deepcopy(saved)
+        altered["artifacts"][0]["investigator_output"]["claim"] = "Unbound claim."
+        with self.assertRaises(ValueError):
+            row(trial(altered))
+        foreign = deepcopy(saved)
+        foreign["artifacts"][0]["project_id"] = "foreign"
+        with self.assertRaises(ValueError):
+            row(trial(foreign))
+        ambiguous = deepcopy(saved)
+        ambiguous["steps"].append({**deepcopy(ambiguous["steps"][0]), "id": "other"})
+        with self.assertRaises(ValueError):
+            row(trial(ambiguous))
 
 
 if __name__ == "__main__":
