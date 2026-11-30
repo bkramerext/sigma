@@ -445,11 +445,16 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
             or not row["question"].strip()
             for row in questions
         )
-        or (
-            record.get("status") == "queued"
-            and record.get("calls_used") == 0
-            and [row["question"] for row in questions]
-            != [row.get("current_question") for row in runs]
+        or any(
+            question["question"] != run.get("current_question")
+            and not any(
+                isinstance(step, dict)
+                and step.get("strategy_id") == run["strategy_id"]
+                and step.get("role") in {"investigator", "skeptic"}
+                and step.get("attempt_status") != "not_dispatched"
+                for step in record.get("steps", [])
+            )
+            for question, run in zip(questions, runs, strict=True)
         )
     ):
         raise ProjectError("Bounded arm initial question or strategy roster changed")
@@ -504,6 +509,11 @@ def validate_execution_record(record: dict[str, Any], path: str | None) -> dict[
         if not isinstance(path, str):
             raise ProjectError("Bounded arm path is missing")
         return validate_saved_arm(record, path)
+    ledger = record.get("hard_budget_ledger")
+    if "matched_arm_initial_questions" in record or (
+        isinstance(ledger, dict) and ledger.get("strict_output_cap") is True
+    ):
+        raise ProjectError("Bounded arm execution metadata requires its saved marker")
     try:
         local_projects_root()
     except ProjectError:
