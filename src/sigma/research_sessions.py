@@ -112,6 +112,7 @@ from sigma.research_context_budget import (
     compact_dispatch_context,
     finalize_dispatch_evidence,
 )
+from sigma.research_curation_requests import restore_delta
 from sigma.research_epistemics import (
     OUTCOME_POLICY_VERSION,
     argument_availability,
@@ -10397,10 +10398,37 @@ def _agent_context(
     curation_checkpoint = None
     if attention_enabled and isinstance(attention_config, dict):
         curation_checkpoint = deterministic_curation(obligations)
+        prioritized_ids: frozenset[str] = frozenset()
+        deprioritized_ids: frozenset[str] = frozenset()
+        curation_source = "deterministic"
+        if attention_config.get("model_curation_enabled") is True:
+            attempt = next(
+                (
+                    item
+                    for item in reversed(record.get("obligation_curation_attempts", []))
+                    if isinstance(item, dict)
+                    and item.get("strategy_id") == strategy_id
+                    and item.get("cycle") == cycle
+                ),
+                None,
+            )
+            if attempt is not None:
+                try:
+                    checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
+                        obligations, attempt, active_limit=attention_config["active_limit"]
+                    )
+                    curation_checkpoint = checkpoint
+                    curation_source = "validated_auxiliary"
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    curation_source = "deterministic_fallback"
         curated_rows, aliases = curated_dispatch_rows(obligations, curation_checkpoint)
         obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
-            curated_rows, active_limit=attention_config["active_limit"]
+            curated_rows,
+            active_limit=attention_config["active_limit"],
+            prioritized_ids=prioritized_ids,
+            deprioritized_ids=deprioritized_ids,
         )
+        attention_diagnostic["curation_source"] = curation_source
         omitted_obligation_ids.extend(sorted(aliases))
         omitted_obligation_count = len(omitted_obligation_ids)
         attention_diagnostic["available_ledger_count"] += len(aliases)

@@ -20,6 +20,7 @@ from sigma.research_obligation_attention import project_attention
 from sigma.research_obligation_curation import (
     AliasProposal,
     ledger_revision,
+    restore_aliases,
     validate_curation,
 )
 
@@ -307,3 +308,64 @@ def validate_result(
         "attention": attention,
     }
     return {**delta, "operation_id": _digest(delta)}
+
+
+def restore_delta(
+    ledger: Sequence[Mapping[str, Any]],
+    attempt: Mapping[str, Any],
+    *,
+    active_limit: int,
+) -> tuple[dict[str, Any], frozenset[str], frozenset[str]]:
+    """Restore only a settled, matching and independently validated proposal.
+
+    A persisted response is rechecked against the exact scientific ledger and
+    the original bounded input. Neither a stale revision nor a pending or
+    unknown dispatch can steer attention.
+    """
+    if attempt.get("status") != "completed":
+        raise ValueError("Administrative curation did not complete")
+    plan = attempt.get("plan")
+    raw = attempt.get("response")
+    delta = attempt.get("delta")
+    if not isinstance(plan, dict) or not isinstance(raw, dict) or not isinstance(delta, dict):
+        raise TypeError("Invalid saved administrative curation result")
+    if plan.get("version") != VERSION or plan.get("request_id") != attempt.get("request_id"):
+        raise ValueError("Administrative curation request identity mismatch")
+    payload = plan.get("payload")
+    if not isinstance(payload, dict):
+        raise TypeError("Invalid saved administrative curation payload")
+    expected = _digest(
+        {
+            "version": VERSION,
+            "strategy_id": plan.get("strategy_id"),
+            "cycle": plan.get("cycle"),
+            "revision": plan.get("base_revision"),
+            "payload": payload,
+        }
+    )
+    if expected != plan["request_id"]:
+        raise ValueError("Administrative curation payload identity mismatch")
+    wire = json.loads(payload["input"])
+    if (
+        wire.get("base_revision") != plan.get("base_revision")
+        or wire.get("strategy_id") != plan.get("strategy_id")
+        or [row["obligation_id"] for row in wire["obligations"]] != plan.get("supplied_ids")
+    ):
+        raise ValueError("Administrative curation supplied identity mismatch")
+    by_id = {row["obligation_id"]: row for row in ledger}
+    if any(
+        row != _candidate(by_id[row["obligation_id"]]) for row in wire["obligations"]
+    ):
+        raise ValueError("Administrative curation supplied text mismatch")
+    validated = validate_result(ledger, plan, raw, active_limit=active_limit)
+    if validated != delta:
+        raise ValueError("Administrative curation delta integrity mismatch")
+    checkpoint = validated["group_checkpoint"]
+    restore_aliases(ledger, checkpoint)
+    prioritized = frozenset(
+        row["obligation_id"] for row in validated["attention"] if row["operation"] == "prioritize"
+    )
+    deprioritized = frozenset(
+        row["obligation_id"] for row in validated["attention"] if row["operation"] == "deprioritize"
+    )
+    return checkpoint, prioritized, deprioritized

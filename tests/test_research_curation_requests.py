@@ -3,7 +3,13 @@
 import unittest
 from copy import deepcopy
 
-from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
+from sigma.research_curation_requests import (
+    RequestPolicy,
+    prepare_request,
+    restore_delta,
+    validate_result,
+)
+from sigma.research_obligation_attention import dispatch_projection
 
 
 def ledger():
@@ -66,6 +72,48 @@ class CurationRequestTests(unittest.TestCase):
             "call_limit",
         )
         self.assertNotIn("max_output_tokens", plan(rows, mode="chatgpt")["payload"])
+
+    def test_replayed_attention_changes_projection_not_science(self):
+        rows = ledger()
+        original = deepcopy(rows)
+        request = plan(rows)
+        raw = {
+            "base_revision": request["base_revision"],
+            "groups": [],
+            "attention": [
+                {
+                    "operation": "prioritize",
+                    "obligation_id": "o00",
+                    "exact_text": rows[0]["text"],
+                    "rationale": "Focus on a feasible discriminating test.",
+                }
+            ],
+        }
+        delta = validate_result(rows, request, raw, active_limit=5)
+        attempt = {
+            "status": "completed",
+            "request_id": request["request_id"],
+            "plan": request,
+            "response": raw,
+            "delta": delta,
+        }
+        _, prioritized, deprioritized = restore_delta(rows, attempt, active_limit=5)
+        baseline, _, _ = dispatch_projection(rows, active_limit=5)
+        treatment, _, _ = dispatch_projection(
+            rows, active_limit=5, prioritized_ids=prioritized, deprioritized_ids=deprioritized
+        )
+        self.assertNotIn("o00", {row["obligation_id"] for row in baseline})
+        self.assertIn("o00", {row["obligation_id"] for row in treatment})
+        self.assertEqual(len(treatment), len(baseline))
+        self.assertEqual(rows, original)
+        with self.assertRaises(ValueError):
+            restore_delta(rows, {**attempt, "status": "unknown"}, active_limit=5)
+        with self.assertRaises(ValueError):
+            restore_delta(rows, {**attempt, "delta": {}}, active_limit=5)
+        with self.assertRaises(ValueError):
+            restore_delta(
+                rows, {**attempt, "plan": {**request, "supplied_ids": ["o00"]}}, active_limit=5
+            )
 
     def test_exact_scoped_attention_and_atomic_rejection(self):
         rows = ledger()

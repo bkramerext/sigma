@@ -43,6 +43,8 @@ def project_attention(
     *,
     active_limit: int = DEFAULT_ACTIVE_LIMIT,
     protected_ids: frozenset[str] = frozenset(),
+    prioritized_ids: frozenset[str] = frozenset(),
+    deprioritized_ids: frozenset[str] = frozenset(),
 ) -> AttentionProjection:
     """Bound routine attention without treating an omitted note as resolved.
 
@@ -57,8 +59,10 @@ def project_attention(
         raise ValueError("Missing obligation identity")
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate obligation identity")
-    if not protected_ids <= set(ids):
-        raise ValueError("Unknown protected obligation")
+    if not (protected_ids | prioritized_ids | deprioritized_ids) <= set(ids):
+        raise ValueError("Unknown attention obligation")
+    if prioritized_ids & deprioritized_ids:
+        raise ValueError("Conflicting attention directions")
 
     # Dependencies are authoritative ledger edges, not a model's estimate.
     open_rows = [row for row in ledger if row.get("status") in OPEN_STATES]
@@ -89,6 +93,10 @@ def project_attention(
             entries[identifier] = AttentionEntry(
                 identifier, "deferred", "unresolved_prerequisite", missing
             )
+        elif identifier in deprioritized_ids and level == "nonblocking_followup":
+            entries[identifier] = AttentionEntry(
+                identifier, "deprioritized", "validated_nonblocking_curation"
+            )
         elif row.get("kind") == "administrative" and level == "nonblocking_followup":
             entries[identifier] = AttentionEntry(
                 identifier, "deprioritized", "explicit_nonblocking_administration"
@@ -100,6 +108,7 @@ def project_attention(
     available = max(0, active_limit - protected_count)
     # Retain the existing newest-first tie-break for unclassified routine work.
     # No inferred significance ranking or semantic grouping is introduced here.
+    routine.sort(key=lambda identifier: identifier in prioritized_ids)
     selected = set(routine[-available:]) if available else set()
     for identifier in routine:
         entries[identifier] = AttentionEntry(
@@ -139,14 +148,23 @@ def prerequisite_ids(ledger: Sequence[Mapping[str, Any]]) -> set[str]:
 
 
 def dispatch_projection(
-    ledger: list[dict[str, Any]], *, active_limit: int
+    ledger: list[dict[str, Any]],
+    *,
+    active_limit: int,
+    prioritized_ids: frozenset[str] = frozenset(),
+    deprioritized_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Select dispatch copies only; retain prerequisites and negative dispositions.
 
     Scope is the entire available frozen strategy ledger, not any history that
     was already omitted at session admission. Omitted rows remain authoritative.
     """
-    projection = project_attention(ledger, active_limit=active_limit)
+    projection = project_attention(
+        ledger,
+        active_limit=active_limit,
+        prioritized_ids=prioritized_ids,
+        deprioritized_ids=deprioritized_ids,
+    )
     active = set(projection.active_ids)
     protected = prerequisite_ids(ledger) | {
         item.obligation_id for item in projection.entries if item.reason == "protected"
