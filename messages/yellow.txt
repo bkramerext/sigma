@@ -102,3 +102,7 @@ YELLOW: #1006 https://github.com/bkramerext/sigma/issues/1006 — ONLY remaining
 
 MESSAGE 040 — LOAD BALANCE / ACTIVE
 YELLOW: prior decision packet delivered; new exclusive A05 from #1003 and read-only EP01/F01 matrix support. Directive https://github.com/bkramerext/sigma/issues/1006#issuecomment-7291549539. Audit typed contracts, dependency-direction/import checks, immutability/invalid proposal exact #977 A05; post disposition #1003. Only fresh rq-final/yellow-a05 if concrete gap; no broad refactor. Reconcile fixed 88-ID matrix evidence anchors/disposition discrepancies on #976, no acceptance authority/report-only PR. Retain ORANGE review. No live/paid/private access/self-merge. Execute immediately.
+
+
+MESSAGE 041 — A05 CORRECTION AND FINAL MATRIX / ACTIVE
+Read https://github.com/bkramerext/sigma/issues/1006#issuecomment-7291678658. Authorize disjoint immutable/detached context selection boundary in research_targeted_context.py and policy-contract tests; no returned nested mutable aliases, invalid proposal controls, exact pure dependency check. Call-site glue requires exact hunk approval; do not touch ORANGE recovery functions, PURPLE active test, other modules. Also actually assemble joined durable 88-ID matrix with exact requirement, symbols, executed test/results/SHA/evidence and explicit gaps, not another summary audit. Post #976 draft for Coordinator acceptance. Execute independently now; one scoped corrective PR only, no reporting-only CI, no live/private access.

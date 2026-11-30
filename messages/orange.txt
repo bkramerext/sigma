@@ -128,3 +128,7 @@ ORANGE: #1003 https://github.com/bkramerext/sigma/issues/1003 — ONLY remaining
 
 MESSAGE 039 — LOAD BALANCE / ACTIVE
 ORANGE: #1003 ONLY E03/F03, directive https://github.com/bkramerext/sigma/issues/1003#issuecomment-7291547249. A05→YELLOW, E07→GREEN, E11→RED. Stop transferred scope edits; preserve/post detached findings. Credit existing PURPLE D09/GREEN C08 fault evidence. Focus novel attributable peer reopening and remaining integrated fault boundaries, one rq-final/orange PR only for actual gap. Review PURPLE D10 concurrently. Coordinate shared research_sessions.py hunks. No redesign, no live/paid/private access, no self-merge. Execute immediately, do not wait for ACK.
+
+
+MESSAGE 040 — E03/F03 EXECUTE NOW
+E03 exact shared hunks authorized https://github.com/bkramerext/sigma/issues/1003#issuecomment-7291607895 and clarified https://github.com/bkramerext/sigma/issues/1003#issuecomment-7291679437. No more permission wait. Implement E03 narrow actual attributable-peer reopening correction, tests and F03 fault-boundary disposition. YELLOW owns disjoint context-policy boundary, not recovery functions; coordinate exact call sites. Reuse executed D09/C08 and RED/BLUE recovery evidence. If truly blocked, report exact attempted operation/error and detached work. Execute immediately.
