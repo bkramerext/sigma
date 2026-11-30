@@ -214,9 +214,7 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(keys)
 
-    async def _exercise(
-        self, *, productive: bool, abandon: bool = False, withdraw: bool = False
-    ):
+    async def _exercise(self, *, productive: bool, abandon: bool = False, withdraw: bool = False):
         case = next(row for row in rq_case_oracles.public_cases() if row["id"] == "onp-analog")
         full = "Expand every reachable transition and test closure"
         partial = "Follow only the first outgoing transition from each vertex"

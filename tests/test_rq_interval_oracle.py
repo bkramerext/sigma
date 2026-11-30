@@ -441,17 +441,27 @@ class OnpAuditTests(unittest.TestCase):
                 "text_complete": True,
                 "status": "unresolved",
                 "source_refs": [{"project_id": "p", "strategy_id": "s"}],
+                "scope_assumptions": [],
                 **extra,
             }
 
         ledger = [
-            row("critical", "Prove the necessary boundary", importance={"level": "objective_blocking"}),
-            row("a", "Prove x > 0", scope_assumptions=["x is real"]),
-            row("b", "Prove x is positive", scope_assumptions=["x is real"]),
-            row("c", "Prove x > 0", scope_assumptions=["x is real"]),
-            row("distinct", "Prove x > 0", scope_assumptions=["x is integer"]),
+            row(
+                "critical",
+                "Prove that the necessary boundary holds",
+                importance={"level": "objective_blocking"},
+            ),
+            row("a", "Prove that x > 0", scope_assumptions=["x is real"]),
+            row("b", "Prove that x is positive", scope_assumptions=["x is real"]),
+            row("c", "Prove that x > 0", scope_assumptions=["x is real"]),
+            row("distinct", "Prove that x > 0", scope_assumptions=["x is integer"]),
             row("unknown", "Unknown requirement", status="unknown", source_refs=[]),
-            row("admin", "Format notes", kind="administrative", importance={"level": "nonblocking_followup"}),
+            row(
+                "admin",
+                "Format notes",
+                kind="administrative",
+                importance={"level": "nonblocking_followup"},
+            ),
         ]
         original = deepcopy(ledger)
         result = audit_ledger(ledger, project_id="p", strategy_id="s", active_limit=3)
@@ -475,6 +485,21 @@ class OnpAuditTests(unittest.TestCase):
             audit_ledger(foreign, project_id="p", strategy_id="s")
         with self.assertRaises(ValueError):
             audit_ledger([ledger[0], ledger[0]], project_id="p", strategy_id="s")
+        unsupported = [
+            row("a", "Prove x > 0", scope_assumptions=["x is real"]),
+            row("b", "Prove x is positive", scope_assumptions=["x is real"]),
+        ]
+        result = audit_ledger(unsupported, project_id="p", strategy_id="s")
+        self.assertEqual(result["reference_aliases"], 0)
+        for field, bad in (("scope_assumptions", None), ("status", "invented")):
+            invalid = deepcopy(ledger)
+            invalid[0][field] = bad
+            with self.assertRaises(ValueError):
+                audit_ledger(invalid, project_id="p", strategy_id="s")
+        invalid = deepcopy(ledger)
+        invalid[-2]["strategy_id"] = "foreign"
+        with self.assertRaises(ValueError):
+            audit_ledger(invalid, project_id="p", strategy_id="s")
 
     def test_private_file_digest_scope_and_no_raw_text_in_report(self):
         with TemporaryDirectory() as directory:
@@ -498,6 +523,7 @@ class OnpAuditTests(unittest.TestCase):
                         "text_complete": True,
                         "status": "unresolved",
                         "source_refs": [{"project_id": "p", "strategy_id": "s"}],
+                        "scope_assumptions": [],
                     }
                 ],
             }

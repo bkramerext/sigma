@@ -14,7 +14,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from sigma.obligation_lifecycle import OPEN_STATES
+from sigma.obligation_lifecycle import OPEN_STATES, STATES
 from sigma.research_obligation_attention import (
     ATTENTION_V2,
     ATTENTION_VERSION,
@@ -41,6 +41,8 @@ def _read_bound(path: Path, expected: str) -> bytes:
 
 
 def _scope_status(row: dict[str, Any], project: str, strategy: str) -> str:
+    if row.get("strategy_id", strategy) != strategy:
+        raise ValueError("Cross-scope strategy row")
     refs = row.get("source_refs")
     if not isinstance(refs, list) or not refs:
         return "unknown"
@@ -54,8 +56,6 @@ def _scope_status(row: dict[str, Any], project: str, strategy: str) -> str:
             raise ValueError("Cross-scope ledger row")
         if p != project or s != strategy:
             incomplete = True
-    if row.get("strategy_id", strategy) != strategy:
-        raise ValueError("Cross-scope strategy row")
     return "unknown" if incomplete else "known"
 
 
@@ -82,6 +82,12 @@ def audit_ledger(
     ids = [row.get("obligation_id") for row in ledger]
     if any(not isinstance(x, str) or not x for x in ids) or len(set(ids)) != len(ids):
         raise ValueError("Missing or duplicate obligation identity")
+    for row in ledger:
+        if not isinstance(row.get("status"), str) or row["status"] not in STATES:
+            raise ValueError("Unknown or malformed scientific status")
+        assumptions = row.get("scope_assumptions")
+        if not isinstance(assumptions, list) or any(not isinstance(x, str) for x in assumptions):
+            raise ValueError("Explicit scope assumptions required; do not infer an empty set")
     scope_counts = Counter(_scope_status(row, project_id, strategy_id) for row in ledger)
     unknown_status = sum(
         row.get("status") not in OPEN_STATES
@@ -92,9 +98,7 @@ def audit_ledger(
     # Use the real validated v2 grouping as a common *conservative* reference
     # for coverage, not a ground-truth partition of all scientific obligations.
     reference = deterministic_curation(ledger, policy_version=ATTENTION_V2)
-    _, reference_aliases = curated_dispatch_rows(
-        ledger, reference, policy_version=ATTENTION_V2
-    )
+    _, reference_aliases = curated_dispatch_rows(ledger, reference, policy_version=ATTENTION_V2)
     open_ids = {row["obligation_id"] for row in ledger if row.get("status") in OPEN_STATES}
     reference_keys = {reference_aliases.get(x, x) for x in open_ids}
     protected_rows, _, _ = dispatch_projection(
@@ -110,7 +114,9 @@ def audit_ledger(
         diagnostic: dict[str, Any] | None,
     ) -> dict[str, Any]:
         visible = {row["obligation_id"] for row in selected}
-        represented = visible | {alias for alias, canonical in aliases.items() if canonical in visible}
+        represented = visible | {
+            alias for alias, canonical in aliases.items() if canonical in visible
+        }
         keys = {reference_aliases.get(x, x) for x in represented & open_ids}
         return {
             "arm": name,
@@ -139,7 +145,7 @@ def audit_ledger(
     priority = dict.fromkeys(OPEN_STATES, 0)
     priority.update({"addressed": 1, "superseded": 1, "retracted": 1, "unknown": 2})
     ordered = sorted(
-        enumerate(ledger), key=lambda pair: (priority.get(pair[1].get("status"), 2), -pair[0])
+        enumerate(ledger), key=lambda pair: (priority.get(pair[1]["status"], 2), -pair[0])
     )
     legacy_ids = {row["obligation_id"] for _, row in ordered[:active_limit]}
     arms = [

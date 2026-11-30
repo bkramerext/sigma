@@ -26,7 +26,10 @@ repository) containing version rq-onp-attention-audit-v1, snapshot_sha256
 (raw export hash), session_id, project_id, strategy_id, cycle (positive integer),
 role (investigator or skeptic), omitted_before_extraction (nonnegative known
 count), and ledger (ordered array of exact production rows). Unknown omission
-count is a preflight blocker, not zero. Freeze both byte hashes independently
+count is a preflight blocker, not zero. Every ledger row must include a valid
+scientific status and explicit scope_assumptions (including an explicit empty
+list if known); absent assumptions or malformed status stop the audit. Unknown
+source scope is counted, not reconstructed. Freeze both byte hashes independently
 before the audit. If independent extraction cannot be verified, label result
 descriptive only. Run locally, not on a shared CI executor:
 
