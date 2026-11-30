@@ -165,11 +165,11 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-paired-iteration-architecture-contract {0}
         run: uv run --locked --no-sync python tests/test_research_iteration_contracts.py
       - name: Mandatory combined obligation and context contract
-        if: ${{ always() && matrix.shard == '3' }}
+        if: ${{ always() && matrix.shard == '1' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-combined-obligation-and-context-contract {0}
         run: uv run --locked --no-sync python tests/test_context_obligation_combined.py
       - name: Mandatory combined measurement contract
-        if: ${{ always() && matrix.shard == '3' }}
+        if: ${{ always() && matrix.shard == '1' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-combined-measurement-contract {0}
         run: uv run --locked --no-sync python tests/test_session_observability.py --integrated
       - name: Mandatory combined source and peer context contract

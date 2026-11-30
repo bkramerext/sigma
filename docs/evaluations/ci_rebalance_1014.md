@@ -265,3 +265,29 @@ the preceding run, the same partial reversal would have left Part 4 near
 156s and Part 5 near 123s (using that run's whole-check times). The two-run
 projection averages for these two shards are approximately 132s and 139s.
 The browser workflow is untouched. Fresh exact-head CI and review required.
+
+## Round 6: conservative Part 3 to Part 1 transfer
+
+Exact head a49f09977 passed all 15 jobs. Core job log spans
+86/106/133/128/112/115/117/106s; browser 123/128/131/123s.
+Part 3's two largest checks (research sessions part 1 and papers part 2)
+took 48.040s and 47.317s, respectively; transferring either whole would
+overshoot the 23.5s pairwise equalization target. Instead transfer six
+small normal checks and two independent mandatory checks, preserving
+all commands, ordering rules, fixtures, and failure behavior. Browser
+and other core owners are unchanged.
+
+| Check | From | To | Measured seconds |
+|---|---:|---:|---:|
+| tests/project_bundle.py | 3 | 1 | 2.625 |
+| tests/research_qa.py | 3 | 1 | 3.746 |
+| tests/model_connection.py | 3 | 1 | 0.875 |
+| tests/research_batch.py | 3 | 1 | 0.667 |
+| tests/test_paper_preview_markdown.py | 3 | 1 | 0.611 |
+| tests/test_provider_schema_contract.py | 3 | 1 | 0.689 |
+| Mandatory combined obligation and context contract | 3 | 1 | 0.703 |
+| Mandatory combined measurement contract | 3 | 1 | 1.942 |
+
+Total 11.858s. Latest-run projection: Part 1 97.9s,
+Part 3 121.1s, other shards unchanged. The smaller
+transfer limits exposure to runner variability; fresh CI and review required.

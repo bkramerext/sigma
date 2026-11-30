@@ -20,8 +20,8 @@
     "Mandatory obligation attention projection": 7,
     "Mandatory adaptive research iteration policy": 5,
     "Mandatory paired iteration architecture contract": 2,
-    "Mandatory combined obligation and context contract": 3,
-    "Mandatory combined measurement contract": 3,
+    "Mandatory combined obligation and context contract": 1,
+    "Mandatory combined measurement contract": 1,
     "Mandatory combined source and peer context contract": 4,
     "Mandatory combined Supervisor and output-bound evaluation contract": 6,
     "Mandatory combined authorized acquisition and exact source permissions": 2,
@@ -322,6 +322,38 @@
       "after": 5,
       "seconds": 15.347,
       "prior_override": false
+    }
+  },
+  "normal_rebalance_round6": {
+    "tests/project_bundle.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 2.625
+    },
+    "tests/research_qa.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 3.746
+    },
+    "tests/model_connection.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.875
+    },
+    "tests/research_batch.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.667
+    },
+    "tests/test_paper_preview_markdown.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.611
+    },
+    "tests/test_provider_schema_contract.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.689
     }
   }
 }

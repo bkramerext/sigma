@@ -97,7 +97,7 @@ def check_ci_rebalance_inventory() -> None:
     inventory = json.loads(_read("tests/ci_rebalance_inventory.json"))
     assert len(inventory["core"]) == 21
     assert len(inventory["browser"]) == 16
-    assert set(inventory["core"].values()) == set(range(2, 9))
+    assert set(inventory["core"].values()) == set(range(1, 9))
     assert {owner["after"] for owner in inventory["browser"].values()} == set(range(1, 5))
     for kind, path in (
         ("core", ".github/workflows/verify.yml"),
@@ -127,6 +127,19 @@ def check_ci_rebalance_inventory() -> None:
             f'            elif "{first}" in step:\n                owner = {owner}\n'
             f'            elif "{second}" in step:\n                owner = {owner}\n',
         )
+    round_six = inventory["normal_rebalance_round6"]
+    filenames = "".join(f'                    "{name}",\n' for name in round_six)
+    tooling = _replace_once(
+        tooling,
+        "            elif any(\n"
+        "                filename in step\n"
+        "                for filename in (\n"
+        + filenames
+        + "                )\n"
+        "            ):\n"
+        "                owner = 1\n",
+        "",
+    )
     for filename, move in inventory["normal_rebalance_round4"].items():
         owner = move["after"]
         previous = move["before"]
