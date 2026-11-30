@@ -14,6 +14,7 @@ from sigma.research_budget import (
 from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
+from sigma.rq_matched_comparator import freeze_comparator, replay_comparator
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 
@@ -427,6 +428,46 @@ class MatchedRunTests(unittest.TestCase):
         self.assertEqual(row["distinct_verified_advances"], 0)
         with self.assertRaises(ValueError):
             compare_runs(protocol, protocol["sha256"], [trial], case=oracles.public_cases()[1])
+
+    def test_independent_samples_share_input_and_budget_without_new_roles(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        starting = {"objective": admission["problem"], "evidence": ["Finite relation"]}
+        plan = freeze_comparator(
+            protocol,
+            protocol["sha256"],
+            admission,
+            kind="independent_sampling",
+            sample_count=2,
+            starting_input=starting,
+        )
+        samples = [
+            {
+                "receipt_id": f"sample-{index}",
+                "input_sha256": plan["input_sha256"],
+                "model": admission["model"],
+                "effort": admission["reasoning_effort"],
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "output": f"Recorded answer {index}",
+            }
+            for index in range(2)
+        ]
+        # Reserve a real input-token upper bound before each recorded sample.
+        replay = replay_comparator(plan, plan["sha256"], starting, samples)
+        self.assertEqual(len(replay["outputs"]), 2)
+        self.assertEqual(replay["accounted_bounds"]["calls_including_unknown"], 2)
+        self.assertEqual(replay["accounted_bounds"]["input_tokens_used_or_reserved"], 200)
+        self.assertFalse(replay["confirmatory_eligible"])
+        for changed in (
+            [samples[0], samples[0]],
+            [samples[0], {**samples[1], "input_sha256": "0" * 64}],
+            [samples[0], {**samples[1], "output_tokens": 4001}],
+            samples[:1],
+        ):
+            with self.assertRaises(ValueError):
+                replay_comparator(plan, plan["sha256"], starting, changed)
+
 
 if __name__ == "__main__":
     unittest.main()

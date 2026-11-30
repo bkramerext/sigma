@@ -19,19 +19,29 @@ from sigma import rq_experiment_packets as packets
 from sigma.rq_matched_runs import bind_saved_run
 
 VERSION = "rq-matched-review-v1"
-_SCIENTIFIC_ADDITIONS = frozenset((
-    "proof_obligations", "remaining_obligations", "unresolved_objections",
-    "assumptions_reviewed", "solution_claim", "objective_retracted",
-    "retracted_cross_strategy_source_artifact_ids", "retracted_by_artifact_ids",
-))
+_SCIENTIFIC_ADDITIONS = frozenset(
+    (
+        "proof_obligations",
+        "remaining_obligations",
+        "unresolved_objections",
+        "assumptions_reviewed",
+        "solution_claim",
+        "objective_retracted",
+        "retracted_cross_strategy_source_artifact_ids",
+        "retracted_by_artifact_ids",
+    )
+)
 
 
 def _scientific_role(value: Any) -> dict[str, Any]:
     projected = packets._role_output(value)
     if isinstance(value, dict):
         projected.update(
-            {key: packets._scientific(item) for key, item in value.items()
-             if key in _SCIENTIFIC_ADDITIONS}
+            {
+                key: packets._scientific(item)
+                for key, item in value.items()
+                if key in _SCIENTIFIC_ADDITIONS
+            }
         )
     return projected
 
@@ -246,9 +256,7 @@ def compare_runs(
                 verification = oracles.assess_saved_finding(case, trial["result"], identifier)
                 verification_status[identifier] = verification["status"]
             if evaluation["assessment_complete"]:
-                keys = oracles.distinct_supported_subresults(
-                    case, trial["result"], qualifying_ids
-                )
+                keys = oracles.distinct_supported_subresults(case, trial["result"], qualifying_ids)
                 count = len(keys)
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
@@ -279,7 +287,9 @@ def compare_runs(
             if arm == baseline:
                 continue
             for metric in (
-                "distinct_verified_advances", "per_million_tokens", "per_accounted_dollar"
+                "distinct_verified_advances",
+                "per_million_tokens",
+                "per_accounted_dollar",
             ):
                 deltas = []
                 for seed in protocol["seeds"]:
