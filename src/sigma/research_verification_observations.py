@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sigma.projects import ProjectError
@@ -32,6 +33,225 @@ def verification_enabled(record: Mapping[str, Any]) -> bool:
     return True
 
 
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedInvestigatorFacts:
+    step_id: str
+    strategy_id: str | None
+    role: str | None
+    status: str | None
+    cycle: int | None
+    # Only code and the receipt fields checked by this adapter; never whole output.
+    computation_json: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.step_id, str)
+            or not self.step_id
+            or any(
+                value is not None and not isinstance(value, str)
+                for value in (self.strategy_id, self.role, self.status)
+            )
+            or (self.cycle is not None and type(self.cycle) is not int)
+            or not isinstance(self.computation_json, str)
+        ):
+            raise ValueError("Invalid Investigator facts")
+
+    def computation(self) -> dict[str, Any]:
+        return json.loads(self.computation_json)
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationFacts:
+    enabled: bool
+    project_id: str | None
+    session_id: str | None
+    strategy_id: str | None
+    project_path: str | None
+    investigator_step_id: str | None
+    steps: tuple[AcceptedInvestigatorFacts, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.enabled) is not bool
+            or any(
+                value is not None and not isinstance(value, str)
+                for value in (
+                    self.project_id,
+                    self.session_id,
+                    self.strategy_id,
+                    self.project_path,
+                    self.investigator_step_id,
+                )
+            )
+            or not isinstance(self.steps, tuple)
+            or any(not isinstance(step, AcceptedInvestigatorFacts) for step in self.steps)
+        ):
+            raise ValueError("Invalid verification facts")
+
+    def unique_step(self, identifier: str | None) -> AcceptedInvestigatorFacts | None:
+        matches = [step for step in self.steps if step.step_id == identifier]
+        return matches[0] if len(matches) == 1 else None
+
+
+def verification_facts(
+    record: Mapping[str, Any], strategy_id: Any, investigator_step_id: Any
+) -> VerificationFacts:
+    """Select the current accepted step and its referenced execution origins.
+
+    Only this adapter sees the saved session. Receipt snapshots are immutable
+    JSON of the precise fields used below, not a second authoritative ledger.
+    """
+    enabled = verification_enabled(record)
+    step_id = _text(investigator_step_id)
+    rows = record.get("steps", [])
+    selected: list[AcceptedInvestigatorFacts] = []
+    relevant = {step_id} if enabled and step_id else set()
+    for step in rows:
+        if not isinstance(step, dict) or step.get("id") != step_id or not relevant:
+            continue
+        output = step.get("output")
+        if isinstance(output, dict):
+            for field in ("python_execution", "sage_execution"):
+                execution = output.get(field)
+                agent = execution.get("agent") if isinstance(execution, dict) else None
+                if isinstance(agent, dict) and isinstance(agent.get("step_id"), str):
+                    relevant.add(agent["step_id"])
+    for step in rows:
+        if not isinstance(step, dict):
+            continue
+        identifier = step.get("id")
+        if not isinstance(identifier, str) or identifier not in relevant:
+            continue
+        output = step.get("output")
+        projected: dict[str, Any] = {}
+        if isinstance(output, dict):
+            for field in ("python", "sage"):
+                projected[field + "_code"] = _text(output.get(field + "_code"))
+                receipt = output.get(field + "_execution")
+                if isinstance(receipt, dict):
+                    projected[field + "_execution"] = {
+                        key: receipt.get(key)
+                        for key in (
+                            "id",
+                            "status",
+                            "agent",
+                            "source_sha256",
+                            "exit_code",
+                            "stdout",
+                            "stderr",
+                            "artifacts",
+                        )
+                    }
+        cycle = step.get("cycle")
+        selected.append(
+            AcceptedInvestigatorFacts(
+                identifier,
+                _text(step.get("strategy_id")),
+                _text(step.get("role")),
+                _text(step.get("status")),
+                cycle if type(cycle) is int else None,
+                json.dumps(projected, ensure_ascii=False),
+            )
+        )
+    return VerificationFacts(
+        enabled,
+        _text(record.get("project_id")),
+        _text(record.get("id")),
+        _text(strategy_id),
+        _text(record.get("project_path")),
+        step_id,
+        tuple(selected),
+    )
+
+
+def verification_context_facts(
+    record: Mapping[str, Any], context: Mapping[str, Any]
+) -> VerificationFacts:
+    strategy = context.get("strategy")
+    strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
+    return verification_facts(record, strategy_id, context.get("investigator_step_id"))
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedVerificationAudit:
+    cycle: int
+    envelope: tuple[tuple[str, str | int], ...]
+    outcomes_json: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.cycle) is not int
+            or not isinstance(self.envelope, tuple)
+            or any(
+                not isinstance(item, tuple)
+                or len(item) != 2
+                or not isinstance(item[0], str)
+                or type(item[1]) not in (str, int)
+                for item in self.envelope
+            )
+            or not isinstance(self.outcomes_json, str)
+        ):
+            raise ValueError("Invalid verification audit facts")
+
+
+def accepted_verification_audit(
+    step: Mapping[str, Any], strategy_id: str
+) -> AcceptedVerificationAudit | None:
+    """Detach a bounded wire envelope and its accepted observation inventory."""
+    audit = step.get("provider_input_audit")
+    cycle = step.get("cycle")
+    if (
+        step.get("role") != "skeptic"
+        or step.get("status") != "completed"
+        or step.get("strategy_id") != strategy_id
+        or type(cycle) is not int
+        or not isinstance(audit, dict)
+        or audit.get("kind") != "exact_provider_request_body"
+        or audit.get("status") != "provider_response_received"
+        or not isinstance(audit.get("verification_dependency_outcomes"), list)
+    ):
+        return None
+    envelope: list[tuple[str, str | int]] = []
+    for key in ("request_body_compressed", "request_body_sha256", "request_body_bytes"):
+        if key in audit:
+            value = audit[key]
+            if type(value) not in (str, int):
+                return None
+            envelope.append((key, value))
+    return AcceptedVerificationAudit(
+        cycle,
+        tuple(envelope),
+        json.dumps(audit["verification_dependency_outcomes"], ensure_ascii=False),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationObservation:
+    version: str
+    request_id: str
+    dependency_key: str
+    scope_sha256: str
+    strategy_id: str
+    investigator_step_id: str
+    origin_step_id: str
+    execution_id: str
+    runtime: str
+    source_sha256: str
+    execution_status: str
+    dependency_outcome: str
+    result_sha256: str
+    qualification: str
+    condition_fingerprint: str
+
+    def as_row(self) -> dict[str, Any]:
+        """Materialize a detached compatibility row at the existing policy port."""
+        return asdict(self)
+
+
 def _verification_fingerprint(row: Mapping[str, Any]) -> str:
     return _digest(
         [
@@ -44,19 +264,24 @@ def _verification_fingerprint(row: Mapping[str, Any]) -> str:
     )
 
 
-def annotate_verification_outcomes(record: Mapping[str, Any], context: dict[str, Any]) -> None:
+def annotate_verification_outcomes(facts: VerificationFacts, context: dict[str, Any]) -> None:
     """Observe the actual current Investigator computation, not proposed code.
 
     Reuse the existing saved execution and final evidence permissions. No new
     execution or peer access is granted, and no scientific truth is inferred.
     """
-    if not verification_enabled(record):
+    if not facts.enabled:
         return
     context.pop("verification_dependency_outcomes", None)
     strategy = context.get("strategy")
-    strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
-    project_id, session_id = record.get("project_id"), record.get("id")
-    step_id, cycle = context.get("investigator_step_id"), context.get("cycle")
+    if (
+        (isinstance(strategy, dict) and strategy.get("id") != facts.strategy_id)
+        or context.get("investigator_step_id") != facts.investigator_step_id
+    ):
+        return
+    strategy_id = facts.strategy_id
+    project_id, session_id = facts.project_id, facts.session_id
+    step_id, cycle = facts.investigator_step_id, context.get("cycle")
     if (
         not isinstance(project_id, str)
         or not project_id
@@ -66,27 +291,20 @@ def annotate_verification_outcomes(record: Mapping[str, Any], context: dict[str,
         or not strategy_id
         or not isinstance(step_id, str)
         or not step_id
-        or not isinstance(record.get("project_path"), str)
+        or not isinstance(facts.project_path, str)
         or type(cycle) is not int
     ):
         return
-    origin = [
-        step
-        for step in record.get("steps", [])
-        if isinstance(step, dict) and step.get("id") == step_id
-    ]
-    if len(origin) != 1:
-        return
-    step = origin[0]
+    step = facts.unique_step(step_id)
     if (
-        step.get("role") != "investigator"
-        or step.get("status") != "completed"
-        or step.get("strategy_id") != strategy_id
-        or step.get("cycle") != cycle
-        or not isinstance(step.get("output"), dict)
+        step is None
+        or step.role != "investigator"
+        or step.status != "completed"
+        or step.strategy_id != strategy_id
+        or step.cycle != cycle
     ):
         return
-    output = step["output"]
+    output = step.computation()
     rows = []
     for target in computation_targets(context):
         if target["research_artifact_id"] is not None:
@@ -108,7 +326,7 @@ def annotate_verification_outcomes(record: Mapping[str, Any], context: dict[str,
         if visible.get("source_sha256") != source_digest:
             continue
         try:
-            saved = get_execution(record["project_path"], visible["id"])
+            saved = get_execution(facts.project_path, visible["id"])
         except (ProjectError, OSError, ValueError):
             continue
         agent = saved.get("agent")
@@ -140,19 +358,14 @@ def annotate_verification_outcomes(record: Mapping[str, Any], context: dict[str,
             or not isinstance(agent.get("step_id"), str)
         ):
             continue
-        original = [
-            item
-            for item in record.get("steps", [])
-            if isinstance(item, dict) and item.get("id") == agent["step_id"]
-        ]
+        original = facts.unique_step(agent["step_id"])
         if (
-            len(original) != 1
-            or original[0].get("strategy_id") != strategy_id
-            or original[0].get("cycle") != saved_cycle
-            or original[0].get("role") != "investigator"
-            or original[0].get("status") != "completed"
-            or not isinstance(original[0].get("output"), dict)
-            or original[0]["output"].get(field + "_code") != source
+            original is None
+            or original.strategy_id != strategy_id
+            or original.cycle != saved_cycle
+            or original.role != "investigator"
+            or original.status != "completed"
+            or original.computation().get(field + "_code") != source
             or visible.get("agent") != agent
             or visible.get("cycle") != saved_cycle
             or visible.get("session_id") != session_id
@@ -233,21 +446,23 @@ def annotate_verification_outcomes(record: Mapping[str, Any], context: dict[str,
 
 
 def valid_verification_outcome(
-    record: Mapping[str, Any],
+    facts: VerificationFacts,
     row: Mapping[str, Any],
-    *,
-    strategy_id: str,
-    investigator_step_id: str,
 ) -> bool:
     """Only validated accepted-step audit observations feed the adaptive policy."""
-    if not verification_enabled(record) or row.get("version") != VERIFICATION_VERSION:
+    if not facts.enabled or row.get("version") != VERIFICATION_VERSION:
         return False
-    project_id, session_id = record.get("project_id"), record.get("id")
+    project_id, session_id = facts.project_id, facts.session_id
+    strategy_id, investigator_step_id = facts.strategy_id, facts.investigator_step_id
     if (
         not isinstance(project_id, str)
         or not project_id
         or not isinstance(session_id, str)
         or not session_id
+        or not isinstance(strategy_id, str)
+        or not strategy_id
+        or not isinstance(investigator_step_id, str)
+        or not investigator_step_id
         or row.get("scope_sha256") != _digest([project_id, session_id, strategy_id])
         or row.get("strategy_id") != strategy_id
         or row.get("investigator_step_id") != investigator_step_id
@@ -270,22 +485,15 @@ def valid_verification_outcome(
         )
     ):
         return False
-    origins = [
-        step
-        for step in record.get("steps", [])
-        if isinstance(step, dict) and step.get("id") == investigator_step_id
-    ]
-    if len(origins) != 1:
-        return False
-    origin = origins[0]
-    output = origin.get("output")
+    origin = facts.unique_step(investigator_step_id)
     if (
-        origin.get("strategy_id") != strategy_id
-        or origin.get("role") != "investigator"
-        or origin.get("status") != "completed"
-        or not isinstance(output, dict)
+        origin is None
+        or origin.strategy_id != strategy_id
+        or origin.role != "investigator"
+        or origin.status != "completed"
     ):
         return False
+    output = origin.computation()
     field = "sage" if row["runtime"] == "sagemath" else "python"
     execution, source = output.get(field + "_execution"), output.get(field + "_code")
     if (
@@ -331,53 +539,31 @@ def valid_verification_outcome(
 
 
 def accepted_verification_outcomes(
-    record: Mapping[str, Any],
-    step: Mapping[str, Any],
+    facts: VerificationFacts,
+    audit: AcceptedVerificationAudit | None,
     *,
-    strategy_id: str,
-    investigator_step_id: str,
     decode_audit: Callable[[dict[str, Any]], None],
-) -> list[dict[str, Any]]:
-    """Reconcile the audit projection with the actual accepted request and result."""
-    if (
-        not verification_enabled(record)
-        or step.get("role") != "skeptic"
-        or step.get("status") != "completed"
-        or step.get("strategy_id") != strategy_id
-    ):
-        return []
-    audit = step.get("provider_input_audit")
-    if (
-        not isinstance(audit, dict)
-        or audit.get("kind") != "exact_provider_request_body"
-        or audit.get("status") != "provider_response_received"
-        or not isinstance(audit.get("verification_dependency_outcomes"), list)
-    ):
-        return []
-    # The decoder needs only the exact wire envelope, not ambient audit state.
-    # Accept only immutable scalars at this boundary and never share history.
-    decoded = {
-        key: audit[key]
-        for key in ("request_body_compressed", "request_body_sha256", "request_body_bytes")
-        if key in audit
-    }
-    if any(type(value) not in (str, int) for value in decoded.values()):
-        return []
+) -> tuple[VerificationObservation, ...]:
+    """Reconcile accepted wire and result without borrowing mutable session state."""
+    if not facts.enabled or audit is None:
+        return ()
+    strategy_id, investigator_step_id = facts.strategy_id, facts.investigator_step_id
+    decoded: dict[str, Any] = dict(audit.envelope)
     decode_audit(decoded)
     payload = decoded.get("request_body")
     if not isinstance(payload, dict):
-        return []
+        return ()
     raw = payload.get("input")
     if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
         raw = raw[0].get("content") if raw[0].get("role") == "user" else None
     if not isinstance(raw, str):
-        return []
+        return ()
     try:
         context = json.loads(raw)
         if (
             not isinstance(context, dict)
             or context.get("investigator_step_id") != investigator_step_id
-            or context.get("cycle") != step.get("cycle")
+            or context.get("cycle") != audit.cycle
             or not isinstance(context.get("strategy"), dict)
             or context["strategy"].get("id") != strategy_id
             or payload.get("text", {}).get("format", {}).get("name") != "research_skeptic"
@@ -386,30 +572,22 @@ def accepted_verification_outcomes(
             or not isinstance(context.get("context_manifest"), dict)
             or context["context_manifest"].get("assembled_context_bytes") != len(raw.encode())
         ):
-            return []
+            return ()
         rows = context.get("verification_dependency_outcomes", [])
         if (
             not isinstance(rows, list)
-            or rows != audit["verification_dependency_outcomes"]
+            or rows != json.loads(audit.outcomes_json)
             or any(not isinstance(row, dict) for row in rows)
             or len({row.get("dependency_key") for row in rows}) != len(rows)
         ):
-            return []
+            return ()
         # Recalculate from the actual wire's visible computation and existing
         # saved execution. A rehashed relabeling is not evidence of delivery.
-        annotate_verification_outcomes(record, context)
+        annotate_verification_outcomes(facts, context)
         if rows != context.get("verification_dependency_outcomes", []):
-            return []
-        if not all(
-            valid_verification_outcome(
-                record,
-                row,
-                strategy_id=strategy_id,
-                investigator_step_id=investigator_step_id,
-            )
-            for row in rows
-        ):
-            return []
+            return ()
+        if not all(valid_verification_outcome(facts, row) for row in rows):
+            return ()
+        return tuple(VerificationObservation(**row) for row in rows)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return []
-    return rows
+        return ()

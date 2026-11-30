@@ -31,8 +31,10 @@ from sigma.projects import inspect_project, project_path, project_write_lock
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
+    acquisition_history,
     dependency_key,
     legacy_acquisition_conditions,
+    lookup_facts,
 )
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024
@@ -1107,21 +1109,22 @@ async def service_optional_role_evidence(
             saved_lookup = research_source_quality.lookup_saved_passages(
                 slot, query=target, limit=2, byte_limit=8000
             )
-            condition = acquisition_condition(authority, saved_lookup)
+            lookup = lookup_facts(saved_lookup)
+            condition = acquisition_condition(authority, lookup)
             decision, prior = acquisition_decision(
-                current.get("optional_external_evidence_requests", []),
+                acquisition_history(current.get("optional_external_evidence_requests", [])),
                 key=key,
                 condition=condition,
                 request_id=request_id,
-                legacy_conditions=legacy_acquisition_conditions(authority, saved_lookup),
+                legacy_conditions=legacy_acquisition_conditions(authority, lookup),
             )
         if saved_lookup["status"] == "available":
             decision = "reuse_verified_snapshot"
             result = {"status": "available", "reason": None, "sources": []}
         elif prior is not None and decision.startswith("suppress_"):
             result = {
-                "status": prior["status"],
-                "reason": prior.get("reason"),
+                "status": prior.status,
+                "reason": prior.reason,
                 "sources": [],
             }
         elif authority is None:
@@ -1193,7 +1196,7 @@ async def service_optional_role_evidence(
                 "acquisition_condition": condition,
                 "acquisition_decision": decision,
                 "retryable": (
-                    bool(prior.get("retryable"))
+                    prior.retryable
                     if prior is not None and decision.startswith("suppress_")
                     else any(
                         source.get("retryable_failure") is True

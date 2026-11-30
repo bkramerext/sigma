@@ -10,6 +10,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 VERSION = "evidence-dependency-v1"
@@ -66,33 +67,50 @@ def classify(row: Mapping[str, Any]) -> str:
     return "unavailable"
 
 
-def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) -> None:
-    """Annotate final-wire rows in place, without adding or granting evidence.
+@dataclass(frozen=True, slots=True)
+class EvidenceScope:
+    project_id: str
+    session_id: str
+    strategy_id: str
 
-    Fingerprints describe observed evidence/condition changes, not proof
-    validity. Unknown environmental failures must never become negative tests.
-    """
+    def __post_init__(self) -> None:
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (self.project_id, self.session_id, self.strategy_id)
+        ):
+            raise ValueError("Incomplete evidence scope")
+
+
+def evidence_scope(record: Mapping[str, Any], context: Mapping[str, Any]) -> EvidenceScope | None:
+    """Project only authoritative identity facts at the orchestration boundary."""
     project_id = record.get("project_id")
     session_id = record.get("id")
     strategy = context.get("strategy")
     strategy_id = strategy.get("id") if isinstance(strategy, dict) else record.get("strategy_id")
     if not (
         isinstance(project_id, str)
-        and project_id
+        and project_id.strip()
         and isinstance(session_id, str)
-        and session_id
+        and session_id.strip()
         and isinstance(strategy_id, str)
-        and strategy_id
+        and strategy_id.strip()
     ):
-        return
+        return None
     branches = record.get("strategy_runs")
     if isinstance(branches, list):
         if not any(
             isinstance(branch, dict) and branch.get("strategy_id") == strategy_id
             for branch in branches
         ):
-            return
+            return None
     elif record.get("strategy_id") not in (None, strategy_id):
+        return None
+    return EvidenceScope(project_id, session_id, strategy_id)
+
+
+def annotate_final_outcomes(scope: EvidenceScope | None, context: dict[str, Any]) -> None:
+    """Annotate the caller-owned final wire; never grant evidence or proof."""
+    if scope is None:
         return
     # The wire context is the caller-owned output adapter. Its nested rows
     # may still share saved-history objects; detach before annotating them.
@@ -114,7 +132,7 @@ def annotate_final_outcomes(record: Mapping[str, Any], context: dict[str, Any]) 
             or not target.strip()
         ):
             continue
-        key = dependency_key(project_id, session_id, strategy_id, kind, target)
+        key = dependency_key(scope.project_id, scope.session_id, scope.strategy_id, kind, target)
         category = classify(row)
         row["dependency_key"] = key
         row["dependency_outcome"] = category
@@ -151,36 +169,70 @@ def blocked_outcome(row: Mapping[str, Any]) -> bool:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class LookupFacts:
+    status: str | None
+    passages: tuple[tuple[str | None, str | None, str | None], ...]
+    source_access_json: str
+
+    def __post_init__(self) -> None:
+        if (
+            (self.status is not None and not isinstance(self.status, str))
+            or not isinstance(self.passages, tuple)
+            or any(
+                not isinstance(passage, tuple)
+                or len(passage) != 3
+                or any(value is not None and not isinstance(value, str) for value in passage)
+                for passage in self.passages
+            )
+            or not isinstance(self.source_access_json, str)
+        ):
+            raise ValueError("Invalid lookup facts")
+
+
+def lookup_facts(saved_lookup: Mapping[str, Any]) -> LookupFacts:
+    """Detach only the exact condition inputs, not passage bodies or source state."""
+    status = saved_lookup.get("status")
+    passages = []
+    for row in saved_lookup.get("passages", []):
+        values = tuple(row.get(key) for key in ("id", "content_sha256", "extract_sha256"))
+        if any(value is not None and not isinstance(value, str) for value in values):
+            raise ValueError("Invalid passage identity facts")
+        passages.append((values[0], values[1], values[2]))
+    if status is not None and not isinstance(status, str):
+        raise ValueError("Invalid lookup status")
+    return LookupFacts(
+        status,
+        tuple(passages),
+        json.dumps(saved_lookup.get("source_access"), ensure_ascii=False),
+    )
+
+
 def acquisition_condition(
-    authority: tuple[frozenset[str], int] | None, saved_lookup: Mapping[str, Any]
+    authority: tuple[frozenset[str], int] | None, saved_lookup: LookupFacts
 ) -> str:
     """Use the historical missing hash for a lookup with no usable passage."""
-    status = saved_lookup.get("status")
+    status = saved_lookup.status
     # A failed acquisition itself can change missing to inaccessible.
     # Keep the original missing digest; recognize older inaccessible hashes
     # separately rather than interpreting a format change as authorization.
-    if status == "inaccessible" and not saved_lookup.get("passages"):
+    if status == "inaccessible" and not saved_lookup.passages:
         status = "missing"
     return _digest(
         [
             [sorted(authority[0]), authority[1]] if authority is not None else None,
             status,
-            [
-                [row.get("id"), row.get("content_sha256"), row.get("extract_sha256")]
-                for row in saved_lookup.get("passages", [])
-            ],
-            saved_lookup.get("source_access"),
+            saved_lookup.passages,
+            json.loads(saved_lookup.source_access_json),
         ]
     )
 
 
 def legacy_acquisition_conditions(
-    authority: tuple[frozenset[str], int] | None, saved_lookup: Mapping[str, Any]
+    authority: tuple[frozenset[str], int] | None, saved_lookup: LookupFacts
 ) -> frozenset[str]:
     """Recognize persisted v1 no-passage failures without changing their bytes."""
-    if saved_lookup.get("status") not in {"missing", "inaccessible"} or saved_lookup.get(
-        "passages"
-    ):
+    if saved_lookup.status not in {"missing", "inaccessible"} or saved_lookup.passages:
         return frozenset()
     return frozenset(
         {
@@ -189,21 +241,62 @@ def legacy_acquisition_conditions(
                     [sorted(authority[0]), authority[1]] if authority is not None else None,
                     "inaccessible",
                     [],
-                    saved_lookup.get("source_access"),
+                    json.loads(saved_lookup.source_access_json),
                 ]
             )
         }
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AcquisitionObservation:
+    dependency_key: str
+    condition: str
+    request_id: str | None
+    status: str
+    reason: str | None
+    retryable: bool
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.dependency_key, str)
+            or not isinstance(self.condition, str)
+            or not isinstance(self.status, str)
+            or (self.request_id is not None and not isinstance(self.request_id, str))
+            or (self.reason is not None and not isinstance(self.reason, str))
+            or type(self.retryable) is not bool
+        ):
+            raise ValueError("Invalid acquisition observation")
+
+
+def acquisition_history(rows: Any) -> tuple[AcquisitionObservation, ...]:
+    """Project matching inputs from the existing authoritative request journal."""
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        AcquisitionObservation(
+            row["dependency_key"],
+            row["acquisition_condition"],
+            row.get("request_id") if isinstance(row.get("request_id"), str) else None,
+            row["status"] if isinstance(row.get("status"), str) else "unavailable",
+            row.get("reason") if isinstance(row.get("reason"), str) else None,
+            row.get("retryable") is True,
+        )
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("dependency_key"), str)
+        and isinstance(row.get("acquisition_condition"), str)
+    )
+
+
 def acquisition_decision(
-    history: list[dict[str, Any]],
+    history: tuple[AcquisitionObservation, ...],
     *,
     key: str,
     condition: str,
     request_id: str,
     legacy_conditions: frozenset[str] = frozenset(),
-) -> tuple[str, dict[str, Any] | None]:
+) -> tuple[str, AcquisitionObservation | None]:
     """Suppress only a matching scoped known failure; never authorize a retry.
 
     The transport ledger separately enforces the immutable attempt ceiling,
@@ -214,20 +307,16 @@ def acquisition_decision(
         (
             row
             for row in reversed(history)
-            if isinstance(row, dict)
-            and row.get("dependency_key") == key
-            and row.get("acquisition_condition") in {condition, *legacy_conditions}
+            if row.dependency_key == key and row.condition in {condition, *legacy_conditions}
         ),
         None,
     )
     if prior is None:
         return "evaluate_changed_or_new_condition", None
-    # The policy returns a detached observation, never a mutable ledger row.
-    prior = deepcopy(prior)
-    if prior.get("status") == "available":
+    if prior.status == "available":
         return "reuse_verified_snapshot", prior
-    if prior.get("status") == "pending":
+    if prior.status == "pending":
         return "suppress_uncertain_delivery", prior
-    if prior.get("retryable") is True and prior.get("request_id") != request_id:
+    if prior.retryable and prior.request_id != request_id:
         return "bounded_transient_retry", prior
     return "suppress_unchanged_blocker", prior
