@@ -15344,9 +15344,7 @@ async def _portfolio_role_call(
             ),
             refresh_accounting=_refresh_token_accounting,
         )
-        await service_optional_curation(
-            path, session_id, strategy_id, cycle, state_lock, port=port
-        )
+        await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
     tools = await asyncio.to_thread(execution_capabilities)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.

@@ -45,15 +45,11 @@ class FundingHeadroom:
     estimated_cost_reserved_usd: float | None
 
     def __post_init__(self) -> None:
-        if (
-            any(
-                type(value) is not int or value < 0
-                for value in (self.active_count, self.calls_used, self.call_limit)
-            )
-            or (
-                self.hard_budget_snapshot is not None
-                and type(self.hard_budget_snapshot) is not bytes
-            )
+        if any(
+            type(value) is not int or value < 0
+            for value in (self.active_count, self.calls_used, self.call_limit)
+        ) or (
+            self.hard_budget_snapshot is not None and type(self.hard_budget_snapshot) is not bytes
         ):
             raise ValueError("Invalid curation headroom snapshot")
 

@@ -57,7 +57,7 @@ class FundingPortabilityTests(unittest.TestCase):
         callbacks: dict[str, Any] = {field.name: Mock() for field in fields(CurationPort)}
         port = CurationPort(**callbacks)
         with self.assertRaises(FrozenInstanceError):
-            setattr(port, "now", Mock())
+            setattr(port, "now", Mock())  # noqa: B010 - exercise frozen dataclass at runtime
         with self.assertRaises(TypeError):
             CurationPort(**{**callbacks, "read": None})
         with self.assertRaises(ValueError):

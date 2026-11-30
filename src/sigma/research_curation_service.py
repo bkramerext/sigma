@@ -308,9 +308,9 @@ async def service_optional_curation(
             # a failed worker request cannot fall back to sponsored transport.
             async with state_lock:
                 current = port.read(path, session_id)
-                if _current_slot(
-                    current, strategy_id, cycle
-                ) is None or port.stop_requested(current, path):
+                if _current_slot(current, strategy_id, cycle) is None or port.stop_requested(
+                    current, path
+                ):
                     transport_failure = "slot_superseded_before_transport"
                     return
             transport_invoked = True
@@ -381,9 +381,7 @@ async def service_optional_curation(
                         current_branch = _current_slot(latest, strategy_id, cycle)
                         if current_branch is None:
                             raise ValueError("Administrative research slot changed")
-                        current = port.context(
-                            latest, current_branch, "investigator", cycle
-                        )
+                        current = port.context(latest, current_branch, "investigator", cycle)
                         if not isinstance(current, EvidenceContext):
                             raise TypeError("Administrative context unavailable")
                         delta = validate_result(
