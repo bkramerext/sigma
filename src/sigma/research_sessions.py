@@ -62,6 +62,23 @@ from sigma.project_obligation_ids import (
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
 from sigma.python_sandbox import execute_research_code, find_session_execution
+from sigma.research_adaptive_iteration import POLICY_VERSION as ADAPTIVE_POLICY_VERSION
+from sigma.research_adaptive_iteration_records import (
+    OpportunitySuggestion,
+    PriorOpportunityOutcome,
+)
+from sigma.research_adaptive_iteration_records import (
+    build_checkpoint as build_adaptive_checkpoint,
+)
+from sigma.research_adaptive_iteration_records import (
+    policy_config as adaptive_policy_config,
+)
+from sigma.research_adaptive_iteration_records import (
+    role_context as adaptive_role_context,
+)
+from sigma.research_adaptive_iteration_records import (
+    selected_question as adaptive_selected_question,
+)
 from sigma.research_budget import (
     BudgetExceeded,
     authorize_independent_review_after_unknown,
@@ -466,7 +483,23 @@ ContextSkeptic = create_model(
 )
 
 
+AdaptiveInvestigator = create_model(
+    "AdaptiveInvestigator",
+    __base__=ContextInvestigator,
+    next_opportunities=(list[OpportunitySuggestion], Field(default_factory=list, max_length=2)),
+)
+AdaptiveSkeptic = create_model(
+    "AdaptiveSkeptic",
+    __base__=ContextSkeptic,
+    next_opportunities=(list[OpportunitySuggestion], Field(default_factory=list, max_length=2)),
+    prior_opportunity_outcome=(PriorOpportunityOutcome | None, None),
+)
+
+
 def _role_schema_model(role: str, context: Mapping[str, Any]) -> type[BaseModel]:
+    iteration = context.get("adaptive_iteration")
+    if isinstance(iteration, dict) and iteration.get("version") == ADAPTIVE_POLICY_VERSION:
+        return AdaptiveInvestigator if role == "investigator" else AdaptiveSkeptic
     if "current_peer_access" in context:
         return ContextInvestigator if role == "investigator" else ContextSkeptic
     return Investigator if role == "investigator" else Skeptic
@@ -4445,6 +4478,21 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             if independent_policy
             else ""
         )
+        + (
+            " Advance the selected question. Offer up to two concrete next_opportunities only "
+            "when they could make material progress; give a short reason and observable target. "
+            "Use a supplied retrieval request ID only for a genuine evidence dependency, else null. "
+            "Do not invent alternatives merely to fill the list. "
+            + (
+                "If a previous_opportunity is supplied, report its observed outcome and exact "
+                "candidate_id in prior_opportunity_outcome, or null when unassessed. "
+                if role == "skeptic"
+                else ""
+            )
+            if isinstance(context.get("adaptive_iteration"), dict)
+            and context["adaptive_iteration"].get("version") == ADAPTIVE_POLICY_VERSION
+            else ""
+        )
         + (LEAN_RESEARCH_GUIDANCE if lean else RESEARCH_DISCOVERY_GUIDANCE)
         + ("" if lean else RESEARCH_SHARED_VALIDATION_GUIDANCE)
         + (
@@ -5133,6 +5181,9 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
         raise ProjectError("Research iteration contract version cannot change")
+    for field in ("iteration_policy_version", "iteration_policy_config"):
+        if previous.get(field) != updated.get(field):
+            raise ProjectError("Research iteration policy configuration cannot change")
 
 
 def _save_unlocked(path: str, record: dict[str, Any]) -> None:
@@ -7673,6 +7724,11 @@ async def start_session(
     iteration_contract = os.environ.get("SIGMA_RESEARCH_ITERATION_CONTRACT", CONTRACT_VERSION)
     if iteration_contract not in (CONTRACT_VERSION, LEGACY_VERSION):
         raise ProjectError("Unknown research iteration contract version")
+    iteration_policy = os.environ.get("SIGMA_RESEARCH_ITERATION_POLICY", LEGACY_VERSION)
+    if iteration_policy not in (LEGACY_VERSION, ADAPTIVE_POLICY_VERSION):
+        raise ProjectError("Unknown research iteration policy version")
+    if iteration_policy == ADAPTIVE_POLICY_VERSION and iteration_contract != CONTRACT_VERSION:
+        raise ProjectError("Adaptive iteration requires the paired iteration contract")
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8095,6 +8151,9 @@ async def start_session(
                 record["research_instruction_profile"] = LEAN_INSTRUCTION_PROFILE
                 if not frozen_session_settings.get("brainstorm_mode"):
                     record["iteration_contract_version"] = iteration_contract
+                    if iteration_policy == ADAPTIVE_POLICY_VERSION:
+                        record["iteration_policy_version"] = iteration_policy
+                        record["iteration_policy_config"] = adaptive_policy_config()
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -13257,6 +13316,8 @@ def _portfolio_context(
         "protocol_completion_recovery": branch.get("protocol_completion_recovery"),
     }
     context = _agent_context(branch_record, role, cycle, finalize=False)
+    if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+        context["adaptive_iteration"] = adaptive_role_context(record, branch)
     recipient = "ai_1" if role == "investigator" else "ai_2"
     # Supervisor notes are delivered to the intended recipient's NEXT role
     # turn only. Never include private assessments or breakthrough scoring.
@@ -14125,8 +14186,19 @@ def _commit_portfolio_review(
         f"Coordinator is applying {branch['strategy_title']}'s Skeptic review for round {cycle}.",
     )
     if pair is not None:
-        proposal = restore_proposal(pair, branch["pending_iteration_proposal"])
+        saved_proposal = branch["pending_iteration_proposal"]
+        proposal = restore_proposal(pair, saved_proposal)
         decision, next_question = proposal.decision, proposal.question
+        if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+            question = adaptive_selected_question(pair, saved_proposal["adaptive"])
+            if (
+                question
+                and decision in {"continue", "revise", "stop_no_progress"}
+                and cycle < record["cycle_limit"]
+                and record["calls_used"] + 2 <= record["call_limit"]
+            ):
+                decision = "revise" if decision != "continue" else "continue"
+                next_question = question
     else:
         decision, next_question = coordinate_decision(
             output["assessment"],
@@ -14509,13 +14581,21 @@ def _commit_portfolio_review(
     if pair is not None:
         artifact["iteration_checkpoint"] = {
             "contract_version": CONTRACT_VERSION,
-            "policy_version": LEGACY_VERSION,
+            "policy_version": record.get("iteration_policy_version", LEGACY_VERSION),
             "investigator_step_id": pair.investigator.step_id,
             "skeptic_step_id": pair.skeptic.step_id,
             "decision": decision,
             "next_question": next_question,
             "proposal": branch.pop("pending_iteration_proposal"),
         }
+        if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+            selected = artifact["iteration_checkpoint"]["proposal"]["adaptive"]["selected"]
+            _event(
+                record,
+                "iteration.adaptive_proposed",
+                f"{branch['strategy_title']}: adaptive proposal recorded; "
+                f"selected mode {selected['mode'] if selected else 'none'}.",
+            )
     record["artifacts"].append(artifact)
     _reconcile_artifact_open_obligations(record, artifact)
     branch["artifacts"].append(artifact_id)
@@ -15056,6 +15136,7 @@ async def _portfolio_role_call(
                     role,
                     context["question"],
                     context["context_artifact_ids"],
+                    policy_version=record.get("iteration_policy_version", LEGACY_VERSION),
                 )
             step["provider_input_audit"] = request_audit
             _record_guidance_delivery(
@@ -15980,9 +16061,17 @@ def _commit_portfolio_review_safely(
                     record["calls_used"],
                     record.get("call_limit", CALL_LIMIT),
                 )
+                if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+                    branch["pending_iteration_proposal"]["adaptive"] = build_adaptive_checkpoint(
+                        record, branch, pair, branch["pending_investigation"], output
+                    )
                 created = True
             else:
                 restore_proposal(pair, branch["pending_iteration_proposal"])
+                if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+                    adaptive_selected_question(
+                        pair, branch["pending_iteration_proposal"]["adaptive"]
+                    )
         except (ValueError, TypeError, KeyError, ProjectError) as exc:
             _fail_portfolio_review(record, branch, exc)
             return

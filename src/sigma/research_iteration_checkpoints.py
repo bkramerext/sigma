@@ -49,7 +49,12 @@ def accepted_pair(
 
 
 def dispatch_checkpoint(
-    scope: Scope, role: str, question: str, basis_artifact_ids: list[str]
+    scope: Scope,
+    role: str,
+    question: str,
+    basis_artifact_ids: list[str],
+    *,
+    policy_version: str = LEGACY_VERSION,
 ) -> dict[str, Any]:
     if role not in ("investigator", "skeptic") or not isinstance(question, str):
         raise ValueError("Invalid iteration dispatch")
@@ -57,7 +62,7 @@ def dispatch_checkpoint(
     # Provider retry attempts have independent step IDs.
     return {
         "contract_version": CONTRACT_VERSION,
-        "policy_version": LEGACY_VERSION,
+        "policy_version": policy_version,
         "action_id": f"{scope.strategy_id}:{scope.cycle}:{role}",
         "action_cycle": scope.cycle,
         "question": question,
