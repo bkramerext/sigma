@@ -113,6 +113,9 @@ jobs:
       - name: Mandatory auxiliary curation transport contract
         if: ${{ always() && matrix.shard == '6' }}
         run: uv run --locked --no-sync python tests/test_research_curation_transport.py
+      - name: Mandatory adaptive scheduling boundaries
+        if: ${{ always() && matrix.shard == '6' }}
+        run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
       - name: Mandatory targeted context selection
         if: ${{ always() && matrix.shard == '6' }}
         run: uv run --locked --no-sync python tests/test_research_targeted_context.py

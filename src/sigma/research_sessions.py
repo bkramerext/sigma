@@ -79,6 +79,21 @@ from sigma.research_adaptive_iteration_records import (
 from sigma.research_adaptive_iteration_records import (
     selected_question as adaptive_selected_question,
 )
+from sigma.research_adaptive_schedule import (
+    VERSION as ADAPTIVE_SCHEDULE_VERSION,
+)
+from sigma.research_adaptive_schedule import (
+    after_pair as adaptive_schedule_after_pair,
+)
+from sigma.research_adaptive_schedule import (
+    enabled as adaptive_schedule_enabled,
+)
+from sigma.research_adaptive_schedule import (
+    human_reopening as adaptive_human_reopening,
+)
+from sigma.research_adaptive_schedule import (
+    parked as adaptive_parked,
+)
 from sigma.research_budget import (
     BudgetExceeded,
     authorize_independent_review_after_unknown,
@@ -7847,6 +7862,11 @@ async def start_session(
         raise ProjectError("Unknown research iteration policy version")
     if iteration_policy == ADAPTIVE_POLICY_VERSION and iteration_contract != CONTRACT_VERSION:
         raise ProjectError("Adaptive iteration requires the paired iteration contract")
+    schedule_version = os.environ.get("SIGMA_RESEARCH_SCHEDULE_POLICY", LEGACY_VERSION)
+    if schedule_version not in (LEGACY_VERSION, ADAPTIVE_SCHEDULE_VERSION):
+        raise ProjectError("Unknown adaptive research scheduling policy")
+    if schedule_version == ADAPTIVE_SCHEDULE_VERSION and iteration_policy != ADAPTIVE_POLICY_VERSION:
+        raise ProjectError("Adaptive scheduling requires adaptive question selection")
     context_policy = os.environ.get("SIGMA_RESEARCH_CONTEXT_POLICY", LEGACY_VERSION)
     if context_policy not in (LEGACY_VERSION, TARGETED_CONTEXT_VERSION):
         raise ProjectError("Unknown targeted research context policy")
@@ -8294,6 +8314,8 @@ async def start_session(
                     record["iteration_contract_version"] = iteration_contract
                     if context_policy == TARGETED_CONTEXT_VERSION:
                         record["targeted_context_version"] = context_policy
+                    if schedule_version == ADAPTIVE_SCHEDULE_VERSION:
+                        record["adaptive_schedule_version"] = schedule_version
                     if iteration_policy == ADAPTIVE_POLICY_VERSION:
                         record["iteration_policy_version"] = iteration_policy
                         record["iteration_policy_config"] = adaptive_policy_config()
@@ -14820,6 +14842,28 @@ def _commit_portfolio_review(
         )
         decision = "continue"
 
+    schedule = None
+    if pair is not None and adaptive_schedule_enabled(record):
+        adaptive = branch["pending_iteration_proposal"]["adaptive"]
+        schedule = adaptive_schedule_after_pair(
+            adaptive,
+            question=adaptive_selected_question(pair, adaptive),
+            cycle=cycle,
+            cycle_limit=record["cycle_limit"],
+            remaining_calls=record["call_limit"] - record["calls_used"],
+            guidance_ids=[
+                item["id"] for item in record.get("interventions", []) if isinstance(item.get("id"), str)
+            ],
+        )
+        if schedule["state"] == "continue":
+            decision, next_question = "continue", schedule["question"]
+        elif schedule["state"] == "budget_exhausted":
+            decision, next_question = "stop_budget_exhausted", ""
+        else:
+            # A model-reported objective is not a verified conclusion.
+            decision, next_question = "stop_no_progress", ""
+        early_stop_deferred = False
+
     artifact_id = str(uuid4())
     valid_cycles = {
         item.get("strategy_cycle", item["sequence"]): item["id"] for item in branch_artifacts
@@ -14977,6 +15021,24 @@ def _commit_portfolio_review(
             ),
         }.get(decision, "Ended · strategy stop")
     )
+    if schedule is not None:
+        artifact["adaptive_schedule"] = deepcopy(schedule)
+        branch["adaptive_schedule"] = schedule
+        if schedule["state"] in {"parked", "exhausted"}:
+            branch["current_action"] = (
+                "Deferred · evidence unavailable"
+                if schedule["state"] == "parked"
+                else "Ended · opportunities exhausted"
+            )
+            branch["reason"] = (
+                "No feasible next opportunity; saved research remains unverified. "
+                + schedule["reopening"]["description"]
+            )
+            _event(
+                record,
+                "iteration." + schedule["state"],
+                f"{branch['strategy_title']}: {branch['reason']}",
+            )
     branch.pop("active_peer_handoffs", None)
     _retract_peer_handoffs(record, branch, artifact)
     _queue_peer_handoffs(record, branch, artifact)
@@ -17425,6 +17487,25 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     if branch["status"] == "running":
                         branch["status"] = "queued"
                         branch["current_action"] = "Investigator"
+            if adaptive_schedule_enabled(record):
+                for branch in runs:
+                    reopening = adaptive_human_reopening(
+                        record,
+                        branch,
+                        _guidance_for_target(record, branch["strategy_id"], "investigator"),
+                        time_remaining=_call_timeout_seconds(record) > 0,
+                    )
+                    if reopening is not None:
+                        branch["adaptive_schedule"] = reopening
+                        branch["status"] = "queued"
+                        branch["current_question"] = (
+                            "Review the newly supplied human direction and identify a feasible "
+                            "next research step for this strategy. Do not assume the blocked "
+                            "evidence is now available."
+                        )
+                        branch["current_action"] = "Investigator"
+                        branch["reason"] = "Reopened by fresh targeted human guidance."
+                        _event(record, "iteration.reopened", branch["reason"])
             _apply_pending_peer_handoffs(record)
             for branch in runs:
                 if (
@@ -17468,6 +17549,30 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     record["portfolio_decision"] = _portfolio_decision(record)
                     record["updated_at"] = _now()
                     _event(record, "provider.usage_limit_recovery_paused", pause_message)
+                    _save(path, record)
+                    return
+                if (
+                    adaptive_schedule_enabled(record)
+                    and not active
+                    and remaining >= 2
+                    and _call_timeout_seconds(record) > 0
+                    and not record.get("turn_limit_stop_requested")
+                    and any(adaptive_parked(branch) for branch in runs)
+                    and all(branch.get("status") == "ended" for branch in runs)
+                ):
+                    record["status"] = "paused"
+                    record["current_action"] = "Deferred · evidence unavailable"
+                    record["termination_reason_code"] = "adaptive_dependencies_parked"
+                    record["message"] = (
+                        "No runnable research direction remains. Parked strategies retain "
+                        "their reopening conditions and unspent limits; saved findings are "
+                        "incomplete. Resume with changed evidence or targeted guidance."
+                    )
+                    record["stopped_at"] = _now()
+                    record["updated_at"] = _now()
+                    record["outcome"] = _outcome(record)
+                    record["strategy_assessments"] = _strategy_assessments(record)
+                    _event(record, "iteration.portfolio_parked", record["message"])
                     _save(path, record)
                     return
                 context_paused = [branch for branch in runs if branch.get("status") == "paused"]

@@ -1,0 +1,149 @@
+"""Provider-free scheduling decisions and actual worker pair dispatch."""
+
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from research_sessions_part1 import (
+    REAL_CLIENT,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
+
+from sigma import research_sessions as sessions
+from sigma.projects import create_strategy
+from sigma.research_adaptive_schedule import after_pair, human_reopening
+
+
+def checkpoint(reason="evidence_unavailable"):
+    return {
+        "basis_step_ids": ["i", "s"],
+        "selected": None,
+        "terminal_reason": reason,
+        "reopening": {
+            "dependency_id": "source",
+            "condition_fingerprint": "condition",
+            "description": "Source becomes available",
+        },
+    }
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_park_fresh_direction_and_hard_guards(self):
+        decision = after_pair(
+            checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=4,
+            guidance_ids=["old"],
+        )
+        self.assertEqual(decision["state"], "parked")
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+        }
+        branch = {"status": "ended", "cycle": 1, "adaptive_schedule": decision}
+        old = [{"intervention_id": "old", "text": "Old direction"}]
+        fresh = [{"intervention_id": "new", "text": "New direction"}]
+        self.assertIsNone(human_reopening(record, branch, old, time_remaining=True))
+        reopened = human_reopening(record, branch, fresh, time_remaining=True)
+        self.assertIsNotNone(reopened)
+        assert reopened is not None
+        self.assertEqual(reopened["state"], "reopened")
+        for overrides in (
+            {"status": "stopped"},
+            {"calls_used": 5},
+            {"cycle_limit": 1},
+            {"turn_limit_stop_requested": True},
+            {"hard_budget_ledger": {"blocked_reason": "unknown call"}},
+        ):
+            self.assertIsNone(
+                human_reopening({**record, **overrides}, branch, fresh, time_remaining=True)
+            )
+        self.assertIsNone(human_reopening(record, branch, fresh, time_remaining=False))
+        self.assertIsNone(
+            human_reopening(
+                record, {**branch, "adaptive_schedule": reopened}, fresh, time_remaining=True
+            )
+        )
+
+
+class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(path, "Second", "Find a different consequence.").project.strategies[-1]
+            third = create_strategy(path, "Third", "Find a distinct reframe.").project.strategies[-1]
+            requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                strategy = context["strategy"]["id"]
+                cycle = context["cycle"]
+                requests.append((strategy, role, cycle))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    if strategy == first.id:
+                        output["next_question"] = ""
+                    elif strategy == third.id:
+                        output["next_question"] = ""
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "reframe",
+                                "question": "Examine a distinct finite construction.",
+                                "reason": "Alternative concrete direction",
+                                "expected_progress": "A different scoped test",
+                                "dependency_request_id": None,
+                            }
+                        ]
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, {
+                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                    "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                    "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                }),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path), first.id, str(uuid4()), view.project.id, credential["identity"],
+                    strategy_ids=[first.id, second.id, third.id],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+            self.assertEqual(saved["adaptive_schedule_version"], "adaptive-schedule-v1")
+            self.assertEqual(len([row for row in requests if row[0] == first.id]), 2)
+            self.assertEqual(len([row for row in requests if row[0] == second.id]), 4)
+            self.assertEqual(len([row for row in requests if row[0] == third.id]), 4)
+            self.assertEqual(len(saved["artifacts"]), 5)
+            branch = next(row for row in saved["strategy_runs"] if row["strategy_id"] == first.id)
+            self.assertEqual(branch["adaptive_schedule"]["state"], "exhausted")
+            self.assertNotEqual(saved.get("termination_reason_code"), "protocol_complete")
+
+
+if __name__ == "__main__":
+    unittest.main()
