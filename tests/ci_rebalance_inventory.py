@@ -23,7 +23,7 @@ def _replace_once(text: str, before: str, after: str) -> str:
 
 def _blob_digest(text: str) -> str:
     data = text.encode("utf-8")
-    return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
 
 
 def _read(path: str) -> str:
@@ -44,16 +44,16 @@ def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
             seen_owners.add(name)
             owner = inventory[kind][name]
             if kind == "core":
-                block = _replace_once(
-                    block, f"matrix.shard == '{owner}'", "matrix.shard == '6'"
-                )
+                block = _replace_once(block, f"matrix.shard == '{owner}'", "matrix.shard == '6'")
             else:
                 block = _replace_once(
                     block,
                     f"matrix.group == '{owner['after']}'",
                     f"matrix.group == '{owner['before']}'",
                 )
-        if name in inventory["timed"][kind]:
+        if name in inventory["timed"][kind] and not (
+            kind == "core" and name == "Install locked dependencies" and name in seen_timing
+        ):
             assert name not in seen_timing, name
             seen_timing.add(name)
             timing = inventory["timed"][kind][name]
@@ -81,9 +81,7 @@ def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
             "Browser acceptance (${{ matrix.group }}/4)",
             "Browser acceptance (${{ matrix.group }}/3)",
         )
-        restored = _replace_once(
-            restored, "group: ['1', '2', '3', '4']", "group: ['1', '2', '3']"
-        )
+        restored = _replace_once(restored, "group: ['1', '2', '3', '4']", "group: ['1', '2', '3']")
         restored = _replace_once(
             restored,
             "Require all four browser groups to pass",

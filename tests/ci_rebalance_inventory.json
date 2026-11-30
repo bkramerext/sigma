@@ -97,7 +97,7 @@
   "timed": {
     "core": {
       "Install locked dependencies": {
-        "mode": "default",
+        "mode": "strict",
         "label": "install-locked-dependencies"
       },
       "Check host safety and environment-isolated lifecycle tests": {

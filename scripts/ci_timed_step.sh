@@ -5,14 +5,14 @@ set -uo pipefail
 mode="$1"
 label="$2"
 script="$3"
-started="$(date +%s%N)"
+started="$(python3 -c 'import time; print(time.time_ns())')"
 case "$mode" in
     strict) bash --noprofile --norc -e -o pipefail "$script" ;;
     default) bash -e "$script" ;;
     *) echo "Unknown CI shell mode: $mode" >&2; exit 2 ;;
 esac
 status=$?
-finished="$(date +%s%N)"
+finished="$(python3 -c 'import time; print(time.time_ns())')"
 python3 - "$label" "$started" "$finished" "$status" <<'PY'
 import json
 import os

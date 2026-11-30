@@ -234,7 +234,6 @@ jobs:
         with:
           node-version: "22"
       - name: Install locked dependencies
-        shell: bash scripts/ci_timed_step.sh default install-locked-dependencies {0}
         run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
       # Do not depend on the runner having a TeX engine: the existing Paper
       # test explicitly skips without one, masking the real-PDF release gate.
