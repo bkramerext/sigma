@@ -215,6 +215,8 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
         status = item.get("status") if isinstance(item, dict) else None
         # Keep material retractions alongside unresolved obligations; an
         # old unresolved note must not displace a newer negative finding.
+        if isinstance(item, dict) and item.get("attention_protected") is True:
+            return -1, -index
         tier = 0 if active_obligation_status(status) or status == "retracted" else 1
         return tier, -index
 
@@ -231,9 +233,14 @@ def _bound_v2_obligation_ledger(context: dict[str, Any], *, limit: int) -> None:
                 low = mid
             else:
                 high = mid - 1
-        if low == 0:
+        protected_count = sum(
+            isinstance(item, dict) and item.get("attention_protected") is True for item in ledger
+        )
+        if low == 0 and not protected_count:
             return  # A single mandatory item is genuinely oversized.
-        kept = priority[:low]
+        # The soft ledger byte target cannot silently drop protected scientific
+        # requirements. The existing final whole-request guard still applies.
+        kept = priority[: max(low, protected_count)]
         rows, dictionary, byte_count = project(kept)
 
     kept_indices = set(kept)

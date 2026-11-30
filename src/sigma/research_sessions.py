@@ -112,6 +112,7 @@ from sigma.research_context_budget import (
     compact_dispatch_context,
     finalize_dispatch_evidence,
 )
+from sigma.research_curation_requests import frozen_request_policy, restore_delta
 from sigma.research_epistemics import (
     OUTCOME_POLICY_VERSION,
     argument_availability,
@@ -148,6 +149,16 @@ from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
     select_method_sources,
+)
+from sigma.research_obligation_attention import (
+    ATTENTION_VERSION,
+    DEFAULT_ACTIVE_LIMIT,
+    dispatch_projection,
+)
+from sigma.research_obligation_curation import (
+    combine_checkpoints,
+    curated_dispatch_rows,
+    deterministic_curation,
 )
 from sigma.research_tools import capability_guidance, execution_capabilities
 
@@ -193,6 +204,10 @@ MAX_CONTEXT_OMISSION_POINTERS = 32
 MAX_CONTEXT_MANIFEST_BYTES = 12_000
 MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY = 24
 MAX_PRIOR_OBLIGATION_CONTEXT_BYTES = 64_000
+# An opt-in attention session freezes a larger pool, not a larger model prompt.
+# Preserve the independent hard role-wire and session record guards.
+MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY = 512
+MAX_ATTENTION_PRIOR_OBLIGATION_BYTES = 1_000_000
 MAX_OBLIGATION_SOURCE_ARTIFACTS = 32
 MAX_RESEARCH_RESPONSE_BYTES = 8_000_000
 MAX_SESSION_INTERVENTIONS = 24
@@ -4778,6 +4793,12 @@ def _role_input_audit(
         ),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
+            {"obligation_curation_checkpoint": deepcopy(context.obligation_curation_checkpoint)}
+            if isinstance(context, EvidenceContext)
+            and context.obligation_curation_checkpoint is not None
+            else {}
+        ),
+        **(
             {"evidence_provenance": audit_inventory(context)}
             if isinstance(context, EvidenceContext) and "evidence_catalog" in context
             else {}
@@ -4931,6 +4952,13 @@ def _refresh_token_accounting(record: dict[str, Any]) -> None:
         ):
             steps.append({"status": "completed", "token_usage": usage})
         elif review.get("attempt_status") != "not_dispatched":
+            steps.append({"status": "interrupted"})
+    for attempt in record.get("obligation_curation_attempts", []):
+        if not isinstance(attempt, dict):
+            continue
+        if attempt.get("attempt_status") == "settled":
+            steps.append({"status": "completed", "token_usage": attempt.get("token_usage")})
+        elif attempt.get("attempt_status") in {"unknown", "dispatched_unknown"}:
             steps.append({"status": "interrupted"})
     # A provider can complete and report billable tokens even when the
     # returned answer fails a local content/acknowledgment check. Include
@@ -5181,7 +5209,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
         raise ProjectError("Research iteration contract version cannot change")
-    for field in ("iteration_policy_version", "iteration_policy_config"):
+    for field in ("iteration_policy_version", "iteration_policy_config", "obligation_attention"):
         if previous.get(field) != updated.get(field):
             raise ProjectError("Research iteration policy configuration cannot change")
 
@@ -5755,12 +5783,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
             queue_status = cloud_research.job_status(record["id"])
         except cloud_research.CloudResearchUnavailable as exc:
             raise ProjectError(str(exc)) from exc
-        in_flight_step = any(
-            isinstance(step, dict) and step.get("status") == "running"
-            for step in record.get("steps", [])
-        ) or any(
-            isinstance(review, dict) and review.get("status") == "running"
-            for review in record.get("supervisor_reviews", [])
+        in_flight_step = (
+            any(
+                isinstance(step, dict) and step.get("status") == "running"
+                for step in record.get("steps", [])
+            )
+            or any(
+                isinstance(review, dict) and review.get("status") == "running"
+                for review in record.get("supervisor_reviews", [])
+            )
+            or any(
+                isinstance(item, dict) and item.get("status") == "running"
+                for item in record.get("obligation_curation_attempts", [])
+            )
         )
         try:
             unsettled = cloud_research.has_reserved_calls(record["id"])
@@ -5808,6 +5843,10 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         session_observability.invalidate_open_clock(record)
         record["status"] = "paused"
         record["updated_at"] = _now()
+        from sigma.research_curation_service import recover_interrupted_curation
+
+        recover_interrupted_curation(record)
+        _refresh_token_accounting(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
                 continue
@@ -5917,11 +5956,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
                                     "Provider call outcome or usage is unknown"
                                 )
                 _record_guidance_interruption(record, step, "interrupted")
-        interrupted_on_restart = any(
-            step.get("interruption_reason") == "backend_restart" for step in record.get("steps", [])
-        ) or any(
-            isinstance(review, dict) and review.get("status") == "interrupted"
-            for review in record.get("supervisor_reviews", [])
+        interrupted_on_restart = (
+            any(
+                step.get("interruption_reason") == "backend_restart"
+                for step in record.get("steps", [])
+            )
+            or any(
+                isinstance(review, dict) and review.get("status") == "interrupted"
+                for review in record.get("supervisor_reviews", [])
+            )
+            or any(
+                isinstance(item, dict) and item.get("attempt_status") == "unknown"
+                for item in record.get("obligation_curation_attempts", [])
+            )
         )
         record["message"] = (
             "Backend restarted with an unsettled provider reservation or call. "
@@ -7086,6 +7133,32 @@ def _sponsored_attempts_to_preserve(record: dict[str, Any]) -> list[str]:
                 "reference compiler has no verifiable saved reservation."
             )
         attempts.append(attempt_id)
+    for auxiliary in record.get("obligation_curation_attempts", []):
+        if not isinstance(auxiliary, dict) or auxiliary.get("attempt_status") not in {
+            "preparing",
+            "dispatched_unknown",
+            "unknown",
+        }:
+            continue
+        if (
+            auxiliary.get("funding_retirement")
+            or auxiliary.get("funding_provenance") == "sponsored_chatgpt_preserved"
+        ):
+            continue
+        if auxiliary.get("funding_provenance") != "sponsored_chatgpt":
+            raise ProjectError("Unsettled auxiliary attempt belongs to a different funding source.")
+        amount = auxiliary.get("cost_reserve")
+        identifier = auxiliary.get("request_id")
+        if (
+            not isinstance(amount, (int, float))
+            or isinstance(amount, bool)
+            or not math.isfinite(amount)
+            or amount <= 0
+            or not isinstance(identifier, str)
+            or not identifier
+        ):
+            raise ProjectError("Cannot safely switch connection: missing auxiliary reservation.")
+        attempts.append(identifier)
     if len(attempts) != len(set(attempts)):
         raise ProjectError("Saved sponsored provider attempt identifiers conflict.")
     return attempts
@@ -7175,6 +7248,24 @@ def _validate_provider_transport_change(
     reserved = record.get("estimated_cost_reserved_usd") or 0.0
     if type(reserved) not in (int, float) or not math.isfinite(reserved) or reserved < 0:
         raise ProjectError("Cannot change provider transport with invalid cost accounting.")
+    if (
+        any(
+            isinstance(item, dict)
+            and item.get("attempt_status") in {"preparing", "dispatched_unknown", "unknown"}
+            and not item.get("funding_retirement")
+            and item.get("funding_provenance") != "sponsored_chatgpt_preserved"
+            and not (
+                unmetered_chatgpt_rebind
+                and item.get("funding_provenance") == "personal_chatgpt"
+                and item.get("hosted") is False
+                and item.get("metered_cost") is False
+                and item.get("attempt_status") == "unknown"
+            )
+            for item in record.get("obligation_curation_attempts", [])
+        )
+        and not retire_sponsor
+    ):
+        raise ProjectError("Cannot change provider transport with unresolved auxiliary usage.")
     if reserved > 0 and not retire_sponsor:
         raise ProjectError("Cannot change provider transport with outstanding cost reservations.")
     ledger = record.get("hard_budget_ledger")
@@ -7245,6 +7336,11 @@ def _rebind_provider_transport(
                     old_step["status"] = "interrupted"
                     old_step["failure_kind"] = "interrupted"
                 old_step["attempt_status"] = "unknown"
+        for auxiliary in record.get("obligation_curation_attempts", []):
+            if isinstance(auxiliary, dict) and auxiliary.get("request_id") in pending_ids:
+                auxiliary["funding_retirement"] = "sponsored_chatgpt_preserved"
+                auxiliary["status"] = "fallback"
+                auxiliary["attempt_status"] = "unknown"
         compiler = record.get("reference_compilation")
         if isinstance(compiler, dict) and compiler.get("attempt_id") in pending_ids:
             compiler["funding_provenance"] = "sponsored_chatgpt_preserved"
@@ -7271,6 +7367,21 @@ def _rebind_provider_transport(
                 or old_step.get("attempt_status") == "unknown"
             ):
                 old_step.setdefault("funding_provenance", "personal_chatgpt_unmetered")
+        for auxiliary in record.get("obligation_curation_attempts", []):
+            if (
+                isinstance(auxiliary, dict)
+                and auxiliary.get("attempt_status") == "unknown"
+                and auxiliary.get("funding_provenance") == "personal_chatgpt"
+                and auxiliary.get("hosted") is False
+                and auxiliary.get("metered_cost") is False
+                and not auxiliary.get("funding_retirement")
+            ):
+                auxiliary["funding_retirement"] = "personal_chatgpt_unmetered"
+                held = int(auxiliary.get("token_reservation") or 0)
+                record["tokens_reserved"] = max(0, int(record.get("tokens_reserved") or 0) - held)
+                record["historical_personal_tokens_held"] = (
+                    int(record.get("historical_personal_tokens_held") or 0) + held
+                )
         old_compiler = record.get("reference_compilation")
         if isinstance(old_compiler, dict) and old_compiler.get("status") in {
             "running",
@@ -7729,6 +7840,21 @@ async def start_session(
         raise ProjectError("Unknown research iteration policy version")
     if iteration_policy == ADAPTIVE_POLICY_VERSION and iteration_contract != CONTRACT_VERSION:
         raise ProjectError("Adaptive iteration requires the paired iteration contract")
+    attention_version = os.environ.get("SIGMA_OBLIGATION_ATTENTION", LEGACY_VERSION)
+    if attention_version not in (LEGACY_VERSION, ATTENTION_VERSION):
+        raise ProjectError("Unknown obligation attention version")
+    try:
+        attention_limit = int(
+            os.environ.get("SIGMA_OBLIGATION_ATTENTION_LIMIT", str(DEFAULT_ACTIVE_LIMIT))
+        )
+    except ValueError as exc:
+        raise ProjectError("Invalid obligation attention limit") from exc
+    if not 1 <= attention_limit <= 512:
+        raise ProjectError("Invalid obligation attention limit")
+    try:
+        curation_policy = frozen_request_policy() if attention_version == ATTENTION_VERSION else {}
+    except (TypeError, ValueError) as exc:
+        raise ProjectError("Invalid administrative curation policy") from exc
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8126,6 +8252,11 @@ async def start_session(
                 record["strategy_ids"],
                 diagnostics=cloud_research.billing_enabled(),
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
+                attention_snapshot=(
+                    attention_version == ATTENTION_VERSION
+                    and paired_scheduler
+                    and not frozen_session_settings.get("brainstorm_mode")
+                ),
             )
             # Historical obligations are bounded for provider context, not for
             # research admission. Omitted IDs/counts remain frozen in the session
@@ -8154,6 +8285,17 @@ async def start_session(
                     if iteration_policy == ADAPTIVE_POLICY_VERSION:
                         record["iteration_policy_version"] = iteration_policy
                         record["iteration_policy_config"] = adaptive_policy_config()
+                    if attention_version == ATTENTION_VERSION:
+                        record["obligation_attention"] = {
+                            "version": attention_version,
+                            "active_limit": attention_limit,
+                            "model_curation_enabled": curation_policy.get("enabled", False),
+                            "request_policy": curation_policy,
+                            "model": os.environ.get(
+                                "SIGMA_OBLIGATION_CURATION_MODEL", "gpt-6-luna"
+                            ),
+                            "effort": os.environ.get("SIGMA_OBLIGATION_CURATION_EFFORT", "low"),
+                        }
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -10329,6 +10471,12 @@ def _agent_context(
         None,
     )
     original_obligations: list[dict[str, Any]] = []
+    attention_config = record.get("obligation_attention")
+    attention_enabled = (
+        isinstance(attention_config, dict)
+        and attention_config.get("version") == ATTENTION_VERSION
+        and record.get("obligation_lifecycle_version") == 1
+    )
     obligations, omitted_obligation_count, omitted_obligation_ids = _obligation_ledger(
         artifacts,
         pending_investigation,
@@ -10337,6 +10485,7 @@ def _agent_context(
         strategy_id=strategy_id,
         prior_obligations=prior_session_obligations,
         full_omission_ids=True,
+        unbounded_for_admission=attention_enabled,
         audit_originals=original_obligations,
         identity_path=record.get("project_path")
         if record.get("obligation_id_format") == "compact-v1"
@@ -10349,6 +10498,94 @@ def _agent_context(
         and not item.get("text_complete", True)
         for item in obligations
     )
+    attention_diagnostic = None
+    curation_checkpoint = None
+    curation_ledger: list[dict[str, Any]] = []
+    if attention_enabled and isinstance(attention_config, dict):
+        if attention_config.get("model_curation_enabled") is True:
+            curation_ledger = deepcopy(obligations)
+        curation_checkpoint = deterministic_curation(obligations)
+        # Only an already-authorized, targeted human intervention can override
+        # administrative attention; no model text can activate this command.
+        targeted_guidance = (
+            _guidance_for_target(record, strategy_id, role) if isinstance(strategy_id, str) else []
+        )
+        reactivated = frozenset(
+            match.group(1)
+            for guidance in targeted_guidance
+            if (
+                match := re.fullmatch(
+                    r"(?i:reactivate obligation) ([A-Za-z0-9_.:-]{1,128})",
+                    guidance["text"].strip(),
+                )
+            )
+            and any(
+                row["obligation_id"] == match.group(1)
+                and row.get("status") in obligation_lifecycle.OPEN_STATES
+                for row in obligations
+            )
+        )
+        proposed_checkpoint = curation_checkpoint
+        prioritized_ids: frozenset[str] = frozenset()
+        deprioritized_ids: frozenset[str] = frozenset()
+        curation_source = "deterministic"
+        if attention_config.get("model_curation_enabled") is True:
+            attempt = next(
+                (
+                    item
+                    for item in reversed(record.get("obligation_curation_attempts", []))
+                    if isinstance(item, dict)
+                    and item.get("strategy_id") == strategy_id
+                    and item.get("cycle") == cycle
+                ),
+                None,
+            )
+            if attempt is not None:
+                try:
+                    checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
+                        obligations, attempt, active_limit=attention_config["active_limit"]
+                    )
+                    proposed_checkpoint = checkpoint
+                    curation_source = "validated_auxiliary"
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    curation_source = "deterministic_fallback"
+        curation_checkpoint = combine_checkpoints(
+            obligations, curation_checkpoint, proposed_checkpoint, protected_ids=reactivated
+        )
+        curated_rows, aliases = curated_dispatch_rows(obligations, curation_checkpoint)
+        # A request to prioritize an equivalent alias may prioritize its
+        # canonical note. Deprioritize only when every grouped member was
+        # explicitly authorized; never hide a human-reactivated obligation.
+        prioritized_ids = frozenset(aliases.get(item, item) for item in prioritized_ids)
+        deprioritized_ids = (
+            frozenset(
+                item
+                for item in deprioritized_ids
+                if item not in aliases
+                and all(
+                    alias in deprioritized_ids
+                    for alias, canonical in aliases.items()
+                    if canonical == item
+                )
+            )
+            - prioritized_ids
+            - reactivated
+        )
+        obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
+            curated_rows,
+            active_limit=attention_config["active_limit"],
+            prioritized_ids=prioritized_ids,
+            deprioritized_ids=deprioritized_ids,
+            protected_ids=reactivated,
+        )
+        attention_diagnostic["human_reactivated_ids"] = sorted(reactivated)
+        attention_diagnostic["curation_source"] = curation_source
+        omitted_obligation_ids.extend(sorted(aliases))
+        omitted_obligation_count = len(omitted_obligation_ids)
+        attention_diagnostic["available_ledger_count"] += len(aliases)
+        attention_diagnostic["open_count"] += len(aliases)
+        attention_diagnostic["alias_count"] = len(aliases)
+        attention_diagnostic["curation_operation_id"] = curation_checkpoint["operation_id"]
     # The full text remains in saved research; text_complete=False explicitly
     # prohibits treating a bounded extract as a complete obligation.
     strategy_snapshot, omitted_strategy_count, omitted_strategy_ids = _compact_strategy_snapshot(
@@ -10705,6 +10942,13 @@ def _agent_context(
         "obligation_ids": omitted_obligation_ids[:MAX_CONTEXT_OMISSION_POINTERS],
         "reason": "recent unresolved obligations take priority; older unresolved and lower-priority dispositions may be omitted from this packet but remain open in saved research",
     }
+    if attention_diagnostic is not None:
+        manifest["obligation_attention"] = attention_diagnostic
+        manifest["omitted_obligations"]["reason"] = (
+            "Attention projection only; omitted obligations remain in saved scientific history."
+        )
+        context.pop("outstanding_obligations", None)
+        manifest["outstanding_obligations_location"] = "obligation_ledger"
     manifest["incomplete_unresolved_obligations"] = {
         "count": incomplete_unresolved_count,
         "reason": "bounded extracts omit parts of the original text; no truncated item is a complete reviewed obligation",
@@ -10777,6 +11021,8 @@ def _agent_context(
         else prior_session_findings,
     )
     dispatch.original_obligations = original_obligations
+    dispatch.obligation_curation_ledger = curation_ledger
+    dispatch.obligation_curation_checkpoint = curation_checkpoint
     dispatch.omission_metadata = {
         key: deepcopy(value) for key, value in manifest.items() if key.startswith("omitted_")
     }
@@ -14646,6 +14892,8 @@ def _portfolio_has_pending_reservation(
     return any(
         step.get("status") == "running" and step.get("id") != exclude_step_id
         for step in record.get("steps", [])
+    ) or any(
+        item.get("status") == "running" for item in record.get("obligation_curation_attempts", [])
     )
 
 
@@ -14730,6 +14978,10 @@ async def _portfolio_role_call(
             "Selected model is no longer available; session paused before a new call: "
             f"{str(exc).strip() or 'preflight timed out'}"[:500]
         ) from exc
+    if role == "investigator":
+        from sigma.research_curation_service import service_optional_curation
+
+        await service_optional_curation(path, session_id, strategy_id, cycle, state_lock)
     tools = await asyncio.to_thread(execution_capabilities)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
@@ -18723,6 +18975,7 @@ def _prior_session_obligations_index(
     *,
     diagnostics: bool = False,
     legacy_wire: bool = False,
+    attention_snapshot: bool = False,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -18732,6 +18985,17 @@ def _prior_session_obligations_index(
     dict[str, list[dict[str, str]]],
 ]:
     """Freeze scoped unresolved obligations from completed history for this session."""
+    attention_snapshot = attention_snapshot and not legacy_wire
+    count_limit = (
+        MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY
+        if attention_snapshot
+        else MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY
+    )
+    byte_limit = (
+        MAX_ATTENTION_PRIOR_OBLIGATION_BYTES
+        if attention_snapshot
+        else MAX_PRIOR_OBLIGATION_CONTEXT_BYTES
+    )
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, [], {}, {}, {}
     selected: list[dict[str, Any]] = []
@@ -18776,6 +19040,7 @@ def _prior_session_obligations_index(
         unresolved = [
             item for item in ledger if item.get("status") in obligation_lifecycle.OPEN_STATES
         ]
+        wanted: set[str] = set()
         if not legacy_wire:
             # Retain the already-supported prerequisite rows before dependents.
             # If the bounded snapshot omits one, it remains visibly unavailable.
@@ -18796,10 +19061,37 @@ def _prior_session_obligations_index(
             ]
         else:
             prerequisites = []
-        unresolved.sort(
-            key=lambda item: (item.get("source_artifact_count", 0), item.get("obligation_id", "")),
-            reverse=True,
-        )
+        order = {item["obligation_id"]: index for index, item in enumerate(ledger)}
+        if attention_snapshot:
+            # Reserve room for each strategy rather than filling the entire
+            # historical pool with the first branch. Admission priorities are
+            # separate from the chronological ordering used by dispatch.
+            branch_byte_limit = byte_limit // max(1, len(set(strategy_ids)))
+            selected_before = len(selected)
+
+            def priority(
+                item: dict[str, Any], wanted: set[str] = wanted, order: dict[str, int] = order
+            ) -> tuple[bool, int]:
+                importance = item.get("importance")
+                protected = (
+                    item["obligation_id"] in wanted
+                    or not item.get("text_complete", True)
+                    or isinstance(importance, dict)
+                    and importance.get("level") == "objective_blocking"
+                )
+                return not protected, -order[item["obligation_id"]]
+
+            unresolved.sort(key=priority)
+        else:
+            branch_byte_limit = byte_limit
+            selected_before = 0
+            unresolved.sort(
+                key=lambda item: (
+                    item.get("source_artifact_count", 0),
+                    item.get("obligation_id", ""),
+                ),
+                reverse=True,
+            )
         for obligation in [*prerequisites, *unresolved]:
             compact = {
                 "obligation_id": obligation["obligation_id"],
@@ -18869,7 +19161,7 @@ def _prior_session_obligations_index(
             )
             if (
                 len([item for item in selected if item.get("strategy_id") == strategy_id])
-                >= MAX_PRIOR_SESSION_OBLIGATIONS_PER_STRATEGY
+                >= count_limit
             ):
                 omitted_count += 1
                 omitted_ids.append(compact["obligation_id"])
@@ -18883,16 +19175,19 @@ def _prior_session_obligations_index(
                         }
                     )
                 continue
-            if _json_bytes([*selected, compact]) > MAX_PRIOR_OBLIGATION_CONTEXT_BYTES:
+            if _json_bytes([*selected[selected_before:], compact]) > branch_byte_limit:
                 # Keep every obligation's full text and scope when repeated
                 # provenance pointers, rather than the obligations themselves,
                 # are what exceed the frozen context budget. The complete
                 # references remain in their durable source artifacts; this
                 # snapshot keeps the first and latest pointers and records how
                 # many intermediate pointers were compacted.
-                selected = [_compact_prior_obligation_references(item) for item in selected]
+                selected[selected_before:] = [
+                    _compact_prior_obligation_references(item)
+                    for item in selected[selected_before:]
+                ]
                 compact = _compact_prior_obligation_references(compact)
-            if _json_bytes([*selected, compact]) > MAX_PRIOR_OBLIGATION_CONTEXT_BYTES:
+            if _json_bytes([*selected[selected_before:], compact]) > branch_byte_limit:
                 omitted_count += 1
                 omitted_ids.append(compact["obligation_id"])
                 omitted_by_strategy[strategy_id] = omitted_by_strategy.get(strategy_id, 0) + 1
@@ -18906,6 +19201,10 @@ def _prior_session_obligations_index(
                     )
                 continue
             selected.append(compact)
+        if attention_snapshot:
+            selected[selected_before:] = sorted(
+                selected[selected_before:], key=lambda item: order[item["obligation_id"]]
+            )
     if diagnostics:
         try:
             from sigma.sponsor_diagnostics import record as write_diagnostic

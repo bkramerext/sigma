@@ -107,3 +107,63 @@ cross-turn evidence dependency fingerprints. Semantic equivalence beyond exact
 scoped question/condition identity, actual provider-wire acceptance, and full
 adaptive recovery/negative cases remain to be verified under #978. Do not claim
 research-quality improvement from policy fixtures.
+
+
+## #979 obligation attention (opt-in, under implementation)
+
+`SIGMA_OBLIGATION_ATTENTION=attention-v1` freezes the version and
+`SIGMA_OBLIGATION_ATTENTION_LIMIT` (default 48) at paired session creation.
+The attention service receives the complete available strategy ledger before the
+normal count cap, selects dispatch copies, and records omission counts and reasons.
+Critical objective blockers, current Investigator requirements, incomplete notes,
+transitive prerequisites and retractions are protected through the soft byte
+budget. The hard whole-request guard is unchanged. Attention never changes
+scientific status or grants closure authority. The existing prior-session frozen
+snapshot is still bounded; its separately disclosed omissions are not recovered
+by this initial projection. The synthetic 199-row case and production wire
+fixture are not empirical quality evidence. Model-assisted grouping, durable
+administrative operations, source reopening and full historical retrieval remain
+outstanding.
+
+The opt-in historical snapshot now has a distinct saved-pool ceiling of 512
+rows per strategy and approximately 1 MB total shared evenly across strategies.
+It prioritizes critical items and dependencies before routine history, restores
+chronological ordering before dispatch, and retains existing omission accounting.
+Legacy snapshots keep their original 24-row and 64 KB limits. The larger
+snapshot is not itself model context: the attention policy and hard wire guard
+still apply. A synthetic 199-row snapshot test checks this distinction. Routine
+dependency deferral is reversible when the prerequisite receives an
+accepted exact-wire disposition; critical obligations remain visible.
+
+### Optional administrative curation model
+
+The opt-in `SIGMA_OBLIGATION_MODEL_CURATION=true` setting freezes the
+model (default `gpt-6-luna`), effort (default `low`), and bounded request
+policy in the saved Session. Server configuration variables
+`SIGMA_CURATION_MAXIMUM_CALLS`, `SIGMA_CURATION_MINIMUM_CHANGED_ROWS`,
+`SIGMA_CURATION_MINIMUM_CYCLE_GAP`, `SIGMA_CURATION_MAXIMUM_ROWS`,
+`SIGMA_CURATION_MAXIMUM_PAYLOAD_BYTES` and
+`SIGMA_CURATION_OUTPUT_TOKEN_BOUND` override the reviewed defaults. This
+uses the current authorized provider, not a separate funding connection.
+Streaming transports reserve the reviewed model's full output ceiling.
+No administrative call can resolve a scientific obligation. Supported
+subsumption is restricted to exact explicitly parenthesized conjuncts of
+a proof requirement with identical scope, dependencies and evidence basis.
+Other proposed implications remain separate. An authorized targeted human
+intervention whose entire text is `Reactivate obligation ID` makes that
+open requirement and its dependencies visible for the next target dispatch.
+The accepted scientific ledger is unchanged.
+
+### Funding portability
+
+A project may move between authorized funding connections. Curation policy is
+frozen independently of funding: each new attempt records its original funding
+source, identity digest, provider mode, transport and resource reservation.
+The currently authorized connection is revalidated immediately before transport.
+A stopped Session may use the existing explicit provider-rebind operation;
+settled usage remains attributed to its original payer. Unknown sponsored
+liabilities follow the existing sponsored-retirement path, and uncertain
+unmetered local Personal calls keep their original history without transferring
+their token hold to new sponsor funding. Neither a new funding source nor
+a provider error replays an ambiguous historical auxiliary request. Existing
+hard-ledger and unresolved paid-liability guards still apply.

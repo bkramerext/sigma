@@ -1,0 +1,549 @@
+"""Provider-free attention projection tests; integration remains in #979."""
+
+import json
+import os
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from research_sessions_part1 import (
+    REAL_CLIENT,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+
+from sigma import chat, research_curation_service, research_sessions
+from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
+from sigma.research_context_budget import compact_dispatch_context
+from sigma.research_obligation_attention import dispatch_projection, project_attention
+
+
+def row(identifier, **fields):
+    return {
+        "obligation_id": identifier,
+        "text": f"Research requirement {identifier}",
+        "status": "unresolved",
+        "text_complete": True,
+        **fields,
+    }
+
+
+class AttentionTests(unittest.TestCase):
+    def test_projection_does_not_mutate_or_close_authoritative_rows(self):
+        ledger = [
+            row("critical", importance={"level": "objective_blocking"}),
+            row("admin", kind="administrative", importance={"level": "nonblocking_followup"}),
+            row("unknown"),
+            row("dependency"),
+            row(
+                "current",
+                depends_on=["dependency"],
+                epistemic_status="current_investigator_open_obligation",
+            ),
+            row("closed", status="addressed"),
+        ]
+        before = deepcopy(ledger)
+        result = project_attention(ledger, active_limit=2)
+        self.assertEqual(ledger, before)
+        self.assertEqual(result.active_ids, ("critical", "dependency", "current"))
+        self.assertEqual(result.protected_overflow, 1)
+        self.assertEqual(
+            {item.obligation_id: item.state for item in result.entries},
+            {
+                "critical": "active",
+                "admin": "deprioritized",
+                "unknown": "deferred",
+                "dependency": "active",
+                "current": "active",
+            },
+        )
+
+    def test_human_reactivation_preserves_blocked_and_unknown_requirements(self):
+        ledger = [
+            row("older", status="blocked", depends_on=["prerequisite"]),
+            row("prerequisite"),
+            row("newer"),
+            row("uncertain", status="unknown"),
+        ]
+        selected, _, diagnostic = dispatch_projection(
+            ledger, active_limit=1, protected_ids=frozenset({"older"})
+        )
+        self.assertEqual(
+            {item["obligation_id"] for item in selected},
+            {"older", "prerequisite", "uncertain"},
+        )
+        self.assertEqual(diagnostic["protected_overflow"], 1)
+        self.assertEqual(ledger[0]["status"], "blocked")
+
+    def test_onp_shaped_capacity_does_not_delete_history(self):
+        ledger = [row(f"o{n}") for n in range(1, 152)]
+        ledger.extend(
+            row(
+                f"o{n}",
+                kind="administrative",
+                importance={"level": "nonblocking_followup"},
+            )
+            for n in range(152, 200)
+        )
+        before = deepcopy(ledger)
+        result = project_attention(ledger)
+        self.assertEqual(len(result.entries), 199)
+        self.assertEqual(len(result.active_ids), 48)
+        self.assertEqual(sum(item.state == "deprioritized" for item in result.entries), 48)
+        self.assertEqual(ledger, before)
+
+    def test_ambiguous_admin_and_incomplete_text_are_not_low_value(self):
+        ledger = [
+            row("unknown-admin", kind="administrative"),
+            row(
+                "incomplete",
+                kind="administrative",
+                importance={"level": "nonblocking_followup"},
+                text_complete=False,
+            ),
+        ]
+        self.assertEqual(project_attention(ledger).active_ids, ("unknown-admin", "incomplete"))
+
+    def test_soft_budget_retains_protected_and_transitive_prerequisites(self):
+        ledger = [
+            row("root", status="addressed"),
+            row("middle", status="addressed", depends_on=["root"]),
+            row(
+                "critical",
+                depends_on=["middle"],
+                text="x" * 4000,
+                importance={"level": "objective_blocking"},
+            ),
+            row("routine", text="y" * 4000),
+        ]
+        selected, _, diagnostic = dispatch_projection(ledger, active_limit=2)
+        context = {
+            "scheduler_version": 2,
+            "obligation_ledger": selected,
+            "context_manifest": {"obligation_attention": diagnostic},
+        }
+        compact_dispatch_context(context, limit=8192)
+        self.assertTrue(
+            {"root", "middle", "critical"}
+            <= {item["obligation_id"] for item in context["obligation_ledger"]}
+        )
+        self.assertEqual(ledger[0]["status"], "addressed")
+        self.assertEqual(ledger[2]["status"], "unresolved")
+
+    def test_defer_until_supported_prerequisite_without_closing(self):
+        ledger = [
+            row("prerequisite"),
+            row("dependent", status="blocked", depends_on=["prerequisite"]),
+            row(
+                "critical",
+                depends_on=["prerequisite"],
+                importance={"level": "objective_blocking"},
+            ),
+        ]
+        original = deepcopy(ledger)
+        projection = project_attention(ledger, active_limit=3)
+        entries = {item.obligation_id: item for item in projection.entries}
+        self.assertEqual(entries["dependent"].state, "deferred")
+        self.assertEqual(entries["dependent"].reopening_ids, ("prerequisite",))
+        self.assertEqual(entries["critical"].state, "active")
+        self.assertEqual(entries["prerequisite"].state, "active")
+        self.assertEqual(ledger, original)
+        ledger[0]["status"] = "addressed"
+        self.assertNotIn("dependent", project_attention(ledger).active_ids)
+        ledger[0]["justification_status"] = "accepted_exact_wire"
+        self.assertIn("dependent", project_attention(ledger).active_ids)
+        self.assertEqual(ledger[1]["status"], "blocked")
+        ledger[0]["status"] = "unresolved"
+        self.assertNotIn("dependent", project_attention(ledger).active_ids)
+
+    def test_history_snapshot_retains_199_rows_before_attention_projection(self):
+        ledger = [row(f"o{n}") for n in range(1, 200)]
+        ledger[0]["importance"] = {"level": "objective_blocking"}
+        with (
+            patch.object(research_sessions, "_all", return_value=[]),
+            patch.object(research_sessions, "_obligation_ledger", return_value=(ledger, 0, [])),
+        ):
+            legacy, legacy_omitted, *_ = research_sessions._prior_session_obligations_index(
+                "/unused", "current", ["strategy"]
+            )
+            frozen, omitted, *_ = research_sessions._prior_session_obligations_index(
+                "/unused", "current", ["strategy"], attention_snapshot=True
+            )
+        self.assertEqual(len(legacy), 24)
+        self.assertEqual(legacy_omitted, 175)
+        self.assertEqual(len(frozen), 199)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(
+            [item["obligation_id"] for item in frozen],
+            [item["obligation_id"] for item in ledger],
+        )
+        selected, omitted_ids, _ = dispatch_projection(frozen, active_limit=48)
+        self.assertEqual(len(selected), 48)
+        self.assertEqual(len(omitted_ids), 151)
+        self.assertIn("o1", {item["obligation_id"] for item in selected})
+
+    def test_invalid_identity_or_cap_rejected(self):
+        with self.assertRaises(ValueError):
+            project_attention([row("same"), row("same")])
+        with self.assertRaises(ValueError):
+            project_attention([row("a")], protected_ids=frozenset({"foreign"}))
+        with self.assertRaises(ValueError):
+            project_attention([row("a")], active_limit=0)
+
+
+class CurationRecoveryTests(unittest.TestCase):
+    def test_restart_abandons_only_auxiliary_liability_and_preserves_integrity_errors(self):
+        for other_blocker in ("role_unknown", "integrity_error", None):
+            with self.subTest(other_blocker=other_blocker):
+                ledger = new_ledger(
+                    call_limit=8,
+                    input_token_limit=100_000,
+                    output_tokens_per_call=1024,
+                    cost_limit_usd=1,
+                    input_price_per_million=1,
+                    output_price_per_million=2,
+                )
+                auxiliary = reserve_before_dispatch(ledger, call_id="aux", request_body=b"test")
+                auxiliary["purpose"] = "obligation_curation"
+                if other_blocker == "role_unknown":
+                    reserve_before_dispatch(
+                        ledger, call_id="role", request_body=b"role", allow_concurrent=True
+                    )
+                    mark_unknown(ledger, call_id="role")
+                elif other_blocker == "integrity_error":
+                    ledger["blocked_reason"] = "Prior usage-bound violation"
+                before = totals(ledger)
+                record = {
+                    "hard_budget_ledger": ledger,
+                    "obligation_curation_attempts": [
+                        {
+                            "request_id": "aux",
+                            "status": "running",
+                            "attempt_status": "dispatched_unknown",
+                        }
+                    ],
+                }
+                research_curation_service.recover_interrupted_curation(record)
+                after = totals(ledger)
+                attempt = record["obligation_curation_attempts"][0]
+                self.assertEqual(attempt["status"], "fallback")
+                self.assertEqual(attempt["attempt_status"], "unknown")
+                self.assertEqual(
+                    before["cost_usd_used_or_reserved"], after["cost_usd_used_or_reserved"]
+                )
+                self.assertEqual(
+                    before["calls_including_unknown"], after["calls_including_unknown"]
+                )
+                if other_blocker is None:
+                    self.assertIsNone(ledger["blocked_reason"])
+                    self.assertEqual(auxiliary["status"], "unknown_curation_abandoned")
+                else:
+                    self.assertEqual(ledger["blocked_reason"], before["blocked_reason"])
+                checkpoint = deepcopy(record)
+                research_curation_service.recover_interrupted_curation(record)
+                self.assertEqual(record, checkpoint)
+
+
+class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auxiliary_model_call_is_metered_and_applied_in_real_session(self):
+        await self._run_auxiliary_case("valid")
+
+    async def test_auxiliary_rejection_invalid_response_and_unknown_delivery(self):
+        for scenario in ("invalid", "quota", "timeout"):
+            with self.subTest(scenario=scenario):
+                await self._run_auxiliary_case(scenario)
+
+    async def _run_auxiliary_case(self, scenario):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "curation.sigma"
+            view, strategy, credential, config = await setup(path)
+            ledger = [
+                row(
+                    f"o{n:02}",
+                    strategy_id=strategy.id,
+                    source_refs=[
+                        {
+                            "project_id": view.project.id,
+                            "strategy_id": strategy.id,
+                            "artifact_id": f"source-{n}",
+                        }
+                    ],
+                )
+                for n in range(20)
+            ]
+            requests = []
+            auxiliary_requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                name = payload["text"]["format"]["name"]
+                context = json.loads(payload["input"])
+                if name == "administrative_obligation_curation":
+                    auxiliary_requests.append(context)
+                    if scenario == "quota":
+                        return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
+                    if scenario == "timeout":
+                        raise httpx.ReadTimeout("fixture delivery uncertain", request=request)
+                    candidate = next(
+                        item for item in context["obligations"] if item["obligation_id"] == "o00"
+                    )
+                    output = {
+                        "base_revision": context["base_revision"],
+                        "groups": [],
+                        "attention": [
+                            {
+                                "operation": "addressed" if scenario == "invalid" else "prioritize",
+                                "obligation_id": "o00",
+                                "exact_text": candidate["text"],
+                                "rationale": "Consider the older feasible research requirement.",
+                            }
+                        ],
+                    }
+                else:
+                    role = name.removeprefix("research_")
+                    requests.append((role, context))
+                    output = (
+                        investigation(context["cycle"])
+                        if role == "investigator"
+                        else skeptic(context["cycle"])
+                    )
+                return httpx.Response(200, json=provider_response(output))
+
+            limits = {
+                **research_sessions.NEW_DEFAULT_LIMITS,
+                "maximum_estimated_cost_usd": 10.0,
+                "maximum_input_tokens_per_session": 600_000,
+            }
+            research_sessions.save_limits(str(path), limits)
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
+                        "SIGMA_OBLIGATION_ATTENTION_LIMIT": "5",
+                        "SIGMA_OBLIGATION_MODEL_CURATION": "true",
+                        "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-luna",
+                        "SIGMA_OBLIGATION_CURATION_EFFORT": "low",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    research_curation_service,
+                    "models",
+                    new=AsyncMock(
+                        return_value={"models": [{"id": "gpt-6-luna", "availability": "available"}]}
+                    ),
+                ),
+                patch.object(
+                    research_sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                await wait_for(path, session["id"])
+                saved = research_sessions._read(str(path), session["id"])
+            self.assertEqual(len(auxiliary_requests), 1)
+            attempt = saved["obligation_curation_attempts"][0]
+            self.assertEqual(attempt["status"], "completed" if scenario == "valid" else "fallback")
+            expected_attempt = {
+                "valid": "settled",
+                "invalid": "settled",
+                "quota": "rejected",
+                "timeout": "unknown",
+            }[scenario]
+            self.assertEqual(attempt["attempt_status"], expected_attempt)
+            if scenario in {"valid", "invalid"}:
+                self.assertEqual(attempt["token_usage"]["input_tokens"], 120)
+            else:
+                self.assertNotIn("token_usage", attempt)
+            reservation = next(
+                item
+                for item in saved["hard_budget_ledger"]["calls"]
+                if item["call_id"] == attempt["request_id"]
+            )
+            self.assertEqual(reservation["purpose"], "obligation_curation")
+            expected_reservation = (
+                "unknown_curation_abandoned" if scenario == "timeout" else expected_attempt
+            )
+            self.assertEqual(reservation["status"], expected_reservation)
+            if scenario == "timeout":
+                self.assertGreater(reservation["cost_bound_usd"], 0)
+                self.assertGreater(reservation["output_token_reservation"], 0)
+                self.assertIsNone(saved["hard_budget_ledger"]["blocked_reason"])
+            if scenario == "quota":
+                self.assertEqual(reservation["cost_bound_usd"], 0)
+            self.assertEqual(saved["prior_session_obligations"], ledger)
+            first = next(context for role, context in requests if role == "investigator")
+            second = next(
+                context
+                for role, context in requests
+                if role == "investigator" and context["cycle"] == 2
+            )
+            self.assertNotIn("o00", {item["obligation_id"] for item in first["obligation_ledger"]})
+            second_ids = {item["obligation_id"] for item in second["obligation_ledger"]}
+            self.assertEqual("o00" in second_ids, scenario == "valid")
+            self.assertEqual(
+                second["context_manifest"]["obligation_attention"]["curation_source"],
+                "validated_auxiliary" if scenario == "valid" else "deterministic_fallback",
+            )
+
+    async def test_attention_opt_in_changes_actual_wire_not_frozen_scientific_history(self):
+        with TemporaryDirectory() as directory:
+            counts = {}
+            for version in ("legacy-v1", "attention-v1"):
+                path = Path(directory) / f"{version}.sigma"
+                view, strategy, credential, config = await setup(path)
+                ledger = [
+                    row(
+                        f"o{n}",
+                        strategy_id=strategy.id,
+                        text=(
+                            "Check whether x is finite"
+                            if n == 5
+                            else "Verify whether x is finite"
+                            if n == 6
+                            else f"Research requirement o{n}"
+                        ),
+                        source_refs=[
+                            {
+                                "project_id": view.project.id,
+                                "strategy_id": strategy.id,
+                                "artifact_id": f"source-{n}",
+                            }
+                        ],
+                        kind="administrative" if n == 1 else "substantive",
+                        importance={
+                            "level": (
+                                "nonblocking_followup"
+                                if n == 1
+                                else "objective_blocking"
+                                if n == 2
+                                else "undetermined"
+                            )
+                        },
+                    )
+                    for n in range(1, 7)
+                ]
+                requests = []
+
+                async def handler(request, requests=requests):
+                    payload = json.loads(request.content)
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    context = json.loads(payload["input"])
+                    requests.append((role, context))
+                    output = investigation(1) if role == "investigator" else skeptic(1)
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_OBLIGATION_ATTENTION": version,
+                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "3",
+                            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        },
+                    ),
+                    patch.object(
+                        research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                    ),
+                    patch.object(
+                        research_sessions, "configuration", new=AsyncMock(return_value=config)
+                    ),
+                    patch.object(
+                        research_sessions,
+                        "_prior_session_obligations_index",
+                        return_value=(ledger, 0, [], {}, {}, {}),
+                    ),
+                    patch(
+                        "sigma.research_sessions.httpx.AsyncClient",
+                        side_effect=lambda **kwargs: REAL_CLIENT(
+                            transport=httpx.MockTransport(handler), **kwargs
+                        ),
+                    ),
+                    patch.object(
+                        chat,
+                        "respond",
+                        new=AsyncMock(
+                            return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                        ),
+                    ),
+                    patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                    patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                ):
+                    session = await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                    )
+                    await wait_for(path, session["id"])
+                    saved = research_sessions._read(str(path), session["id"])
+                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(saved["prior_session_obligations"], ledger)
+                self.assertEqual(len(requests), 2)
+                context = requests[0][1]
+                ids = [item["obligation_id"] for item in context["obligation_ledger"]]
+                counts[version] = len(ids)
+                self.assertIn("o2", ids)
+                self.assertEqual(len(ids), len(set(ids)))
+                if version == "attention-v1":
+                    self.assertNotIn("o1", ids)
+                    self.assertNotIn("o6", ids)
+                    self.assertIn("o5", ids)
+                    self.assertNotIn("outstanding_obligations", context)
+                    checkpoint = saved["steps"][0]["provider_input_audit"][
+                        "obligation_curation_checkpoint"
+                    ]
+                    self.assertEqual(checkpoint["groups"][0]["canonical_id"], "o5")
+                    self.assertEqual(checkpoint["groups"][0]["alias_ids"], ["o6"])
+                    self.assertEqual(
+                        context["context_manifest"]["obligation_attention"]["alias_count"], 1
+                    )
+                    self.assertEqual(context["obligation_ledger_omitted_count"], 3)
+                    self.assertEqual(saved["obligation_attention"]["active_limit"], 3)
+                    self.assertEqual(
+                        context["context_manifest"]["obligation_attention"]["deprioritized_count"],
+                        1,
+                    )
+            self.assertEqual(counts, {"legacy-v1": 6, "attention-v1": 3})
+
+
+if __name__ == "__main__":
+    unittest.main()
