@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from bounded_arm_external_fixture import ExternalGuardProbe
 from provider_replay import ReplayMismatch, request_digest
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
@@ -42,6 +43,7 @@ class BoundedWireFixture:
     read: Reader
     validate: Validator
     overrun_purpose: str | None = None
+    external_probe: ExternalGuardProbe | None = None
     observations: list[ObservedWire] = field(default_factory=list)
 
     def _require(self, condition: bool, detail: str) -> None:
@@ -155,13 +157,10 @@ class BoundedWireFixture:
                         output["prior_opportunity_outcome"] = None
                 if "context_retrieval_results" in context:
                     output["context_requests"] = []
-                if purpose == "investigator":
-                    # A proposal is not authorization to execute a tool.
-                    output["python_code"] = "print('bounded fixture must not execute')"
-                    self._require(
-                        not context.get("execution_tools"),
-                        "Bounded arm exposed external execution tools",
-                    )
+                if self.external_probe is not None:
+                    self.external_probe.assert_wire(context)
+                    if purpose == "investigator":
+                        self.external_probe.request_external_work(output)
             raw = provider_response(output)
         raw["usage"] = {
             "input_tokens": observation.input_tokens,
