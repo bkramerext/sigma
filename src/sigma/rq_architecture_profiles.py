@@ -108,6 +108,9 @@ def profiles() -> dict[str, Profile]:
         "iteration_schedule": Profile(iteration=True, schedule=True),
         "combined_deterministic": Profile(True, True, True, True),
         "combined_auxiliary": Profile(True, True, True, True, True),
+        "attention_v2": Profile(attention=True, attention_v2=True),
+        "combined_deterministic_v2": Profile(True, True, True, True, attention_v2=True),
+        "combined_auxiliary_v2": Profile(True, True, True, True, True, attention_v2=True),
     }
 
 

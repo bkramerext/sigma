@@ -13,6 +13,7 @@ from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
 from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
+from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -172,6 +173,98 @@ class MatchedRunTests(unittest.TestCase):
                 admission=admission,
                 result=result,
             )
+
+
+    def test_blind_review_binding_and_missing_trials(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        ledger = result["hard_budget_ledger"]
+        reserve_before_dispatch(ledger, call_id="role", request_body=b"role")
+        settle_after_response(ledger, call_id="role", input_tokens=12, output_tokens=4)
+        result.update(status="ended", calls_used=1)
+        result["steps"] = [
+            {
+                "id": "role",
+                "role": "investigator",
+                "status": "completed",
+                "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                "output": {"claim": "A finite counterexample", "model": "private"},
+            }
+        ]
+        result["artifacts"] = [
+            {"id": "finding", "claim": "A finite counterexample", "supervisor": "private"}
+        ]
+        envelope = make_packet(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        packet = envelope["packet"]
+        self.assertNotIn("private", str(packet))
+        self.assertNotIn("paired_control", str(packet))
+        self.assertEqual(ordered_packets([envelope]), [packet])
+        digest = envelope["private_binding"]["packet_sha256"]
+        assessments = [
+            {
+                "reviewer_id": "reviewer",
+                "reviewer_kind": "human",
+                "finding_id": "finding",
+                "kind": "correction",
+                "rigor": "supported",
+                "importance": "material",
+                "alignment": "objective",
+                "rationale": "Counterexample satisfies the finite assumptions.",
+                "evidence_ids": ["role"],
+                "reviewed_packet_sha256": digest,
+            }
+        ]
+        kwargs = {
+            "reviewer_packet_sha256": digest,
+            "reviewer_id": "reviewer",
+            "protocol": protocol,
+            "expected_protocol_sha256": protocol["sha256"],
+            "admission": admission,
+            "result": result,
+        }
+        evaluation = bind_review(envelope, assessments, **kwargs)["evaluation"]
+        self.assertEqual(evaluation["material_supported_objective_contributions"], 1)
+        self.assertEqual(evaluation["total_tokens"], 16)
+        changed = deepcopy(result)
+        changed["artifacts"][0]["claim"] = "Altered"
+        with self.assertRaises(ValueError):
+            bind_review(envelope, assessments, **{**kwargs, "result": changed})
+        with self.assertRaises(ValueError):
+            bind_review(envelope, assessments, **{**kwargs, "reviewer_id": "other"})
+        trial = {
+            "envelope": envelope,
+            "assessments": assessments,
+            **{key: kwargs[key] for key in (
+                "reviewer_packet_sha256", "reviewer_id", "admission", "result"
+            )},
+        }
+        report = compare_runs(protocol, protocol["sha256"], [trial])
+        self.assertEqual({row["status"] for row in report["runs"]}, {"ended", "missing"})
+        self.assertFalse(report["confirmatory_eligible"])
+        self.assertTrue(all(row["available_pairs"] == 0 for row in report["comparisons"]))
+        with self.assertRaises(ValueError):
+            compare_runs(protocol, protocol["sha256"], [trial, trial])
+        # A lost attempt inventory cannot be treated as complete metering.
+        lost = deepcopy(result)
+        lost["steps"] = []
+        rebound = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=lost,
+        )
+        self.assertIsNone(rebound["usage"]["reported_total_tokens"])
+        self.assertFalse(rebound["usage"]["attempt_inventory_complete"])
 
 
 if __name__ == "__main__":

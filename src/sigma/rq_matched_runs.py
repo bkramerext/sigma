@@ -4,14 +4,16 @@ The administrator captures the trusted queued record before dispatch and
 retains the frozen protocol digest independently. No provider, custody
 attestation, live execution authorization or scientific evaluator lives here.
 """
+
 from __future__ import annotations
 
 import math
 from collections import Counter
 from copy import deepcopy
-from typing import Any
+from typing import Any, TypeGuard
 
 from sigma import rq_benchmarks as rq
+from sigma import session_observability as obs
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 
@@ -81,12 +83,14 @@ _REQUIRED = (
 
 
 def _digest(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(
-        char in "0123456789abcdef" for char in value
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
     )
 
 
-def _integer(value: Any) -> bool:
+def _integer(value: Any) -> TypeGuard[int]:
     return type(value) is int and value >= 0
 
 
@@ -102,14 +106,16 @@ def _controls(record: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Matched experiments require a saved hard budget")
     budget = {key: ledger[key] for key in _BUDGET_FIELDS}
     if (
-        any(not _integer(budget[key]) or budget[key] == 0 for key in (
-            "call_limit", "input_token_limit", "output_tokens_per_call"
-        ))
+        any(
+            not _integer(budget[key]) or budget[key] == 0
+            for key in ("call_limit", "input_token_limit", "output_tokens_per_call")
+        )
         or not _amount(budget["cost_limit_usd"])
         or budget["cost_limit_usd"] == 0
-        or any(not _amount(budget[key]) for key in (
-            "input_price_per_million", "output_price_per_million"
-        ))
+        or any(
+            not _amount(budget[key])
+            for key in ("input_price_per_million", "output_price_per_million")
+        )
         or not _integer(record.get("duration_limit_minutes"))
         or not record["duration_limit_minutes"]
     ):
@@ -126,8 +132,10 @@ def _controls(record: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("Saved strategy roster does not match")
     settings = record["session_settings"]
-    if record.get("scheduler_version") != 2 or not isinstance(settings, dict) or (
-        settings.get("brainstorm_mode") is not False
+    if (
+        record.get("scheduler_version") != 2
+        or not isinstance(settings, dict)
+        or settings.get("brainstorm_mode") is not False
     ):
         raise ValueError("Matched product runs require the paired architecture")
     if (
@@ -136,15 +144,17 @@ def _controls(record: dict[str, Any]) -> dict[str, Any]:
         or budget["output_tokens_per_call"] != record.get("output_token_limit")
     ):
         raise ValueError("Saved hard budget disagrees with admission settings")
-    return deepcopy({
-        **{key: record.get(key) for key in _FIELDS},
-        "strategies": [
-            {key: row.get(key) for key in ("strategy_id", "strategy_title", "strategy_text")}
-            for row in runs
-        ],
-        "hard_budget": budget,
-        "review_rubric": rq.RUBRIC_VERSION,
-    })
+    return deepcopy(
+        {
+            **{key: record.get(key) for key in _FIELDS},
+            "strategies": [
+                {key: row.get(key) for key in ("strategy_id", "strategy_title", "strategy_text")}
+                for row in runs
+            ],
+            "hard_budget": budget,
+            "review_rubric": rq.RUBRIC_VERSION,
+        }
+    )
 
 
 def freeze_protocol(
@@ -217,7 +227,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     """
     ledger = record.get("hard_budget_ledger")
     if not isinstance(ledger, dict) or not isinstance(ledger.get("calls"), list):
-        raise ValueError("Missing authoritative budget inventory")
+        raise TypeError("Missing authoritative budget inventory")
     ids: set[str] = set()
     counts: Counter[str] = Counter()
     known_input = known_output = held_input = held_output = 0
@@ -226,14 +236,18 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     wire_complete = True
     for row in ledger["calls"]:
         if not isinstance(row, dict):
-            raise ValueError("Invalid budget row")
+            raise TypeError("Invalid budget row")
         identifier, status = row.get("call_id"), row.get("status")
         if not isinstance(identifier, str) or not identifier or identifier in ids:
             raise ValueError("Duplicate or missing call identity")
         ids.add(identifier)
         if status not in (
-            "settled", "rejected", "reserved", "unknown",
-            "unknown_supervisor_abandoned", "unknown_compiler_abandoned",
+            "settled",
+            "rejected",
+            "reserved",
+            "unknown",
+            "unknown_supervisor_abandoned",
+            "unknown_compiler_abandoned",
             "unknown_curation_abandoned",
         ) or not _amount(row.get("cost_bound_usd")):
             raise ValueError("Invalid saved budget status or amount")
@@ -261,15 +275,70 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         else:
             wire_complete = False
     bounds = totals(ledger)
-    # Calls_used excludes some auxiliaries; a missing ledger row cannot become
-    # a free call. Exact cross-inventory reconciliation is a separate gate.
-    missing = max(0, int(record.get("calls_used", 0)) - len(ids))
-    complete = not missing and len(ids) == counts["settled"] + counts["rejected"]
+    # Match every persisted attempt to exactly one reservation. Auxiliary
+    # requests have their own saved inventory, outside obs.attempts.
+    inventory, gap = obs.attempts(record)
+    complete_inventory = obs.inventory_complete(record, inventory, gap)
+    attempts: dict[str, tuple[str, dict[str, Any]]] = {}
+    for item in inventory:
+        if item.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = item.get("id") or item.get("attempt_id")
+        role = item.get("role")
+        if not isinstance(identifier, str) or identifier in attempts or not isinstance(role, str):
+            complete_inventory = False
+            continue
+        attempts[identifier] = (role, item)
+    auxiliary = record.get("obligation_curation_attempts", [])
+    if not isinstance(auxiliary, list):
+        raise TypeError("Invalid auxiliary attempt inventory")
+    for item in auxiliary:
+        if not isinstance(item, dict):
+            raise TypeError("Invalid auxiliary attempt")
+        if item.get("attempt_status") == "not_dispatched":
+            continue
+        identifier = item.get("request_id")
+        if not isinstance(identifier, str) or not identifier or identifier in attempts:
+            complete_inventory = False
+            continue
+        attempts[identifier] = ("obligation_curation", item)
+    missing = len(set(attempts) - ids) + gap
+    orphaned = len(ids - set(attempts))
+    complete_inventory = complete_inventory and not missing and not orphaned
+    usage_consistent = True
+    by_role: dict[str, Any] = {}
+    for row in ledger["calls"]:
+        role, item = attempts.get(row["call_id"], ("unattributed", {}))
+        group = by_role.setdefault(
+            role, {"attempts": 0, "settled_tokens": 0, "held_cost_usd": 0.0, "cost_usd": 0.0}
+        )
+        group["attempts"] += 1
+        if row["status"] == "settled":
+            raw = item.get("token_usage")
+            if (
+                not isinstance(raw, dict)
+                or raw.get("input_tokens") != row["input_tokens"]
+                or raw.get("output_tokens") != row["output_tokens"]
+            ):
+                usage_consistent = False
+            group["settled_tokens"] += row["input_tokens"] + row["output_tokens"]
+            group["cost_usd"] += row["cost_bound_usd"]
+        elif row["status"] != "rejected":
+            group["held_cost_usd"] += row["cost_bound_usd"]
+    complete = (
+        complete_inventory
+        and usage_consistent
+        and len(ids) == counts["settled"] + counts["rejected"]
+    )
     reported_complete = complete and counts["rejected"] == 0
     return {
         "attempts": len(ids),
         "status_counts": dict(counts),
         "missing_budget_attempts_lower_bound": missing,
+        "unmatched_reservations": orphaned,
+        "attempt_inventory_complete": complete_inventory,
+        "settled_usage_consistent": usage_consistent,
+        "by_role": by_role,
         "known_input_tokens": known_input,
         "known_output_tokens": known_output,
         "reported_total_tokens": known_input + known_output if reported_complete else None,
@@ -279,7 +348,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         "held_output_tokens": held_output,
         "held_cost_usd": round(held_cost, 9),
         "known_request_body_bytes": wire_bytes,
-        "request_body_bytes": wire_bytes if wire_complete and not missing else None,
+        "request_body_bytes": wire_bytes if wire_complete and complete_inventory else None,
         "bounds": bounds,
         "actual_charge_usd": None,
         "qualification": "Ledger settlement, not invoice; offline fixture usage is not live usage.",
