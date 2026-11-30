@@ -141,10 +141,7 @@ def freeze_arm(name: str, controls: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Missing matched hard budget")
     if any(type(value) is not int or value < 1 for value in budget.values()):
         raise ValueError("Invalid matched hard budget")
-    if any(
-        not isinstance(controls[key], str) or not controls[key]
-        for key in ("model", "effort")
-    ):
+    if any(not isinstance(controls[key], str) or not controls[key] for key in ("model", "effort")):
         raise ValueError("Invalid frozen model configuration")
     from copy import deepcopy
 
