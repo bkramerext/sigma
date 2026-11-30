@@ -52,9 +52,7 @@ def _digest(value: Any) -> str:
 
 
 def _local_artifacts(record: Mapping[str, Any], strategy_id: str) -> list[dict[str, Any]]:
-    return [
-        item for item in record.get("artifacts", []) if item.get("strategy_id") == strategy_id
-    ]
+    return [item for item in record.get("artifacts", []) if item.get("strategy_id") == strategy_id]
 
 
 def _selected(artifact: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -99,9 +97,7 @@ def _retrieval_dependencies(
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
             continue
-        for row in (step.get("provider_input_audit") or {}).get(
-            "context_retrieval_outcomes", []
-        ):
+        for row in (step.get("provider_input_audit") or {}).get("context_retrieval_outcomes", []):
             request_id = row.get("request_id")
             if not isinstance(request_id, str) or not request_id:
                 continue
@@ -197,8 +193,19 @@ def build_checkpoint(
         seen.add(candidate.identity)
         candidates.append(candidate)
 
+    # Do not let an unstructured fallback erase an explicit evidence dependency.
+    structured_questions = {
+        suggestion.question.strip()
+        for role_output in (output, investigation)
+        for raw in role_output.get("next_opportunities", [])[:2]
+        if (suggestion := OpportunitySuggestion.model_validate(raw)).dependency_request_id
+    }
     feedback = output.get("computation_feedback")
-    if isinstance(feedback, dict) and feedback.get("next_test") == output.get("next_question"):
+    if (
+        isinstance(feedback, dict)
+        and feedback.get("next_test") == output.get("next_question")
+        and str(feedback.get("next_test", "")).strip() not in structured_questions
+    ):
         add(
             "discriminate",
             feedback["next_test"],
@@ -226,7 +233,7 @@ def build_checkpoint(
                 dependency,
             )
     question = output.get("next_question", "")
-    if question.strip():
+    if question.strip() and question.strip() not in structured_questions:
         add(
             "deepen",
             question,
@@ -304,10 +311,10 @@ def build_checkpoint(
 
 def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> str | None:
     """Validate the saved proposal without reranking or calling a provider."""
-    if (
-        checkpoint.get("policy_version") != POLICY_VERSION
-        or checkpoint.get("basis_step_ids") != [pair.investigator.step_id, pair.skeptic.step_id]
-    ):
+    if checkpoint.get("policy_version") != POLICY_VERSION or checkpoint.get("basis_step_ids") != [
+        pair.investigator.step_id,
+        pair.skeptic.step_id,
+    ]:
         raise ValueError("Foreign adaptive iteration proposal")
     selected = checkpoint.get("selected")
     if selected is None:

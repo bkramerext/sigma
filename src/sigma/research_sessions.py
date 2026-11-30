@@ -62,6 +62,23 @@ from sigma.project_obligation_ids import (
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
 from sigma.python_sandbox import execute_research_code, find_session_execution
+from sigma.research_adaptive_iteration import POLICY_VERSION as ADAPTIVE_POLICY_VERSION
+from sigma.research_adaptive_iteration_records import (
+    OpportunitySuggestion,
+    PriorOpportunityOutcome,
+)
+from sigma.research_adaptive_iteration_records import (
+    build_checkpoint as build_adaptive_checkpoint,
+)
+from sigma.research_adaptive_iteration_records import (
+    policy_config as adaptive_policy_config,
+)
+from sigma.research_adaptive_iteration_records import (
+    role_context as adaptive_role_context,
+)
+from sigma.research_adaptive_iteration_records import (
+    selected_question as adaptive_selected_question,
+)
 from sigma.research_budget import (
     BudgetExceeded,
     authorize_independent_review_after_unknown,
@@ -113,15 +130,6 @@ from sigma.research_evidence_catalog import (
     computation_targets,
     execution_permissions,
     step_permissions,
-)
-from sigma.research_adaptive_iteration import POLICY_VERSION as ADAPTIVE_POLICY_VERSION
-from sigma.research_adaptive_iteration_records import (
-    OpportunitySuggestion,
-    PriorOpportunityOutcome,
-    build_checkpoint as build_adaptive_checkpoint,
-    policy_config as adaptive_policy_config,
-    role_context as adaptive_role_context,
-    selected_question as adaptive_selected_question,
 )
 from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
@@ -14183,10 +14191,14 @@ def _commit_portfolio_review(
         decision, next_question = proposal.decision, proposal.question
         if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
             question = adaptive_selected_question(pair, saved_proposal["adaptive"])
-            if question and decision in {"continue", "revise", "stop_no_progress"}:
-                if cycle < record["cycle_limit"] and record["calls_used"] + 2 <= record["call_limit"]:
-                    decision = "revise" if decision != "continue" else "continue"
-                    next_question = question
+            if (
+                question
+                and decision in {"continue", "revise", "stop_no_progress"}
+                and cycle < record["cycle_limit"]
+                and record["calls_used"] + 2 <= record["call_limit"]
+            ):
+                decision = "revise" if decision != "continue" else "continue"
+                next_question = question
     else:
         decision, next_question = coordinate_decision(
             output["assessment"],
@@ -16057,7 +16069,9 @@ def _commit_portfolio_review_safely(
             else:
                 restore_proposal(pair, branch["pending_iteration_proposal"])
                 if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
-                    adaptive_selected_question(pair, branch["pending_iteration_proposal"]["adaptive"])
+                    adaptive_selected_question(
+                        pair, branch["pending_iteration_proposal"]["adaptive"]
+                    )
         except (ValueError, TypeError, KeyError, ProjectError) as exc:
             _fail_portfolio_review(record, branch, exc)
             return

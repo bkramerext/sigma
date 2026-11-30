@@ -1,4 +1,4 @@
-"""Provider-free policy tests; production integration remains in #978."""
+"""Provider-free policy and checkpoint adapter tests for #978."""
 
 import unittest
 
@@ -8,6 +8,7 @@ from sigma.research_adaptive_iteration import (
     Opportunity,
     PriorAttempt,
 )
+from sigma.research_adaptive_iteration_records import build_checkpoint, policy_config
 from sigma.research_iteration import (
     AcceptedRole,
     CandidateAction,
@@ -36,7 +37,13 @@ class AdaptivePolicyTests(unittest.TestCase):
 
     def observation(self, candidates, attempts=(), blocked=(), *, redirect=False, objective=False):
         return IterationObservation(
-            self.pair, tuple(candidates), tuple(attempts), tuple(blocked), objective, "same", redirect
+            self.pair,
+            tuple(candidates),
+            tuple(attempts),
+            tuple(blocked),
+            objective,
+            "same",
+            redirect,
         )
 
     def test_deepen_before_reframe_without_stagnation(self):
@@ -86,6 +93,41 @@ class AdaptivePolicyTests(unittest.TestCase):
             AdaptivePolicy().propose(self.observation([], objective=True)).terminal_reason,
             "objective_reported",
         )
+
+    def test_blocked_structured_question_cannot_be_reintroduced_by_fallback(self):
+        question = "Read the missing source"
+        output = {
+            "next_question": question,
+            "computation_feedback": {"next_test": question},
+            "next_opportunities": [
+                {
+                    "mode": "acquire",
+                    "question": question,
+                    "reason": "Requires source",
+                    "expected_progress": "Obtain the missing passage",
+                    "dependency_request_id": "request-a",
+                }
+            ],
+        }
+        record = {
+            "iteration_policy_config": policy_config(),
+            "steps": [
+                {
+                    "id": "s2",
+                    "provider_input_audit": {
+                        "context_retrieval_outcomes": [
+                            {"request_id": "request-a", "status": "not_found"}
+                        ],
+                    },
+                }
+            ],
+        }
+        branch = {"strategy_id": "strategy", "current_question": "Initial question"}
+        result = build_checkpoint(record, branch, self.pair, {}, output)
+        self.assertIsNone(result["selected"])
+        self.assertEqual(result["terminal_reason"], "evidence_unavailable")
+        self.assertEqual(len(result["candidates"]), 1)
+        self.assertEqual(result["reviews"][0]["disposition"], "blocked")
 
     def test_caps_and_foreign_source(self):
         foreign = self.candidate("deepen", "Check limit", source="foreign")

@@ -42,14 +42,15 @@ class Opportunity:
         # Exact scoped question: do not case-fold mathematical variables or
         # normalize internal whitespace in code. Semantic equivalence is not
         # established by a string heuristic.
-        text = "\0".join(
-            (self.action.scope.strategy_id, self.action.question.strip(), self.condition_fingerprint)
+        text = (
+            f"{self.action.scope.strategy_id}\x00{self.action.question.strip()}\x00"
+            f"{self.condition_fingerprint}"
         )
         return sha256(text.encode()).hexdigest()
 
     @property
     def candidate_id(self) -> str:
-        text = "\0".join((self.identity, self.action.source_step_id, self.action.mode))
+        text = f"{self.identity}\x00{self.action.source_step_id}\x00{self.action.mode}"
         return sha256(text.encode()).hexdigest()
 
 
