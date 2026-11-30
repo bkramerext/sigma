@@ -10,10 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from sigma.research_budget import totals
+from sigma.research_budget import budget_diagnostics
 from sigma.research_iteration import ReopeningCondition
 
 VERSION = "adaptive-schedule-v1"
+MAX_REJECTED_PREVIEW_FINGERPRINTS = 128
 
 
 def enabled(record: Mapping[str, Any]) -> bool:
@@ -115,7 +116,22 @@ def reopening_eligible(
     ):
         return False
     hard = record.get("hard_budget_ledger")
-    return not (isinstance(hard, dict) and hard.get("blocked_reason"))
+    if isinstance(hard, dict):
+        if hard.get("blocked_reason"):
+            return False
+        # Reservations include auxiliary and uncertain calls, even when the
+        # public research-call counter still appears to have room.
+        try:
+            budget = budget_diagnostics(hard)
+        except (KeyError, TypeError, ValueError):
+            return False
+        if (
+            budget["remaining_call_slots"] < 2
+            or budget["remaining_input_tokens"] <= 0
+            or budget["remaining_cost_bound_usd"] <= 0
+        ):
+            return False
+    return True
 
 
 def _fresh_reopening_state(decision: Mapping[str, Any]) -> dict[str, Any]:
@@ -175,6 +191,92 @@ def parked(branch: Mapping[str, Any]) -> bool:
     )
 
 
+def parked_portfolio_disposition(
+    record: Mapping[str, Any], *, time_remaining: bool
+) -> dict[str, str] | None:
+    """Classify an entirely terminal portfolio with an intentionally parked branch.
+
+    Scientific waiting is resumable only while a full pair is still possible.
+    Never replace a live branch, a user stop, or a provider-limit recovery.
+    This is an observational guard, not a funding or dispatch authorization.
+    """
+    runs = record.get("strategy_runs", [])
+    if (
+        not enabled(record)
+        or record.get("status") not in {"queued", "running"}
+        or record.get("provider_usage_limited")
+        or not any(parked(branch) for branch in runs)
+        or not all(branch.get("status") == "ended" for branch in runs)
+    ):
+        return None
+
+    def disposition(status: str, code: str, action: str, message: str) -> dict[str, str]:
+        return {
+            "status": status,
+            "termination_reason_code": code,
+            "current_action": action,
+            "message": message + " Saved research and reopening conditions are preserved.",
+        }
+
+    if not time_remaining:
+        return disposition(
+            "ended",
+            "time_limit_reached",
+            "Ended · time ceiling",
+            "The time ceiling prevents another research pair.",
+        )
+    if record.get("turn_limit_stop_requested") or all(
+        branch["cycle"] >= record["cycle_limit"] for branch in runs if parked(branch)
+    ):
+        return disposition(
+            "ended",
+            "round_limit_reached",
+            "Ended · round limit",
+            "The configured per-strategy turn ceiling prevents another research pair.",
+        )
+    if record["call_limit"] - record["calls_used"] < 2:
+        return disposition(
+            "ended",
+            "turn_limit_reached",
+            "Ended · turn limit",
+            "The remaining shared turn allowance cannot fund a full research pair.",
+        )
+    hard = record.get("hard_budget_ledger")
+    if isinstance(hard, dict):
+        try:
+            budget = budget_diagnostics(hard)
+        except (KeyError, TypeError, ValueError):
+            budget = None
+        if hard.get("blocked_reason") or budget is None:
+            return disposition(
+                "paused",
+                "budget_limit_reached",
+                "Paused · budget reconciliation",
+                "The saved budget ledger blocks further dispatch until it can be reconciled.",
+            )
+        if budget["remaining_call_slots"] < 2:
+            return disposition(
+                "ended",
+                "budget_limit_reached",
+                "Ended · budget limit",
+                "The hard budget ledger has insufficient call slots for another research pair.",
+            )
+        if budget["remaining_input_tokens"] <= 0 or budget["remaining_cost_bound_usd"] <= 0:
+            return disposition(
+                "ended",
+                "budget_limit_reached",
+                "Ended · budget limit",
+                "The hard token or cost ceiling prevents another research pair.",
+            )
+    return disposition(
+        "paused",
+        "adaptive_dependencies_parked",
+        "Deferred · evidence unavailable",
+        "No runnable research direction remains. Saved findings are incomplete; "
+        "resume with changed evidence or targeted guidance.",
+    )
+
+
 def evidence_reopening(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
@@ -220,7 +322,11 @@ def evidence_reopening(
     ):
         return None
     fingerprints = sorted({row["condition_fingerprint"] for row in matches})
-    if fingerprints == decision.get("rejected_preview_fingerprints"):
+    rejected = set(decision.get("rejected_preview_fingerprints", []))
+    # A -> B -> A previews must not cycle indefinitely when their evidence
+    # never survives actual selection. A fresh human direction can still
+    # reopen this slot; overflowing the bounded history fails closed.
+    if decision.get("rejected_preview_history_full") or set(fingerprints) <= rejected:
         return None
     return {
         **_fresh_reopening_state(decision),
@@ -307,11 +413,16 @@ def recheck_reopened_dispatch(
             and sorted({row["condition_fingerprint"] for row in matches}) == expected
         ):
             return None
+        rejected = sorted(set(decision.get("rejected_preview_fingerprints", [])) | set(expected))
         return {
             **decision,
             "state": "parked",
             "repark_reason": "evidence_not_in_final_wire",
-            "rejected_preview_fingerprints": expected,
+            "rejected_preview_fingerprints": rejected[:MAX_REJECTED_PREVIEW_FINGERPRINTS],
+            "rejected_preview_history_full": bool(
+                decision.get("rejected_preview_history_full")
+                or len(rejected) > MAX_REJECTED_PREVIEW_FINGERPRINTS
+            ),
         }
     return {**decision, "state": "parked", "repark_reason": "unknown_reopening_basis"}
 
@@ -344,23 +455,19 @@ def diagnostics(record: Mapping[str, Any]) -> dict[str, Any]:
                 "reopening": decision.get("reopening"),
                 "reopening_reason": decision.get("reopening_reason"),
                 "repark_reason": decision.get("repark_reason"),
+                "current_action": branch.get("current_action"),
+                "termination_reason": branch.get("termination_reason_code"),
+                "pending_role": (
+                    "pair_commit"
+                    if branch.get("pending_skeptic") is not None
+                    else "skeptic"
+                    if branch.get("pending_investigation") is not None
+                    else None
+                ),
             }
         )
     ledger = record.get("hard_budget_ledger")
-    hard = None
-    if isinstance(ledger, dict):
-        entries = ledger["calls"]
-        hard = {
-            **totals(ledger),
-            "settled_calls": sum(row["status"] == "settled" for row in entries),
-            "rejected_calls": sum(row["status"] == "rejected" for row in entries),
-            "reserved_calls": sum(row["status"] == "reserved" for row in entries),
-            "unknown_calls": sum(
-                row["status"] in {"unknown", "unknown_curation_abandoned"} for row in entries
-            ),
-            "call_ceiling": ledger["call_limit"],
-            "cost_ceiling_usd": ledger["cost_limit_usd"],
-        }
+    hard = budget_diagnostics(ledger) if isinstance(ledger, dict) else None
     return {
         "version": VERSION,
         "portfolio_lifecycle": record.get("status"),
