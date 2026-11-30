@@ -18,7 +18,7 @@
     "Mandatory auxiliary curation request and replay contract": 6,
     "Mandatory obligation curation validation": 4,
     "Mandatory obligation attention projection": 7,
-    "Mandatory adaptive research iteration policy": 7,
+    "Mandatory adaptive research iteration policy": 5,
     "Mandatory paired iteration architecture contract": 2,
     "Mandatory combined obligation and context contract": 3,
     "Mandatory combined measurement contract": 3,
@@ -43,11 +43,11 @@
     },
     "Hosted sponsored provider and OAuth readiness browser regression": {
       "before": 1,
-      "after": 1
+      "after": 4
     },
     "Public Samples guest star and PDF acceptance": {
       "before": 1,
-      "after": 1
+      "after": 4
     },
     "Research Outcome browser acceptance": {
       "before": 1,
@@ -314,6 +314,26 @@
       "before": 1,
       "after": 4,
       "seconds": 4.349
+    }
+  },
+  "normal_rebalance_round4": {
+    "tests/cloud_research.py": {
+      "before": 4,
+      "after": 5,
+      "seconds": 15.347,
+      "prior_override": false
+    },
+    "tests/session_log.py": {
+      "before": 4,
+      "after": 5,
+      "seconds": 9.403,
+      "prior_override": false
+    },
+    "tests/research_supplied_evidence_integration.py": {
+      "before": 4,
+      "after": 5,
+      "seconds": 9.061,
+      "prior_override": true
     }
   }
 }

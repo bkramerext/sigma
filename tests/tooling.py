@@ -182,10 +182,12 @@ def check_failures() -> None:
             owner = "1"
         elif step == ["npm", "--prefix", "frontend", "run", "build"]:
             owner = "7"
+        elif "tests/cloud_research.py" in step:
+            owner = "5"
         elif "tests/research_state.py" in step:
             owner = "3"
         elif "tests/research_supplied_evidence_integration.py" in step:
-            owner = "4"
+            owner = "5"
         elif "tests/crucible_scheduler_evidence.py" in step:
             owner = "1"
         elif "tests/papers_part2.py" in step:
@@ -206,6 +208,8 @@ def check_failures() -> None:
             owner = "2"
         elif "pyright" in step:
             owner = "4"
+        elif "tests/session_log.py" in step:
+            owner = "5"
         elif extra_half:
             owner = "8" if extra_half_b else "6"
         else:
@@ -229,7 +233,9 @@ def check_failures() -> None:
     # Runtime-based moves must remain disjoint, exhaustive and intentional.
     for shard, filename in (
         ("3", "tests/research_state.py"),
-        ("4", "tests/research_supplied_evidence_integration.py"),
+        ("5", "tests/research_supplied_evidence_integration.py"),
+        ("5", "tests/cloud_research.py"),
+        ("5", "tests/session_log.py"),
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),

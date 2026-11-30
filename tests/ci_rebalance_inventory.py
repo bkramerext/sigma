@@ -127,6 +127,19 @@ def check_ci_rebalance_inventory() -> None:
             f'            elif "{first}" in step:\n                owner = {owner}\n'
             f'            elif "{second}" in step:\n                owner = {owner}\n',
         )
+    for filename, move in inventory["normal_rebalance_round4"].items():
+        owner = move["after"]
+        previous = move["before"]
+        replacement = (
+            f'            elif "{filename}" in step:\n                owner = {previous}\n'
+            if move["prior_override"]
+            else ""
+        )
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{filename}" in step:\n                owner = {owner}\n',
+            replacement,
+        )
     for round_name in ("normal_rebalance_round2", "normal_rebalance_round3"):
         for filename, move in inventory[round_name].items():
             owner = move["after"]

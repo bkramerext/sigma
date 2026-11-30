@@ -192,3 +192,44 @@ not elapsed time. The latest projection uses actual latest suite times,
 and the earlier projection illustrates volatility. No test content,
 fixture split, flags, npm dependencies, workflow failure rules, artifact
 coverage, or job count changes. Actual new exact-head CI required.
+
+## Round 4: operator-approved follow-up
+
+Exact head 7614430d passed all 15 jobs: core 46487945019, browser
+46487945002, Ruff 46487944992. Core log spans 137/124/136/171/92/135/163/138; browser
+145/119/123/84. The latest measured long poles are Parts 4 and 7
+and browser Group 1; Part 5 and browser Group 4 have available capacity.
+
+| Check | From | To | Measured seconds |
+|---|---:|---:|---:|
+| tests/cloud_research.py | 4 | 5 | 15.347 |
+| tests/session_log.py | 4 | 5 | 9.403 |
+| tests/research_supplied_evidence_integration.py | 4 | 5 | 9.061 |
+| Mandatory adaptive research iteration policy | 7 | 5 | 15.463 |
+| Hosted sponsored provider and OAuth readiness browser regression | 1 | 4 | 8.503 |
+| Public Samples guest star and PDF acceptance | 1 | 4 | 15.445 |
+
+| Core shard | Actual | Projection |
+|---|---:|---:|
+| 1 | 137 | 137.0 |
+| 2 | 124 | 124.0 |
+| 3 | 136 | 136.0 |
+| 4 | 171 | 137.2 |
+| 5 | 92 | 141.3 |
+| 6 | 135 | 135.0 |
+| 7 | 163 | 147.5 |
+| 8 | 138 | 138.0 |
+
+| Browser group | Actual | Projection |
+|---|---:|---:|
+| 1 | 145 | 121.1 |
+| 2 | 119 | 119.0 |
+| 3 | 123 | 123.0 |
+| 4 | 84 | 107.9 |
+
+Part 4 transfers total 33.811s, Part 7 transfers 15.463s, and browser
+Group 1 transfers 23.948s. Whole existing checks and original failure
+semantics remain intact; the round-four inventory reverses the prior
+supplied-evidence override before undoing round three. Actual timings
+will vary; arithmetic projections are not CI results. Browser average
+cannot be changed by redistribution alone. Fresh CI and peer review required.

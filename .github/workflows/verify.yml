@@ -157,7 +157,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-obligation-attention-projection {0}
         run: uv run --locked --no-sync python tests/test_research_obligation_attention.py
       - name: Mandatory adaptive research iteration policy
-        if: ${{ always() && matrix.shard == '7' }}
+        if: ${{ always() && matrix.shard == '5' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-research-iteration-policy {0}
         run: uv run --locked --no-sync python tests/test_research_adaptive_iteration.py
       - name: Mandatory paired iteration architecture contract
