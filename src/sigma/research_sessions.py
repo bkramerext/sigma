@@ -109,6 +109,9 @@ from sigma.research_adaptive_schedule import (
 from sigma.research_adaptive_schedule import (
     reopening_eligible as adaptive_reopening_eligible,
 )
+from sigma.research_adaptive_schedule import (
+    reopening_pending as adaptive_reopening_pending,
+)
 from sigma.research_budget import (
     BudgetExceeded,
     authorize_independent_review_after_unknown,
@@ -15164,7 +15167,16 @@ async def _portfolio_role_call(
         raise ProjectError(f"Project snapshot failed before dispatch: {exc}") from exc
     if not _same_session_project(record_for_preflight, view):
         raise ProjectError("Project identity changed; session paused before a new call.")
-    if record_for_preflight.get("research_context_version") == 3:
+    preflight_branch = next(
+        item for item in record_for_preflight["strategy_runs"] if item["strategy_id"] == strategy_id
+    )
+    # A reopening preview is not a delivery. Do not spend on optional work
+    # for this first Investigator until a real accepted pair establishes
+    # the next direction. The final-wire guard remains authoritative.
+    pending_reopening = adaptive_schedule_enabled(
+        record_for_preflight
+    ) and adaptive_reopening_pending(preflight_branch, role, cycle)
+    if record_for_preflight.get("research_context_version") == 3 and not pending_reopening:
         await _service_optional_role_evidence(
             path, session_id, strategy_id, role, cycle, state_lock
         )
@@ -15185,7 +15197,7 @@ async def _portfolio_role_call(
             "Selected model is no longer available; session paused before a new call: "
             f"{str(exc).strip() or 'preflight timed out'}"[:500]
         ) from exc
-    if role == "investigator":
+    if role == "investigator" and not pending_reopening:
         from sigma.research_curation_service import service_optional_curation
 
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock)

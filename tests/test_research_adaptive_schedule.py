@@ -18,6 +18,7 @@ from research_sessions_part1 import (
     wait_for,
 )
 
+from sigma import research_curation_service
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_schedule import (
@@ -27,6 +28,7 @@ from sigma.research_adaptive_schedule import (
     human_reopening,
     intentionally_deferred,
     recheck_reopened_dispatch,
+    reopening_pending,
 )
 
 
@@ -142,6 +144,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(result["question"], context["question"])
         queued = {**branch, "status": "queued", "adaptive_schedule": result}
         self.assertIsNone(recheck_reopened_dispatch(queued, context))
+        self.assertTrue(reopening_pending(queued, "investigator", 2))
+        self.assertFalse(reopening_pending(queued, "skeptic", 2))
+        self.assertFalse(reopening_pending(queued, "investigator", 3))
         missing = {**context, "context_retrieval_results": []}
         reparked = recheck_reopened_dispatch(queued, missing)
         assert reparked is not None
@@ -320,7 +325,26 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         output["next_question"] = ""
                 return httpx.Response(200, json=provider_response(output))
 
+            optional_evidence = AsyncMock(wraps=sessions._service_optional_role_evidence)
+            optional_curation = AsyncMock(
+                wraps=research_curation_service.service_optional_curation
+            )
+
+            def assert_reopening_did_not_start_optional_work():
+                self.assertTrue(
+                    any(call.args[3:5] == ("investigator", 1) for call in optional_evidence.await_args_list)
+                )
+                self.assertFalse(
+                    any(call.args[3:5] == ("investigator", 2) for call in optional_evidence.await_args_list)
+                )
+                self.assertTrue(any(call.args[3] == 1 for call in optional_curation.await_args_list))
+                self.assertFalse(any(call.args[3] == 2 for call in optional_curation.await_args_list))
+
             with (
+                patch.object(sessions, "_service_optional_role_evidence", new=optional_evidence),
+                patch.object(
+                    research_curation_service, "service_optional_curation", new=optional_curation
+                ),
                 patch.dict(
                     os.environ,
                     {
@@ -365,6 +389,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         parked["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted"
                     )
+                    assert_reopening_did_not_start_optional_work()
                     return
                 self.assertEqual(parked["status"], "paused")
                 self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
@@ -411,6 +436,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(final["artifacts"][0], parked["artifacts"][0])
             self.assertIn("distinct finite construction", calls[2][2]["human_guidance"][0]["text"])
             self.assertEqual(final["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted")
+            assert_reopening_did_not_start_optional_work()
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:

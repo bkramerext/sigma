@@ -245,6 +245,17 @@ def intentionally_deferred(branch: Mapping[str, Any]) -> bool:
     )
 
 
+def reopening_pending(branch: Mapping[str, Any], role: str, cycle: int) -> bool:
+    """The first reopened role must pass final-wire validation before optional work."""
+    decision = branch.get("adaptive_schedule")
+    return (
+        role == "investigator"
+        and isinstance(decision, dict)
+        and decision.get("state") == "reopened"
+        and cycle == decision.get("cycle", -1) + 1
+    )
+
+
 def recheck_reopened_dispatch(
     branch: Mapping[str, Any], context: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -255,10 +266,8 @@ def recheck_reopened_dispatch(
     zero-progress scheduler loop. Fresh human direction remains possible.
     """
     decision = branch.get("adaptive_schedule")
-    if (
-        not isinstance(decision, dict)
-        or decision.get("state") != "reopened"
-        or context.get("cycle") != decision.get("cycle", -1) + 1
+    if not isinstance(decision, dict) or not reopening_pending(
+        branch, "investigator", context.get("cycle")
     ):
         return None
     strategy = context.get("strategy")
