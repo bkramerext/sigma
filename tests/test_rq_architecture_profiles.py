@@ -6,6 +6,8 @@ import json
 import unittest
 import zlib
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sigma import rq_case_oracles as oracles
 from sigma.research_budget import (
@@ -24,6 +26,7 @@ from sigma.rq_matched_comparator import (
 )
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
 from sigma.rq_matched_runs import VERSION, VERSION_V2, bind_saved_run, freeze_protocol
+from sigma.rq_matched_workflow import main as workflow_main
 
 
 class ArchitectureProfileTests(unittest.TestCase):
@@ -145,6 +148,84 @@ class MatchedRunTests(unittest.TestCase):
             seeds=[3],
             reviewer_seed=5,
         )
+
+    def test_local_offline_workflow_register_packet_compare_and_reject_overwrite(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def write(name, obj):
+                path = root / name
+                path.write_text(json.dumps(obj))
+                return str(path)
+
+            def invoke(action, spec, name):
+                out = root / name
+                self.assertEqual(
+                    workflow_main([action, "--spec", write("spec.json", spec), "--out", str(out)]),
+                    0,
+                )
+                return out, json.loads(out.read_text())
+
+            admission = self.admission()
+            result = deepcopy(admission)
+            result["status"] = "failed"
+            admission_path = write("admission.json", admission)
+            result_path = write("result.json", result)
+            registration, protocol = invoke(
+                "register",
+                {
+                    "admission": admission_path,
+                    "case_sha256": "d" * 64,
+                    "starting_state_sha256": "e" * 64,
+                    "access_sha256": "f" * 64,
+                    "arms": ["paired_control", "iteration"],
+                    "seeds": [3],
+                    "reviewer_seed": 5,
+                },
+                "protocol.json",
+            )
+            common = {
+                "protocol": str(registration),
+                "expected_protocol_sha256": protocol["sha256"],
+            }
+            packet_path, envelope = invoke(
+                "packet",
+                {
+                    **common,
+                    "arm": "paired_control",
+                    "seed": 3,
+                    "admission": admission_path,
+                    "result": result_path,
+                },
+                "packet.json",
+            )
+            report_spec = {
+                **common,
+                "trials": [
+                    {
+                        "envelope": str(packet_path),
+                        "admission": admission_path,
+                        "result": result_path,
+                        "assessments": write("assessment.json", []),
+                        "reviewer_id": "fixture-reviewer",
+                        "reviewer_packet_sha256": envelope["private_binding"]["packet_sha256"],
+                    }
+                ],
+            }
+            report_path, report = invoke("compare", report_spec, "report.json")
+            self.assertEqual({row["status"] for row in report["runs"]}, {"failed", "missing"})
+            self.assertFalse(report["confirmatory_eligible"])
+            self.assertEqual(report_path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(SystemExit):
+                invoke("compare", report_spec, "report.json")
+            self.assertEqual(json.loads(report_path.read_text()), report)
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "compare",
+                    {**report_spec, "expected_protocol_sha256": "0" * 64},
+                    "bad.json",
+                )
+            self.assertFalse((root / "bad.json").exists())
 
     def test_versioned_iteration_revision_preserves_legacy_protocol(self):
         admission = self.admission()
