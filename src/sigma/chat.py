@@ -256,11 +256,7 @@ def require_local_supervisor_wire_transport() -> None:
     """Reject alternate credential/worker paths before resolving a connection."""
     from sigma import personal_browser
 
-    if (
-        cloud_workspaces.enabled()
-        or cloud_research.billing_enabled()
-        or personal_browser.enabled()
-    ):
+    if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
         raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
 
 
@@ -391,9 +387,12 @@ async def respond(
     else:
         discovery = await models(context=credential)
         if discovery["connection"].get("status") != "connected":
-            raise ProjectError(discovery["connection"].get("guidance", "AI connection unavailable."))
+            raise ProjectError(
+                discovery["connection"].get("guidance", "AI connection unavailable.")
+            )
         if not any(
-            item["id"] == model and item["availability"] == "available" for item in discovery["models"]
+            item["id"] == model and item["availability"] == "available"
+            for item in discovery["models"]
         ):
             raise ProjectError("The selected model is unavailable to this AI account.")
     if cloud_workspaces.enabled() and not is_personal and not cloud_credential(credential):
@@ -417,7 +416,9 @@ async def respond(
     if reserved_wire is not None:
         exact_body = response_body(payload)
         if ReservedSupervisorWire.from_payload(payload) != reserved_wire:
-            raise ProjectError("Reserved Supervisor request does not match the exact provider wire.")
+            raise ProjectError(
+                "Reserved Supervisor request does not match the exact provider wire."
+            )
     stream_body: dict[str, Any] = (
         {"content": exact_body} if exact_body is not None else {"json": payload}
     )

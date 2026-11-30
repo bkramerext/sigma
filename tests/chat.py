@@ -267,7 +267,9 @@ def check_reserved_supervisor_wire() -> None:
         patch.object(
             chat.httpx,
             "AsyncClient",
-            side_effect=lambda **opts: real_client(transport=httpx.MockTransport(transport), **opts),
+            side_effect=lambda **opts: real_client(
+                transport=httpx.MockTransport(transport), **opts
+            ),
         ),
     ):
         assert asyncio.run(chat.respond(**kwargs, reserved_wire=wire)) == response
