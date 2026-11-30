@@ -87,3 +87,23 @@ An actual interrupted dispatch fixture verifies retained unknown budget liabilit
 Exact-head test execution must establish their results. No adaptive policy is enabled. No
 research-quality improvement is claimed. B replaces the proposal, not scientific
 validity gates. C–E must not duplicate authoritative scientific state.
+
+## #978 adaptive policy (opt-in, under implementation)
+
+`SIGMA_RESEARCH_ITERATION_POLICY=adaptive-v1` freezes the policy version and
+candidate/repeat limits (6 and 1) on a new paired non-Brainstorm session. The
+normal default remains legacy. The separate policy module consumes immutable
+opportunities and exact scoped prior attempts; the records adapter owns wire
+suggestions, provenance, and checkpoint serialization. No additional call is
+introduced. Two optional opportunity suggestions per role, with a legacy next
+question and an evidence-linked computational follow-up, fit the six-candidate
+cap. An unselected suggestion remains in the accepted role output. A reported
+answered/stalled prior opportunity is an attention observation, not proof.
+
+This initial wiring applies a feasible selected question within the existing
+scientific/budget guards. A terminal proposal is saved for the scheduler ticket
+#981; it does not yet park or shorten the configured protocol. #980 owns durable
+cross-turn evidence dependency fingerprints. Semantic equivalence beyond exact
+scoped question/condition identity, actual provider-wire acceptance, and full
+adaptive recovery/negative cases remain to be verified under #978. Do not claim
+research-quality improvement from policy fixtures.

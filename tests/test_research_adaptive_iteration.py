@@ -8,7 +8,13 @@ from sigma.research_adaptive_iteration import (
     Opportunity,
     PriorAttempt,
 )
-from sigma.research_iteration import AcceptedRole, CandidateAction, PairObservation, ReopeningCondition, Scope
+from sigma.research_iteration import (
+    AcceptedRole,
+    CandidateAction,
+    PairObservation,
+    ReopeningCondition,
+    Scope,
+)
 
 
 class AdaptivePolicyTests(unittest.TestCase):
@@ -52,7 +58,9 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(result.selected, alternative)
         self.assertEqual(result.reviews[0].disposition, "repeated")
         changed = self.candidate("deepen", "Check the same bound", condition="new-source")
-        self.assertEqual(AdaptivePolicy().propose(self.observation([changed], [prior])).selected, changed)
+        self.assertEqual(
+            AdaptivePolicy().propose(self.observation([changed], [prior])).selected, changed
+        )
 
     def test_blocked_dependency_defers_and_changed_condition_reopens(self):
         old = ReopeningCondition("source-a", "missing", "Obtain the missing primary source")

@@ -49,9 +49,7 @@ class Opportunity:
 
     @property
     def candidate_id(self) -> str:
-        text = "\0".join(
-            (self.identity, self.action.source_step_id, self.action.mode)
-        )
+        text = "\0".join((self.identity, self.action.source_step_id, self.action.mode))
         return sha256(text.encode()).hexdigest()
 
 
@@ -76,9 +74,11 @@ class IterationObservation:
     process_redirect: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.pair, PairObservation) or not isinstance(
-            self.condition_fingerprint, str
-        ) or not self.condition_fingerprint.strip():
+        if (
+            not isinstance(self.pair, PairObservation)
+            or not isinstance(self.condition_fingerprint, str)
+            or not self.condition_fingerprint.strip()
+        ):
             raise ValueError("Invalid scoped iteration observation")
         if any(
             type(value) is not tuple
@@ -168,15 +168,9 @@ class AdaptivePolicy:
             if observation.process_redirect
             else ("discriminate", "challenge", "deepen", "acquire", "integrate", "reframe")
         )
-        chosen = min(
-            feasible,
-            key=lambda item: (order.index(item.action.mode), item.candidate_id),
-            default=None,
-        )
+        chosen = min(feasible, key=lambda item: order.index(item.action.mode), default=None)
         for item in feasible:
-            rejected[item.candidate_id] = (
-                "selected" if item is chosen else "lower_priority"
-            )
+            rejected[item.candidate_id] = "selected" if item is chosen else "lower_priority"
         reviews = tuple(
             CandidateReview(item.candidate_id, rejected[item.candidate_id])
             for item in observation.candidates
