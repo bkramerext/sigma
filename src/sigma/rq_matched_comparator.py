@@ -12,7 +12,7 @@ from typing import Any
 
 from sigma import rq_benchmarks as rq
 from sigma.research_budget import new_ledger, reserve_before_dispatch, settle_after_response, totals
-from sigma.rq_matched_runs import _controls, _require_queued
+from sigma.rq_matched_runs import _controls, _require_queued, freeze_protocol
 
 VERSION = "rq-offline-comparator-v1"
 
@@ -54,11 +54,18 @@ def freeze_comparator(
 ) -> dict[str, Any]:
     """Predeclare an isolated replay comparator sharing product-run controls."""
     controls = _controls(admission)
+    rebuilt = freeze_protocol(
+        admission,
+        case_sha256=protocol["case_sha256"],
+        starting_state_sha256=protocol["starting_state_sha256"],
+        access_sha256=protocol["access_sha256"],
+        arms=list(protocol["arms"]),
+        seeds=protocol["seeds"],
+        reviewer_seed=protocol["reviewer_seed"],
+    )
     if (
         protocol.get("sha256") != expected_protocol_sha256
-        or rq.freeze({key: value for key, value in protocol.items() if key != "sha256"})
-        != expected_protocol_sha256
-        or rq.freeze(controls) != protocol["controls_sha256"]
+        or rebuilt != protocol
         or kind not in ("unaided_single_model", "independent_sampling")
         or type(sample_count) is not int
         or not 1 <= sample_count <= controls["hard_budget"]["call_limit"]

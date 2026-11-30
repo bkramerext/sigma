@@ -343,10 +343,14 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         group["attempts"] += 1
         purpose = row.get("purpose")
         if (
-            role in ("investigator", "skeptic") and purpose not in (None, "research")
-            or role == "supervisor" and purpose != "supervisor"
-            or role == "obligation_curation" and purpose != "obligation_curation"
-            or role == "reference_compiler" and purpose not in ("reference_compiler", "compiler")
+            role in ("investigator", "skeptic")
+            and purpose not in (None, "research")
+            or role == "supervisor"
+            and purpose != "supervisor"
+            or role == "obligation_curation"
+            and purpose != "obligation_curation"
+            or role == "reference_compiler"
+            and purpose not in ("reference_compiler", "compiler")
         ):
             usage_consistent = False
         if row["status"] == "settled":

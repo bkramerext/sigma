@@ -439,9 +439,7 @@ class MatchedRunTests(unittest.TestCase):
         self.assertFalse(row["dispatch_output_cap_verified"])
         exceeded = deepcopy(result)
         exceeded["updated_at"] = "2026-01-01T02:00:00+00:00"
-        overrun = compare_runs(
-            protocol, protocol["sha256"], [reviewed_trial(exceeded)], case=case
-        )
+        overrun = compare_runs(protocol, protocol["sha256"], [reviewed_trial(exceeded)], case=case)
         overrun_row = next(row for row in overrun["runs"] if row["arm"] == "paired_control")
         self.assertTrue(overrun_row["budget_exceeded"])
         self.assertEqual(overrun_row["distinct_verified_advances"], 1)
@@ -543,6 +541,17 @@ class MatchedRunTests(unittest.TestCase):
                 kind="independent_sampling",
                 sample_count=2,
                 starting_input={**starting, "prior_findings": ["Different evidence"]},
+            )
+        changed_question = deepcopy(admission)
+        changed_question["strategy_runs"][0]["current_question"] = "Different initial question"
+        with self.assertRaises(ValueError):
+            freeze_comparator(
+                protocol,
+                protocol["sha256"],
+                changed_question,
+                kind="independent_sampling",
+                sample_count=2,
+                starting_input=scientific_starting_input(changed_question),
             )
         samples = [
             {
