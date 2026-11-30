@@ -928,5 +928,6 @@ class BoundedArmExternalGuardTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(saved["calls_used"], 0)
                             self.assertFalse(saved["steps"])
 
+
 if __name__ == "__main__":
     unittest.main()
