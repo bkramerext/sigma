@@ -132,6 +132,7 @@ from sigma.research_evidence_catalog import (
     execution_permissions,
     step_permissions,
 )
+from sigma.research_evidence_dependencies import annotate_final_outcomes
 from sigma.research_feedback import ComputationFeedback, validate_feedback
 from sigma.research_iteration import (
     CONTRACT_VERSION,
@@ -159,6 +160,12 @@ from sigma.research_obligation_curation import (
     combine_checkpoints,
     curated_dispatch_rows,
     deterministic_curation,
+)
+from sigma.research_targeted_context import (
+    TARGETED_CONTEXT_VERSION,
+    select_prior_findings,
+    targeted_context_enabled,
+    targeted_peer_candidates,
 )
 from sigma.research_tools import capability_guidance, execution_capabilities
 
@@ -7840,6 +7847,9 @@ async def start_session(
         raise ProjectError("Unknown research iteration policy version")
     if iteration_policy == ADAPTIVE_POLICY_VERSION and iteration_contract != CONTRACT_VERSION:
         raise ProjectError("Adaptive iteration requires the paired iteration contract")
+    context_policy = os.environ.get("SIGMA_RESEARCH_CONTEXT_POLICY", LEGACY_VERSION)
+    if context_policy not in (LEGACY_VERSION, TARGETED_CONTEXT_VERSION):
+        raise ProjectError("Unknown targeted research context policy")
     attention_version = os.environ.get("SIGMA_OBLIGATION_ATTENTION", LEGACY_VERSION)
     if attention_version not in (LEGACY_VERSION, ATTENTION_VERSION):
         raise ProjectError("Unknown obligation attention version")
@@ -8282,6 +8292,8 @@ async def start_session(
                 record["research_instruction_profile"] = LEAN_INSTRUCTION_PROFILE
                 if not frozen_session_settings.get("brainstorm_mode"):
                     record["iteration_contract_version"] = iteration_contract
+                    if context_policy == TARGETED_CONTEXT_VERSION:
+                        record["targeted_context_version"] = context_policy
                     if iteration_policy == ADAPTIVE_POLICY_VERSION:
                         record["iteration_policy_version"] = iteration_policy
                         record["iteration_policy_config"] = adaptive_policy_config()
@@ -10328,6 +10340,9 @@ def _attach_requested_history(
                     if saved:
                         result["acquisition_status"] = saved.get("status", "unknown")
                         result["acquisition_reason"] = saved.get("reason")
+                        result["acquisition_condition"] = saved.get("acquisition_condition")
+                        result["acquisition_decision"] = saved.get("acquisition_decision")
+                        result["acquisition_retryable"] = saved.get("retryable", False)
                 passages.update({row["id"]: row for row in found["passages"]})
             context["retrieved_source_passages"] = list(passages.values())
     # Exact pre-dispatch audits survive retries and restarts. Do not silently
@@ -10422,11 +10437,6 @@ def _agent_context(
                 "verification": source["verification"],
             }
         prior_session_findings = list(by_id.values())
-    prior_session_artifact_ids = [
-        item["id"]
-        for item in prior_session_findings
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
-    ]
     prior_session_obligations = record.get("prior_session_obligations", [])
     if not isinstance(prior_session_obligations, list):
         prior_session_obligations = []
@@ -10591,20 +10601,60 @@ def _agent_context(
     strategy_snapshot, omitted_strategy_count, omitted_strategy_ids = _compact_strategy_snapshot(
         record.get("strategy_snapshot"), record.get("strategy_id")
     )
+    targeted = targeted_context_enabled(record)
+    targeted_history_omitted: list[str] = []
+    targeted_history_scope_excluded = 0
+    if targeted and isinstance(strategy_id, str):
+        required_ids = {
+            source_id
+            for row in obligations
+            for field in ("source_artifact_ids", "basis_artifact_ids")
+            for source_id in row.get(field, [])
+            if isinstance(source_id, str)
+        }
+        prior_session_findings, targeted_history_omitted, targeted_history_scope_excluded = (
+            select_prior_findings(
+                prior_session_findings,
+                receiving_strategy=strategy_id,
+                question=str(record.get("current_question") or ""),
+                required_ids=required_ids,
+                approved_ids=(
+                    {source["artifact_id"] for source in packet.get("sources", [])}
+                    if isinstance(packet, dict)
+                    else set()
+                ),
+            )
+        )
+    prior_session_artifact_ids = [
+        item["id"]
+        for item in prior_session_findings
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
     selected, manifest = _select_context_artifacts(
         artifacts,
         role,
         record.get("project_path"),
         obligations,
         query=(
-            " ".join(
+            str(record.get("current_question") or "")
+            if targeted
+            else " ".join(
                 str(record.get(field, ""))
                 for field in ("current_question", "problem", "strategy_text")
             )
             if record.get("research_context_version") == 3
             else None
         ),
+        targeted=targeted,
     )
+    if targeted:
+        manifest["targeted_prior_findings"] = {
+            "scope_excluded_count": targeted_history_scope_excluded,
+            "attention_omitted_count": len(targeted_history_omitted),
+            "attention_omitted_ids": targeted_history_omitted[:MAX_CONTEXT_OMISSION_POINTERS],
+            "selected_count": len(prior_session_findings),
+            "reason": "Local relevant or material history and explicitly approved continuations.",
+        }
     artifact_availability = {
         item["id"]: item.get(
             "evidence_availability", "bounded_deterministic_extract_original_not_supplied"
@@ -10719,9 +10769,17 @@ def _agent_context(
             else record.get("prior_session_obligation_omitted_ids", [])
         ),
         "prior_session_artifact_ids": prior_session_artifact_ids,
-        "prior_session_findings_omitted": record.get("prior_session_findings_omitted", 0),
+        "prior_session_findings_omitted": (
+            record.get("prior_session_findings_omitted", 0)
+            + len(targeted_history_omitted)
+            + targeted_history_scope_excluded
+        ),
         "prior_session_findings_omitted_source_ids": (
-            [] if packet else record.get("prior_session_findings_omitted_source_ids", [])
+            targeted_history_omitted[:MAX_CONTEXT_OMISSION_POINTERS]
+            if targeted
+            else []
+            if packet
+            else record.get("prior_session_findings_omitted_source_ids", [])
         ),
         "prior_session_failures": list(prior_session_failures),
         "prior_session_failures_omitted": prior_session_failures_omitted,
@@ -11309,6 +11367,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
         ),
     )
     reconcile_retrieval_results(context, record=record)
+    annotate_final_outcomes(record, context)
     finalize_access_manifest(context)
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
@@ -11328,6 +11387,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             target = min(_agent_dispatch_guard_bytes(record), max(1, size - excess - 1024))
             finalize_dispatch_evidence(context, limit=target)
             reconcile_retrieval_results(context, record=record)
+            annotate_final_outcomes(record, context)
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.
@@ -13006,6 +13066,7 @@ def _select_context_artifacts(
     obligation_ledger: list[dict[str, Any]],
     *,
     query: str | None = None,
+    targeted: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Protect material evidence and rank optional history by immediate relevance."""
     by_id: dict[str, dict[str, Any]] = {
@@ -13101,6 +13162,10 @@ def _select_context_artifacts(
     optional_ids = [item_id for item_id in reversed(list(by_id)) if item_id not in mandatory_ids]
     if query is not None:
         optional_ids = sorted(optional_ids, key=rank)
+    if targeted:
+        optional_ids = [
+            item_id for item_id in optional_ids if history_relevance(terms, by_id[item_id])
+        ]
     selected: list[dict[str, Any]] = []
     optional_selected_ids: list[str] = []
     mandatory_bytes = 0
@@ -13206,7 +13271,7 @@ def _select_context_artifacts(
         if item is not None
     ]
     manifest = {
-        "policy_version": "continuity-v2",
+        "policy_version": TARGETED_CONTEXT_VERSION if targeted else "continuity-v2",
         "byte_limit": MAX_AGENT_CONTEXT_BYTES,
         "mandatory_source_omitted_count": len(all_mandatory_ids - mandatory_ids),
         "mandatory_source_omitted_ids": [
@@ -13616,10 +13681,18 @@ def _portfolio_context(
     peer_candidates = [
         artifact for artifact in record["artifacts"] if artifact.get("strategy_id") != strategy_id
     ]
+    targeted = targeted_context_enabled(record)
+    eligible_peers = (
+        targeted_peer_candidates(record, strategy_id, peer_candidates)
+        if targeted
+        else peer_candidates
+    )
     peer_artifacts, omitted_peer_ids = _select_peer_artifacts(
-        peer_candidates,
+        eligible_peers,
         query=(
-            branch["current_question"] + " " + branch["strategy_text"]
+            branch["current_question"]
+            if targeted
+            else branch["current_question"] + " " + branch["strategy_text"]
             if record.get("research_context_version") == 3
             else str(branch.get("current_question") or branch.get("strategy_text") or "")
             if record.get("scheduler_version") == 2
@@ -13631,7 +13704,13 @@ def _portfolio_context(
             for artifact in record["artifacts"]
             if artifact.get("strategy_id") == strategy_id
         ],
+        targeted=targeted,
     )
+    if targeted:
+        supplied_peer_ids = {artifact["id"] for artifact in peer_artifacts}
+        omitted_peer_ids = [
+            item["id"] for item in eligible_peers if item["id"] not in supplied_peer_ids
+        ][:MAX_CONTEXT_OMISSION_POINTERS]
     latest_peer_by_strategy = {
         artifact["strategy_id"]: artifact["id"] for artifact in peer_candidates
     }
@@ -13695,8 +13774,20 @@ def _portfolio_context(
     context["context_manifest"]["omitted_peer_evidence"] = {
         "count": len(peer_candidates) - len(peer_artifacts),
         "artifact_ids": omitted_peer_ids,
-        "reason": "material counterexamples, retractions, and each peer strategy's latest artifact take priority over older optional peer summaries",
+        "reason": (
+            "Selected question relevance or explicit attributable cross-strategy relation; "
+            "unrelated peer work remains in saved history"
+            if targeted
+            else "material counterexamples, retractions, and each peer strategy's latest artifact take priority over older optional peer summaries"
+        ),
     }
+    if targeted:
+        context["context_manifest"]["targeted_peer_selection"] = {
+            "eligible_count": len(eligible_peers),
+            "scope_excluded_count": len(peer_candidates) - len(eligible_peers),
+            "selected_count": len(peer_artifacts),
+            "qualification": "Unverified peer reports, not accepted scientific premises.",
+        }
     peer_omitted_group = _manifest_source_group(
         "peer_strategy_evidence",
         omitted_peer_ids,
@@ -13737,7 +13828,9 @@ def _portfolio_context(
             context["context_manifest"]["omitted_peer_evidence"]
         )
     if record.get("research_context_version") == 3:
-        _restore_requested_peers(record, context, strategy_id, peer_candidates)
+        _restore_requested_peers(
+            record, context, strategy_id, eligible_peers if targeted else peer_candidates
+        )
     _compact_role_context(record, context)
     if finalize:
         _finalize_role_context(record, context)
@@ -13762,6 +13855,7 @@ def _select_peer_artifacts(
     query: str = "",
     receiving_strategy_id: str = "",
     receiving_artifacts: list[dict[str, Any]] | None = None,
+    targeted: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Retain critical and latest independent peers; share older relevant findings selectively."""
     query_terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold())) - {
@@ -13861,9 +13955,18 @@ def _select_peer_artifacts(
             and artifact["skeptic_output"].get("retracted_cross_strategy_source_artifact_ids")
         )
     }
-    mandatory_ids.update(
-        artifact.get("id") for artifact in latest_by_strategy.values() if artifact.get("id")
-    )
+    if targeted:
+        # Unrelated peer conclusions are not premises for independent research.
+        # Explicit cross-strategy relations score above lexical matches.
+        mandatory_ids = {
+            identifier
+            for identifier in mandatory_ids
+            if any(row.get("id") == identifier and relevance(row) > 0 for row in artifacts)
+        }
+    else:
+        mandatory_ids.update(
+            artifact.get("id") for artifact in latest_by_strategy.values() if artifact.get("id")
+        )
     mandatory_ids.discard(None)
     if len(mandatory_ids) > MAX_PEER_CONTEXT_ARTIFACTS:
         # Peer evidence grows across strategies. Favor the newest material
@@ -13880,7 +13983,9 @@ def _select_peer_artifacts(
         key=lambda item: (item[0], item[1]),
         reverse=True,
     )
-    for _, _, artifact in older:
+    for score, _, artifact in older:
+        if targeted and score <= 0:
+            continue
         if len(selected_ids) >= MAX_PEER_CONTEXT_ARTIFACTS:
             break
         if isinstance(artifact.get("id"), str):

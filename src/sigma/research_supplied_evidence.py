@@ -28,6 +28,11 @@ from uuid import UUID
 
 from sigma import project_evidence, research_reference_content, research_source_quality
 from sigma.projects import inspect_project, project_path, project_write_lock
+from sigma.research_evidence_dependencies import (
+    acquisition_condition,
+    acquisition_decision,
+    dependency_key,
+)
 
 MAX_REMOTE_BYTES = 12 * 1024 * 1024
 MAX_LINK_SECONDS = 10
@@ -1068,7 +1073,30 @@ async def service_optional_role_evidence(
             current = research_sessions._read(path, session_id)
             if not request_is_current(current, request):
                 return
-        if authority is None:
+            key = dependency_key(project_id, session_id, strategy_id, "external_evidence", target)
+            slot = _optional_role_slot(current, strategy_id, role, cycle)
+            if slot is None:
+                return
+            saved_lookup = research_source_quality.lookup_saved_passages(
+                slot, query=target, limit=2, byte_limit=8000
+            )
+            condition = acquisition_condition(authority, saved_lookup)
+            decision, prior = acquisition_decision(
+                current.get("optional_external_evidence_requests", []),
+                key=key,
+                condition=condition,
+                request_id=request_id,
+            )
+        if saved_lookup["status"] == "available":
+            decision = "reuse_verified_snapshot"
+            result = {"status": "available", "reason": None, "sources": []}
+        elif prior is not None and decision.startswith("suppress_"):
+            result = {
+                "status": prior["status"],
+                "reason": prior.get("reason"),
+                "sources": [],
+            }
+        elif authority is None:
             result = {
                 "status": "unavailable",
                 "reason": "trusted_authority_unavailable",
@@ -1095,6 +1123,7 @@ async def service_optional_role_evidence(
                 transport=transport,
                 allow_live=transport is None,
                 authority_check=still_authorized,
+                retry_failed=decision == "bounded_transient_retry",
             )
         async with state_lock:
             current = research_sessions._read(path, session_id)
@@ -1131,6 +1160,18 @@ async def service_optional_role_evidence(
                 "strategy_id": strategy_id,
                 "destination_role": role,
                 "destination_cycle": cycle,
+                "dependency_key": key,
+                "acquisition_condition": condition,
+                "acquisition_decision": decision,
+                "retryable": (
+                    bool(prior.get("retryable"))
+                    if prior is not None and decision.startswith("suppress_")
+                    else any(
+                        source.get("retryable_failure") is True
+                        for source in result.get("sources", [])
+                        if isinstance(source, dict)
+                    )
+                ),
                 "status": result.get("status", "unavailable"),
                 "reason": result.get("reason"),
                 "source_ids": [

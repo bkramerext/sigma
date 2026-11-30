@@ -22,6 +22,7 @@ from sigma.research_adaptive_iteration import (
     Opportunity,
     PriorAttempt,
 )
+from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
 
 
@@ -91,8 +92,7 @@ def _retrieval_dependencies(
 ) -> tuple[dict[str, ReopeningCondition], tuple[ReopeningCondition, ...], list[Any]]:
     """Only actual accepted-step retrieval audits can mark a dependency blocked."""
     known: dict[str, ReopeningCondition] = {}
-    blocked: list[ReopeningCondition] = []
-    evidence: list[Any] = []
+    latest: dict[str, tuple[ReopeningCondition, bool]] = {}
     step_ids = {pair.investigator.step_id, pair.skeptic.step_id}
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
@@ -102,24 +102,22 @@ def _retrieval_dependencies(
             if not isinstance(request_id, str) or not request_id:
                 continue
             status = row.get("status")
-            fingerprint = _digest(
-                [row.get("kind"), status, row.get("source_digest"), row.get("passage_ids", [])]
-            )
+            stable_key = row.get("dependency_key")
+            fingerprint = row.get("condition_fingerprint")
+            if not isinstance(stable_key, str) or not isinstance(fingerprint, str):
+                stable_key = request_id
+                fingerprint = _digest(
+                    [row.get("kind"), status, row.get("source_digest"), row.get("passage_ids", [])]
+                )
             dep = ReopeningCondition(
-                request_id, fingerprint, "A changed or newly available evidence result"
+                stable_key, fingerprint, "A changed or newly available evidence result"
             )
             known[request_id] = dep
-            evidence.append(fingerprint)
-            if status in {
-                "external_service_unavailable",
-                "not_found",
-                "not_accessible",
-                "omitted_dispatch_budget",
-                "omitted_result_budget",
-                "source_changed_since_previous_attempt",
-            }:
-                blocked.append(dep)
-    return known, tuple(blocked), sorted(set(evidence))
+            known[stable_key] = dep
+            latest[stable_key] = (dep, blocked_outcome(row))
+    blocked = tuple(dep for dep, is_blocked in latest.values() if is_blocked)
+    evidence = sorted({dep.condition_fingerprint for dep, _ in latest.values()})
+    return known, blocked, evidence
 
 
 def _attempts(
