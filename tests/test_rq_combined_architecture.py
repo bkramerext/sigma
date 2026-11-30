@@ -41,6 +41,134 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_combined_profile_recovers_committed_parked_pair(self):
         await self._exercise_combined(restart=True)
 
+    async def test_combined_profile_cannot_close_unresolved_objective(self):
+        with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
+            path = Path(directory) / "false-conclusion.sigma"
+            view, strategy, credential, config = await setup(path)
+            profile = profiles()["combined_deterministic"]
+            critical = "Prove the boundary assumption for every admissible input"
+            ledger = [
+                row(
+                    "critical",
+                    strategy_id=strategy.id,
+                    text=critical,
+                    kind="substantive",
+                    importance={"level": "objective_blocking"},
+                    source_refs=[
+                        {
+                            "project_id": view.project.id,
+                            "strategy_id": strategy.id,
+                            "artifact_id": "prior-critical",
+                        }
+                    ],
+                ),
+                row(
+                    "admin",
+                    strategy_id=strategy.id,
+                    text="Routine formatting reminder",
+                    kind="administrative",
+                    importance={"level": "nonblocking_followup"},
+                ),
+            ]
+            requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                cycle = context["cycle"]
+                requests.append((cycle, role))
+                ids = {entry["obligation_id"] for entry in context["obligation_ledger"]}
+                self.assertIn("critical", ids)
+                self.assertNotIn("admin", ids)
+                if role == "investigator":
+                    output = investigation(cycle)
+                    output["claim"] = "The recurrence is valid for every admissible input."
+                    output["assumptions"] = ["The boundary assumption holds."]
+                    output["open_obligations"] = [critical]
+                else:
+                    output = skeptic(cycle, "stop", "productive_conclusion")
+                    # A plausible but unsupported global closure request: the local
+                    # deduction is accepted, but the indispensable premise is not proved.
+                    output.update(
+                        objective_status="achieved",
+                        strategy_contribution="solution",
+                        solution_claim="The recurrence is valid for every admissible input.",
+                        remaining_obligations=[],
+                        objections=[],
+                        unresolved_objections=[],
+                        next_question="Independently test the boundary assumption.",
+                        assumptions_reviewed=["The boundary assumption holds."],
+                        proof_obligations=[critical],
+                        prior_opportunity_outcome=None,
+                    )
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.environment()),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch.object(
+                    sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+
+            profile.verify_saved(saved)
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(
+                requests, [(1, "investigator"), (1, "skeptic"), (2, "investigator"), (2, "skeptic")]
+            )
+            self.assertEqual(len(saved["artifacts"]), 2)
+            self.assertEqual(saved["prior_session_obligations"], ledger)
+            for artifact in saved["artifacts"]:
+                self.assertEqual(artifact["skeptic_output"]["objective_status"], "achieved")
+                self.assertFalse(artifact["scientific_objective_review"]["candidate_complete"])
+                self.assertIn(
+                    "objective_dependency_open",
+                    artifact["scientific_objective_review"]["blocking_reasons"],
+                )
+                self.assertIn(critical, artifact["open_obligations"])
+                self.assertFalse(
+                    artifact["skeptic_output"]["coordinator_global_closure"]["accepted"]
+                )
+                self.assertNotEqual(artifact["objective_review"]["status"], "achieved")
+                self.assertNotEqual(artifact["strategy_review"]["assessment"], "solution")
+                self.assertNotEqual(artifact["coordinator_decision"], "stop_productive_conclusion")
+
     async def _exercise_combined(self, *, restart):
         with TemporaryDirectory() as directory:
             self.enterContext(
