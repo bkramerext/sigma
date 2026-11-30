@@ -44,6 +44,7 @@ from sigma import (
     research_preferences,
     research_presence,
     research_reference_compiler,
+    rq_bounded_admission,
     session_log,
     session_observability,
 )
@@ -1202,6 +1203,8 @@ def _paired_call_limit(limits: dict[str, Any], enabled_count: int) -> int:
 
 def _grow_unlimited_session_turns(record: dict[str, Any]) -> bool:
     """Extend an existing paired Session by a slot, retaining all prior IDs."""
+    if rq_bounded_admission.KEY in record:
+        return False
     settings = record.get("session_settings")
     if not isinstance(settings, dict) or not settings.get("unlimited_turns"):
         return False
@@ -4807,6 +4810,11 @@ def _role_request_payload(
             raise ProjectError(
                 "No safe provider output bound is available for this model; select a supported research model."
             )
+        if rq_bounded_admission.KEY in record:
+            ledger = record.get("hard_budget_ledger")
+            if not isinstance(ledger, dict) or ledger.get("strict_output_cap") is not True:
+                raise ProjectError("Bounded role request requires the strict hard ledger")
+            output_limit = min(output_limit, ledger["output_tokens_per_call"])
         payload["max_output_tokens"] = output_limit
     # The context JSON is encoded again in the actual request. Escaping,
     # instructions and the strict schema must fit the conservative guard.
@@ -5193,6 +5201,8 @@ def _reserve_cost(
         if estimate
         else provider_output_bound
     )
+    if rq_bounded_admission.KEY in record:
+        output_tokens = payload["max_output_tokens"]
     # UTF-8 bytes conservatively bound billable input tokens. OpenAI applies
     # 2x input/cache and 1.5x output rates above its documented long-context
     # threshold; reflect that in both admission and settlement.
@@ -5341,6 +5351,12 @@ def _save(path: str, record: dict[str, Any]) -> None:
 
 def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str, Any]) -> None:
     """A resumed session retains the exact backend build which created it."""
+    if rq_bounded_admission.KEY in previous or rq_bounded_admission.KEY in updated:
+        if previous.get(rq_bounded_admission.KEY) != updated.get(rq_bounded_admission.KEY):
+            raise ProjectError("Bounded arm marker cannot change")
+        rq_bounded_admission.validate_saved_arm(
+            updated, updated["project_path"], check_deadline=False
+        )
     verification_enabled(updated)
     if previous.get("backend_build_commit") != updated.get("backend_build_commit"):
         raise ProjectError("Research session creation build cannot change")
@@ -6738,6 +6754,8 @@ async def update_session_configuration(
     async with _session_state_lock(session_id):
         with _project_manager_lock(path):
             snapshot = _read(path, session_id)
+            if rq_bounded_admission.KEY in snapshot:
+                raise ProjectError("Bounded arm settings cannot change")
             active = snapshot.get("status") in {"queued", "running"}
             # A running worker holds the worker lock for its entire lifetime.
             # Only non-running Sessions need the existing idle-worker fence.
@@ -6876,6 +6894,8 @@ async def submit_intervention(
     roles = list(dict.fromkeys(["investigator", "skeptic"] if agent_roles is None else agent_roles))
     async with _session_state_lock(session_id):
         record = _recover(_read(path, session_id))
+        if rq_bounded_admission.KEY in record:
+            raise ProjectError("Bounded arm does not permit new human interventions")
         interventions = record.setdefault("interventions", [])
         selected_ids = list(
             dict.fromkeys(record.get("strategy_ids", []) if strategy_ids is None else strategy_ids)
@@ -7189,6 +7209,8 @@ def _apply_live_model_selection(record: dict[str, Any], config: Mapping[str, Any
     previous = (str(record["model"]), str(record["reasoning_effort"]))
     if previous == (model, effort):
         return
+    if rq_bounded_admission.KEY in record:
+        raise ProjectError("Bounded arm model and reasoning effort cannot change")
     paid = record.get("mode") == "api_key" or record.get("cloud_sponsored") is True
     prices = TOKEN_PRICES_PER_MILLION.get(model)
     if (paid or isinstance(record.get("hard_budget_ledger"), dict)) and prices is None:
@@ -7442,6 +7464,9 @@ def _rebind_provider_transport(
 ) -> None:
     """Audit a provider transport switch before any new request starts."""
     from sigma import cloud_research
+
+    if rq_bounded_admission.KEY in record:
+        raise ProjectError("Bounded arm provider transport cannot change")
 
     _validate_provider_transport_change(
         record,
@@ -7967,6 +7992,33 @@ def _funding_source_for(credential: Mapping[str, Any]) -> str:
     return "sponsored_chatgpt" if _is_sponsored_credential(credential) else "personal_chatgpt"
 
 
+async def _bounded_arm_credential(marker: dict[str, Any]) -> Any:
+    """Resolve a local API key without account refresh or model discovery."""
+    from sigma import chatgpt_auth, personal_browser
+    from sigma.openai_connection import AuthContext
+
+    if cloud_workspaces.enabled() or cloud_research.billing_enabled() or personal_browser.enabled():
+        raise ProjectError("Bounded arm permits only direct local API-key transport")
+    preferences = await chatgpt_auth.preferences()
+    if preferences.get("mode") != "api_key":
+        raise ProjectError("Bounded arm requires API-key mode")
+    token = os.environ.get("OPENAI_API_KEY", "").strip()
+    rq_bounded_admission.validate_credential(marker, token, "api_key")
+    return AuthContext(token=token, mode="api_key", status="connected", identity="api_key")
+
+
+def _bounded_arm_configuration(marker: dict[str, Any]) -> dict[str, Any]:
+    model = marker["model"]
+    if model not in TOKEN_PRICES_PER_MILLION or model not in MODEL_OUTPUT_LIMITS:
+        raise ProjectError("Bounded arm model lacks reviewed limits and pricing")
+    return {
+        "available": True,
+        "model": model,
+        "reasoning_effort": marker["reasoning_effort"],
+        "message": "Frozen bounded-arm model",
+    }
+
+
 async def start_session(
     path: str,
     strategy_id: str,
@@ -7978,6 +8030,7 @@ async def start_session(
     continue_using_saved_type_settings: bool = False,
     browser_presence_required: bool = False,
     session_settings: dict[str, Any] | None = None,
+    matched_arm_slot: str | None = None,
 ) -> dict[str, Any]:
     from sigma import project_collaboration
     from sigma.memory_guard import require_capacity
@@ -8028,6 +8081,9 @@ async def start_session(
     # Large owner-only and collaborative bundles must not block unrelated
     # API requests while their frozen research inputs are decoded.
     view, guard = await asyncio.to_thread(_snapshot, path)
+    arm_marker = rq_bounded_admission.start_registration(
+        view.path, view.project.id, matched_arm_slot
+    )
     await asyncio.to_thread(project_collaboration.register_owner, view)
     if (
         browser_presence_required
@@ -8057,6 +8113,8 @@ async def start_session(
             or _session_configuration(existing.get("session_settings")) != frozen_session_settings
         ):
             raise ProjectError("Idempotency key is already bound to a different research request")
+        if arm_marker is not None:
+            rq_bounded_admission.validate_saved_arm(existing, view.path, check_deadline=False)
         return _public(_recover(existing))
     from sigma import project_types
 
@@ -8089,6 +8147,25 @@ async def start_session(
         raise ProjectError("Choose a saved, active strategy before investigating")
     if not strategy.enabled:
         raise ProjectError("This strategy is disabled; enable it before starting research")
+    if arm_marker is not None:
+        if (
+            arm_marker["idempotency_key"] != idempotency_key
+            or arm_marker["strategy_ids"] != selected_ids
+            or arm_marker["guard_state_hash"] != _project_guard_state(view.project)
+            or session_settings is None
+            or frozen_session_settings.get("unlimited_turns")
+            or frozen_session_settings.get("brainstorm_mode")
+            or curation_policy.get("enabled")
+            or project_evidence.has_enabled_evidence(view.path)
+            or cloud_research.billing_enabled()
+            or os.environ.get("SIGMA_REFERENCE_COMPILATION_ENABLED", "true").strip().lower()
+            in {"1", "true", "yes", "on"}
+        ):
+            raise ProjectError("Unsupported or changed bounded-arm admission inputs")
+        # Activation remains explicitly fenced until all independent transport
+        # and external-work ports are integrated and tested together.
+        rq_bounded_admission.require_integrated_ports()
+        rq_bounded_admission.claim_arm(arm_marker)
     if cloud_research.billing_enabled():
         try:
             cloud_research.reconcile_all_orphaned_jobs()
@@ -8097,12 +8174,20 @@ async def start_session(
     # Provider preflight may suspend on remote I/O. Never hold an exclusive
     # project flock across awaits: concurrent endpoints can block the event loop.
     _session_start_limits(get_limits(view.path), expected_limits, flat=session_settings is not None)
-    credential = await auth_context()
+    credential = (
+        await _bounded_arm_credential(arm_marker)
+        if arm_marker is not None
+        else await auth_context()
+    )
     if credential["identity"] != expected_binding:
         raise ProjectError(
             "AI account or billing mode changed; review the connection before starting"
         )
-    config = await configuration(view=view, context=credential)
+    config = (
+        _bounded_arm_configuration(arm_marker)
+        if arm_marker is not None
+        else await configuration(view=view, context=credential)
+    )
     if not config["available"]:
         raise ProjectError(config["message"])
     # References are advisory network inputs. Never hold the global async
@@ -8116,7 +8201,7 @@ async def start_session(
         view.project.problem,
         (item.approach for item in selected_strategies if item is not None),
         initial_records,
-        fetch_content=True,
+        fetch_content=arm_marker is None,
     )
     async with _manager_lock:
         with _project_manager_lock(view.path):
@@ -8165,6 +8250,8 @@ async def start_session(
                         "Idempotency key is already bound to a different research request"
                     )
                 return _public(_recover(existing))
+            if arm_marker is not None and records:
+                raise ProjectError("Bounded arm requires an isolated single-session project")
             active = [_recover(r) for r in records]
             active = [r for r in active if r["status"] in {"queued", "running"}]
             # Resource concurrency is enforced at worker dispatch, not at
@@ -8222,6 +8309,11 @@ async def start_session(
                     cost_limit_usd=float(limits.get("maximum_estimated_cost_usd") or 0.0),
                     input_price_per_million=max(price["input"], price["cache_write"]),
                     output_price_per_million=price["output"],
+                    **(
+                        rq_bounded_admission.strict_budget_options(arm_marker)
+                        if arm_marker is not None
+                        else {}
+                    ),
                 )
                 if limits.get("maximum_input_tokens_per_session") is not None and price is not None
                 else None
@@ -8246,7 +8338,7 @@ async def start_session(
                 "backend_build_commit": build_commit(),
                 "obligation_id_format": "compact-v1",
                 **({"obligation_lifecycle_version": 1} if paired_scheduler else {}),
-                "id": str(uuid4()),
+                "id": arm_marker["session_id"] if arm_marker is not None else str(uuid4()),
                 "created_by": project_collaboration.collaborator_identity(view.path),
                 "session_number": 0,
                 "project_path": view.path,
@@ -8600,6 +8692,10 @@ async def start_session(
                 record["prior_session_failures_omitted"],
                 record["prior_session_failure_omitted_attempt_ids"],
             ) = _prior_session_failures_index(view.path, record["id"])
+            if arm_marker is not None:
+                record["deadline_at"] = arm_marker["deadline_at"]
+                record[rq_bounded_admission.KEY] = arm_marker
+                rq_bounded_admission.validate_record(arm_marker, record, view.path)
             record["observability_clock"] = session_observability.new_clock(record["started_at"])
             _event(record, "queued", record["message"])
             if cloud_research.billing_enabled():
@@ -8666,6 +8762,11 @@ async def control_session(
         action = "resume"
     if type(additional_calls) is not int or not 0 <= additional_calls <= 12:
         raise ProjectError("Protocol completion can add at most twelve explicit call attempts.")
+    arm_marker = None
+    if action == "resume":
+        arm_marker = rq_bounded_admission.validate_execution_record(_read(path, session_id), path)
+        if arm_marker is not None and (explicit_protocol_recovery or additional_calls):
+            raise ProjectError("Bounded arm cannot extend or repair the frozen budget")
     if action == "resume" and cloud_research.billing_enabled():
         try:
             cloud_research.reconcile_all_orphaned_jobs()
@@ -9192,7 +9293,7 @@ async def control_session(
         record["stopped_duration_seconds"] = (
             float(record.get("stopped_duration_seconds", 0)) + stopped_for.total_seconds()
         )
-        if isinstance(record.get("deadline_at"), str):
+        if arm_marker is None and isinstance(record.get("deadline_at"), str):
             record["deadline_at"] = (
                 datetime.fromisoformat(record["deadline_at"]) + stopped_for
             ).isoformat()
@@ -9284,7 +9385,11 @@ async def control_session(
             "the saved session was not restarted."
         )
     view, guard = _snapshot(record["project_path"])
-    credential = await auth_context()
+    credential = (
+        await _bounded_arm_credential(arm_marker)
+        if arm_marker is not None
+        else await auth_context()
+    )
     guard_state_hash = _project_guard_state(view.project)
     if not _same_session_project(record, view):
         record["message"] = "Project identity changed; research remains paused."
@@ -9300,7 +9405,11 @@ async def control_session(
         or record.get("cloud_sponsored") is not _is_sponsored_credential(credential)
         or record.get("imported_via_bundle") is True
     )
-    config = await configuration(view=view, context=credential)
+    config = (
+        _bounded_arm_configuration(arm_marker)
+        if arm_marker is not None
+        else await configuration(view=view, context=credential)
+    )
     if switch_transport:
         # Native and imported stopped sessions may use the selected provider.
         # No historical call is replayed or re-funded.
@@ -9358,7 +9467,7 @@ async def control_session(
                 record["stopped_duration_seconds"] = (
                     float(record.get("stopped_duration_seconds", 0)) + stopped_for.total_seconds()
                 )
-                if isinstance(record.get("deadline_at"), str):
+                if arm_marker is None and isinstance(record.get("deadline_at"), str):
                     record["deadline_at"] = (
                         datetime.fromisoformat(record["deadline_at"]) + stopped_for
                     ).isoformat()
@@ -9369,10 +9478,14 @@ async def control_session(
                 _save(record["project_path"], record)
                 raise ProjectError(record["message"])
             record["guard_hash"] = guard
-            record["guard_state_hash"] = guard_state_hash
+            if arm_marker is None:
+                record["guard_state_hash"] = guard_state_hash
             current_limits = get_limits(path)
             previous_cost_limit = record.get("maximum_estimated_cost_usd")
-            resumed_cost_limit = current_limits["maximum_estimated_cost_usd"]
+            resumed_cost_limit = (
+                previous_cost_limit if arm_marker is not None
+                else current_limits["maximum_estimated_cost_usd"]
+            )
             if previous_cost_limit != resumed_cost_limit:
                 record["maximum_estimated_cost_usd"] = resumed_cost_limit
                 _event(
@@ -9382,7 +9495,10 @@ async def control_session(
                     f"{previous_cost_limit!r} → {resumed_cost_limit!r} USD.",
                 )
             previous_output_limit = record.get("output_token_limit")
-            resumed_output_limit = current_limits["output_tokens_per_call"]
+            resumed_output_limit = (
+                previous_output_limit if arm_marker is not None
+                else current_limits["output_tokens_per_call"]
+            )
             if previous_output_limit != resumed_output_limit:
                 record["output_token_limit"] = resumed_output_limit
                 _event(
@@ -9511,7 +9627,8 @@ async def control_session(
             # after a pre-dispatch block. On explicit Resume, use the *current*
             # enabled set without replaying reference-compiler or role attempts.
             # Research-role attempts freeze their already delivered premises.
-            _refresh_supplied_evidence_on_resume(path, record)
+            if arm_marker is None:
+                _refresh_supplied_evidence_on_resume(path, record)
             record["status"] = "queued"
             if record.get("termination_reason_code") == "adaptive_dependencies_parked":
                 record.pop("termination_reason_code", None)
@@ -9747,7 +9864,12 @@ async def _call_provider(
     _require_current_local_backend()
     request_id = str(uuid4())
     started = time.monotonic()
-    credential = await auth_context()
+    arm_marker = rq_bounded_admission.validate_execution_record(record, record["project_path"])
+    credential = (
+        await _bounded_arm_credential(arm_marker)
+        if arm_marker is not None
+        else await auth_context()
+    )
     if credential["mode"] != record["mode"]:
         raise ProjectError("AI provider transport mode changed before dispatch.")
     schema_model = _role_schema_model(role, context)
@@ -9857,12 +9979,19 @@ async def _call_provider(
 
     from sigma import model_dispatch
 
-    personal_raw = await model_dispatch.private_response_if_selected(
-        credential,
-        payload,
-        timeout_seconds=timeout_seconds,
-        request_id=request_id.replace("-", ""),
-    )
+    if arm_marker is not None:
+        latest = _read(record["project_path"], record["id"])
+        rq_bounded_admission.validate_saved_arm(latest, record["project_path"])
+        _assert_saved_role_input_matches(latest, role, payload, step_id)
+        rq_bounded_admission.validate_wire_reservation(latest, step_id, _serialized_role_request(payload), payload["max_output_tokens"])
+        personal_raw = None
+    else:
+        personal_raw = await model_dispatch.private_response_if_selected(
+            credential,
+            payload,
+            timeout_seconds=timeout_seconds,
+            request_id=request_id.replace("-", ""),
+        )
     if personal_raw is not None:
         raw = personal_raw
         body = _serialized_role_request(personal_raw)
@@ -15469,6 +15598,7 @@ async def _portfolio_role_call(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool | Literal["retry", "funding_wait"]:
+    arm_marker = rq_bounded_admission.validate_execution_record(_read(path, session_id), path)
     if role == "skeptic":
         await _complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     # Mandatory evidence guards must run BEFORE any credential/model preflight.
@@ -15518,16 +15648,23 @@ async def _portfolio_role_call(
             path, session_id, strategy_id, role, cycle, state_lock
         )
     try:
-        credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
+        credential = (
+            await _bounded_arm_credential(arm_marker)
+            if arm_marker is not None
+            else await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
+        )
     except Exception as exc:
         raise ProjectError(
             "AI account or billing connection could not be verified; "
             f"session paused before a new call: {str(exc).strip() or 'preflight timed out'}"[:500]
         ) from exc
     try:
-        config = await asyncio.wait_for(
-            configuration(view=view, context=credential),
-            timeout=PREFLIGHT_TIMEOUT,
+        config = (
+            _bounded_arm_configuration(arm_marker)
+            if arm_marker is not None
+            else await asyncio.wait_for(
+                configuration(view=view, context=credential), timeout=PREFLIGHT_TIMEOUT
+            )
         )
     except Exception as exc:
         raise ProjectError(
@@ -15565,9 +15702,12 @@ async def _portfolio_role_call(
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
     async with _portfolio_global_gate(session_id):
-        config = await asyncio.wait_for(
-            configuration(view=view, context=credential),
-            timeout=PREFLIGHT_TIMEOUT,
+        config = (
+            _bounded_arm_configuration(arm_marker)
+            if arm_marker is not None
+            else await asyncio.wait_for(
+                configuration(view=view, context=credential), timeout=PREFLIGHT_TIMEOUT
+            )
         )
         async with state_lock:
             record = _read(path, session_id)
@@ -15741,9 +15881,11 @@ async def _portfolio_role_call(
             output_bound = MODEL_OUTPUT_LIMITS.get(str(record.get("model", "")))
             if output_bound is None:
                 raise ProjectError("No safe provider output bound is available for this model.")
-            serialized_request = _serialized_role_request(
-                _role_request_payload(record, role, context)
-            )
+            role_payload = _role_request_payload(record, role, context)
+            if arm_marker is not None:
+                rq_bounded_admission.validate_saved_arm(record, path)
+                output_bound = role_payload["max_output_tokens"]
+            serialized_request = _serialized_role_request(role_payload)
             request_token_bound = len(serialized_request) + 8192
             # Hard input/cost budgets reserve the full model output bound.
             # Sponsored user token allowances remain estimated; global dollar
@@ -21688,6 +21830,7 @@ async def _worker(session_id: str, path: str) -> None:
         return
     try:
         initial = _read(path, session_id)
+        rq_bounded_admission.validate_execution_record(initial, path)
         log.info(
             "session.worker_start project_id=%s session_id=%s calls_used=%s",
             initial.get("project_id"),

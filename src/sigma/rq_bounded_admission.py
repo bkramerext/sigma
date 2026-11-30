@@ -461,3 +461,53 @@ def validate_execution_record(record: dict[str, Any], path: str) -> dict[str, An
     if isinstance(project_id, str) and registered_arm(path, project_id) is not None:
         raise ProjectError("A registered bounded arm cannot execute without its saved marker")
     return None
+
+
+def start_registration(path: str, project_id: str, slot: str | None) -> dict[str, Any] | None:
+    """Do not allow a registered project to take the ordinary admission path."""
+    try:
+        local_projects_root()
+    except ProjectError:
+        if slot is not None:
+            raise
+        return None
+    marker = registered_arm(path, project_id)
+    if marker is None and slot is None:
+        return None
+    if marker is None or marker["slot_id"] != slot:
+        raise ProjectError("Explicit registered bounded arm slot is required")
+    return marker
+
+
+def require_integrated_ports() -> None:
+    """Keep the paid entrypoint closed until the coordinated ports pass review."""
+    raise ProjectError("Bounded arm activation awaits integrated transport and external-work ports")
+
+
+def strict_budget_options(marker: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "strict_output_cap": True,
+        **(
+            {"total_output_token_limit": marker["limits"]["total_output_token_limit"]}
+            if "total_output_token_limit" in marker["limits"]
+            else {}
+        ),
+    }
+
+
+def validate_wire_reservation(
+    record: dict[str, Any], call_id: str | None, wire: bytes, output_cap: int
+) -> None:
+    """Require the exact durable reservation before a bounded role request."""
+    ledger = record["hard_budget_ledger"]
+    calls = [item for item in ledger["calls"] if item.get("call_id") == call_id]
+    if (
+        ledger.get("blocked_reason")
+        or ledger.get("strict_integrity_error")
+        or not isinstance(call_id, str)
+        or len(calls) != 1
+        or calls[0].get("status") != "reserved"
+        or calls[0].get("output_token_reservation") != output_cap
+        or calls[0].get("request_body_sha256") != hashlib.sha256(wire).hexdigest()
+    ):
+        raise ProjectError("Bounded role wire does not have an exact active reservation")
