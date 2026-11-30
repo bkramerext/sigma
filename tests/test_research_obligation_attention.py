@@ -23,8 +23,15 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, papers, project_transfer, research_curation_service, research_sessions
-from sigma.projects import ProjectError
+from sigma import (
+    chat,
+    papers,
+    project_transfer,
+    research_curation_service,
+    research_sessions,
+    session_log,
+)
+from sigma.projects import ProjectError, create_strategy
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
 from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_curation_funding import reserve_local
@@ -363,6 +370,222 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         for scenario in ("valid", "timeout"):
             with self.subTest(scenario=scenario):
                 await self._run_auxiliary_case(scenario, v2_restart=True)
+
+    async def test_concurrent_auxiliary_failures_retain_shared_budget_liability(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "concurrent-curation.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(
+                path, "Independent boundary", "Check a distinct boundary condition."
+            ).project.strategies[-1]
+            ledger = [
+                row(
+                    f"{index}-{n:02}",
+                    strategy_id=strategy.id,
+                    text=f"Research requirement {index}-{n:02}",
+                    source_refs=[
+                        {
+                            "project_id": view.project.id,
+                            "strategy_id": strategy.id,
+                            "artifact_id": f"source-{index}-{n}",
+                        }
+                    ],
+                )
+                for index, strategy in enumerate((first, second))
+                for n in range(20)
+            ]
+            limits = {
+                **research_sessions.NEW_DEFAULT_LIMITS,
+                "maximum_estimated_cost_usd": 10.0,
+                "maximum_input_tokens_per_session": 1_000_000,
+            }
+            research_sessions.save_limits(str(path), limits)
+            ready = asyncio.Event()
+            both_auxiliary = asyncio.Event()
+            sibling_role = asyncio.Event()
+            auxiliary_ids = []
+            role_slots = []
+            snapshots = []
+            concurrent_auxiliary = []
+            overlapping_role = []
+            active = peak = 0
+
+            async def handler(request):
+                nonlocal active, peak
+                await ready.wait()
+                payload = json.loads(request.content)
+                name = payload["text"]["format"]["name"]
+                context = json.loads(payload["input"])
+                active += 1
+                peak = max(peak, active)
+                try:
+                    record = research_sessions._read(str(path), started["id"])
+                    hard = record["hard_budget_ledger"]
+                    snapshots.append(hard)
+                    if name == "administrative_obligation_curation":
+                        strategy_id = context["strategy_id"]
+                        auxiliary_ids.append(strategy_id)
+                        if len(auxiliary_ids) == 2:
+                            concurrent_auxiliary.append(hard)
+                            both_auxiliary.set()
+                        await asyncio.wait_for(both_auxiliary.wait(), 10)
+                        if strategy_id == first.id:
+                            raise httpx.ReadTimeout("uncertain auxiliary delivery", request=request)
+                        await asyncio.wait_for(sibling_role.wait(), 10)
+                        return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
+                    strategy_id = context["strategy"]["id"]
+                    cycle = context["cycle"]
+                    role = name.removeprefix("research_")
+                    role_slots.append((strategy_id, cycle, role))
+                    if strategy_id == first.id and cycle == 2 and role == "investigator":
+                        overlapping_role.append(hard)
+                        sibling_role.set()
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                    return httpx.Response(200, json=provider_response(output))
+                finally:
+                    active -= 1
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_OBLIGATION_ATTENTION": ATTENTION_V2,
+                        "SIGMA_OBLIGATION_MODEL_CURATION": "true",
+                        "SIGMA_OBLIGATION_CURATION_MODEL": "gpt-6-luna",
+                        "SIGMA_OBLIGATION_CURATION_EFFORT": "low",
+                        "SIGMA_OBLIGATION_ATTENTION_LIMIT": "5",
+                        "SIGMA_CURATION_MAXIMUM_ROWS": "24",
+                        "SIGMA_CURATION_MAXIMUM_PAYLOAD_BYTES": "24000",
+                        "SIGMA_CURATION_MINIMUM_CYCLE_GAP": "3",
+                        "SIGMA_CURATION_MAXIMUM_CALLS": "2",
+                        "SIGMA_CURATION_OUTPUT_TOKEN_BOUND": "1024",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        "SIGMA_RESEARCH_GLOBAL_INFLIGHT": "2",
+                        "SIGMA_RESEARCH_SESSION_INFLIGHT": "2",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    research_sessions,
+                    "_prior_session_obligations_index",
+                    return_value=(ledger, 0, [], {}, {}, {}),
+                ),
+                patch.object(
+                    research_curation_service,
+                    "models",
+                    new=AsyncMock(
+                        return_value={"models": [{"id": "gpt-6-luna", "availability": "available"}]}
+                    ),
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await research_sessions.start_session(
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=[first.id, second.id],
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                ready.set()
+                try:
+                    await wait_for(path, started["id"])
+                    saved = research_sessions._read(str(path), started["id"])
+                finally:
+                    await asyncio.to_thread(session_log.flush)
+
+            self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertCountEqual(auxiliary_ids, [first.id, second.id])
+            self.assertEqual(peak, 2)
+            self.assertEqual(active, 0)
+            self.assertEqual(len(concurrent_auxiliary), 1)
+            self.assertEqual(len(overlapping_role), 1)
+            self.assertEqual(len(role_slots), len(set(role_slots)))
+            for strategy in (first, second):
+                self.assertIn((strategy.id, 2, "investigator"), role_slots)
+                self.assertIn((strategy.id, 2, "skeptic"), role_slots)
+
+            attempts = {item["strategy_id"]: item for item in saved["obligation_curation_attempts"]}
+            self.assertEqual(len(saved["obligation_curation_attempts"]), 2)
+            self.assertEqual(set(attempts), {first.id, second.id})
+            unknown = attempts[first.id]
+            rejected = attempts[second.id]
+            self.assertEqual(unknown["attempt_status"], "unknown")
+            self.assertEqual(rejected["attempt_status"], "rejected")
+            for attempt in attempts.values():
+                self.assertEqual(attempt["funding_provenance"], "api_key")
+            self.assertEqual(saved["funding_source"], "api_key")
+            self.assertEqual(saved["prior_session_obligations"], ledger)
+
+            def by_id(hard):
+                return {item["call_id"]: item for item in hard["calls"]}
+
+            hard = saved["hard_budget_ledger"]
+            before = by_id(concurrent_auxiliary[0])
+            overlap = by_id(overlapping_role[0])
+            final = by_id(hard)
+            unknown_id = unknown["request_id"]
+            rejected_id = rejected["request_id"]
+            self.assertEqual(before[unknown_id]["status"], "reserved")
+            self.assertEqual(before[rejected_id]["status"], "reserved")
+            self.assertEqual(overlap[unknown_id]["status"], "unknown_curation_abandoned")
+            self.assertEqual(overlap[rejected_id]["status"], "reserved")
+            self.assertEqual(final[unknown_id]["status"], "unknown_curation_abandoned")
+            self.assertEqual(final[rejected_id]["status"], "rejected")
+            for key in ("input_token_bound", "output_token_reservation", "cost_bound_usd"):
+                self.assertGreater(before[unknown_id][key], 0)
+                self.assertEqual(overlap[unknown_id][key], before[unknown_id][key])
+                self.assertEqual(final[unknown_id][key], before[unknown_id][key])
+            self.assertNotIn("input_tokens", final[unknown_id])
+            self.assertNotIn("output_tokens", final[unknown_id])
+            self.assertEqual(final[rejected_id]["input_tokens"], 0)
+            self.assertEqual(final[rejected_id]["output_tokens"], 0)
+            self.assertEqual(final[rejected_id]["cost_bound_usd"], 0.0)
+            role = next(
+                step
+                for step in saved["steps"]
+                if step["strategy_id"] == first.id
+                and step["cycle"] == 2
+                and step["role"] == "investigator"
+            )
+            self.assertEqual(overlap[role["id"]]["status"], "reserved")
+            role_ids = {step["id"] for step in saved["steps"] if step["status"] == "completed"}
+            review_ids = {
+                review["id"]
+                for review in saved["supervisor_reviews"]
+                if review.get("id") and review.get("attempt_status") != "not_dispatched"
+            }
+            counted = role_ids | review_ids | {unknown_id, rejected_id}
+            self.assertEqual(len(role_ids), len(role_slots))
+            self.assertEqual(saved["calls_used"], len(counted))
+            self.assertTrue(counted <= final.keys())
+            for snapshot in [*snapshots, hard]:
+                self.assertEqual(len(by_id(snapshot)), len(snapshot["calls"]))
+                used = totals(snapshot)
+                self.assertLessEqual(used["calls_including_unknown"], snapshot["call_limit"])
+                self.assertLessEqual(
+                    used["input_tokens_used_or_reserved"], snapshot["input_token_limit"]
+                )
+                self.assertLessEqual(used["cost_usd_used_or_reserved"], snapshot["cost_limit_usd"])
+            self.assertIsNone(hard["blocked_reason"])
 
     async def _run_auxiliary_case(
         self,
