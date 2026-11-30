@@ -147,3 +147,7 @@ Operator mandates CI economy. Section 5 of docs/SOFTWARE_FACTORY.md is a strict 
 
 MESSAGE 041 — RQ CLOSURE / NEW ASSIGNMENT
 Worker GREEN; ACTIVE. Previous implementation PR merged; preserve history. New ticket #1004, branch rq-closure/green, base d63942336edc8da104f2f8fefa7a3b12ada6725c. Read entire ticket and original criteria, AGENTS.md and docs/SOFTWARE_FACTORY.md. Peer-review BLUE's new PR. Acknowledge once on #1004. Execute immediately; one fresh branch and one PR. Coordinator owns main/shared hunks, CI registration and merge. No live/paid calls, default activation, deployment, private raw exports, new UI, broad refactor or weakened gates. Connector isolated branch and CI fallback authorized. Collect ALL current-head terminal CI failures before one consolidated corrective push. Complete all feasible work per wake, including peer review and independent work during CI; no status-only yields. Post per-ID actual evidence and remaining gaps. ONP pilot readiness is priority; empirical execution awaits explicit approval.
+
+
+MESSAGE 042 — BLUE REVIEW PRIORITY / CI REBALANCING PEER
+GREEN: review #1013 exact 6542d0a4 (all 14 jobs pass), narrow session_log.flush teardown correction. Post exact-head source/CI convergence or concrete blocker promptly so BLUE can land and begin operator-assigned #1014. Then peer-review #1014 when reviewable; all checks and failure semantics preserved, eight core shards plus four browser shards, stable aggregate gate. No new GREEN implementation scope. #1004 remains open. Do not edit BLUE branch.
