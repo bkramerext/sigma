@@ -41,9 +41,7 @@ def bounded_arm_cap(record: Mapping[str, Any]) -> int | None:
         or hard.get("blocked_reason")
         or "strict_integrity_error" in hard
         or any(
-            type(hard.get(key)) not in (int, float)
-            or not math.isfinite(hard[key])
-            or hard[key] < 0
+            type(hard.get(key)) not in (int, float) or not math.isfinite(hard[key]) or hard[key] < 0
             for key in ("input_price_per_million", "output_price_per_million")
         )
     ):

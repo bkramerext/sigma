@@ -4,8 +4,8 @@ import ast
 import asyncio
 import json
 import unittest
-from copy import deepcopy
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import FrozenInstanceError, fields
 from hashlib import sha256
 from pathlib import Path
@@ -20,8 +20,8 @@ from sigma import research_sessions as sessions
 from sigma.projects import ProjectError
 from sigma.research_budget import BudgetExceeded, new_ledger
 from sigma.research_curation_port import CurationPort, WaveQuote, bounded_arm_cap, bounded_wire_cap
-from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_curation_transport import liability
+from sigma.research_evidence_catalog import EvidenceContext
 
 PRICES = {"input": 0.1, "cache_write": 0.125, "output": 0.5}
 
@@ -338,9 +338,7 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "status": "completed",
                     "usage": {"input_tokens": 20, "output_tokens": 10},
-                    "output": [
-                        {"content": [{"type": "output_text", "text": json.dumps(result)}]}
-                    ],
+                    "output": [{"content": [{"type": "output_text", "text": json.dumps(result)}]}],
                 },
             )
 
@@ -440,7 +438,11 @@ class BoundedCurationTests(unittest.IsolatedAsyncioTestCase):
             ledger["blocked_reason"] = ledger["strict_integrity_error"]
             raise BudgetExceeded(ledger["blocked_reason"])
 
-        usage = {"input_tokens": 20, "output_tokens": 1025, "cached_input_tokens": 0}
+        usage: dict[str, int | None] = {
+            "input_tokens": 20,
+            "output_tokens": 1025,
+            "cached_input_tokens": 0,
+        }
         with patch.object(funding, "settle_after_response", side_effect=settled_then_fenced):
             accepted = funding.settle(
                 saved,

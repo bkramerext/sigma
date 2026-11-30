@@ -323,7 +323,9 @@ def settle(
             "token_usage": usage,
             "estimated_cost_usd": estimate if attempt["metered_cost"] else None,
             "reason": (
-                "bounded_arm_integrity_violation" if integrity_failure else "invalid_or_stale_response"
+                "bounded_arm_integrity_violation"
+                if integrity_failure
+                else "invalid_or_stale_response"
             ),
         }
     )

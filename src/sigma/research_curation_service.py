@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from hashlib import sha256
 from collections.abc import Callable
+from hashlib import sha256
 from typing import Any
 
 from sigma import cloud_research, cloud_workspaces
