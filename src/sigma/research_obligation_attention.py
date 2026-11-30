@@ -8,6 +8,7 @@ it never mutates ledger rows, assigns scientific status, or authorizes closure.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -166,7 +167,7 @@ def prerequisite_ids(ledger: Sequence[Mapping[str, Any]]) -> set[str]:
 
 
 def dispatch_projection(
-    ledger: list[dict[str, Any]],
+    ledger: Sequence[Mapping[str, Any]],
     *,
     active_limit: int,
     prioritized_ids: frozenset[str] = frozenset(),
@@ -208,7 +209,7 @@ def dispatch_projection(
         ):
             selected.append(
                 {
-                    **row,
+                    **deepcopy(dict(row)),
                     "attention_protected": identifier in protected
                     or row.get("status") in {"retracted", "unknown"},
                 }

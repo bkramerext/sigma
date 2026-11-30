@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -391,20 +392,24 @@ def deterministic_curation(
 
 
 def curated_dispatch_rows(
-    ledger: list[dict[str, Any]],
+    ledger: Sequence[Mapping[str, Any]],
     checkpoint: Mapping[str, Any],
     *,
     policy_version: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Return detached dispatch rows; never lend mutable scientific ledger state."""
     aliases = restore_aliases(ledger, checkpoint, policy_version=policy_version)
     if checkpoint.get("version") == VERSION:
-        return [row for row in ledger if row["obligation_id"] not in aliases], aliases
+        return (
+            [deepcopy(dict(row)) for row in ledger if row["obligation_id"] not in aliases],
+            aliases,
+        )
     # Preserve the original canonical row, not a synthesized proof claim.
     # Its attention position reflects the newest occurrence in its group.
     positions = {row["obligation_id"]: index for index, row in enumerate(ledger)}
     for alias, canonical in aliases.items():
         positions[canonical] = max(positions[canonical], positions[alias])
-    selected = [row for row in ledger if row["obligation_id"] not in aliases]
+    selected = [deepcopy(dict(row)) for row in ledger if row["obligation_id"] not in aliases]
     selected.sort(key=lambda row: positions[row["obligation_id"]])
     return selected, aliases
 
