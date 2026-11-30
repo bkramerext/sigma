@@ -3,6 +3,7 @@
 import asyncio
 import unittest
 from copy import deepcopy
+from typing import Any
 from unittest.mock import patch
 
 from sigma import research_sessions, research_supplied_evidence
@@ -70,15 +71,15 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             "retryable": True,
         }
         self.assertEqual(
-            acquisition_decision(
-                [prior], key="key", condition="condition", request_id="request-a"
-            )[0],
+            acquisition_decision([prior], key="key", condition="condition", request_id="request-a")[
+                0
+            ],
             "suppress_unchanged_blocker",
         )
         self.assertEqual(
-            acquisition_decision(
-                [prior], key="key", condition="condition", request_id="request-b"
-            )[0],
+            acquisition_decision([prior], key="key", condition="condition", request_id="request-b")[
+                0
+            ],
             "bounded_transient_retry",
         )
         for key, condition in (("peer", "condition"), ("key", "changed")):
@@ -102,7 +103,7 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_actual_optional_service_suppresses_then_reopens_on_access_change(self):
         url = "https://example.org/source"
-        record = {"project_id": "project", "id": "session"}
+        record: dict[str, Any] = {"project_id": "project", "id": "session"}
         authorities = [(frozenset({url}), 3)]
         cycle = [1]
         calls = []
@@ -137,7 +138,9 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
             patch.object(research_sessions, "_read", side_effect=lambda *args: deepcopy(record)),
             patch.object(research_sessions, "_save", side_effect=save),
             patch.object(
-                research_supplied_evidence, "_optional_authority", side_effect=lambda *args: authorities[0]
+                research_supplied_evidence,
+                "_optional_authority",
+                side_effect=lambda *args: authorities[0],
             ),
             patch.object(research_supplied_evidence, "_optional_role_slot", side_effect=slot),
             patch.object(
@@ -149,6 +152,7 @@ class AcquisitionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 return_value={"status": "missing", "passages": []},
             ),
         ):
+
             async def service():
                 await research_supplied_evidence.service_optional_role_evidence(
                     "/fixture",
