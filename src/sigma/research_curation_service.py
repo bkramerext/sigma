@@ -17,6 +17,7 @@ import httpx
 from sigma import cloud_research, cloud_workspaces
 from sigma.model_catalog import validate_pair
 from sigma.openai_connection import models
+from sigma.projects import ProjectError
 from sigma.research_budget import (
     BudgetExceeded,
     abandon_unknown_curation,
@@ -25,7 +26,6 @@ from sigma.research_budget import (
     settle_after_response,
     settle_rejected,
 )
-from sigma.projects import ProjectError
 from sigma.research_curation_requests import RequestPolicy, prepare_request, validate_result
 from sigma.research_evidence_catalog import EvidenceContext
 
@@ -195,12 +195,9 @@ async def service_optional_curation(
                 if len(encoded) > RequestPolicy().maximum_payload_bytes:
                     return
                 hold = len(encoded) + 8192 + plan["requested_output_bound"]
-                if (
-                    int(record.get("tokens_used") or 0)
-                    + int(record.get("tokens_reserved") or 0)
-                    + hold
-                    > int(record.get("total_token_limit") or 0)
-                ):
+                if int(record.get("tokens_used") or 0) + int(
+                    record.get("tokens_reserved") or 0
+                ) + hold > int(record.get("total_token_limit") or 0):
                     return
                 call_id = plan["request_id"]
                 # Preview the auxiliary reservation AND next role request.
@@ -215,7 +212,9 @@ async def service_optional_curation(
                 for index, candidate in enumerate(record["strategy_runs"]):
                     if candidate.get("status") not in {"queued", "running"}:
                         continue
-                    next_role = "skeptic" if candidate.get("pending_investigation") else "investigator"
+                    next_role = (
+                        "skeptic" if candidate.get("pending_investigation") else "investigator"
+                    )
                     next_cycle = candidate["cycle"] + int(next_role == "investigator")
                     next_context = sessions._portfolio_context(
                         record, candidate, next_role, next_cycle
@@ -260,6 +259,7 @@ async def service_optional_curation(
 
         raw = None
         rejected = False
+        transport_failure = None
         try:
             fresh = await sessions.auth_context()
             if (
@@ -274,8 +274,8 @@ async def service_optional_curation(
             )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — deterministic fallback after any failed transport
-            pass
+        except Exception as exc:  # noqa: BLE001 — optional transport fallback
+            transport_failure = type(exc).__name__
         finally:
             async with state_lock:
                 latest = sessions._read(path, session_id)
@@ -287,6 +287,8 @@ async def service_optional_curation(
                 hard = latest["hard_budget_ledger"]
                 usage = sessions._usage(raw)
                 saved["finished_at"] = sessions._now()
+                if transport_failure is not None:
+                    saved["failure_type"] = transport_failure
                 if rejected:
                     settle_rejected(hard, call_id=call_id)
                     saved.update(
@@ -330,7 +332,7 @@ async def service_optional_curation(
                                 raise ValueError("Expected a single administrative result")
                             response = json.loads(texts[0])
                             if not isinstance(response, dict):
-                                raise ValueError("Expected an administrative object")
+                                raise TypeError("Expected an administrative object")
                             sessions._assert_safe_role_request(response, credential["token"])
                             delta = validate_result(
                                 ledger, plan, response, active_limit=config["active_limit"]
@@ -343,8 +345,8 @@ async def service_optional_curation(
                                     "reason": "validated_administrative_result",
                                 }
                             )
-                        except Exception:  # noqa: BLE001 — invalid proposals are never applied
-                            pass
+                        except Exception as exc:  # noqa: BLE001 — invalid proposals never apply
+                            saved["validation_failure_type"] = type(exc).__name__
                 else:
                     _mark_unknown(latest, saved)
                 if saved["attempt_status"] in {"settled", "rejected"}:

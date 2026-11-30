@@ -262,9 +262,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     research_curation_service,
                     "models",
                     new=AsyncMock(
-                        return_value={
-                            "models": [{"id": "gpt-6-luna", "availability": "available"}]
-                        }
+                        return_value={"models": [{"id": "gpt-6-luna", "availability": "available"}]}
                     ),
                 ),
                 patch.object(
@@ -281,9 +279,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     chat,
                     "respond",
-                    new=AsyncMock(
-                        return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
-                    ),
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
                 ),
                 patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                 patch.object(research_sessions, "execution_capabilities", return_value=[]),

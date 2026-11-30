@@ -8203,7 +8203,8 @@ async def start_session(
                             "active_limit": attention_limit,
                             "model_curation_enabled": os.environ.get(
                                 "SIGMA_OBLIGATION_MODEL_CURATION", "false"
-                            ).lower() == "true",
+                            ).lower()
+                            == "true",
                             "model": os.environ.get(
                                 "SIGMA_OBLIGATION_CURATION_MODEL", "gpt-6-luna"
                             ),
