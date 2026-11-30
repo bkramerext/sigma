@@ -13,7 +13,6 @@ from uuid import uuid4
 import httpx
 from provider_replay import ReplayMismatch, synthetic_transport
 from research_sessions_part1 import (
-    REAL_CLIENT,
     investigation,
     provider_response,
     setup,
@@ -22,7 +21,7 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import project_transfer, research_curation_service
+from sigma import chat, project_transfer, research_curation_service
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_schedule import (
@@ -59,6 +58,20 @@ def checkpoint(reason="evidence_unavailable"):
             "description": "Source becomes available",
         },
     }
+
+
+def configure_role_only(path, *, cap=3):
+    sessions.save_limits(
+        str(path),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": cap,
+            "model_calls": 2 * cap,
+            "maximum_input_tokens_per_session": 600_000,
+            "maximum_estimated_cost_usd": 10.0,
+        },
+    )
 
 
 class ScheduleTests(unittest.TestCase):
@@ -438,6 +451,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "parked.sigma"
             view, strategy, credential, config = await setup(path)
+            configure_role_only(path)
             calls = []
             missing = (
                 {"kind": "historical_query", "target": "cyclotomic discriminator"}
@@ -541,15 +555,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
                     },
                 ),
-                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
-                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
-                patch(
-                    "sigma.research_sessions.httpx.AsyncClient",
-                    side_effect=lambda **kwargs: REAL_CLIENT(
-                        transport=httpx.MockTransport(handler), **kwargs
-                    ),
-                ),
-                patch.object(sessions, "execution_capabilities", return_value=[]),
+                synthetic_transport(credential, config, handler),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -557,11 +563,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     str(uuid4()),
                     view.project.id,
                     credential["identity"],
-                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
                 )
                 session_id = started["id"]
                 await wait_for(path, session_id)
                 parked = sessions._read(str(path), session_id)
+                self.assertEqual(parked["supervisor_ceiling_calls"], 0)
+                self.assertEqual(parked["call_limit"], 6)
+                self.assertEqual(diagnostics(parked)["hard_budget"]["unknown_calls"], 0)
                 if scenario == "new_history":
                     self.assertEqual(
                         [(role, cycle) for role, cycle, _ in calls],
@@ -660,6 +668,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(final["artifacts"][0], parked["artifacts"][0])
             self.assertIn("distinct finite construction", calls[2][2]["human_guidance"][0]["text"])
             self.assertEqual(final["strategy_runs"][0]["adaptive_schedule"]["state"], "exhausted")
+            self.assertNotEqual(final.get("termination_reason_code"), "adaptive_dependencies_parked")
             assert_reopening_did_not_start_optional_work()
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
@@ -672,6 +681,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             third = create_strategy(path, "Third", "Find a distinct reframe.").project.strategies[
                 -1
             ]
+            configure_role_only(path, cap=2)
             requests = []
 
             async def handler(request):
@@ -710,15 +720,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
                     },
                 ),
-                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
-                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
-                patch(
-                    "sigma.research_sessions.httpx.AsyncClient",
-                    side_effect=lambda **kwargs: REAL_CLIENT(
-                        transport=httpx.MockTransport(handler), **kwargs
-                    ),
-                ),
-                patch.object(sessions, "execution_capabilities", return_value=[]),
+                synthetic_transport(credential, config, handler),
             ):
                 started = await sessions.start_session(
                     str(path),
@@ -727,11 +729,12 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     view.project.id,
                     credential["identity"],
                     strategy_ids=[first.id, second.id, third.id],
-                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
                 )
                 await wait_for(path, started["id"])
                 saved = sessions._read(str(path), started["id"])
             self.assertEqual(saved["adaptive_schedule_version"], "adaptive-schedule-v1")
+            self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+            self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
             self.assertEqual(len([row for row in requests if row[0] == first.id]), 2)
             self.assertEqual(len([row for row in requests if row[0] == second.id]), 4)
             self.assertEqual(len([row for row in requests if row[0] == third.id]), 4)
@@ -745,17 +748,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
     """Real saved worker, strict offline HTTP, no Supervisor allowance."""
 
     def configure(self, path, *, cap=3):
-        sessions.save_limits(
-            str(path),
-            {
-                **sessions.NEW_DEFAULT_LIMITS,
-                "research_rounds": 1,
-                "turns_per_round": cap,
-                "model_calls": 2 * cap,
-                "maximum_input_tokens_per_session": 600_000,
-                "maximum_estimated_cost_usd": 10.0,
-            },
-        )
+        configure_role_only(path, cap=cap)
 
     async def test_every_selected_mode_dispatches_exact_question(self):
         for mode in ("deepen", "discriminate", "challenge", "acquire", "reframe", "integrate"):
@@ -1121,6 +1114,17 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     os.environ,
                     {**profile.environment(), "SIGMA_RESEARCH_GLOBAL_INFLIGHT": "2"},
                 ),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
                 synthetic_transport(credential, config, handler),
             ):
                 started = await sessions.start_session(
@@ -1180,7 +1184,11 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     "Every actual successful transport must have exactly one settlement",
                 )
                 self.assertLessEqual(len(calls), input_limit // 8192)
-                self.assertEqual(hard["unknown_calls"], 0)
+                self.assertEqual(
+                    hard["unknown_calls"],
+                    0,
+                    (ledger["blocked_reason"], ledger["calls"], saved["supervisor_reviews"]),
+                )
                 self.assertTrue(
                     any(
                         row["current_action"] in ("Budget limit", "Token limit", "Cost limit")

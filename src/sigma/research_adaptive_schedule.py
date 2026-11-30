@@ -268,16 +268,6 @@ def parked_portfolio_disposition(
                 "Ended · budget limit",
                 "The hard token or cost ceiling prevents another research pair.",
             )
-    if any(
-        branch.get("current_action") in {"Cost limit", "Budget limit", "Token limit"}
-        for branch in runs
-    ):
-        return disposition(
-            "ended",
-            "budget_limit_reached",
-            "Ended · budget limit",
-            "A strategy reached its hard budget limit; additional funding is not implied.",
-        )
     return disposition(
         "paused",
         "adaptive_dependencies_parked",

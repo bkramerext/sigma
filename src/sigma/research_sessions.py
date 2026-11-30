@@ -101,7 +101,7 @@ from sigma.research_adaptive_schedule import (
     intentionally_deferred as adaptive_intentionally_deferred,
 )
 from sigma.research_adaptive_schedule import (
-    parked as adaptive_parked,
+    parked_portfolio_disposition as adaptive_parked_portfolio_disposition,
 )
 from sigma.research_adaptive_schedule import (
     recheck_reopened_dispatch as adaptive_recheck_reopened_dispatch,
@@ -17514,8 +17514,6 @@ def _pause_for_stop_advisory(record: dict[str, Any], path: str) -> bool:
 
 
 async def _portfolio_worker(session_id: str, path: str) -> None:
-    from sigma.research_adaptive_schedule import parked_portfolio_disposition
-
     state_lock = _session_state_lock(session_id)
     # One in-flight call per strategy; the backend-wide gate protects provider
     # capacity, while the existing durable ledger reserves funded attempts.
@@ -17612,7 +17610,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     _event(record, "provider.usage_limit_recovery_paused", pause_message)
                     _save(path, record)
                     return
-                scheduler_disposition = parked_portfolio_disposition(
+                scheduler_disposition = adaptive_parked_portfolio_disposition(
                     record, time_remaining=_call_timeout_seconds(record) > 0
                 )
                 if scheduler_disposition is not None:
@@ -20836,9 +20834,7 @@ async def _ensure_mandatory_dispatch_preflight(session_id: str, path: str) -> bo
         if adaptive_schedule_enabled(record):
             # Persist any reopening before compilation or provider admission.
             _save(path, record)
-        from sigma.research_adaptive_schedule import parked_portfolio_disposition
-
-        scheduler_disposition = parked_portfolio_disposition(
+            scheduler_disposition = adaptive_parked_portfolio_disposition(
             record, time_remaining=_call_timeout_seconds(record) > 0
         )
         if scheduler_disposition is not None:
