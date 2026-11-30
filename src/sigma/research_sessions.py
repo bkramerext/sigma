@@ -10378,7 +10378,7 @@ def _agent_context(
         for item in obligations
     )
     attention_diagnostic = None
-    if attention_enabled:
+    if attention_enabled and isinstance(attention_config, dict):
         obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
             obligations, active_limit=attention_config["active_limit"]
         )

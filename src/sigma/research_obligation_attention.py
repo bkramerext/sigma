@@ -118,7 +118,9 @@ def prerequisite_ids(ledger: Sequence[Mapping[str, Any]]) -> set[str]:
             continue
         required.add(identifier)
         pending.extend(
-            item for item in by_id.get(identifier, {}).get("depends_on", []) if isinstance(item, str)
+            item
+            for item in by_id.get(identifier, {}).get("depends_on", [])
+            if isinstance(item, str)
         )
     return required
 
@@ -144,7 +146,8 @@ def dispatch_projection(
             selected.append(
                 {
                     **row,
-                    "attention_protected": identifier in protected or row.get("status") == "retracted",
+                    "attention_protected": identifier in protected
+                    or row.get("status") == "retracted",
                 }
             )
         else:

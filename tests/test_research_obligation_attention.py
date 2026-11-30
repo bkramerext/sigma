@@ -98,7 +98,12 @@ class AttentionTests(unittest.TestCase):
         ledger = [
             row("root", status="addressed"),
             row("middle", status="addressed", depends_on=["root"]),
-            row("critical", depends_on=["middle"], text="x" * 4000),
+            row(
+                "critical",
+                depends_on=["middle"],
+                text="x" * 4000,
+                importance={"level": "objective_blocking"},
+            ),
             row("routine", text="y" * 4000),
         ]
         selected, _, diagnostic = dispatch_projection(ledger, active_limit=2)
