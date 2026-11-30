@@ -17180,6 +17180,7 @@ async def _complete_pending_python(
     # Polling matches the existing gate convention and stays cancellable before
     # dispatch; a queued proposal never starts after its worker is cancelled.
     record = _read(path, session_id)
+    rq_bounded_admission.validate_execution_record(record, path)
     branch = next(item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id)
     output = branch.get("pending_investigation")
     runtime_name, code_field, result_field, tool = _proposal_runtime(output)
@@ -17194,6 +17195,7 @@ async def _complete_pending_python(
         if not queued:
             async with state_lock:
                 record = _read(path, session_id)
+                rq_bounded_admission.validate_execution_record(record, path)
                 if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
                     return
                 branch = next(
@@ -17225,6 +17227,7 @@ async def _execute_pending_python(
     """Run an uncompleted saved proposal, including one recovered after restart."""
     async with state_lock:
         record = _read(path, session_id)
+        rq_bounded_admission.validate_execution_record(record, path)
         branch = next(
             item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id
         )
@@ -19412,7 +19415,11 @@ async def _portfolio_supervisor_call(
                         validated, str(binding.get("token", "")), str(binding.get("identity", ""))
                     )
                     rq_bounded_admission.validate_wire_reservation(
-                        record, call_id, request_body, reserved_wire.output_cap, purpose="supervisor"
+                        record,
+                        call_id,
+                        request_body,
+                        reserved_wire.output_cap,
+                        purpose="supervisor",
                     )
                     view, _ = _snapshot(path)
                     if _project_guard_state(view.project) != validated["guard_state_hash"]:
@@ -19611,7 +19618,9 @@ async def _portfolio_supervisor_call(
                     strict_pending = len(reserved_rows) == 1 and len(pending) == 1
                     if isinstance(ledger, dict):
                         if reserved_wire is not None and not strict_pending:
-                            reason = "Strict Supervisor settlement lacks a unique pending reservation."
+                            reason = (
+                                "Strict Supervisor settlement lacks a unique pending reservation."
+                            )
                             ledger.setdefault("strict_integrity_error", reason)
                             ledger["blocked_reason"] = ledger["strict_integrity_error"]
                             assessment = None
@@ -19647,8 +19656,10 @@ async def _portfolio_supervisor_call(
                                     "Supervisor usage is unknown; no guidance delivered."
                                 )
                     if reserved_wire is not None:
-                        valid_usage = valid_usage and strict_pending and any(
-                            row.get("status") == "settled" for row in pending
+                        valid_usage = (
+                            valid_usage
+                            and strict_pending
+                            and any(row.get("status") == "settled" for row in pending)
                         )
                         if not valid_usage:
                             assessment = None

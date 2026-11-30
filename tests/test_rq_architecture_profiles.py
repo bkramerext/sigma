@@ -1897,7 +1897,9 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]
@@ -1907,9 +1909,7 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                 project_types.replace_custom_types(
                     [],
                     reference_preferences_update={
-                        "common": {
-                            "research_standards_references": [row["url"] for row in common]
-                        },
+                        "common": {"research_standards_references": [row["url"] for row in common]},
                         mathematical.id: {
                             "research_standards_references": [
                                 row["url"] for row in mathematical.research_standards_references
@@ -1933,7 +1933,9 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                 deadline = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
                 with (
                     patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
-                    patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                    patch.object(
+                        sessions, "configuration", side_effect=AssertionError("discovery")
+                    ),
                     patch.object(sessions, "_worker", side_effect=AssertionError("worker")),
                     patch.object(sessions, "_save", side_effect=AssertionError("session write")),
                     patch.object(
@@ -1959,7 +1961,9 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(preview["research_method_sources"]["sources"], [])
                     self.assertEqual(preview["hard_budget_ledger"]["calls"], [])
                     self.assertIs(preview["hard_budget_ledger"]["strict_output_cap"], True)
-                    self.assertEqual(preview["hard_budget_ledger"]["total_output_token_limit"], 8000)
+                    self.assertEqual(
+                        preview["hard_budget_ledger"]["total_output_token_limit"], 8000
+                    )
                     self.assertNotIn(bounded.KEY, preview)
                     self.assertEqual(sessions._all(str(path)), [])
                     marker = bounded.marker_from_preview(
@@ -1981,17 +1985,19 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
                             "api_key",
                             session_settings=settings,
                         )
-                    with patch.dict(os.environ, {"SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0"}):
-                        with self.assertRaisesRegex(ProjectError, "activation is not enabled"):
-                            await sessions.start_session(
-                                str(path),
-                                strategy.id,
-                                idempotency_key,
-                                view.project.id,
-                                "api_key",
-                                session_settings=settings,
-                                matched_arm_slot=slot_id,
-                            )
+                    with (
+                        patch.dict(os.environ, {"SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0"}),
+                        self.assertRaisesRegex(ProjectError, "activation is not enabled"),
+                    ):
+                        await sessions.start_session(
+                            str(path),
+                            strategy.id,
+                            idempotency_key,
+                            view.project.id,
+                            "api_key",
+                            session_settings=settings,
+                            matched_arm_slot=slot_id,
+                        )
                     entry = root / ".rq-bounded-arms" / f"{slot_id}.json"
                     self.assertIs(json.loads(entry.read_text())["claimed"], False)
                     self.assertEqual(sessions._all(str(path)), [])
