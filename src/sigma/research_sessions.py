@@ -149,6 +149,11 @@ from sigma.research_method_sources import (
     retrieval_readiness_errors,
     select_method_sources,
 )
+from sigma.research_obligation_attention import (
+    ATTENTION_VERSION,
+    DEFAULT_ACTIVE_LIMIT,
+    dispatch_projection,
+)
 from sigma.research_tools import capability_guidance, execution_capabilities
 
 restrict_obligation_citations_to_supplied_context = (
@@ -5181,7 +5186,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
         raise ProjectError("Research iteration contract version cannot change")
-    for field in ("iteration_policy_version", "iteration_policy_config"):
+    for field in ("iteration_policy_version", "iteration_policy_config", "obligation_attention"):
         if previous.get(field) != updated.get(field):
             raise ProjectError("Research iteration policy configuration cannot change")
 
@@ -7729,6 +7734,17 @@ async def start_session(
         raise ProjectError("Unknown research iteration policy version")
     if iteration_policy == ADAPTIVE_POLICY_VERSION and iteration_contract != CONTRACT_VERSION:
         raise ProjectError("Adaptive iteration requires the paired iteration contract")
+    attention_version = os.environ.get("SIGMA_OBLIGATION_ATTENTION", LEGACY_VERSION)
+    if attention_version not in (LEGACY_VERSION, ATTENTION_VERSION):
+        raise ProjectError("Unknown obligation attention version")
+    try:
+        attention_limit = int(
+            os.environ.get("SIGMA_OBLIGATION_ATTENTION_LIMIT", str(DEFAULT_ACTIVE_LIMIT))
+        )
+    except ValueError as exc:
+        raise ProjectError("Invalid obligation attention limit") from exc
+    if not 1 <= attention_limit <= 512:
+        raise ProjectError("Invalid obligation attention limit")
     if type(browser_presence_required) is not bool:
         raise ProjectError("Browser execution origin must be a boolean")
     try:
@@ -8154,6 +8170,11 @@ async def start_session(
                     if iteration_policy == ADAPTIVE_POLICY_VERSION:
                         record["iteration_policy_version"] = iteration_policy
                         record["iteration_policy_config"] = adaptive_policy_config()
+                    if attention_version == ATTENTION_VERSION:
+                        record["obligation_attention"] = {
+                            "version": attention_version,
+                            "active_limit": attention_limit,
+                        }
             # Deterministic source-discovery step *before* either agent turn.
             # Frozen in the saved session; reuse the last sufficiently
             # comprehensive set and never block on unavailable web material.
@@ -10329,6 +10350,12 @@ def _agent_context(
         None,
     )
     original_obligations: list[dict[str, Any]] = []
+    attention_config = record.get("obligation_attention")
+    attention_enabled = (
+        isinstance(attention_config, dict)
+        and attention_config.get("version") == ATTENTION_VERSION
+        and record.get("obligation_lifecycle_version") == 1
+    )
     obligations, omitted_obligation_count, omitted_obligation_ids = _obligation_ledger(
         artifacts,
         pending_investigation,
@@ -10337,6 +10364,7 @@ def _agent_context(
         strategy_id=strategy_id,
         prior_obligations=prior_session_obligations,
         full_omission_ids=True,
+        unbounded_for_admission=attention_enabled,
         audit_originals=original_obligations,
         identity_path=record.get("project_path")
         if record.get("obligation_id_format") == "compact-v1"
@@ -10349,6 +10377,12 @@ def _agent_context(
         and not item.get("text_complete", True)
         for item in obligations
     )
+    attention_diagnostic = None
+    if attention_enabled:
+        obligations, omitted_obligation_ids, attention_diagnostic = dispatch_projection(
+            obligations, active_limit=attention_config["active_limit"]
+        )
+        omitted_obligation_count = len(omitted_obligation_ids)
     # The full text remains in saved research; text_complete=False explicitly
     # prohibits treating a bounded extract as a complete obligation.
     strategy_snapshot, omitted_strategy_count, omitted_strategy_ids = _compact_strategy_snapshot(
@@ -10705,6 +10739,13 @@ def _agent_context(
         "obligation_ids": omitted_obligation_ids[:MAX_CONTEXT_OMISSION_POINTERS],
         "reason": "recent unresolved obligations take priority; older unresolved and lower-priority dispositions may be omitted from this packet but remain open in saved research",
     }
+    if attention_diagnostic is not None:
+        manifest["obligation_attention"] = attention_diagnostic
+        manifest["omitted_obligations"]["reason"] = (
+            "Attention projection only; omitted obligations remain in saved scientific history."
+        )
+        context.pop("outstanding_obligations", None)
+        manifest["outstanding_obligations_location"] = "obligation_ledger"
     manifest["incomplete_unresolved_obligations"] = {
         "count": incomplete_unresolved_count,
         "reason": "bounded extracts omit parts of the original text; no truncated item is a complete reviewed obligation",

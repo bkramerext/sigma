@@ -1,9 +1,28 @@
 """Provider-free attention projection tests; integration remains in #979."""
 
+import json
+import os
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
-from sigma.research_obligation_attention import project_attention
+import httpx
+from research_sessions_part1 import (
+    REAL_CLIENT,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+
+from sigma import chat, research_sessions
+from sigma.research_context_budget import compact_dispatch_context
+from sigma.research_obligation_attention import dispatch_projection, project_attention
 
 
 def row(identifier, **fields):
@@ -75,6 +94,27 @@ class AttentionTests(unittest.TestCase):
         ]
         self.assertEqual(project_attention(ledger).active_ids, ("unknown-admin", "incomplete"))
 
+    def test_soft_budget_retains_protected_and_transitive_prerequisites(self):
+        ledger = [
+            row("root", status="addressed"),
+            row("middle", status="addressed", depends_on=["root"]),
+            row("critical", depends_on=["middle"], text="x" * 4000),
+            row("routine", text="y" * 4000),
+        ]
+        selected, _, diagnostic = dispatch_projection(ledger, active_limit=2)
+        context = {
+            "scheduler_version": 2,
+            "obligation_ledger": selected,
+            "context_manifest": {"obligation_attention": diagnostic},
+        }
+        compact_dispatch_context(context, limit=8192)
+        self.assertTrue(
+            {"root", "middle", "critical"}
+            <= {item["obligation_id"] for item in context["obligation_ledger"]}
+        )
+        self.assertEqual(ledger[0]["status"], "addressed")
+        self.assertEqual(ledger[2]["status"], "unresolved")
+
     def test_invalid_identity_or_cap_rejected(self):
         with self.assertRaises(ValueError):
             project_attention([row("same"), row("same")])
@@ -82,6 +122,106 @@ class AttentionTests(unittest.TestCase):
             project_attention([row("a")], protected_ids=frozenset({"foreign"}))
         with self.assertRaises(ValueError):
             project_attention([row("a")], active_limit=0)
+
+
+class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_attention_opt_in_changes_actual_wire_not_frozen_scientific_history(self):
+        with TemporaryDirectory() as directory:
+            counts = {}
+            for version in ("legacy-v1", "attention-v1"):
+                path = Path(directory) / f"{version}.sigma"
+                view, strategy, credential, config = await setup(path)
+                ledger = [
+                    row(
+                        f"o{n}",
+                        strategy_id=strategy.id,
+                        kind="administrative" if n == 1 else "substantive",
+                        importance={
+                            "level": (
+                                "nonblocking_followup"
+                                if n == 1
+                                else "objective_blocking"
+                                if n == 2
+                                else "undetermined"
+                            )
+                        },
+                    )
+                    for n in range(1, 7)
+                ]
+                requests = []
+
+                async def handler(request, requests=requests):
+                    payload = json.loads(request.content)
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    context = json.loads(payload["input"])
+                    requests.append((role, context))
+                    output = investigation(1) if role == "investigator" else skeptic(1)
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_OBLIGATION_ATTENTION": version,
+                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "3",
+                            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        },
+                    ),
+                    patch.object(
+                        research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                    ),
+                    patch.object(
+                        research_sessions, "configuration", new=AsyncMock(return_value=config)
+                    ),
+                    patch.object(
+                        research_sessions,
+                        "_prior_session_obligations_index",
+                        return_value=(ledger, 0, [], {}, {}, {}),
+                    ),
+                    patch(
+                        "sigma.research_sessions.httpx.AsyncClient",
+                        side_effect=lambda **kwargs: REAL_CLIENT(
+                            transport=httpx.MockTransport(handler), **kwargs
+                        ),
+                    ),
+                    patch.object(
+                        chat,
+                        "respond",
+                        new=AsyncMock(
+                            return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                        ),
+                    ),
+                    patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                    patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                ):
+                    session = await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                    )
+                    await wait_for(path, session["id"])
+                    saved = research_sessions._read(str(path), session["id"])
+                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(saved["prior_session_obligations"], ledger)
+                self.assertEqual(len(requests), 2)
+                context = requests[0][1]
+                ids = [item["obligation_id"] for item in context["obligation_ledger"]]
+                counts[version] = len(ids)
+                self.assertIn("o2", ids)
+                self.assertEqual(len(ids), len(set(ids)))
+                if version == "attention-v1":
+                    self.assertNotIn("o1", ids)
+                    self.assertNotIn("outstanding_obligations", context)
+                    self.assertEqual(context["obligation_ledger_omitted_count"], 3)
+                    self.assertEqual(saved["obligation_attention"]["active_limit"], 3)
+                    self.assertEqual(
+                        context["context_manifest"]["obligation_attention"]["deprioritized_count"],
+                        1,
+                    )
+            self.assertEqual(counts, {"legacy-v1": 6, "attention-v1": 3})
 
 
 if __name__ == "__main__":

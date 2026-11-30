@@ -107,3 +107,20 @@ cross-turn evidence dependency fingerprints. Semantic equivalence beyond exact
 scoped question/condition identity, actual provider-wire acceptance, and full
 adaptive recovery/negative cases remain to be verified under #978. Do not claim
 research-quality improvement from policy fixtures.
+
+
+## #979 obligation attention (opt-in, under implementation)
+
+`SIGMA_OBLIGATION_ATTENTION=attention-v1` freezes the version and
+`SIGMA_OBLIGATION_ATTENTION_LIMIT` (default 48) at paired session creation.
+The attention service receives the complete available strategy ledger before the
+normal count cap, selects dispatch copies, and records omission counts and reasons.
+Critical objective blockers, current Investigator requirements, incomplete notes,
+transitive prerequisites and retractions are protected through the soft byte
+budget. The hard whole-request guard is unchanged. Attention never changes
+scientific status or grants closure authority. The existing prior-session frozen
+snapshot is still bounded; its separately disclosed omissions are not recovered
+by this initial projection. The synthetic 199-row case and production wire
+fixture are not empirical quality evidence. Model-assisted grouping, durable
+administrative operations, source reopening and full historical retrieval remain
+outstanding.

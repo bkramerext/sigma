@@ -61,12 +61,7 @@ def project_attention(
 
     # Dependencies are authoritative ledger edges, not a model's estimate.
     open_rows = [row for row in ledger if row.get("status") in OPEN_STATES]
-    required = {
-        dependency
-        for row in open_rows
-        for dependency in row.get("depends_on", [])
-        if isinstance(dependency, str)
-    }
+    required = prerequisite_ids(ledger)
     protected = set(protected_ids) | required
     routine: list[str] = []
     entries: dict[str, AttentionEntry] = {}
@@ -104,3 +99,65 @@ def project_attention(
         active_limit,
         max(0, protected_count - active_limit),
     )
+
+
+def prerequisite_ids(ledger: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Transitive saved prerequisites, including already addressed support."""
+    by_id = {row["obligation_id"]: row for row in ledger}
+    pending = [
+        dependency
+        for row in ledger
+        if row.get("status") in OPEN_STATES
+        for dependency in row.get("depends_on", [])
+        if isinstance(dependency, str)
+    ]
+    required: set[str] = set()
+    while pending:
+        identifier = pending.pop()
+        if identifier in required:
+            continue
+        required.add(identifier)
+        pending.extend(
+            item for item in by_id.get(identifier, {}).get("depends_on", []) if isinstance(item, str)
+        )
+    return required
+
+
+def dispatch_projection(
+    ledger: list[dict[str, Any]], *, active_limit: int
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Select dispatch copies only; retain prerequisites and negative dispositions.
+
+    Scope is the entire available frozen strategy ledger, not any history that
+    was already omitted at session admission. Omitted rows remain authoritative.
+    """
+    projection = project_attention(ledger, active_limit=active_limit)
+    active = set(projection.active_ids)
+    protected = prerequisite_ids(ledger) | {
+        item.obligation_id for item in projection.entries if item.reason == "protected"
+    }
+    selected = []
+    omitted = []
+    for row in ledger:
+        identifier = row["obligation_id"]
+        if identifier in active or identifier in protected or row.get("status") == "retracted":
+            selected.append(
+                {
+                    **row,
+                    "attention_protected": identifier in protected or row.get("status") == "retracted",
+                }
+            )
+        else:
+            omitted.append(identifier)
+    diagnostic = {
+        "version": ATTENTION_VERSION,
+        "available_ledger_count": len(ledger),
+        "open_count": len(projection.entries),
+        "active_count_before_wire_budget": len(active),
+        "deferred_count": sum(item.state == "deferred" for item in projection.entries),
+        "deprioritized_count": sum(item.state == "deprioritized" for item in projection.entries),
+        "active_limit": active_limit,
+        "protected_overflow": projection.protected_overflow,
+        "qualification": "Attention only; omitted requirements remain in saved scientific history.",
+    }
+    return selected, omitted, diagnostic
