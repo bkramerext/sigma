@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -21,10 +22,16 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, research_curation_service, research_sessions
+from sigma import chat, project_transfer, research_curation_service, research_sessions
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
 from sigma.research_context_budget import compact_dispatch_context
 from sigma.research_obligation_attention import dispatch_projection, project_attention
+from sigma.research_obligation_curation import (
+    deterministic_curation,
+    ledger_revision,
+    restore_aliases,
+    validate_curation,
+)
 
 
 def row(identifier, **fields):
@@ -608,6 +615,235 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         1,
                     )
             self.assertEqual(counts, {"legacy-v1": 6, "attention-v1": 3})
+
+
+    async def test_onp_shaped_history_semantic_curation_actual_wire_and_import(self):
+        # Synthetic obligations, not a reconstruction of the ONP experiment.
+        # Exercise admission from saved artifacts rather than mocking the ledger.
+        pairs = [
+            (f"Prove that x is greater than {n}", f"Prove that {n} < x")
+            for n in range(1, 17)
+        ]
+        critical = [f"Format the bibliography for required caveat {n}" for n in range(4)]
+        cleanup = [f"Format the bibliography for optional cleanup {n}" for n in range(20)]
+        distinct = [f"Prove that labeled bound R{n} holds" for n in range(131)]
+        new_distinct = [f"Prove that x is at most {n}" for n in range(1, 13)]
+        retained = [left for left, _ in pairs] + critical + distinct
+        added = [right for _, right in pairs] + cleanup + new_distinct
+        self.assertEqual((len(retained), len(added)), (151, 48))
+        measurements = {}
+        with TemporaryDirectory() as directory:
+            for treatment in (False, True):
+                path = Path(directory) / f"history-{treatment}.sigma"
+                view, strategy, credential, config = await setup(path)
+                session_id = str(uuid4())
+                origin = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                history = {
+                    "id": session_id,
+                    "project_id": view.project.id,
+                    "project_path": str(path.resolve()),
+                    "session_number": 1,
+                    "status": "ended",
+                    "strategy_id": strategy.id,
+                    "strategy_title": strategy.title,
+                    "created_at": origin.isoformat(),
+                    "updated_at": (origin + timedelta(days=1)).isoformat(),
+                    "model": config["model"],
+                    "reasoning_effort": config["reasoning_effort"],
+                    "mode": "api_key",
+                    "steps": [],
+                    "artifacts": [],
+                    "outcome": {},
+                }
+                history_path = path / "research-sessions" / f"{session_id}.json"
+                history_path.parent.mkdir(parents=True, exist_ok=True)
+
+                def append_observations(notes, history=history):
+                    for offset in range(0, len(notes), 12):
+                        batch = notes[offset : offset + 12]
+                        sequence = len(history["artifacts"]) + 1
+                        history["artifacts"].append(
+                            {
+                                "id": str(uuid4()),
+                                "session_id": session_id,
+                                "project_id": view.project.id,
+                                "strategy_id": strategy.id,
+                                "strategy_title": strategy.title,
+                                "sequence": sequence,
+                                "created_at": (origin + timedelta(minutes=sequence)).isoformat(),
+                                "claim_or_question": "Synthetic open requirements, not a proof.",
+                                "method": "Record the supplied fixture requirements.",
+                                "evidence_status": "unverified",
+                                "assumptions": ["x is real"],
+                                "open_obligations": batch,
+                                "objective_review": {
+                                    "obligation_impacts": [
+                                        {
+                                            "text": note,
+                                            "impact": (
+                                                "objective_blocking"
+                                                if note in critical
+                                                else "nonblocking_followup"
+                                            ),
+                                            "rationale": "Explicit synthetic impact label.",
+                                        }
+                                        for note in batch
+                                        if note in critical or note in cleanup
+                                    ]
+                                },
+                            }
+                        )
+
+                append_observations(retained)
+                history_path.write_text(json.dumps(history))
+                first = research_sessions.project_obligation_ledger(str(path))
+                self.assertEqual(len(first["obligations"]), 151)
+                append_observations(added)
+                history_path.write_text(json.dumps(history))
+                original_bytes = history_path.read_bytes()
+                before = research_sessions.project_obligation_ledger(str(path))
+                original_rows = before["obligations"]
+                self.assertEqual(len(original_rows), 199)
+                self.assertEqual({item["status"] for item in original_rows}, {"unresolved"})
+                frozen, omitted, *_ = research_sessions._prior_session_obligations_index(
+                    str(path), str(uuid4()), [strategy.id], attention_snapshot=True
+                )
+                self.assertEqual((len(frozen), omitted), (199, 0))
+                by_text = {item["text"]: item for item in frozen}
+                expected = {}
+                for left, right in pairs:
+                    a, b = sorted(
+                        (by_text[left]["obligation_id"], by_text[right]["obligation_id"])
+                    )
+                    expected[b] = a
+                planned = deterministic_curation(frozen)
+                self.assertEqual(restore_aliases(frozen, planned), expected)
+                if treatment:
+                    payload = json.loads(project_transfer.export_project(path))
+                    imported = Path(directory) / "imported.sigma"
+                    project_transfer.import_project(payload, imported)
+                    imported_rows = research_sessions.project_obligation_ledger(
+                        str(imported)
+                    )["obligations"]
+                    self.assertEqual(len(imported_rows), 199)
+                    self.assertEqual(
+                        {item["text"]: item["status"] for item in imported_rows},
+                        {item["text"]: item["status"] for item in original_rows},
+                    )
+                    imported_frozen, missing, *_ = research_sessions._prior_session_obligations_index(
+                        str(imported), str(uuid4()), [strategy.id], attention_snapshot=True
+                    )
+                    self.assertEqual(missing, 0)
+                    self.assertEqual(
+                        restore_aliases(imported_frozen, deterministic_curation(imported_frozen)),
+                        expected,
+                    )
+                    with self.assertRaises(ValueError):
+                        restore_aliases(imported_frozen, planned)
+                requests = []
+
+                async def handler(request, requests=requests):
+                    payload = json.loads(request.content)
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    context = json.loads(payload["input"])
+                    requests.append((role, context, bytes(request.content)))
+                    output = investigation(1) if role == "investigator" else skeptic(1)
+                    return httpx.Response(200, json=provider_response(output))
+
+                def uncurated(rows):
+                    return validate_curation(
+                        rows, {"base_revision": ledger_revision(rows), "operations": []}
+                    )
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_OBLIGATION_ATTENTION": "attention-v1",
+                            "SIGMA_OBLIGATION_ATTENTION_LIMIT": "48" if treatment else "512",
+                            "SIGMA_OBLIGATION_MODEL_CURATION": "false",
+                            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        },
+                    ),
+                    patch.object(
+                        research_sessions,
+                        "deterministic_curation",
+                        side_effect=deterministic_curation if treatment else uncurated,
+                    ),
+                    patch.object(
+                        research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                    ),
+                    patch.object(
+                        research_sessions, "configuration", new=AsyncMock(return_value=config)
+                    ),
+                    patch(
+                        "sigma.research_sessions.httpx.AsyncClient",
+                        side_effect=lambda **kwargs: REAL_CLIENT(
+                            transport=httpx.MockTransport(handler), **kwargs
+                        ),
+                    ),
+                    patch.object(
+                        chat,
+                        "respond",
+                        new=AsyncMock(
+                            return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                        ),
+                    ),
+                    patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                    patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                ):
+                    session = await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                    )
+                    await wait_for(path, session["id"])
+                    saved = research_sessions._read(str(path), session["id"])
+                self.assertEqual(saved["status"], "ended")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(len(saved["prior_session_obligations"]), 199)
+                self.assertEqual(history_path.read_bytes(), original_bytes)
+                role, context, wire = requests[0]
+                self.assertEqual(role, "investigator")
+                rows = context["obligation_ledger"]
+                ids = {item["obligation_id"] for item in rows}
+                self.assertEqual(len(ids), len(rows))
+                critical_ids = {by_text[note]["obligation_id"] for note in critical}
+                self.assertTrue(critical_ids <= ids)
+                self.assertFalse({by_text[note]["obligation_id"] for note in cleanup} & ids)
+                measurements[treatment] = (len(ids), len(wire))
+                audit = saved["steps"][0]["provider_input_audit"]
+                self.assertEqual(audit["request_body_bytes"], len(wire))
+                if treatment:
+                    manifest = context["context_manifest"]["obligation_attention"]
+                    self.assertEqual(manifest["alias_count"], 16)
+                    self.assertEqual(manifest["deprioritized_count"], 20)
+                    self.assertLessEqual(len(ids), 48)
+                    self.assertFalse(set(expected) & ids)
+                    self.assertTrue(set(expected.values()) <= ids)
+                    self.assertNotIn("outstanding_obligations", context)
+                    self.assertEqual(
+                        restore_aliases(
+                            saved["prior_session_obligations"],
+                            audit["obligation_curation_checkpoint"],
+                        ),
+                        expected,
+                    )
+                after = research_sessions.project_obligation_ledger(str(path))["obligations"]
+                after_by_id = {item["obligation_id"]: item for item in after}
+                for original in original_rows:
+                    self.assertEqual(
+                        after_by_id[original["obligation_id"]]["status"], original["status"]
+                    )
+                    self.assertEqual(
+                        after_by_id[original["obligation_id"]]["text"], original["text"]
+                    )
+            self.assertLess(measurements[True][0], measurements[False][0])
+            self.assertLess(measurements[True][1], measurements[False][1])
+            print(f"ONP-shaped offline wire counts/bytes: {measurements}")
 
 
 if __name__ == "__main__":
