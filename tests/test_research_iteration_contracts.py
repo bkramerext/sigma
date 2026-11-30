@@ -335,6 +335,13 @@ class IterationContractTests(unittest.TestCase):
             },
             "research_reference_content": {"research_source_quality"},
             "research_source_quality": set(),
+            "research_supplied_evidence": {
+                "project_evidence",
+                "projects",
+                "research_reference_content",
+                "research_source_quality",
+                "research_evidence_dependencies",
+            },
         }
         graph = {}
         for module, allowed in dependencies.items():

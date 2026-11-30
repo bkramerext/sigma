@@ -227,13 +227,19 @@ reservation and settlement use the same authoritative Session ledger. Effectful
 callbacks may update the owner's record; scientific policy receives immutable
 facts and returns proposals instead.
 
-Before the final optional-evidence I/O port, research_supplied_evidence still
-had three local reverse imports of research_sessions: acquisition membership,
-supplied alternatives and role acquisition read/save. Those imports are real
-runtime coupling, not pure policy dependencies. Full dependency acceptance
-requires removing that reverse edge and including the actual port and service
-in the executable graph; no broader refactor of existing provider or storage
-services is implied.
+Before the final optional-evidence I/O port, research_supplied_evidence had
+three local reverse imports of research_sessions: acquisition membership,
+supplied alternatives and role acquisition read/save. These were real runtime
+coupling. The final EvidenceIOPort (#1050) replaces those imports and the
+dynamic context resolver with explicit read, save, current_authority and
+resolve_requests capabilities, bound by research_sessions._evidence_io_port.
+Both optional role acquisition and supplied-alternative discovery use that
+port; mandatory compilation without it cannot discover alternatives. Membership,
+source-editor authorization, current slot/authority rechecks, durable attempt
+journaling and existing locks remain authoritative. The graph test requires
+this final service dependency direction, including local imports. Its
+verification depends on integrating #1050; the documentation and graph test
+alone do not remove the runtime edge.
 
 ```mermaid
 flowchart TD
@@ -244,7 +250,7 @@ flowchart TD
   A --> F[Detached funding preview and existing ledger mutation]
   S --> B[Single research budget ledger]
   F --> B
-  S --> E[Optional evidence service: existing acquisition journal]
+  S --> E[Optional evidence service through EvidenceIOPort]
   E --> D[Typed acquisition facts and decisions]
   S --> W[Existing durable session and artifact stores]
 ```
