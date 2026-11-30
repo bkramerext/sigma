@@ -18,6 +18,7 @@ from sigma import rq_benchmarks as rq
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_case_oracles import public_cases
 from sigma.rq_matched_comparator import (
+    advance_persistent_fixture,
     freeze_comparator,
     replay_comparator,
     scientific_starting_input,
@@ -223,6 +224,14 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
                 "assessments": _load(row["assessments"]),
                 "reviewer_id": row["reviewer_id"],
                 "reviewer_packet_sha256": row["reviewer_packet_sha256"],
+                **(
+                    {
+                        "recorded_overhead": _load(row["recorded_overhead"]),
+                        "expected_overhead_sha256": row["expected_overhead_sha256"],
+                    }
+                    if "recorded_overhead" in row or "expected_overhead_sha256" in row
+                    else {}
+                ),
             }
             for row in spec["trials"]
         ]
@@ -244,8 +253,53 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
                 kind=spec["kind"],
                 sample_count=spec["sample_count"],
                 starting_input=starting_input,
+                session_turns=spec.get("session_turns"),
+                seed=spec.get("seed"),
             ),
         }
+    if action in ("baseline-fixture-step", "baseline-fixture-status"):
+        envelope = _load(spec["comparator"])
+        admission = _load(spec["admission"])
+        plan = envelope["plan"]
+        starting_input = scientific_starting_input(admission)
+        rebuilt = freeze_comparator(
+            protocol,
+            digest,
+            admission,
+            kind="persistent_single_role",
+            sample_count=plan["sample_count"],
+            starting_input=starting_input,
+            session_turns=plan["session_turns"],
+            seed=plan["seed"],
+        )
+        if plan != rebuilt or envelope["starting_input"] != starting_input:
+            raise ValueError("Changed persistent baseline registration")
+        fixture = _load(spec["fixture"]) if action == "baseline-fixture-step" else None
+        request_digest = None
+        if action == "baseline-fixture-step":
+            if not isinstance(fixture, dict) or not isinstance(fixture.get("request_sha256"), str):
+                raise ValueError("Recorded fixture requires the exact request digest")
+            request_digest = fixture["request_sha256"]
+
+        def fixture_transport(raw: bytes) -> dict[str, Any]:
+            if (
+                not isinstance(fixture, dict)
+                or fixture.get("request_sha256") != sha256(raw).hexdigest()
+            ):
+                raise ValueError("Fixture does not match the exact baseline request")
+            response = fixture["response"]
+            if not isinstance(response, dict):
+                raise TypeError("Invalid recorded fixture response")
+            return response
+
+        return advance_persistent_fixture(
+            plan,
+            spec["expected_plan_sha256"],
+            starting_input,
+            Path(spec["journal"]),
+            fixture_transport if action == "baseline-fixture-step" else None,
+            expected_request_sha256=request_digest,
+        )
     if action == "comparator-replay":
         envelope = _load(spec["comparator"])
         if envelope["plan"]["protocol_sha256"] != digest or protocol["sha256"] != digest:
@@ -272,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
             "compare",
             "comparator-plan",
             "comparator-replay",
+            "baseline-fixture-step",
+            "baseline-fixture-status",
         ),
     )
     parser.add_argument("--spec", required=True, help="Private local JSON operation specification")

@@ -17,7 +17,11 @@ from typing import Any
 from sigma import rq_benchmarks as rq
 from sigma import rq_case_oracles as oracles
 from sigma import rq_experiment_packets as packets
-from sigma.rq_matched_runs import bind_saved_run
+from sigma.rq_matched_runs import (
+    account_experiment_usage,
+    bind_saved_run,
+    saved_response_identities,
+)
 
 VERSION = "rq-matched-review-v1"
 _SCIENTIFIC_ADDITIONS = frozenset(
@@ -210,6 +214,23 @@ def compare_runs(
     observed: dict[tuple[str, int], dict[str, Any]] = {}
     run_ids: set[str] = set()
     output_digests: set[str] = set()
+    external_ids: set[str] = set()
+    external_receipts: set[str] = set()
+    external_receipt_ids: set[str] = set()
+    session_ids: set[str] = set()
+    saved_receipt_ids: set[str] = set()
+    saved_receipt_inventory_complete = True
+    for trial in trials:
+        for row in trial["result"]["hard_budget_ledger"]["calls"]:
+            identifier = row["call_id"]
+            if identifier in session_ids:
+                raise ValueError("Saved session call ID reused across trials")
+            session_ids.add(identifier)
+        identities, complete = saved_response_identities(trial["result"])
+        if identities.intersection(saved_receipt_ids):
+            raise ValueError("Saved provider receipt reused across trials")
+        saved_receipt_ids.update(identities)
+        saved_receipt_inventory_complete = saved_receipt_inventory_complete and complete
     for trial in trials:
         envelope = trial["envelope"]
         run = envelope["private_binding"]["run"]
@@ -233,6 +254,31 @@ def compare_runs(
         )
         run_ids.add(run["run_id"])
         output_digests.add(run["saved_output_sha256"])
+        accounting = account_experiment_usage(
+            trial["result"],
+            run,
+            packet_sha256=trial["reviewer_packet_sha256"],
+            review_sha256=review["sha256"],
+            recorded=trial.get("recorded_overhead"),
+            expected_sha256=trial.get("expected_overhead_sha256"),
+        )
+        ids = set(accounting.pop("external_call_ids"))
+        receipts = set(accounting.pop("external_receipt_sha256s"))
+        receipt_ids = set(accounting.pop("external_receipt_identity_sha256s"))
+        if (
+            ids.intersection(session_ids | external_ids)
+            or receipts.intersection(external_receipts)
+            or receipt_ids.intersection(external_receipt_ids | saved_receipt_ids)
+        ):
+            raise ValueError("External call or receipt reused across trials")
+        external_ids.update(ids)
+        external_receipts.update(receipts)
+        external_receipt_ids.update(receipt_ids)
+        accounting["all_saved_response_identity_inventories_complete"] = (
+            saved_receipt_inventory_complete
+        )
+        if not saved_receipt_inventory_complete:
+            accounting["recorded_experiment_inventory_complete"] = False
         evaluation = review["evaluation"]
         reviewed_count = (
             evaluation["material_supported_objective_contributions"]
@@ -281,7 +327,7 @@ def compare_runs(
         usage = run["usage"]
         tokens, cost = usage["reported_total_tokens"], usage["accounted_equivalent_cost_usd"]
         eligible = (
-            not run["budget_exceeded"]
+            not accounting["treatment_budget_exceeded"]
             and run["wall_cap_verified"]
             and run["dispatch_output_cap_verified"]
             and run["status"] in ("ended", "completed")
@@ -313,8 +359,16 @@ def compare_runs(
             "first_verified_material_advance_seconds": (
                 min(meaningful_times) if meaningful_times else None
             ),
-            "review_and_synthesis_usage": None,
-            "total_experiment_usage_complete": False,
+            "review_and_synthesis_usage": (
+                {
+                    purpose: accounting["external_by_purpose"][purpose]
+                    for purpose in ("synthesis", "independent_review")
+                }
+                if trial.get("recorded_overhead") is not None
+                else None
+            ),
+            "experiment_accounting": accounting,
+            "total_experiment_usage_complete": accounting["total_experiment_usage_complete"],
             "descriptive_session_per_million_tokens": count * 1_000_000 / tokens
             if count is not None and tokens
             else None,
@@ -364,7 +418,8 @@ def compare_runs(
         "confirmatory_eligible": False,
         "qualification": (
             "Rates use only reconciled saved session usage, not total experiment cost. "
-            "Review/synthesis usage unavailable. Offline finite certificates do not establish "
+            "External overhead is separately reported when recorded; combined enforcement and "
+            "custody remain unverified. Offline finite certificates do not establish "
             "general scientific validity or independently measured live RQ effect. "
             "Only complete cap-verified session pairs contribute to deltas; "
             "finite certificate counts are not general research quality."
