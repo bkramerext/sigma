@@ -688,14 +688,12 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     [],
                 )
-                known_changed, _, _ = (
-                    research_adaptive_iteration_records._retrieval_dependencies(
-                        changed_record,
-                        pair,
-                        verification_rows=research_sessions._accepted_pair_verification_outcomes(
-                            changed_record, pair
-                        ),
-                    )
+                known_changed, _, _ = research_adaptive_iteration_records._retrieval_dependencies(
+                    changed_record,
+                    pair,
+                    verification_rows=research_sessions._accepted_pair_verification_outcomes(
+                        changed_record, pair
+                    ),
                 )
                 self.assertNotIn(row["dependency_key"], known_changed)
             # Proposed code without the saved execution and foreign scope never
