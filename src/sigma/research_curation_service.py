@@ -439,84 +439,86 @@ async def service_optional_curation(
                     # all existing liabilities and fence new dispatch.
                     ledger = latest.get("hard_budget_ledger")
                     if isinstance(ledger, dict):
-                        ledger.setdefault("strict_integrity_error", "Bounded curation receipt changed")
+                        ledger.setdefault(
+                            "strict_integrity_error", "Bounded curation receipt changed"
+                        )
                         ledger["blocked_reason"] = ledger["strict_integrity_error"]
                     _decision(latest, strategy_id, cycle, "bounded_arm_reservation_changed")
                     port.save(path, latest)
-                    return
-                saved = next(
-                    row
-                    for row in latest["obligation_curation_attempts"]
-                    if row["request_id"] == call_id
-                )
-                usage = port.usage(raw)
-                saved["finished_at"] = port.now()
-                if transport_failure is not None:
-                    saved["failure_type"] = transport_failure
-                if not transport_invoked:
-                    try:
-                        if saved.get("hosted"):
-                            cloud_research.mark_call_not_dispatched(session_id, call_id)
-                        release_not_dispatched(latest, saved)
-                        saved["reason"] = "cancelled_before_transport"
-                    except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
-                        retain_unknown(latest, saved, now=port.now)
-                elif settle(
-                    latest,
-                    saved,
-                    usage=usage,
-                    rejected=rejected,
-                    prices=prices,
-                    now=port.now,
-                    estimate_cost=port.estimate_cost,
-                ):
-                    try:
-                        if raw is None or raw.get("status") != "completed":
-                            raise ValueError("Incomplete administrative response")
-                        texts = [
-                            part["text"]
-                            for item in raw.get("output", [])
-                            for part in item.get("content", [])
-                            if part.get("type") == "output_text"
-                        ]
-                        if len(texts) != 1:
-                            raise ValueError("Expected a single administrative result")
-                        response = json.loads(texts[0])
-                        if not isinstance(response, dict):
-                            raise TypeError("Expected an administrative object")
-                        port.guard(response, credential.get("token"))
-                        # Rebuild the actual current scientific ledger, not merely
-                        # the captured preflight copy, before accepting the delta.
-                        current_branch = _current_slot(latest, strategy_id, cycle)
-                        if current_branch is None:
-                            raise ValueError("Administrative research slot changed")
-                        current = port.context(latest, current_branch, "investigator", cycle)
-                        if not isinstance(current, EvidenceContext):
-                            raise TypeError("Administrative context unavailable")
-                        delta = validate_result(
-                            current.obligation_curation_ledger,
-                            plan,
-                            response,
-                            active_limit=config["active_limit"],
-                            policy_version=policy_version,
-                        )
-                        saved.update(
-                            {
-                                "status": "completed",
-                                "response": response,
-                                "delta": delta,
-                                "reason": "validated_administrative_result",
-                            }
-                        )
-                    except Exception as exc:  # noqa: BLE001 — invalid proposals never apply
-                        saved["validation_failure_type"] = type(exc).__name__
-                _decision(
-                    latest,
-                    strategy_id,
-                    cycle,
-                    "cancelled_transport"
-                    if strict and transport_failure == "CancelledError"
-                    else saved.get("reason", "fallback"),
-                )
-                port.refresh_accounting(latest)
-                port.save(path, latest)
+                else:
+                    saved = next(
+                        row
+                        for row in latest["obligation_curation_attempts"]
+                        if row["request_id"] == call_id
+                    )
+                    usage = port.usage(raw)
+                    saved["finished_at"] = port.now()
+                    if transport_failure is not None:
+                        saved["failure_type"] = transport_failure
+                    if not transport_invoked:
+                        try:
+                            if saved.get("hosted"):
+                                cloud_research.mark_call_not_dispatched(session_id, call_id)
+                            release_not_dispatched(latest, saved)
+                            saved["reason"] = "cancelled_before_transport"
+                        except (BudgetExceeded, cloud_research.CloudResearchUnavailable):
+                            retain_unknown(latest, saved, now=port.now)
+                    elif settle(
+                        latest,
+                        saved,
+                        usage=usage,
+                        rejected=rejected,
+                        prices=prices,
+                        now=port.now,
+                        estimate_cost=port.estimate_cost,
+                    ):
+                        try:
+                            if raw is None or raw.get("status") != "completed":
+                                raise ValueError("Incomplete administrative response")
+                            texts = [
+                                part["text"]
+                                for item in raw.get("output", [])
+                                for part in item.get("content", [])
+                                if part.get("type") == "output_text"
+                            ]
+                            if len(texts) != 1:
+                                raise ValueError("Expected a single administrative result")
+                            response = json.loads(texts[0])
+                            if not isinstance(response, dict):
+                                raise TypeError("Expected an administrative object")
+                            port.guard(response, credential.get("token"))
+                            # Rebuild the actual current scientific ledger, not merely
+                            # the captured preflight copy, before accepting the delta.
+                            current_branch = _current_slot(latest, strategy_id, cycle)
+                            if current_branch is None:
+                                raise ValueError("Administrative research slot changed")
+                            current = port.context(latest, current_branch, "investigator", cycle)
+                            if not isinstance(current, EvidenceContext):
+                                raise TypeError("Administrative context unavailable")
+                            delta = validate_result(
+                                current.obligation_curation_ledger,
+                                plan,
+                                response,
+                                active_limit=config["active_limit"],
+                                policy_version=policy_version,
+                            )
+                            saved.update(
+                                {
+                                    "status": "completed",
+                                    "response": response,
+                                    "delta": delta,
+                                    "reason": "validated_administrative_result",
+                                }
+                            )
+                        except Exception as exc:  # noqa: BLE001 — invalid proposals never apply
+                            saved["validation_failure_type"] = type(exc).__name__
+                    _decision(
+                        latest,
+                        strategy_id,
+                        cycle,
+                        "cancelled_transport"
+                        if strict and transport_failure == "CancelledError"
+                        else saved.get("reason", "fallback"),
+                    )
+                    port.refresh_accounting(latest)
+                    port.save(path, latest)
