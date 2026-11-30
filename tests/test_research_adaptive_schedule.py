@@ -950,7 +950,9 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                             and row.get("passage_ids")
                             for row in delivered
                         ):
-                            raise ReplayMismatch("Reopened Investigator lacks actual source passage")
+                            raise ReplayMismatch(
+                                "Reopened Investigator lacks actual source passage"
+                            )
                 else:
                     output["prior_opportunity_outcome"] = None
                     output["next_question"] = ""
@@ -1039,14 +1041,17 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             evidence = final["optional_external_evidence"][0]
             self.assertEqual(evidence["content_sha256"], hashlib.sha256(source_bytes).hexdigest())
             raw = project_evidence._read(
-                str(path), f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
+                str(path),
+                f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json",
             )
             self.assertIsNotNone(raw)
             ledger = json.loads(raw)
             self.assertEqual(ledger["attempt_limit"], 1)
             self.assertEqual(len(ledger["attempts"]), 1)
             self.assertEqual(ledger["attempts"][0]["status"], "finished")
-            self.assertEqual(project_evidence._read(str(path), evidence["snapshot_path"]), source_bytes)
+            self.assertEqual(
+                project_evidence._read(str(path), evidence["snapshot_path"]), source_bytes
+            )
             report = diagnostics(final)
             self.assertEqual(report["completed_pairs"], 6)
             self.assertEqual(report["pair_ceiling"], 9)
@@ -1057,7 +1062,9 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 row for row in final["artifacts"] if row["strategy_id"] == first.id
             )
             self.assertEqual(first_pair["adaptive_schedule"]["state"], "parked")
-            self.assertTrue(any(event["kind"] == "iteration.reopened" for event in final["events"]))
+            self.assertTrue(
+                any(event["kind"] == "iteration.reopened" for event in final["events"])
+            )
             if restart:
                 self.assertEqual(final["artifacts"][:5], crash_images[0]["artifacts"])
                 self.assertEqual(
