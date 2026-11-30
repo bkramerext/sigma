@@ -60,25 +60,13 @@ with sync_playwright() as playwright:
 
     page.on("request", observe_request)
 
-    def proxy(route):
-        headers = dict(route.request.headers)
-        headers["origin"] = "http://127.0.0.1:5173"
-        response = route.fetch(
-            url=route.request.url.replace(BASE_URL, FIXTURE_URL), headers=headers
-        )
-        route.fulfill(response=response)
-
-    page.route("**/api/**", proxy)
-    # Presence is a long-lived SSE stream needed for research start.
-    # Forward the browser request directly to the fixture server: route.fetch
-    # would wait for the stream to finish and time out during project reloads.
-    page.route(
-        "**/api/projects/research-presence?*",
-        lambda route: route.continue_(
-            url=route.request.url.replace(BASE_URL, FIXTURE_URL),
-            headers={**route.request.headers, "origin": BASE_URL},
-        ),
-    )
+    # Vite must proxy ordinary requests and live presence to the real fixture.
+    # Avoid buffering every request in a second APIRequestContext; retain the
+    # explicit paper failure/recovery routes below and direct API assertions.
+    via_ui = page.request.get(f"{BASE_URL}/api/project-types")
+    direct = page.request.get(f"{FIXTURE_URL}/api/project-types")
+    assert via_ui.ok and direct.ok
+    assert via_ui.json() == direct.json(), "Vite is not using the fixture catalog"
     page.goto(BASE_URL)
     page.evaluate(
         "window.__projectTypeConfirmations = []; window.confirm = message => { window.__projectTypeConfirmations.push(String(message)); return true; }"

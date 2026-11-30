@@ -172,6 +172,16 @@ from sigma.api import app
                     page.on("pageerror", lambda error: errors.append(str(error)))
 
                     def proxy(route):
+                        if route.request.url.startswith(ui_url + "/api/projects/research-presence?"):
+                            # The already configured Vite proxy streams presence.
+                            # route.fetch would buffer until the live lease closes.
+                            route.continue_(
+                                headers={
+                                    **route.request.headers,
+                                    "origin": "http://127.0.0.1:5173",
+                                }
+                            )
+                            return
                         if endpoint in route.request.url:
                             requests.append(route.request.url)
                         route.fulfill(
