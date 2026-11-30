@@ -150,7 +150,7 @@ def validate_marker(marker: Any) -> dict[str, Any]:
         or set(limits) - required - {"total_output_token_limit"}
     ):
         raise ProjectError("Invalid bounded arm limits")
-    integer_limits = list(_INTEGER_LIMITS)
+    integer_limits: list[str] = list(_INTEGER_LIMITS)
     if "total_output_token_limit" in limits:
         integer_limits.append("total_output_token_limit")
     if any(type(limits[key]) is not int or limits[key] <= 0 for key in integer_limits):
@@ -559,7 +559,14 @@ def validate_wire_reservation(
     purpose: str = "role",
 ) -> None:
     """Require the exact durable reservation before a bounded role request."""
-    ledger = record["hard_budget_ledger"]
+    ledger = record.get("hard_budget_ledger")
+    if (
+        not isinstance(ledger, dict)
+        or ledger.get("strict_output_cap") is not True
+        or not isinstance(ledger.get("calls"), list)
+        or any(not isinstance(row, dict) for row in ledger["calls"])
+    ):
+        raise BoundedDispatchDenied("Bounded role ledger is missing or invalid")
     calls = [item for item in ledger["calls"] if item.get("call_id") == call_id]
     if (
         ledger.get("blocked_reason")
@@ -571,6 +578,7 @@ def validate_wire_reservation(
         or calls[0].get("request_body_bytes") != len(wire)
         or type(output_cap) is not int
         or output_cap <= 0
+        or type(ledger.get("output_tokens_per_call")) is not int
         or output_cap > ledger["output_tokens_per_call"]
         or calls[0].get("output_token_reservation") != output_cap
         or calls[0].get("request_body_sha256") != hashlib.sha256(wire).hexdigest()

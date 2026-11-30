@@ -8169,7 +8169,9 @@ async def start_session(
     # Large owner-only and collaborative bundles must not block unrelated
     # API requests while their frozen research inputs are decoded.
     view, guard = await asyncio.to_thread(_snapshot, path)
-    arm_marker = rq_bounded_admission.start_registration(view.path, view.project.id, matched_arm_slot)
+    arm_marker = rq_bounded_admission.start_registration(
+        view.path, view.project.id, matched_arm_slot
+    )
     if preview_only:
         from sigma import personal_browser
         from sigma.projects import local_projects_root
@@ -15811,7 +15813,10 @@ async def _portfolio_role_call(
         view, _guard = _snapshot(path)
     except Exception as exc:
         raise ProjectError(f"Project snapshot failed before dispatch: {exc}") from exc
-    if arm_marker is not None and _project_guard_state(view.project) != arm_marker["guard_state_hash"]:
+    if (
+        arm_marker is not None
+        and _project_guard_state(view.project) != arm_marker["guard_state_hash"]
+    ):
         raise ProjectError("Bounded arm project inputs changed before role preflight")
     if not _same_session_project(record_for_preflight, view):
         raise ProjectError("Project identity changed; session paused before a new call.")

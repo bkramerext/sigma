@@ -419,9 +419,7 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
             )
             or role in ("investigator", "skeptic")
             and purpose not in (
-                ("role",)
-                if "matched_arm_admission" in record
-                else (None, "research")
+                ("role",) if "matched_arm_admission" in record else (None, "research")
             )
             or role == "supervisor"
             and purpose != "supervisor"
@@ -1135,9 +1133,7 @@ def account_registered_arm(
     from sigma import rq_bounded_admission as bounded
 
     _require_queued(admission)
-    marker = bounded.validate_saved_arm(
-        admission, admission["project_path"], check_deadline=False
-    )
+    marker = bounded.validate_saved_arm(admission, admission["project_path"], check_deadline=False)
     final_marker = bounded.validate_saved_arm(result, result["project_path"], check_deadline=False)
     if (
         marker != final_marker
@@ -1153,8 +1149,7 @@ def account_registered_arm(
     overruns = [
         row["call_id"]
         for row in ledger["calls"]
-        if row["status"] == "settled"
-        and row["output_tokens"] > row["output_token_reservation"]
+        if row["status"] == "settled" and row["output_tokens"] > row["output_token_reservation"]
     ]
     start = datetime.fromisoformat(admission["started_at"])
     end = datetime.fromisoformat(result["updated_at"])
