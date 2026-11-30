@@ -1,9 +1,11 @@
 """Provider-free policy and checkpoint adapter tests for #978."""
 
 import asyncio
+import hashlib
 import json
 import os
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -20,14 +22,18 @@ from research_sessions_part1 import (
 )
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, research_sessions
+from sigma import chat, project_transfer, projects, research_sessions
 from sigma.research_adaptive_iteration import (
     AdaptivePolicy,
     IterationObservation,
     Opportunity,
     PriorAttempt,
 )
-from sigma.research_adaptive_iteration_records import build_checkpoint, policy_config
+from sigma.research_adaptive_iteration_records import (
+    build_checkpoint,
+    policy_config,
+    selected_question,
+)
 from sigma.research_iteration import (
     AcceptedRole,
     CandidateAction,
@@ -91,7 +97,13 @@ class AdaptivePolicyTests(unittest.TestCase):
     def test_scoped_equivalent_questions_and_negative_controls(self):
         original = self.candidate("challenge", "Check whether x is bounded")
         prior = PriorAttempt(
-            original.identity, "answered", "strategy", original.action.question, "same"
+            original.identity,
+            "answered",
+            "strategy",
+            original.action.question,
+            "same",
+            original.action.mode,
+            original.expected_progress,
         )
         equivalent = self.candidate("challenge", "Determine whether x is bounded")
         alternative = self.candidate("reframe", "Construct a distinct counterexample")
@@ -114,10 +126,25 @@ class AdaptivePolicyTests(unittest.TestCase):
                     policy.propose(self.observation([candidate], [prior])).selected, candidate
                 )
         foreign = PriorAttempt(
-            original.identity, "answered", "another-strategy", original.action.question, "same"
+            original.identity,
+            "answered",
+            "another-strategy",
+            original.action.question,
+            "same",
+            original.action.mode,
+            original.expected_progress,
         )
         self.assertEqual(
             policy.propose(self.observation([equivalent], [foreign])).selected, equivalent
+        )
+        self.assertEqual(
+            policy.propose(self.observation([original], [foreign])).selected, original
+        )
+        distinct_target = Opportunity(
+            original.action, original.reason, "A formal proof rather than a finite test", "same"
+        )
+        self.assertEqual(
+            policy.propose(self.observation([distinct_target], [prior])).selected, distinct_target
         )
 
     def test_blocked_dependency_defers_and_changed_condition_reopens(self):
@@ -180,6 +207,86 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["reviews"][0]["disposition"], "blocked")
 
+    def test_paraphrase_cannot_erase_explicit_dependency(self):
+        question = "Check whether source A establishes the boundary"
+        paraphrase = "Determine whether source A establishes the boundary"
+        record = {
+            "iteration_policy_config": policy_config(),
+            "steps": [
+                {
+                    "id": "s2",
+                    "provider_input_audit": {
+                        "context_retrieval_outcomes": [
+                            {"request_id": "missing", "status": "not_found"}
+                        ],
+                    },
+                }
+            ],
+        }
+        branch = {"strategy_id": "strategy", "current_question": "Initial question"}
+        suggestion = {
+            "mode": "challenge",
+            "question": question,
+            "reason": "Requires the absent source",
+            "expected_progress": "Check the actual passage",
+            "dependency_request_id": "missing",
+        }
+        output = {"next_question": paraphrase, "next_opportunities": [suggestion]}
+        investigation = {
+            "next_opportunities": [
+                {**suggestion, "question": paraphrase, "dependency_request_id": None}
+            ]
+        }
+        result = build_checkpoint(record, branch, self.pair, investigation, output)
+        self.assertIsNone(result["selected"])
+        self.assertEqual(result["terminal_reason"], "evidence_unavailable")
+        self.assertEqual(len(result["candidates"]), 1)
+        self.assertEqual(result["reviews"][0]["disposition"], "blocked")
+
+    def test_saved_checkpoint_rejects_malformed_rejected_or_terminal_rows(self):
+        record = {"iteration_policy_config": policy_config()}
+        branch = {"strategy_id": "strategy", "current_question": "Initial question"}
+        output = {
+            "next_question": "Check the bound",
+            "next_opportunities": [
+                {
+                    "mode": "reframe",
+                    "question": "Construct another family",
+                    "reason": "An alternative route",
+                    "expected_progress": "A bounded example",
+                    "dependency_request_id": None,
+                }
+            ],
+        }
+        saved = build_checkpoint(record, branch, self.pair, {}, output)
+        self.assertEqual(selected_question(self.pair, saved), "Check the bound")
+        original = deepcopy(saved)
+        for mutation in (
+            {"reviews": []},
+            {"basis_step_ids": ["i2", "foreign"]},
+            {"selected": None},
+            {"candidates": [{**saved["candidates"][0], "mode": "invent"}]},
+            {
+                "reviews": [
+                    {"candidate_id": row["candidate_id"], "disposition": "invent"}
+                    for row in saved["reviews"]
+                ]
+            },
+        ):
+            invalid = {**saved, **mutation}
+            copy = deepcopy(invalid)
+            with self.assertRaises((TypeError, ValueError, KeyError)):
+                selected_question(self.pair, invalid)
+            self.assertEqual(invalid, copy)
+        self.assertEqual(saved, original)
+        with self.assertRaises(ValueError):
+            build_checkpoint(record, {**branch, "strategy_id": "other"}, self.pair, {}, output)
+        self.assertEqual(saved, original)
+        terminal = build_checkpoint(record, branch, self.pair, {}, {"next_question": ""})
+        self.assertIsNone(selected_question(self.pair, terminal))
+        with self.assertRaises(ValueError):
+            selected_question(self.pair, {**terminal, "terminal_reason": "proof"})
+
     def test_caps_and_foreign_source(self):
         foreign = self.candidate("deepen", "Check limit", source="foreign")
         with self.assertRaises(ValueError):
@@ -190,6 +297,170 @@ class AdaptivePolicyTests(unittest.TestCase):
 
 
 class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_competing_next_questions_change_actual_wire_and_observable_result(self):
+        cases = (
+            (
+                "deepen",
+                "Complete the recurrence by evaluating a(4) where a(1)=1 and a(n+1)=2*a(n)",
+                "Start a new unrelated recurrence",
+                "reframe",
+                "8",
+            ),
+            (
+                "discriminate",
+                "Compare 2*n and n^2 at n=3, where their predictions differ",
+                "Repeat the agreement check at n=2",
+                "deepen",
+                "6,9",
+            ),
+            (
+                "challenge",
+                "Find an odd n between 1 and 6 whose square is not divisible by 4",
+                "Test another even square",
+                "deepen",
+                "1",
+            ),
+        )
+        for mode, question, inferior, inferior_mode, expected in cases:
+            results = {}
+            for profile in ("legacy-v1", "adaptive-v1"):
+                with self.subTest(mode=mode, profile=profile), TemporaryDirectory() as directory:
+                    path = Path(directory) / "selection.sigma"
+                    view, strategy, credential, config = await setup(path)
+                    calls = []
+
+                    async def handler(request):
+                        payload = json.loads(request.content)
+                        role = payload["text"]["format"]["name"].removeprefix("research_")
+                        context = json.loads(payload["input"])
+                        cycle = context["cycle"]
+                        calls.append(
+                            (role, cycle, context, hashlib.sha256(request.content).hexdigest())
+                        )
+                        output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                        if role == "investigator":
+                            if cycle == 2:
+                                # One simulated researcher responds only to the actual question.
+                                # The inferior question cannot accidentally return the oracle result.
+                                if context["question"] == question:
+                                    result = {
+                                        "deepen": str(2 ** (4 - 1)),
+                                        "discriminate": f"{2 * 3},{3**2}",
+                                        "challenge": str(next(n for n in range(1, 7) if n * n % 4)),
+                                    }[mode]
+                                else:
+                                    result = "NOT_TESTED"
+                                output["claim"] = "Local observable: " + result
+                        else:
+                            output["next_question"] = inferior
+                        properties = payload["text"]["format"]["schema"]["properties"]
+                        if "next_opportunities" in properties:
+                            output["next_opportunities"] = []
+                            if cycle == 1:
+                                proposal_mode = mode if role == "investigator" else inferior_mode
+                                proposal_question = question if role == "investigator" else inferior
+                                output["next_opportunities"] = [
+                                    {
+                                        "mode": proposal_mode,
+                                        "question": proposal_question,
+                                        "reason": "Test the unresolved finite research question",
+                                        "expected_progress": "A concrete finite result",
+                                        "dependency_request_id": None,
+                                    }
+                                ]
+                        if role == "skeptic" and "prior_opportunity_outcome" in properties:
+                            output["prior_opportunity_outcome"] = None
+                        self.assertIn("Do not invent missing evidence links", payload["instructions"])
+                        self.assertIn("never a general theorem", payload["instructions"])
+                        return httpx.Response(200, json=provider_response(output))
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                                "SIGMA_RESEARCH_ITERATION_POLICY": profile,
+                                "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                            },
+                        ),
+                        patch.object(
+                            research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                        ),
+                        patch.object(
+                            research_sessions, "configuration", new=AsyncMock(return_value=config)
+                        ),
+                        patch(
+                            "sigma.research_sessions.httpx.AsyncClient",
+                            side_effect=lambda **kwargs: REAL_CLIENT(
+                                transport=httpx.MockTransport(handler), **kwargs
+                            ),
+                        ),
+                        patch.object(
+                            chat,
+                            "respond",
+                            new=AsyncMock(
+                                return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                            ),
+                        ) as supervisor,
+                        patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                    ):
+                        session = await research_sessions.start_session(
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                        )
+                        await wait_for(path, session["id"])
+                        final = research_sessions._read(str(path), session["id"])
+                    self.assertEqual(final["status"], "ended", final.get("message"))
+                    self.assertEqual(
+                        [(role, cycle) for role, cycle, _, _ in calls],
+                        [("investigator", 1), ("skeptic", 1), ("investigator", 2), ("skeptic", 2)],
+                    )
+                    self.assertEqual(supervisor.await_count, 2)
+                    self.assertEqual(final["calls_used"], 6)
+                    self.assertEqual(len(final["artifacts"]), 2)
+                    self.assertEqual(
+                        [
+                            step["provider_input_audit"]["request_body_sha256"]
+                            for step in final["steps"]
+                        ],
+                        [call[3] for call in calls],
+                    )
+                    expected_question = question if profile == "adaptive-v1" else inferior
+                    self.assertEqual(calls[2][2]["question"], expected_question)
+                    self.assertEqual(
+                        final["steps"][2]["iteration_dispatch"]["question"], expected_question
+                    )
+                    self.assertEqual(
+                        final["steps"][2]["iteration_dispatch"]["action_id"],
+                        f"{strategy.id}:2:investigator",
+                    )
+                    first = final["artifacts"][0]
+                    self.assertEqual(first["skeptic_output"]["next_question"], inferior)
+                    if profile == "adaptive-v1":
+                        adaptive = first["iteration_checkpoint"]["proposal"]["adaptive"]
+                        selected = adaptive["selected"]
+                        self.assertEqual(selected["mode"], mode)
+                        self.assertEqual(selected["question"], question)
+                        self.assertEqual(
+                            adaptive["basis_step_ids"], [step["id"] for step in final["steps"][:2]]
+                        )
+                        self.assertEqual(adaptive["reason"], "feasible_priority")
+                        self.assertIn(
+                            "lower_priority", [row["disposition"] for row in adaptive["reviews"]]
+                        )
+                        self.assertEqual(
+                            calls[2][2]["adaptive_iteration"]["previous_opportunity"]["reason"],
+                            selected["reason"],
+                        )
+                    results[profile] = final["artifacts"][1]["investigator_output"]["claim"]
+            self.assertEqual(results["adaptive-v1"], "Local observable: " + expected)
+            self.assertEqual(results["legacy-v1"], "Local observable: NOT_TESTED")
+
     async def test_serialized_next_question_and_restart_after_selection(self):
         # The real worker, schema generation, JSON transport and response
         # validation execute; only the external provider is replaced.
@@ -334,9 +605,27 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(final["artifacts"]), 3)
             self.assertEqual(final["artifacts"][1]["iteration_checkpoint"]["proposal"], pending)
             self.assertEqual(final["calls_used"], 9)
-            self.assertEqual(
-                final["artifacts"][1]["skeptic_output"]["next_question"], paraphrase
+            self.assertEqual(final["artifacts"][1]["skeptic_output"]["next_question"], paraphrase)
+            imported = Path(directory) / "imported.sigma"
+            project_transfer.import_project(
+                json.loads(project_transfer.export_project(path)), imported
             )
+            with patch.object(projects, "projects_root", return_value=Path(directory)):
+                copied = projects.save_project_as(path, "Adaptive iteration copy")
+            for destination in (imported, copied.path):
+                restored = research_sessions._all(str(destination))[0]
+                self.assertEqual(restored["iteration_policy_version"], "adaptive-v1")
+                self.assertEqual(
+                    restored["iteration_policy_config"], final["iteration_policy_config"]
+                )
+                self.assertEqual(
+                    [row["iteration_checkpoint"] for row in restored["artifacts"]],
+                    [row["iteration_checkpoint"] for row in final["artifacts"]],
+                )
+                self.assertEqual(
+                    [step["iteration_dispatch"] for step in restored["steps"]],
+                    [step["iteration_dispatch"] for step in final["steps"]],
+                )
 
 
 if __name__ == "__main__":

@@ -108,9 +108,16 @@ iteration_policy_config. Missing repeat_matching means revision 0 (exact
 matching) and keeps historical sessions unchanged. Revision 1 recognizes
 only explicitly equivalent task frames ("Check whether", "Determine whether",
 "Test whether"; "Check", "Examine") with identical case-sensitive proposition
-and condition fingerprint. Accepted prior selection supplies the provenance;
-no fuzzy similarity or claim-level equivalence is inferred. Negation, changed
-variables/quantifiers and changed evidence conditions remain distinct.
+and condition fingerprint, action mode and observable target. Accepted prior
+selection supplies the provenance; no fuzzy similarity or claim-level equivalence
+is inferred. Negation, changed variables/quantifiers and changed evidence
+conditions remain distinct. New eligible evidence citations from accepted role
+outputs also change the condition fingerprint. Dependency-bound question frames
+cannot be reintroduced by an unstructured or dependency-free paraphrase.
+On replay, revision 1 validates all candidate IDs, review dispositions, bound
+and terminal/reopening consistency before reusing the exact selected question.
+The next role's context adds the selected mode and reason; explicit human
+priority overrides Supervisor process guidance without granting access or funds.
 Arbitrary paraphrases are intentionally not classified. This is a conservative
 attention rule, not a scientific disposition. Production-wire and recovery
 coverage must establish behavior at the exact reviewed head. Do not claim

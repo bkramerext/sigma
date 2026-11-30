@@ -80,6 +80,8 @@ class PriorAttempt:
     strategy_id: str | None = None
     question: str | None = None
     condition_fingerprint: str | None = None
+    mode: str | None = None
+    expected_progress: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -88,19 +90,34 @@ class PriorAttempt:
             or self.outcome not in ("progress", "stalled", "answered")
         ):
             raise ValueError("Invalid prior research attempt")
-        metadata = (self.strategy_id, self.question, self.condition_fingerprint)
+        metadata = (
+            self.strategy_id,
+            self.question,
+            self.condition_fingerprint,
+            self.mode,
+            self.expected_progress,
+        )
         if any(value is not None for value in metadata) and not all(
             isinstance(value, str) and value.strip() for value in metadata
         ):
             raise ValueError("Prior equivalence requires complete scoped provenance")
 
     def matches(self, item: Opportunity, *, equivalence: bool) -> bool:
+        if self.strategy_id is not None and (
+            self.strategy_id != item.action.scope.strategy_id
+            or self.condition_fingerprint != item.condition_fingerprint
+        ):
+            return False
         if self.identity == item.identity:
-            return True
+            return not equivalence or self.mode is None or (
+                self.mode == item.action.mode and self.expected_progress == item.expected_progress
+            )
         return bool(
             equivalence
             and self.strategy_id == item.action.scope.strategy_id
             and self.condition_fingerprint == item.condition_fingerprint
+            and self.mode == item.action.mode
+            and self.expected_progress == item.expected_progress
             and self.question is not None
             and question_equivalence_key(self.question)
             == question_equivalence_key(item.action.question)
@@ -149,6 +166,15 @@ class CandidateReview:
     candidate_id: str
     disposition: Disposition
 
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.candidate_id, str)
+            or not self.candidate_id.strip()
+            or self.disposition
+            not in ("selected", "blocked", "answered", "repeated", "lower_priority")
+        ):
+            raise ValueError("Invalid candidate review")
+
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveProposal:
@@ -159,6 +185,36 @@ class AdaptiveProposal:
     terminal_reason: TerminalReason | None = None
     reopening: ReopeningCondition | None = None
     policy_version: str = POLICY_VERSION
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.pair, PairObservation)
+            or type(self.reviews) is not tuple
+            or not all(isinstance(row, CandidateReview) for row in self.reviews)
+            or len({row.candidate_id for row in self.reviews}) != len(self.reviews)
+            or self.policy_version != POLICY_VERSION
+        ):
+            raise ValueError("Invalid adaptive proposal")
+        selected_ids = [row.candidate_id for row in self.reviews if row.disposition == "selected"]
+        if self.selected is not None:
+            if (
+                not isinstance(self.selected, Opportunity)
+                or self.selected.action.scope != self.pair.scope
+                or self.selected.action.source_step_id
+                not in (self.pair.investigator.step_id, self.pair.skeptic.step_id)
+                or selected_ids != [self.selected.candidate_id]
+                or self.reason != "feasible_priority"
+                or self.terminal_reason is not None
+                or self.reopening is not None
+            ):
+                raise ValueError("Invalid selected adaptive proposal")
+        elif (
+            selected_ids
+            or self.reason != "no_feasible_candidate"
+            or self.terminal_reason not in ("objective_reported", "evidence_unavailable", "exhausted")
+            or not isinstance(self.reopening, ReopeningCondition)
+        ):
+            raise ValueError("Invalid terminal adaptive proposal")
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,9 +19,12 @@ from sigma.research_adaptive_iteration import (
     DEFAULT_REPEAT_LIMIT,
     POLICY_VERSION,
     AdaptivePolicy,
+    AdaptiveProposal,
+    CandidateReview,
     IterationObservation,
     Opportunity,
     PriorAttempt,
+    question_equivalence_key,
 )
 from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
@@ -82,13 +85,14 @@ def _previous_opportunity(
 
 def role_context(record: Mapping[str, Any], branch: Mapping[str, Any]) -> dict[str, Any]:
     previous = _previous_opportunity(record, branch["strategy_id"], branch["current_question"])
+    revision = record.get("iteration_policy_config", {}).get("repeat_matching", 0)
+    fields = ("candidate_id", "question", "expected_progress")
+    if revision == CONSERVATIVE_REPEAT_MATCHING:
+        fields += ("mode", "reason")
     return {
         "version": POLICY_VERSION,
-        "previous_opportunity": (
-            {key: previous[key] for key in ("candidate_id", "question", "expected_progress")}
-            if previous
-            else None
-        ),
+        **({"repeat_matching": revision} if revision else {}),
+        "previous_opportunity": {key: previous[key] for key in fields} if previous else None,
     }
 
 
@@ -126,7 +130,11 @@ def _retrieval_dependencies(
 
 
 def _attempts(
-    record: Mapping[str, Any], branch: Mapping[str, Any], output: Mapping[str, Any]
+    record: Mapping[str, Any],
+    branch: Mapping[str, Any],
+    output: Mapping[str, Any],
+    *,
+    strict: bool = False,
 ) -> tuple[tuple[PriorAttempt, ...], dict[str, Any] | None]:
     attempts = []
     previous_selected = None
@@ -150,9 +158,11 @@ def _attempts(
                         branch["strategy_id"],
                         previous_selected["question"],
                         previous_selected["condition_fingerprint"],
+                        previous_selected["mode"],
+                        previous_selected["expected_progress"],
                     )
                 )
-            else:
+            elif not strict:
                 attempts.append(PriorAttempt(attempt["identity"], attempt["outcome"]))
         previous_selected = _selected(artifact)
     reported = output.get("prior_opportunity_outcome")
@@ -175,9 +185,48 @@ def _attempts(
                     branch["strategy_id"],
                     previous["question"],
                     previous["condition_fingerprint"],
+                    previous["mode"],
+                    previous["expected_progress"],
                 )
             )
     return tuple(attempts), current
+
+
+def _cited_evidence(
+    investigation: Mapping[str, Any], output: Mapping[str, Any]
+) -> list[str]:
+    """Only explicit evidence references in the accepted outputs, not new prose.
+
+    Existing role validation checks citation permissions before acceptance.
+    A changed eligible artifact, passage or computation reference reopens
+    attention conservatively; absence does not establish scientific closure.
+    """
+    references: set[str] = set()
+    for role_output in (investigation, output):
+        for citation in role_output.get("computational_citations", []):
+            references.add(_digest(["computation", citation]))
+        for key in ("reasoning_steps", "reasoning_assessments"):
+            for row in role_output.get(key, []):
+                for field in ("basis_artifact_ids", "basis_passage_ids"):
+                    for identifier in row.get(field, []):
+                        references.add(_digest([field, identifier]))
+    return sorted(references)
+
+
+def _has_pending_priority(record: Mapping[str, Any], pair: PairObservation) -> bool:
+    return any(
+        intervention.get("kind") == "priority"
+        and intervention.get("status") not in ("rejected", "superseded")
+        and isinstance(intervention.get("text"), str)
+        and intervention["text"].strip()
+        and any(
+            delivery.get("strategy_id") == pair.scope.strategy_id
+            and delivery.get("role") == "investigator"
+            and delivery.get("status") == "queued"
+            for delivery in intervention.get("deliveries", [])
+        )
+        for intervention in record.get("interventions", [])
+    )
 
 
 def build_checkpoint(
@@ -187,8 +236,15 @@ def build_checkpoint(
     investigation: Mapping[str, Any],
     output: Mapping[str, Any],
 ) -> dict[str, Any]:
+    if (
+        branch["strategy_id"] != pair.scope.strategy_id
+        or record.get("id", pair.scope.session_id) != pair.scope.session_id
+        or branch.get("cycle", pair.scope.cycle) != pair.scope.cycle
+    ):
+        raise ValueError("Foreign or stale adaptive pair")
     config = record["iteration_policy_config"]
     policy = AdaptivePolicy(**config)
+    revised = policy.repeat_matching == CONSERVATIVE_REPEAT_MATCHING
     known, blocked, evidence = _retrieval_dependencies(record, pair)
     condition = _digest(
         {
@@ -196,9 +252,10 @@ def build_checkpoint(
             "assumptions": investigation.get("assumptions", []),
             "reviewed_assumptions": output.get("assumptions_reviewed", []),
             "evidence": evidence,
+            **({"cited_evidence": _cited_evidence(investigation, output)} if revised else {}),
         }
     )
-    attempts, attempt = _attempts(record, branch, output)
+    attempts, attempt = _attempts(record, branch, output, strict=revised)
     candidates: list[Opportunity] = []
     seen: set[str] = set()
 
@@ -230,11 +287,18 @@ def build_checkpoint(
         for raw in role_output.get("next_opportunities", [])[:2]
         if (suggestion := OpportunitySuggestion.model_validate(raw)).dependency_request_id
     }
+    structured_keys = {question_equivalence_key(item) for item in structured_questions}
+
+    def requires_dependency(question: str) -> bool:
+        return question.strip() in structured_questions or (
+            revised and question_equivalence_key(question) in structured_keys
+        )
+
     feedback = output.get("computation_feedback")
     if (
         isinstance(feedback, dict)
         and feedback.get("next_test") == output.get("next_question")
-        and str(feedback.get("next_test", "")).strip() not in structured_questions
+        and not requires_dependency(str(feedback.get("next_test", "")))
     ):
         add(
             "discriminate",
@@ -254,6 +318,8 @@ def build_checkpoint(
             # that an action is feasible. Retain the raw suggestion in the role.
             if suggestion.dependency_request_id and dependency is None:
                 continue
+            if revised and dependency is None and requires_dependency(suggestion.question):
+                continue
             add(
                 suggestion.mode,
                 suggestion.question,
@@ -263,7 +329,7 @@ def build_checkpoint(
                 dependency,
             )
     question = output.get("next_question", "")
-    if question.strip() and question.strip() not in structured_questions:
+    if question.strip() and not requires_dependency(question):
         add(
             "deepen",
             question,
@@ -272,13 +338,19 @@ def build_checkpoint(
             pair.skeptic.step_id,
         )
     redirect = output.get("stop_reason") == "no_progress"
-    redirect = redirect or any(
+    supervisor_redirect = any(
         review.get("strategy_id") == pair.scope.strategy_id
         and review.get("cycle") == pair.scope.cycle - 1
         and review.get("status") == "completed"
         and (review.get("assessment") or {}).get("action") == "redirect"
         for review in record.get("supervisor_reviews", [])
     )
+    if revised and (
+        record.get("session_settings", {}).get("supervisor_mode") == "none"
+        or _has_pending_priority(record, pair)
+    ):
+        supervisor_redirect = False
+    redirect = redirect or supervisor_redirect
     proposal = policy.propose(
         IterationObservation(
             pair,
@@ -340,6 +412,31 @@ def build_checkpoint(
     }
 
 
+def _restore_opportunity(pair: PairObservation, saved: Mapping[str, Any]) -> Opportunity:
+    source = saved["source_step_id"]
+    if source not in (pair.investigator.step_id, pair.skeptic.step_id):
+        raise ValueError("Foreign selected opportunity source")
+    dependency = saved.get("dependency")
+    opportunity = Opportunity(
+        CandidateAction(
+            pair.scope,
+            source,
+            saved["mode"],
+            saved["question"],
+            ReopeningCondition(**dependency) if dependency else None,
+        ),
+        saved["reason"],
+        saved["expected_progress"],
+        saved["condition_fingerprint"],
+    )
+    if (
+        opportunity.identity != saved["identity"]
+        or opportunity.candidate_id != saved["candidate_id"]
+    ):
+        raise ValueError("Saved opportunity identity is inconsistent")
+    return opportunity
+
+
 def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> str | None:
     """Validate the saved proposal without reranking or calling a provider."""
     if checkpoint.get("policy_version") != POLICY_VERSION or checkpoint.get("basis_step_ids") != [
@@ -348,34 +445,40 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
     ]:
         raise ValueError("Foreign adaptive iteration proposal")
     selected = checkpoint.get("selected")
+    if checkpoint.get("repeat_matching") == CONSERVATIVE_REPEAT_MATCHING:
+        policy = AdaptivePolicy(
+            candidate_limit=checkpoint["candidate_limit"],
+            repeat_limit=checkpoint["repeat_limit"],
+            repeat_matching=checkpoint["repeat_matching"],
+        )
+        raw_candidates = checkpoint["candidates"]
+        if not isinstance(raw_candidates, list) or len(raw_candidates) > policy.candidate_limit:
+            raise ValueError("Saved candidate cap exceeded")
+        candidates = tuple(_restore_opportunity(pair, item) for item in raw_candidates)
+        ids = [item.candidate_id for item in candidates]
+        reviews = tuple(CandidateReview(**row) for row in checkpoint["reviews"])
+        if [row.candidate_id for row in reviews] != ids:
+            raise ValueError("Saved candidate reviews do not match candidates")
+        if selected is not None and selected not in raw_candidates:
+            raise ValueError("Saved selected opportunity is not a candidate")
+        reopening = checkpoint.get("reopening")
+        proposal = AdaptiveProposal(
+            pair,
+            _restore_opportunity(pair, selected) if selected is not None else None,
+            checkpoint["reason"],
+            reviews,
+            checkpoint.get("terminal_reason"),
+            ReopeningCondition(**reopening) if reopening is not None else None,
+        )
+        return proposal.selected.action.question if proposal.selected else None
     if selected is None:
         return None
     if not isinstance(selected, dict) or selected not in checkpoint.get("candidates", []):
         raise ValueError("Saved selected opportunity is not a candidate")
-    source = selected["source_step_id"]
-    if source not in (pair.investigator.step_id, pair.skeptic.step_id):
-        raise ValueError("Foreign selected opportunity source")
-    dependency = selected.get("dependency")
-    opportunity = Opportunity(
-        CandidateAction(
-            pair.scope,
-            source,
-            selected["mode"],
-            selected["question"],
-            ReopeningCondition(**dependency) if dependency else None,
-        ),
-        selected["reason"],
-        selected["expected_progress"],
-        selected["condition_fingerprint"],
-    )
-    if (
-        opportunity.identity != selected["identity"]
-        or opportunity.candidate_id != selected["candidate_id"]
-        or not any(
-            row.get("candidate_id") == opportunity.candidate_id
-            and row.get("disposition") == "selected"
-            for row in checkpoint.get("reviews", [])
-        )
+    opportunity = _restore_opportunity(pair, selected)
+    if not any(
+        row.get("candidate_id") == opportunity.candidate_id and row.get("disposition") == "selected"
+        for row in checkpoint.get("reviews", [])
     ):
-        raise ValueError("Saved opportunity identity or selection is inconsistent")
+        raise ValueError("Saved opportunity selection is inconsistent")
     return opportunity.action.question
