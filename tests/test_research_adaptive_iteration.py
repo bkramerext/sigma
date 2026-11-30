@@ -1,6 +1,26 @@
 """Provider-free policy and checkpoint adapter tests for #978."""
 
+import asyncio
+import json
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from research_sessions_part1 import (
+    REAL_CLIENT,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+
+from sigma import chat, research_sessions
 
 from sigma.research_adaptive_iteration import (
     AdaptivePolicy,
@@ -136,6 +156,149 @@ class AdaptivePolicyTests(unittest.TestCase):
         candidates = [self.candidate("deepen", f"Test {n}") for n in range(7)]
         with self.assertRaises(ValueError):
             AdaptivePolicy().propose(self.observation(candidates))
+
+
+class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_serialized_next_question_and_restart_after_selection(self):
+        # The real worker, schema generation, JSON transport and response
+        # validation execute; only the external provider is replaced.
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "adaptive.sigma"
+            view, strategy, credential, config = await setup(path)
+            original_save = research_sessions._save
+            interrupted = False
+            crash_snapshot = None
+            calls = []
+            repeated = "Check the same recurrence boundary"
+            alternative = "Construct an independent counterexample family"
+
+            def save_then_interrupt(project_path, record):
+                nonlocal interrupted, crash_snapshot
+                original_save(project_path, record)
+                branch = record["strategy_runs"][0]
+                if (
+                    not interrupted
+                    and record["status"] == "running"
+                    and branch["cycle"] == 2
+                    and branch.get("pending_iteration_proposal")
+                ):
+                    interrupted = True
+                    crash_snapshot = research_sessions._read(str(path), record["id"])
+                    raise asyncio.CancelledError
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                context = json.loads(payload["input"])
+                cycle = context["cycle"]
+                self.assertIn(role, ("investigator", "skeptic"))
+                self.assertIn(
+                    "next_opportunities", payload["text"]["format"]["schema"]["properties"]
+                )
+                self.assertIn("Advance the selected question", payload["instructions"])
+                self.assertEqual(context["adaptive_iteration"]["version"], "adaptive-v1")
+                calls.append((cycle, role, context["question"]))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                if role == "investigator":
+                    output["assumptions"] = ["Fixed recurrence assumption"]
+                    if cycle == 2:
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "reframe",
+                                "question": alternative,
+                                "reason": "The earlier boundary test did not advance the result",
+                                "expected_progress": "A distinct family of examples",
+                                "dependency_request_id": None,
+                            }
+                        ]
+                else:
+                    output["assumptions_reviewed"] = ["Fixed recurrence assumption"]
+                    output["prior_opportunity_outcome"] = None
+                    if cycle <= 2:
+                        output["next_question"] = repeated
+                    if cycle == 2:
+                        previous = context["adaptive_iteration"]["previous_opportunity"]
+                        self.assertEqual(previous["question"], repeated)
+                        output["prior_opportunity_outcome"] = {
+                            "candidate_id": previous["candidate_id"],
+                            "outcome": "stalled",
+                            "rationale": "No new result from the repeated boundary test",
+                        }
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                patch.object(research_sessions, "_save", side_effect=save_then_interrupt),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                await wait_for(path, session["id"])
+                self.assertTrue(interrupted)
+                assert crash_snapshot is not None
+                original_save(str(path), crash_snapshot)
+                research_sessions._recover(research_sessions._read(str(path), session["id"]))
+                paused = research_sessions._read(str(path), session["id"])
+                self.assertEqual(paused["status"], "paused")
+                pending = paused["strategy_runs"][0]["pending_iteration_proposal"]
+                adaptive = pending["adaptive"]
+                self.assertEqual(adaptive["selected"]["question"], alternative)
+                self.assertIn("repeated", [row["disposition"] for row in adaptive["reviews"]])
+                self.assertIn(repeated, [row["question"] for row in adaptive["candidates"]])
+                os.environ["SIGMA_RESEARCH_ITERATION_POLICY"] = "legacy-v1"
+                original_propose = AdaptivePolicy.propose
+
+                def guard_replay(policy, observation):
+                    self.assertNotEqual(observation.pair.scope.cycle, 2)
+                    return original_propose(policy, observation)
+
+                with patch.object(AdaptivePolicy, "propose", new=guard_replay):
+                    await research_sessions.control_session(str(path), session["id"], "resume")
+                    await wait_for(path, session["id"])
+                final = research_sessions._read(str(path), session["id"])
+
+            self.assertEqual(final["status"], "ended")
+            self.assertEqual(final["iteration_policy_version"], "adaptive-v1")
+            self.assertEqual(
+                [(cycle, role) for cycle, role, _ in calls],
+                [(cycle, role) for cycle in range(1, 4) for role in ("investigator", "skeptic")],
+            )
+            self.assertEqual(calls[2][2], repeated)
+            self.assertEqual(calls[4][2], alternative)
+            self.assertEqual(len(final["artifacts"]), 3)
+            self.assertEqual(final["artifacts"][1]["iteration_checkpoint"]["proposal"], pending)
+            self.assertEqual(final["calls_used"], 9)
 
 
 if __name__ == "__main__":
