@@ -66,6 +66,7 @@ class IntervalOracleTests(unittest.TestCase):
                     "strategy_cycle": 1,
                     "claim_or_question": claim,
                     "investigator_output": {"claim": claim},
+                    "skeptic_output": {"response": "Assess the finite claim."},
                     "iteration_checkpoint": {
                         "contract_version": "paired-v1",
                         "investigator_step_id": "i",
@@ -99,6 +100,10 @@ class IntervalOracleTests(unittest.TestCase):
         spoof["artifacts"][0]["investigator_output"]["claim"] = "Unrelated statement"
         with self.assertRaises(ValueError):
             assess_saved_finding(case, spoof, "finding")
+        altered_review = deepcopy(record)
+        altered_review["artifacts"][0]["skeptic_output"]["response"] = "Different review"
+        with self.assertRaises(ValueError):
+            assess_saved_finding(case, altered_review, "finding")
         foreign = deepcopy(record)
         foreign["steps"][0]["strategy_id"] = "other"
         with self.assertRaises(ValueError):
@@ -110,6 +115,18 @@ class IntervalOracleTests(unittest.TestCase):
         retracted = deepcopy(record)
         retracted["artifacts"][0]["retracted_by_artifact_ids"] = ["new-finding"]
         self.assertEqual(assess_saved_finding(case, retracted, "finding")["status"], "retracted")
+        later_retraction = deepcopy(record)
+        later_retraction["artifacts"].append(
+            {
+                "id": "withdrawal",
+                "skeptic_output": {
+                    "retracted_cross_strategy_source_artifact_ids": ["finding"],
+                },
+            }
+        )
+        self.assertEqual(
+            assess_saved_finding(case, later_retraction, "finding")["status"], "retracted"
+        )
         for text, expected in (
             ("Unrelated statement", "not_supplied"),
             (CERTIFICATE_PREFIX + "{not json", "invalid_certificate"),

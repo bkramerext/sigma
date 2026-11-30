@@ -168,6 +168,12 @@ def assess_saved_finding(
     saved_output = finding.get("investigator_output")
     if not isinstance(role_output, dict) or not isinstance(saved_output, dict):
         raise TypeError("Accepted Investigator evidence is missing")
+    review_output = skeptic.get("output")
+    saved_review = finding.get("skeptic_output")
+    if not isinstance(review_output, dict) or not isinstance(saved_review, dict):
+        raise TypeError("Accepted Skeptic evidence is missing")
+    if review_output.get("response") != saved_review.get("response"):
+        raise ValueError("Committed Skeptic response differs from accepted evidence")
     claim = role_output.get("claim")
     if (
         not isinstance(claim, str)
@@ -186,8 +192,15 @@ def assess_saved_finding(
         "reviewed_output_sha256": rq_benchmarks.freeze(output),
         "qualification": "Finite certificate check only; independent scientific review required.",
     }
+    retracted = any(
+        isinstance(row.get("skeptic_output"), dict)
+        and finding_id
+        in row["skeptic_output"].get("retracted_cross_strategy_source_artifact_ids", [])
+        for row in record["artifacts"]
+    )
     if (
-        finding.get("retracted_by_artifact_ids")
+        retracted
+        or finding.get("retracted_by_artifact_ids")
         or finding.get("coordinator_decision") == "stop_retracted_claim"
     ):
         return {**envelope, "status": "retracted", "verification": None}
