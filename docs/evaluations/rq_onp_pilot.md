@@ -59,7 +59,10 @@ full provider request bytes only from an actual independently verified saved
 wire audit; projection JSON bytes are measured locally, not actual provider
 request bytes. Do not extrapolate a synthetic reduction to ONP. Repeat at
 each selected scope, do not sum overlapping historical snapshots as distinct
-scientific obligations. No raw text or identities are printed by the audit.
+scientific obligations. No raw text or identities are printed by the audit. The private report contains
+both input digests; keep them local, remove them before sharing aggregate counts.
+Unknown scientific status is distinct from invalid status, which blocks preflight.
+No alias with unknown source scope is certified.
 
 ## Exact proposed exploratory ONP trial design
 

@@ -533,7 +533,11 @@ class OnpAuditTests(unittest.TestCase):
             self.assertEqual(result["omitted_before_extraction"], 2)
             self.assertTrue(result["snapshot_bytes_verified"])
             self.assertFalse(result["extraction_verified"])
+            self.assertEqual(result["snapshot_sha256"], source_sha)
+            self.assertEqual(result["ledger_sha256"], digest)
             self.assertNotIn("PRIVATE", json.dumps(result))
+            with self.assertRaises(ValueError):
+                audit_private(snapshot, source_sha, ledger, "0" * 64)
             snapshot.write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 audit_private(snapshot, source_sha, ledger, digest)
