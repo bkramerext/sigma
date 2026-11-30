@@ -241,6 +241,133 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_combined_v2_cannot_close_unresolved_objective(self):
         await self._exercise_closure("combined_deterministic_v2")
 
+    async def test_combined_v2_all_three_park_and_user_stop_without_replay(self):
+        with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings,
+                    "_path",
+                    return_value=Path(directory) / "settings.json",
+                )
+            )
+            path = Path(directory) / "all-parked.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(path, "Second", "Test an independent boundary.")
+            third = create_strategy(path, "Third", "Construct a distinct finite case.")
+            strategy_ids = [
+                first.id,
+                second.project.strategies[-1].id,
+                third.project.strategies[-1].id,
+            ]
+            profile = profiles()["combined_deterministic_v2"]
+            sessions.save_limits(
+                str(path),
+                {
+                    **sessions.NEW_DEFAULT_LIMITS,
+                    "research_rounds": 1,
+                    "turns_per_round": 3,
+                    "model_calls": 6,
+                    "maximum_input_tokens_per_session": 600_000,
+                    "maximum_estimated_cost_usd": 10.0,
+                },
+            )
+            seen = set()
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                strategy_id = context["strategy"]["id"]
+                cycle = context["cycle"]
+                slot = (strategy_id, role, cycle)
+                self.assertIn(strategy_id, strategy_ids)
+                self.assertEqual(cycle, 1)
+                self.assertIn(role, ("investigator", "skeptic"))
+                self.assertNotIn(slot, seen)
+                if role == "skeptic":
+                    self.assertIn((strategy_id, "investigator", 1), seen)
+                seen.add(slot)
+                missing = {"kind": "historical_artifact", "target": f"absent-{strategy_id}"}
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = [missing]
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = ""
+                    result = next(
+                        row
+                        for row in context["context_retrieval_results"]
+                        if row["target"] == missing["target"]
+                    )
+                    self.assertNotEqual(result["dependency_outcome"], "delivered")
+                    output["next_opportunities"] = [
+                        {
+                            "mode": "acquire",
+                            "question": "Evaluate the missing lane-specific historical artifact.",
+                            "reason": "The source is necessary for the local test.",
+                            "expected_progress": "A grounded comparison.",
+                            "dependency_request_id": result["request_id"],
+                        }
+                    ]
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(os.environ, profile.experiment_environment()),
+                patch.object(sessions, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(sessions, "configuration", new=AsyncMock(return_value=config)),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
+                ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                patch.object(sessions, "execution_capabilities", return_value=[]),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=strategy_ids,
+                    session_settings={"turn_limit": 3, "supervisor_mode": "none"},
+                )
+                session_id = started["id"]
+                await wait_for(path, session_id)
+                parked = sessions._read(str(path), session_id)
+                self.assertEqual(parked["status"], "paused", parked.get("message"))
+                self.assertEqual(parked["termination_reason_code"], "adaptive_dependencies_parked")
+                self.assertEqual(len(parked["artifacts"]), 3)
+                self.assertEqual(len(seen), 6)
+                self.assertEqual(parked["strategy_ids"], strategy_ids)
+                for branch in parked["strategy_runs"]:
+                    self.assertEqual(branch["adaptive_schedule"]["state"], "parked")
+                ledger = parked["hard_budget_ledger"]
+                self.assertTrue(all(row["status"] == "settled" for row in ledger["calls"]))
+                self.assertLessEqual(totals(ledger)["calls_including_unknown"], ledger["call_limit"])
+                await sessions.control_session(str(path), session_id, "resume")
+                await wait_for(path, session_id)
+                unchanged = sessions._read(str(path), session_id)
+                self.assertEqual(unchanged["status"], "paused")
+                self.assertEqual(len(seen), 6)
+                self.assertEqual(unchanged["artifacts"], parked["artifacts"])
+                self.assertEqual(unchanged["hard_budget_ledger"], ledger)
+                await sessions.control_session(str(path), session_id, "stop")
+                await wait_for(path, session_id)
+                stopped = sessions._read(str(path), session_id)
+            profile.verify_saved(stopped)
+            self.assertEqual(stopped["status"], "stopped")
+            self.assertEqual(len(seen), 6)
+            self.assertEqual(stopped["artifacts"], parked["artifacts"])
+            self.assertEqual(stopped["steps"], parked["steps"])
+            self.assertEqual(stopped["hard_budget_ledger"], ledger)
+
     async def _exercise_closure(self, arm):
         with TemporaryDirectory() as directory:
             self.enterContext(
