@@ -235,7 +235,11 @@ def check_reserved_supervisor_wire() -> None:
     assert wire.byte_count == len(body)
     assert wire.output_cap == 127
     seen: list[bytes] = []
+    fences: list[bool] = []
     response = {"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 5}}
+
+    async def fence() -> None:
+        fences.append(True)
 
     def transport(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://api.openai.com/v1/responses"
@@ -251,6 +255,7 @@ def check_reserved_supervisor_wire() -> None:
         "expected_mode": "api_key",
         "expected_identity_hash": hashlib.sha256(credential["identity"].encode()).hexdigest(),
         "external_session_billing": True,
+        "before_reserved_dispatch": fence,
         "return_raw_response": True,
     }
     with (
@@ -286,6 +291,7 @@ def check_reserved_supervisor_wire() -> None:
             else:
                 raise AssertionError("Mismatched Supervisor wire reached transport")
         assert seen == [body]
+        assert fences == [True]
     print("PASS reserved Supervisor exact wire, cap and no alternate provider transport")
 
 
@@ -297,7 +303,7 @@ def check_reserved_supervisor_session() -> None:
     from sigma import research_sessions
     from sigma.research_budget import new_ledger
 
-    async def exercise(unknown: bool) -> None:
+    async def exercise(scenario: str) -> None:
         record = frozen_case(CASES[0])
         model = record["model"]
         strategy_id = record["steps"][0]["strategy_id"]
@@ -330,8 +336,36 @@ def check_reserved_supervisor_session() -> None:
             matched_arm_admission={"version": "rq-bounded-arm-v1"},
         )
         seen: list[str] = []
+        assessment = {
+            "assessment": "An otherwise valid process observation.",
+            "dimensions": dict.fromkeys(
+                (
+                    "objective_alignment",
+                    "originality",
+                    "substantive_advancement",
+                    "evidence_validation",
+                    "research_health",
+                ),
+                4.0,
+            ),
+            "action": "continue",
+            "recipient": None,
+            "guidance": "",
+            "breakthrough_candidate": False,
+            "breakthrough_detail": "",
+        }
+
+        async def chat_credential():
+            # The sibling becomes fenced AFTER the local reservation, while
+            # the chat transport resolves the credential, before actual I/O.
+            if scenario in {"sibling_block", "sibling_integrity"}:
+                assert len(ledger["calls"]) == 1
+                key = "blocked_reason" if scenario == "sibling_block" else "strict_integrity_error"
+                ledger[key] = "Sibling fence must survive"
+            return credential
 
         def transport(request: httpx.Request) -> httpx.Response:
+            assert scenario not in {"sibling_block", "sibling_integrity"}
             call = ledger["calls"][0]
             digest = hashlib.sha256(request.content).hexdigest()
             assert call["status"] == "reserved"
@@ -347,8 +381,19 @@ def check_reserved_supervisor_session() -> None:
                 json={
                     "status": "completed",
                     "model": model,
-                    "output_text": "Not a valid assessment.",
-                    "usage": {"input_tokens": 100, "output_tokens": None if unknown else 5},
+                    "output_text": (
+                        "Not a valid assessment."
+                        if scenario == "reported"
+                        else json.dumps(assessment)
+                    ),
+                    "usage": {
+                        "input_tokens": (
+                            call["input_token_bound"] + 1 if scenario == "input_overrun" else 100
+                        ),
+                        "output_tokens": (
+                            None if scenario == "unknown" else 128 if scenario == "output_overrun" else 5
+                        ),
+                    },
                 },
             )
 
@@ -358,7 +403,7 @@ def check_reserved_supervisor_session() -> None:
 
         with (
             synthetic_transport(credential, {}, transport),
-            patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+            patch.object(chat, "auth_context", side_effect=chat_credential),
             patch.object(chat, "models", side_effect=AssertionError("Unexpected model discovery")),
             patch.object(chat.cloud_workspaces, "enabled", return_value=False),
             patch.object(chat.cloud_research, "billing_enabled", return_value=False),
@@ -370,24 +415,41 @@ def check_reserved_supervisor_session() -> None:
             await research_sessions._portfolio_supervisor_call(
                 "fixture", "fixture", strategy_id, 1, asyncio.Lock()
             )
+        review = record["supervisor_reviews"][0]
+        assert "assessment" not in review
+        if scenario in {"sibling_block", "sibling_integrity"}:
+            assert not seen and not ledger["calls"]
+            assert record["calls_used"] == 0
+            assert record["tokens_reserved"] == 0
+            assert review["attempt_status"] == "not_dispatched"
+            key = "blocked_reason" if scenario == "sibling_block" else "strict_integrity_error"
+            assert ledger[key] == "Sibling fence must survive"
+            return
         assert len(seen) == 1
         assert len(ledger["calls"]) == 1
-        review = record["supervisor_reviews"][0]
         assert review["status"] == "failed"
-        assert "assessment" not in review
-        if unknown:
+        if scenario == "unknown":
             assert ledger["calls"][0]["status"] == "unknown"
             assert ledger["blocked_reason"]
             assert review["attempt_status"] == "unknown"
+        elif scenario == "input_overrun":
+            # The standalone port does not own the strict ledger. After the
+            # BLUE integration, this must retain known charge as settled.
+            call = ledger["calls"][0]
+            assert review["token_usage"]["input_tokens"] == call["input_token_bound"] + 1
+            assert review["hard_budget_status"] == "usage_exceeded_reservation"
+            assert ledger["blocked_reason"]
         else:
             assert ledger["calls"][0]["status"] == "settled"
             assert ledger["calls"][0]["input_tokens"] == 100
-            assert ledger["calls"][0]["output_tokens"] == 5
+            assert ledger["calls"][0]["output_tokens"] == (128 if scenario == "output_overrun" else 5)
             assert review["attempt_status"] == "settled"
 
-    asyncio.run(exercise(False))
-    asyncio.run(exercise(True))
-    print("PASS actual Supervisor exact reservation and reported/unknown liability")
+    for scenario in (
+        "reported", "unknown", "input_overrun", "output_overrun", "sibling_block", "sibling_integrity"
+    ):
+        asyncio.run(exercise(scenario))
+    print("PASS actual Supervisor exact reservation, sibling fences and metered failure isolation")
 
 
 def check_streamed_multisegment_completion() -> None:

@@ -18640,6 +18640,7 @@ async def _portfolio_supervisor_call(
             ).encode("utf-8")
             hard_ledger = record.get("hard_budget_ledger")
             reserved_wire: chat.ReservedSupervisorWire | None = None
+            marker_snapshot: str | None = None
             repeated_text = (
                 "Heavy, attentive process supervision."
                 if mode == "heavy"
@@ -18669,6 +18670,7 @@ async def _portfolio_supervisor_call(
                 ):
                     raise ProjectError("Bounded Supervisor requires an exact-wire API-key budget.")
                 chat.require_local_supervisor_wire_transport()
+                marker_snapshot = json.dumps(marker, sort_keys=True)
                 payload = chat.build_response_payload(
                     speaker="supervisor",
                     messages=pair,
@@ -18839,7 +18841,10 @@ async def _portfolio_supervisor_call(
         response_observed = False
         partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
-        try:
+        transport_fenced = False
+
+        async def fence_dispatch() -> None:
+            nonlocal transport_fenced
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -18855,20 +18860,39 @@ async def _portfolio_supervisor_call(
                     if (
                         not isinstance(saved_marker, dict)
                         or saved_marker.get("version") != "rq-bounded-arm-v1"
+                        or json.dumps(saved_marker, sort_keys=True) != marker_snapshot
+                        or record["status"] not in {"running", "queued"}
+                        or record.get("model") != model
+                        or record.get("reasoning_effort") != effort
+                        or record.get("identity_hash") != expected_identity
+                        or record.get("mode") != expected_mode
                         or not isinstance(saved_ledger, dict)
                         or saved_ledger.get("strict_output_cap") is not True
+                        or saved_ledger.get("blocked_reason")
+                        or saved_ledger.get("strict_integrity_error")
                         or len(matches) != 1
                         or matches[0].get("status") != "reserved"
                         or matches[0].get("request_body_sha256") != reserved_wire.sha256
                         or matches[0].get("request_body_bytes") != reserved_wire.byte_count
                         or matches[0].get("output_token_reservation") != reserved_wire.output_cap
                     ):
-                        raise ProjectError("Saved Supervisor wire reservation changed.")
+                        raise ProjectError("Saved Supervisor wire reservation changed or blocked.")
                 review["attempt_status"] = "dispatched_unknown"
+                # A failed checkpoint write cannot authorize transport.
                 _save(path, record)
+                transport_fenced = True
+
+        try:
+            if reserved_wire is None:
+                await fence_dispatch()
             provider_started = _provider_attempt_clock()
             wire_kwargs: dict[str, Any] = (
-                {"reserved_wire": reserved_wire} if reserved_wire is not None else {}
+                {
+                    "reserved_wire": reserved_wire,
+                    "before_reserved_dispatch": fence_dispatch,
+                }
+                if reserved_wire is not None
+                else {}
             )
             raw = await chat.respond(
                 speaker="supervisor",
@@ -18916,10 +18940,18 @@ async def _portfolio_supervisor_call(
             if (
                 reserved_wire is not None
                 and usage is not None
-                and type(usage.get("output_tokens")) is int
-                and int(usage["output_tokens"] or 0) > reserved_wire.output_cap
+                and (
+                    (
+                        type(usage.get("output_tokens")) is int
+                        and int(usage["output_tokens"] or 0) > reserved_wire.output_cap
+                    )
+                    or (
+                        type(usage.get("input_tokens")) is int
+                        and int(usage["input_tokens"] or 0) > input_bound
+                    )
+                )
             ):
-                raise ProjectError("Supervisor response exceeded its reserved output ceiling.")
+                raise ProjectError("Supervisor response exceeded its reserved token ceiling.")
             text = chat._response_text(raw, model)
             assessment = session_supervisor.parse_assessment(text)
             if safe_process_policy:
@@ -18958,180 +18990,225 @@ async def _portfolio_supervisor_call(
                     raise ProjectError(
                         "Supervisor checkpoint missing; call must never be replayed."
                     )
-                valid_usage = (
-                    usage is not None
-                    and type(usage.get("input_tokens")) is int
-                    and type(usage.get("output_tokens")) is int
-                    and int(usage["input_tokens"] or 0) >= 0
-                    and int(usage["output_tokens"] or 0) >= 0
+                # Only a still-identifiable reservation which never reached the
+                # transport fence may be released. Preserve any sibling block.
+                ledger = record.get("hard_budget_ledger")
+                calls = ledger.get("calls", []) if isinstance(ledger, dict) else []
+                reserved_rows = [row for row in calls if row.get("call_id") == call_id]
+                can_cancel = (
+                    reserved_wire is not None
+                    and not transport_fenced
+                    and isinstance(ledger, dict)
+                    and review.get("attempt_status") == "reserved"
+                    and len(reserved_rows) == 1
+                    and reserved_rows[0].get("status") == "reserved"
+                    and reserved_rows[0].get("request_body_sha256") == reserved_wire.sha256
+                    and reserved_rows[0].get("request_body_bytes") == reserved_wire.byte_count
+                    and reserved_rows[0].get("output_token_reservation") == reserved_wire.output_cap
                 )
-                review["status"] = "completed" if assessment else "failed"
-                review["finished_at"] = _now()
-                review["provider_attempt_duration_seconds"] = provider_duration
-                review.update(failure_fields)
-                review.update(cache_observation)
-                review["provider_response_observed"] = response_observed
-                if assessment is not None:
-                    previous = next(
-                        (
-                            item
-                            for item in record.get("supervisor_reviews", [])
-                            if item.get("strategy_id") == strategy_id
-                            and item.get("cycle") == cycle - 1
-                            and item.get("status") == "completed"
-                        ),
-                        None,
+                if can_cancel and isinstance(ledger, dict):
+                    cancel_before_dispatch(ledger, call_id=call_id)
+                    review.update(
+                        status="skipped_budget",
+                        attempt_status="not_dispatched",
+                        finished_at=_now(),
+                        reason=failure_reason or "Supervisor dispatch was not admitted.",
+                        budget_reservation=None,
                     )
-                    access = input_observation.get("participant_access", {})
-                    if safe_process_policy:
-                        suppressed = session_supervisor.suppress_recent_recurrence(
-                            assessment,
-                            record["supervisor_reviews"],
-                            strategy_id,
-                            cycle,
-                            input_observation,
+                    record["calls_used"] = max(0, record["calls_used"] - 1)
+                    record["tokens_reserved"] = max(
+                        0, int(record.get("tokens_reserved") or 0) - token_reserve
+                    )
+                    if cost_cap is not None and cost_reserve is not None:
+                        record["estimated_cost_reserved_usd"] = max(
+                            0.0,
+                            float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
+                        )
+                    _refresh_token_accounting(record)
+                    _save(path, record)
+                else:
+                    valid_usage = (
+                        usage is not None
+                        and type(usage.get("input_tokens")) is int
+                        and type(usage.get("output_tokens")) is int
+                        and int(usage["input_tokens"] or 0) >= 0
+                        and int(usage["output_tokens"] or 0) >= 0
+                    )
+                    ledger = record.get("hard_budget_ledger")
+                    if isinstance(ledger, dict):
+                        if valid_usage and usage is not None:
+                            try:
+                                settle_after_response(
+                                    ledger,
+                                    call_id=call_id,
+                                    input_tokens=int(usage["input_tokens"] or 0),
+                                    output_tokens=int(usage["output_tokens"] or 0),
+                                    input_price_per_million=(
+                                        max(prices["input"], prices["cache_write"])
+                                        if prices and reserved_wire is None
+                                        else None
+                                    ),
+                                )
+                            except BudgetExceeded:
+                                review["hard_budget_status"] = "usage_exceeded_reservation"
+                                if reserved_wire is not None:
+                                    assessment = None
+                                    original_proposal = None
+                                    failure_reason = "Supervisor usage violated its frozen reservation."
+                        else:
+                            mark_unknown(ledger, call_id=call_id)
+                            if reserved_wire is not None:
+                                assessment = None
+                                original_proposal = None
+                                failure_reason = "Supervisor usage is unknown; no guidance delivered."
+                    review["status"] = "completed" if assessment else "failed"
+                    review["finished_at"] = _now()
+                    review["provider_attempt_duration_seconds"] = provider_duration
+                    review.update(failure_fields)
+                    review.update(cache_observation)
+                    review["provider_response_observed"] = response_observed
+                    if assessment is not None:
+                        previous = next(
+                            (
+                                item
+                                for item in record.get("supervisor_reviews", [])
+                                if item.get("strategy_id") == strategy_id
+                                and item.get("cycle") == cycle - 1
+                                and item.get("status") == "completed"
+                            ),
+                            None,
+                        )
+                        access = input_observation.get("participant_access", {})
+                        if safe_process_policy:
+                            suppressed = session_supervisor.suppress_recent_recurrence(
+                                assessment,
+                                record["supervisor_reviews"],
+                                strategy_id,
+                                cycle,
+                                input_observation,
+                            )
+                        else:
+                            suppressed = session_supervisor.suppress_repeated_guidance(
+                                assessment, previous, access, observation=input_observation
+                            )
+                        if suppressed is not None:
+                            review["suppressed_intervention"] = suppressed
+                        review["assessment"] = assessment
+                        if original_proposal is not None:
+                            review["original_process_proposal"] = original_proposal
+                        if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
+                            review["recurrence_status"] = (
+                                "comparison_unavailable_or_changed"
+                                if previous is not None
+                                else "no_adjacent_completed_review"
+                            )
+                        elif suppressed is not None:
+                            review["recurrence_status"] = "exact_observed_recurrence_suppressed"
+                    if failure_reason:
+                        review["reason"] = failure_reason
+                    if valid_usage and usage is not None:
+                        review["attempt_status"] = "settled"
+                        review["token_usage"] = usage
+                        review["token_usage_status"] = "reported"
+                        record["tokens_reserved"] = max(
+                            0,
+                            int(record.get("tokens_reserved") or 0) - token_reserve,
                         )
                     else:
-                        suppressed = session_supervisor.suppress_repeated_guidance(
-                            assessment, previous, access, observation=input_observation
-                        )
-                    if suppressed is not None:
-                        review["suppressed_intervention"] = suppressed
-                    review["assessment"] = assessment
-                    if original_proposal is not None:
-                        review["original_process_proposal"] = original_proposal
-                    if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
-                        review["recurrence_status"] = (
-                            "comparison_unavailable_or_changed"
-                            if previous is not None
-                            else "no_adjacent_completed_review"
-                        )
-                    elif suppressed is not None:
-                        review["recurrence_status"] = "exact_observed_recurrence_suppressed"
-                if failure_reason:
-                    review["reason"] = failure_reason
-                if valid_usage and usage is not None:
-                    review["attempt_status"] = "settled"
-                    review["token_usage"] = usage
-                    review["token_usage_status"] = "reported"
-                    record["tokens_reserved"] = max(
-                        0,
-                        int(record.get("tokens_reserved") or 0) - token_reserve,
-                    )
-                else:
-                    review["attempt_status"] = "unknown"
-                    review["token_usage_status"] = "unavailable"
-                    if partial_usage is not None:
-                        review["observed_token_usage"] = partial_usage
-                ledger = record.get("hard_budget_ledger")
-                if isinstance(ledger, dict):
-                    if valid_usage and usage is not None:
+                        review["attempt_status"] = "unknown"
+                        review["token_usage_status"] = "unavailable"
+                        if partial_usage is not None:
+                            review["observed_token_usage"] = partial_usage
+                    if cloud_research.billing_enabled():
                         try:
-                            settle_after_response(
-                                ledger,
-                                call_id=call_id,
-                                input_tokens=int(usage["input_tokens"] or 0),
-                                output_tokens=int(usage["output_tokens"] or 0),
-                                input_price_per_million=(
-                                    max(prices["input"], prices["cache_write"])
-                                    if prices and reserved_wire is None
-                                    else None
+                            cloud_research.settle_call(
+                                session_id,
+                                call_id,
+                                input_tokens=usage["input_tokens"] if valid_usage and usage else None,
+                                output_tokens=usage["output_tokens"] if valid_usage and usage else None,
+                                estimated_cost_usd=(
+                                    _estimate_cost(model, usage) if valid_usage and usage else None
                                 ),
                             )
-                        except BudgetExceeded:
-                            review["hard_budget_status"] = "usage_exceeded_reservation"
-                    else:
-                        mark_unknown(ledger, call_id=call_id)
-                if cloud_research.billing_enabled():
-                    try:
-                        cloud_research.settle_call(
-                            session_id,
-                            call_id,
-                            input_tokens=usage["input_tokens"] if valid_usage and usage else None,
-                            output_tokens=usage["output_tokens"] if valid_usage and usage else None,
-                            estimated_cost_usd=(
-                                _estimate_cost(model, usage) if valid_usage and usage else None
-                            ),
+                        except cloud_research.CloudResearchUnavailable:
+                            review["cloud_settlement_status"] = "unknown"
+                    if cost_cap is not None and cost_reserve is not None and valid_usage and usage:
+                        record["estimated_cost_reserved_usd"] = max(
+                            0.0,
+                            float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
                         )
-                    except cloud_research.CloudResearchUnavailable:
-                        review["cloud_settlement_status"] = "unknown"
-                if cost_cap is not None and cost_reserve is not None and valid_usage and usage:
-                    record["estimated_cost_reserved_usd"] = max(
-                        0.0,
-                        float(record.get("estimated_cost_reserved_usd") or 0) - cost_reserve,
+                        estimate = _estimate_cost(model, usage)
+                        if estimate is not None and record.get("cost_status") == "available":
+                            record["estimated_cost_usd"] = (
+                                float(record.get("estimated_cost_usd") or 0) + estimate
+                            )
+                    _refresh_token_accounting(record)
+                    if assessment is not None:
+                        # Append the actual process observation to the existing
+                        # transcript stream, preserving strategy/turn attribution.
+                        dimension_labels = {
+                            "objective_alignment": "Objective alignment",
+                            "originality": "Originality",
+                            "substantive_advancement": "Substantive advancement",
+                            "evidence_validation": "Evidence & validation",
+                            "research_health": "Research health",
+                        }
+                        scores = assessment.get("dimensions", {})
+                        dimension_text = "\n".join(
+                            f"{label}: {float(scores[key]):.1f}/10.0"
+                            for key, label in dimension_labels.items()
+                            if key in scores
+                        )
+                        recipient_labels = {
+                            "ai_1": "AI #1",
+                            "ai_2": "AI #2",
+                            "both": "both investigators",
+                        }
+                        if assessment["action"] == "continue":
+                            intervention_text = "No intervention."
+                        else:
+                            recipient_label = recipient_labels.get(
+                                str(assessment["recipient"]), "both investigators"
+                            )
+                            intervention_text = (
+                                f"Intervention to {recipient_label}: {assessment['guidance']}"
+                            )
+                        observation = (
+                            str(assessment["assessment"])[:1000]
+                            + "\n\n"
+                            + intervention_text
+                            + ("\n\n" + dimension_text if dimension_text else "")
+                        )
+                        candidate = (
+                            " Unverified breakthrough candidate: "
+                            + str(assessment["breakthrough_detail"])[:1200]
+                            if assessment["breakthrough_candidate"]
+                            else ""
+                        )
+                        log_context = _session_log_context(record)
+                        if log_context:
+                            session_log.append(
+                                path,
+                                log_context,
+                                {
+                                    "type": "session_event",
+                                    "event_kind": "supervisor.review",
+                                    "role": "supervisor",
+                                    "round": cycle,
+                                    "strategy_id": strategy_id,
+                                    "step_id": call_id,
+                                    "message": observation + candidate,
+                                },
+                            )
+                    _event(
+                        record,
+                        "supervisor.completed" if assessment else "supervisor.failed",
+                        "Independent process review saved."
+                        if assessment
+                        else "Independent process review unavailable; research is retained.",
+                        "supervisor",
                     )
-                    estimate = _estimate_cost(model, usage)
-                    if estimate is not None and record.get("cost_status") == "available":
-                        record["estimated_cost_usd"] = (
-                            float(record.get("estimated_cost_usd") or 0) + estimate
-                        )
-                _refresh_token_accounting(record)
-                if assessment is not None:
-                    # Append the actual process observation to the existing
-                    # transcript stream, preserving strategy/turn attribution.
-                    dimension_labels = {
-                        "objective_alignment": "Objective alignment",
-                        "originality": "Originality",
-                        "substantive_advancement": "Substantive advancement",
-                        "evidence_validation": "Evidence & validation",
-                        "research_health": "Research health",
-                    }
-                    scores = assessment.get("dimensions", {})
-                    dimension_text = "\n".join(
-                        f"{label}: {float(scores[key]):.1f}/10.0"
-                        for key, label in dimension_labels.items()
-                        if key in scores
-                    )
-                    recipient_labels = {
-                        "ai_1": "AI #1",
-                        "ai_2": "AI #2",
-                        "both": "both investigators",
-                    }
-                    if assessment["action"] == "continue":
-                        intervention_text = "No intervention."
-                    else:
-                        recipient_label = recipient_labels.get(
-                            str(assessment["recipient"]), "both investigators"
-                        )
-                        intervention_text = (
-                            f"Intervention to {recipient_label}: {assessment['guidance']}"
-                        )
-                    observation = (
-                        str(assessment["assessment"])[:1000]
-                        + "\n\n"
-                        + intervention_text
-                        + ("\n\n" + dimension_text if dimension_text else "")
-                    )
-                    candidate = (
-                        " Unverified breakthrough candidate: "
-                        + str(assessment["breakthrough_detail"])[:1200]
-                        if assessment["breakthrough_candidate"]
-                        else ""
-                    )
-                    log_context = _session_log_context(record)
-                    if log_context:
-                        session_log.append(
-                            path,
-                            log_context,
-                            {
-                                "type": "session_event",
-                                "event_kind": "supervisor.review",
-                                "role": "supervisor",
-                                "round": cycle,
-                                "strategy_id": strategy_id,
-                                "step_id": call_id,
-                                "message": observation + candidate,
-                            },
-                        )
-                _event(
-                    record,
-                    "supervisor.completed" if assessment else "supervisor.failed",
-                    "Independent process review saved."
-                    if assessment
-                    else "Independent process review unavailable; research is retained.",
-                    "supervisor",
-                )
-                _save(path, record)
+                    _save(path, record)
 
 
 async def _portfolio_strategy_pipeline(

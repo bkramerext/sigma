@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
@@ -283,6 +283,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
     return_raw_response: Literal[True],
 ) -> dict[str, Any]: ...
 
@@ -305,6 +306,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
     return_raw_response: Literal[False] = False,
 ) -> str: ...
 
@@ -326,6 +328,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
+    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
     return_raw_response: bool = False,
 ) -> str | dict[str, Any]:
     """Generate one bounded agent turn and account hosted sponsored usage."""
@@ -353,6 +356,8 @@ async def respond(
     if external_session_billing and (not session_supervision or not return_raw_response):
         raise ProjectError("Externally metered calls are permitted only for Session supervision.")
 
+    if (reserved_wire is None) != (before_reserved_dispatch is None):
+        raise ProjectError("Reserved Supervisor transport requires a dispatch fence.")
     if reserved_wire is not None and (
         not isinstance(reserved_wire, ReservedSupervisorWire)
         or not external_session_billing
@@ -452,6 +457,11 @@ async def respond(
             if not return_raw_response:
                 text = _response_text(personal_raw, model)
         else:
+            if before_reserved_dispatch is not None:
+                # After credential/payload validation, fence this exact request
+                # against the owner's current authoritative saved reservation.
+                require_local_supervisor_wire_transport()
+                await before_reserved_dispatch()
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(
