@@ -123,8 +123,8 @@ from sigma.research_iteration import (
     LegacyPolicy,
     PairObservation,
     Scope,
+    coordinate_decision,
 )
-from sigma.research_iteration import coordinate_decision as coordinate_decision
 from sigma.research_method_sources import (
     methodology_digest,
     retrieval_readiness_errors,
@@ -14104,9 +14104,11 @@ def _commit_portfolio_review(
     pair = None
     if record.get("iteration_contract_version") == CONTRACT_VERSION:
         scope = Scope(session_id, branch["strategy_id"], cycle)
+        if record["id"] != scope.session_id or branch["cycle"] != scope.cycle:
+            raise ProjectError("Stale iteration pair scope")
         accepted_roles = {
             role: [
-                AcceptedRole(scope, role, step["id"])
+                step
                 for step in record.get("steps", [])
                 if step.get("strategy_id") == scope.strategy_id
                 and step.get("cycle") == scope.cycle
@@ -14117,8 +14119,17 @@ def _commit_portfolio_review(
         }
         if any(len(steps) != 1 for steps in accepted_roles.values()):
             raise ProjectError("Iteration requires exactly one accepted output per role")
+        investigator_step = accepted_roles["investigator"][0]
+        skeptic_step = accepted_roles["skeptic"][0]
+        if (
+            investigator_step.get("output") != branch.get("pending_investigation")
+            or skeptic_step.get("output") != branch.get("pending_skeptic")
+        ):
+            raise ProjectError("Pending pair differs from accepted role evidence")
         pair = PairObservation(
-            scope, accepted_roles["investigator"][0], accepted_roles["skeptic"][0]
+            scope,
+            AcceptedRole(scope, "investigator", investigator_step["id"]),
+            AcceptedRole(scope, "skeptic", skeptic_step["id"]),
         )
     investigation = branch.pop("pending_investigation")
     output = branch.pop("pending_skeptic")

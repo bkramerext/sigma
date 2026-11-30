@@ -72,8 +72,15 @@ class LegacyInput:
             type(self.obligations) is not tuple
             or any(type(item) is not str for item in self.obligations)
             or type(self.next_question) is not str
-            or type(self.assessment) is not str
-            or type(self.stop_reason) is not str
+            or self.assessment not in ("continue", "revise", "stop")
+            or self.stop_reason
+            not in (
+                "decisive_counterexample",
+                "productive_conclusion",
+                "no_progress",
+                "recoverable_objection",
+                "unresolved",
+            )
             or any(
                 type(value) is not int or value < 0
                 for value in (self.cycle_limit, self.calls_used, self.call_limit)
