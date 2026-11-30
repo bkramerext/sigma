@@ -188,22 +188,22 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [report["status"] for report in treatment[1]], ["failed", "failed", "passed"]
         )
-        self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(control[1])), 0)
-        self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(treatment[1])), 1)
+        self.assertEqual(len(control[2]), 0)
+        self.assertEqual(len(treatment[2]), 1)
 
     async def test_productive_direction_survives_adaptive_scheduling(self):
         control, treatment = await self._exercise(productive=True)
-        for requests, reports in (control, treatment):
+        for requests, reports, keys in (control, treatment):
             self.assertEqual(len(requests), 6)
             self.assertEqual([row["status"] for row in reports[1:]], ["passed", "passed"])
-            self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(reports)), 1)
+            self.assertEqual(len(keys), 1)
 
     async def test_abandoning_productive_route_loses_verified_result(self):
         control, abandoned = await self._exercise(productive=True, abandon=True)
         self.assertEqual(len(control[0]), 6)
         self.assertEqual(len(abandoned[0]), 2)
-        self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(control[1])), 1)
-        self.assertFalse(rq_case_oracles.distinct_supported_subresults(abandoned[1]))
+        self.assertEqual(len(control[2]), 1)
+        self.assertFalse(abandoned[2])
 
     async def _exercise(self, *, productive: bool, abandon: bool = False):
         case = next(row for row in rq_case_oracles.public_cases() if row["id"] == "onp-analog")
@@ -362,7 +362,10 @@ class CutProductionTests(unittest.IsolatedAsyncioTestCase):
                         alternative if arm == "iteration_schedule" and not productive else repeated
                     )
                     self.assertEqual(requests[4], (3, "investigator", expected))
-                outcomes[arm] = (requests, reports)
+                keys = rq_case_oracles.distinct_supported_subresults(
+                    case, saved, [artifact["id"] for artifact in saved["artifacts"]]
+                )
+                outcomes[arm] = (requests, reports, keys)
         return outcomes["paired_control"], outcomes["iteration_schedule"]
 
 
@@ -372,7 +375,7 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
         # must not manufacture a treatment advantage when the baseline works.
         for profile in ("paired_control", "combined_deterministic"):
             with self.subTest(profile=profile):
-                reports, first, second, critical_id, _ = await self._exercise(profile)
+                reports, first, second, critical_id, _, keys = await self._exercise(profile)
                 self.assertEqual([item["status"] for item in reports], ["not_supplied", "passed"])
                 self.assertFalse(first["other_strategy_evidence"])
                 self.assertIn(
@@ -382,14 +385,14 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(
                         "admin", {item["obligation_id"] for item in second["obligation_ledger"]}
                     )
-                self.assertEqual(len(rq_case_oracles.distinct_supported_subresults(reports)), 1)
+                self.assertEqual(len(keys), 1)
 
         # Deliberate inferior controls, not claims about actual product curation:
         # (1) remove an indispensable starting obligation; (2) ignore delivered
         # scientific evidence and request unsupported global closure.
         for adverse in ("suppress_critical", "ignore_source"):
             with self.subTest(adverse=adverse):
-                reports, _, second, critical_id, saved = await self._exercise(
+                reports, _, second, critical_id, saved, keys = await self._exercise(
                     "combined_deterministic", adverse=adverse
                 )
                 self.assertEqual([item["status"] for item in reports], ["not_supplied", "failed"])
@@ -609,7 +612,10 @@ class EvidenceProductionTests(unittest.IsolatedAsyncioTestCase):
             reports = [
                 rq_case_oracles.assess_saved_finding(case, saved, item["id"]) for item in findings
             ]
-            return reports, first, second, critical_id, findings[-1]
+            keys = rq_case_oracles.distinct_supported_subresults(
+                case, saved, [item["id"] for item in findings]
+            )
+            return reports, first, second, critical_id, findings[-1], keys
 
 
 if __name__ == "__main__":

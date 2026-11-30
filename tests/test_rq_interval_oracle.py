@@ -129,6 +129,31 @@ class IntervalOracleTests(unittest.TestCase):
         self.assertEqual(
             assess_saved_finding(case, later_retraction, "finding")["status"], "retracted"
         )
+        # The case-specific evaluator must recompute from the exact saved
+        # pair, not accept a report claiming a pass. Retraction is checked
+        # against the whole current record, not just the selected finding.
+        cut = next(row for row in cases.public_cases() if row["id"] == "onp-analog")
+        cut_claim = cases.CERTIFICATE_PREFIX + json.dumps(
+            {"case_sha256": cut["sha256"], "witness": {"reachable_cut": [0, 1, 2, 3, 4]}}
+        )
+        candidate = deepcopy(record)
+        candidate["artifacts"][0]["claim_or_question"] = cut_claim
+        candidate["artifacts"][0]["investigator_output"]["claim"] = cut_claim
+        candidate["steps"][0]["output"]["claim"] = cut_claim
+        self.assertEqual(
+            len(cases.distinct_supported_subresults(cut, candidate, ["finding", "finding"])), 1
+        )
+        forged = {"status": "passed", "verification": {"advance_key": "invented", "passed": True}}
+        with self.assertRaises(ValueError):
+            cases.distinct_supported_subresults(cut, candidate, [forged])
+        withdrawn = deepcopy(candidate)
+        withdrawn["artifacts"].append(
+            {
+                "id": "withdrawal",
+                "skeptic_output": {"retracted_cross_strategy_source_artifact_ids": ["finding"]},
+            }
+        )
+        self.assertFalse(cases.distinct_supported_subresults(cut, withdrawn, ["finding"]))
         for text, expected in (
             ("Unrelated statement", "not_supplied"),
             (CERTIFICATE_PREFIX + "{not json", "invalid_certificate"),
@@ -216,11 +241,6 @@ class PublicCaseOracleTests(unittest.TestCase):
                 self.assertTrue(positive["passed"])
                 self.assertFalse(negative["passed"])
                 self.assertIsNone(negative["advance_key"])
-                report = {"status": "passed", "verification": positive}
-                self.assertEqual(len(cases.distinct_supported_subresults([report, report])), 1)
-                self.assertEqual(
-                    cases.distinct_supported_subresults([{**report, "status": "retracted"}]), set()
-                )
                 with self.assertRaises(ValueError):
                     cases.evaluate_certificate(case, {"case_sha256": "0" * 64, "witness": good})
 
@@ -244,6 +264,25 @@ class PublicCaseOracleTests(unittest.TestCase):
             cases.evaluate_certificate(
                 case, {"case_sha256": case["sha256"], "witness": {**witness, "selected": [True]}}
             )
+
+    def test_public_cover_reencoding_cannot_be_private_candidate(self):
+        public = next(row["data"] for row in cases.public_cases() if row["id"] == "computational")
+        order = [5, 2, 4, 1, 0, 3]
+        relabel = [2, 4, 1, 0, 3]
+        changed = {
+            "universe": public["universe"],
+            "sets": [[relabel[v] for v in reversed(public["sets"][i])] for i in order],
+            "costs": [public["costs"][i] for i in order],
+            "conflicts": [[order.index(b), order.index(a)] for a, b in reversed(public["conflicts"])],
+        }
+        self.assertNotEqual(changed, public)
+        for data in (public, changed):
+            with self.assertRaises(ValueError):
+                cases.freeze_private_cover("reencoded", data)
+        # A genuinely different cost is not the same exact instance; this
+        # remains only a candidate, not a proof of independence or difficulty.
+        changed["costs"][0] += 1
+        self.assertEqual(cases.freeze_private_cover("changed", changed)["partition"], "private_candidate")
 
     def test_evaluator_local_candidate_ties_zero_cost_and_infeasibility(self):
         # These examples are public tests of the private-input interface;

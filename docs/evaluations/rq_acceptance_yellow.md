@@ -38,6 +38,12 @@ freeze_private_cover; the candidate is NOT an attested holdout. The
 administrator must keep the evaluator's reserved instances/answers outside
 researcher context, check known-solution/pretraining leakage, and only
 release the intended starting facts with their access/digest envelope.
+The bounded cover constructor rejects exact reencodings of the known public
+instance, including universe labels, set ordering and conflict ordering.
+It cannot detect arbitrary derived cases or certify custody. The pilot order
+only rejects known public digests; it is planning-only. RED's actual matched
+runner must bind a custodian-attested source identity and eligibility record
+before any confirmatory run, not infer eligibility from a new hash.
 Keep evaluator-only data and independent reviews local; commit no private
 exports. The public test examples for this interface are deliberately not
 holdouts. Expert-reviewed difficult math and withheld-source cases and
@@ -50,7 +56,10 @@ advance_key is only the predeclared finite subresult identity: multiple
 valid representations count once, never independently adjudicated novelty
 or significance. Use rq_benchmarks and RED's shared packet/accounting
 contract for evidence-linked independent validity/novelty/significance/
-alignment. No certificate alone authorizes scientific closure.
+alignment. No certificate alone authorizes scientific closure. Distinct subresult counts
+are recomputed from the full trusted current saved record, including later
+retractions, rather than accepting caller-supplied pass reports. The caller
+must separately verify the run's actual frozen input/output binding.
 
 ## Proposed repeated protocol (NO execution authorization)
 
@@ -169,6 +178,8 @@ Local GitHub DNS and pinned Ruff are unavailable. Actual author-side CI evidence
 
 - `9c12bf5200c13dc12591257a7d4014d2691ece63`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46362404812/job/141660291482): oracle 8/8 and production 3/3 passed. All other functional shards/PDF and browser verification passed except Pyright in shard 4; Ruff failed.
 - `f4b845bf89542a155b826b621fbd8dc0e81792f4`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46363051491/job/141662354329): production 4/4 passed, including the attrition peer-evidence/critical-obligation test and its two deliberately inferior controls. Oracle parsing failed due to a displaced assertion in the formatter correction; Pyright reports the same syntax/scope issue; Ruff also reports three format changes. Browser verification passed. All other functional shards/PDF passed. The corrective batch restores the full assertion, formats the new fixture, and adds deliberate premature abandonment and frozen trial order tests. New exact-head execution and RED review remain pending.
+
+- `fa73cf867014a817c189944a6fe4860fa42e0fd8`, [shard 6](https://github.com/bkramerext/sigma/actions/runs/46363736043/job/141664502313): production 5/5 and oracle/order 9/9 passed. All eight SIGMA shards and PDF, all browser groups and aggregate passed. Ruff format passed; lint B023 closure capture only. Corrective batch binds the adverse flag and addresses the Coordinator's private reencoding and report trust findings; new exact-head results pending.
 
 These are provider-free results, not observed research effectiveness. No criterion is declared fully MET merely because its fixture passed.
 

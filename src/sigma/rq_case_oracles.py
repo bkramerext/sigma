@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, permutations
 from typing import Any
 
 from sigma import rq_benchmarks
@@ -85,6 +85,40 @@ def public_cases() -> list[dict[str, Any]]:
     return result
 
 
+def _reencoded_public_cover(data: dict[str, Any]) -> bool:
+    """Reject exact isomorphisms of the small published cover instance.
+
+    Compare incidence columns under each cost-preserving set permutation;
+    sorting the columns eliminates arbitrary universe labels. This is
+    bounded by the PUBLIC instance's six sets, never the candidate's size.
+    It does not establish independence from other public or derived cases.
+    """
+    public = _SPECS["computational"]["data"]
+    n = len(public["sets"])
+    if (
+        data["universe"] != public["universe"]
+        or len(data["sets"]) != n
+        or sorted(data["costs"]) != sorted(public["costs"])
+        or len(data["conflicts"]) != len(public["conflicts"])
+    ):
+        return False
+
+    def columns(sets, order):
+        return sorted(
+            tuple(element in sets[i] for i in order) for element in range(public["universe"])
+        )
+
+    reference = columns(public["sets"], range(n))
+    conflicts = {tuple(sorted(pair)) for pair in data["conflicts"]}
+    for order in permutations(range(n)):
+        if [data["costs"][i] for i in order] != public["costs"]:
+            continue
+        mapped = {tuple(sorted((order[i], order[j]))) for i, j in public["conflicts"]}
+        if mapped == conflicts and columns(data["sets"], order) == reference:
+            return True
+    return False
+
+
 def freeze_private_cover(identifier: str, data: dict[str, Any]) -> dict[str, Any]:
     """Prepare a bounded evaluator-local candidate, not an attested holdout.
 
@@ -127,7 +161,7 @@ def freeze_private_cover(identifier: str, data: dict[str, Any]) -> dict[str, Any
         if len(pair) != 2 or tuple(sorted(pair)) in pairs:
             raise ValueError("Invalid or repeated conflict")
         pairs.add(tuple(sorted(pair)))
-    if data == _SPECS["computational"]["data"]:
+    if _reencoded_public_cover(data):
         raise ValueError("Public development instance cannot be a private candidate")
     spec = _SPECS["computational"]
     body = {
@@ -348,13 +382,23 @@ def assess_saved_finding(
     )
 
 
-def distinct_supported_subresults(reports: list[dict[str, Any]]) -> set[str]:
-    """Deduplicate validated subresults; not a substitute for the RQ rubric."""
-    return {
-        result["advance_key"]
-        for report in reports
-        if report.get("status") == "passed"
-        and isinstance(result := report.get("verification"), dict)
-        and result.get("passed") is True
-        and isinstance(result.get("advance_key"), str)
-    }
+def distinct_supported_subresults(
+    case: dict[str, Any], record: dict[str, Any], finding_ids: list[str]
+) -> set[str]:
+    """Recompute from a trusted, matched saved run, never supplied reports.
+
+    This does not authenticate the record or attest starting-state matching.
+    The caller must bind the full current saved record to the experiment run.
+    Scientific novelty and significance remain independent judgments.
+    """
+    validate_case(case)
+    if not isinstance(finding_ids, list) or any(
+        not isinstance(identifier, str) or not identifier for identifier in finding_ids
+    ):
+        raise ValueError("Expected saved finding identities")
+    keys = set()
+    for identifier in dict.fromkeys(finding_ids):
+        report = assess_saved_finding(case, record, identifier)
+        if report["status"] == "passed":
+            keys.add(report["verification"]["advance_key"])
+    return keys
