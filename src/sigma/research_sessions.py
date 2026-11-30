@@ -15945,9 +15945,7 @@ async def _execute_pending_python(
         raise asyncio.CancelledError
 
 
-def _fail_portfolio_review(
-    record: dict[str, Any], branch: dict[str, Any], exc: Exception
-) -> None:
+def _fail_portfolio_review(record: dict[str, Any], branch: dict[str, Any], exc: Exception) -> None:
     branch["status"] = "failed"
     branch["current_action"] = "Failed · reviewing evidence"
     branch["reason"] = str(exc).strip()[:1000] or "Coordinator could not review saved output."

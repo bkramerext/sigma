@@ -357,7 +357,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(interrupted, phase)
             if restart:
                 # Restore the exact durable pre-crash image, not cancellation cleanup.
-                self.assertIsNotNone(crash_snapshot)
+                assert crash_snapshot is not None
                 original_save(str(path), crash_snapshot)
                 research_sessions._recover(research_sessions._read(str(path), session["id"]))
             paused = research_sessions._read(str(path), session["id"])
@@ -410,7 +410,6 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             checkpoint = artifact["iteration_checkpoint"]
             self.assertEqual(checkpoint["next_question"], artifact["next_question"])
 
-
     async def test_dispatched_unknown_restart_retains_liability(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "unknown.sigma"
@@ -457,7 +456,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     session_settings={"turn_limit": 1, "supervisor_mode": "none"},
                 )
                 await wait_for(path, session["id"])
-                self.assertIsNotNone(crash_snapshot)
+                assert crash_snapshot is not None
                 research_sessions._save(str(path), crash_snapshot)
                 recovered = research_sessions._recover(
                     research_sessions._read(str(path), session["id"])
