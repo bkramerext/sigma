@@ -21,7 +21,6 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import chat, research_sessions
-
 from sigma.research_adaptive_iteration import (
     AdaptivePolicy,
     IterationObservation,
