@@ -23,8 +23,10 @@ from research_sessions_part1 import (
     skeptic,
     wait_for,
 )
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 from test_research_obligation_attention import row
 
+from sigma import chat, global_research_settings
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_iteration import AdaptivePolicy
@@ -41,6 +43,11 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
     async def _exercise_combined(self, *, restart):
         with TemporaryDirectory() as directory:
+            self.enterContext(
+                patch.object(
+                    global_research_settings, "_path", return_value=Path(directory) / "settings.json"
+                )
+            )
             path = Path(directory) / "integrated.sigma"
             view, first, credential, config = await setup(path)
             second = create_strategy(
@@ -197,6 +204,12 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                         transport=httpx.MockTransport(handler), **kwargs
                     ),
                 ),
+                patch.object(
+                    chat,
+                    "respond",
+                    new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
+                ),
+                patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                 patch.object(sessions, "execution_capabilities", return_value=[]),
                 patch.object(sessions, "_save", side_effect=save_then_interrupt),
             ):
@@ -242,6 +255,8 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
             profile.verify_saved(saved)
             self.assertEqual(saved["status"], "ended", saved.get("message"))
+            self.assertEqual(len(saved["artifacts"]), 8, saved.get("message"))
+            self.assertEqual(len(requests), 16, saved.get("message"))
             self.assertEqual(saved["prior_session_obligations"], ledger)
             initial = requests[(first.id, "investigator", 1)][0]
             ids = [item["obligation_id"] for item in initial["obligation_ledger"]]
@@ -265,8 +280,6 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertNotIn((third.id, "investigator", 3), requests)
-            self.assertEqual(len(saved["artifacts"]), 8)
-            self.assertEqual(len(requests), 16)
             self.assertEqual(len({artifact["id"] for artifact in saved["artifacts"]}), 8)
             if restart:
                 crash_snapshot = crash_images[0]
