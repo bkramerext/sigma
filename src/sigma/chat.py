@@ -283,7 +283,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
-    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[True],
 ) -> dict[str, Any]: ...
 
@@ -306,7 +306,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
-    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[False] = False,
 ) -> str: ...
 
@@ -328,7 +328,7 @@ async def respond(
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
     reserved_wire: ReservedSupervisorWire | None = None,
-    before_reserved_dispatch: Callable[[], Awaitable[None]] | None = None,
+    before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: bool = False,
 ) -> str | dict[str, Any]:
     """Generate one bounded agent turn and account hosted sponsored usage."""
@@ -461,7 +461,7 @@ async def respond(
                 # After credential/payload validation, fence this exact request
                 # against the owner's current authoritative saved reservation.
                 require_local_supervisor_wire_transport()
-                await before_reserved_dispatch()
+                await before_reserved_dispatch(credential)
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(

@@ -238,7 +238,8 @@ def check_reserved_supervisor_wire() -> None:
     fences: list[bool] = []
     response = {"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 5}}
 
-    async def fence() -> None:
+    async def fence(binding) -> None:
+        assert binding == credential
         fences.append(True)
 
     def transport(request: httpx.Request) -> httpx.Response:
@@ -391,7 +392,11 @@ def check_reserved_supervisor_session() -> None:
                             call["input_token_bound"] + 1 if scenario == "input_overrun" else 100
                         ),
                         "output_tokens": (
-                            None if scenario == "unknown" else 128 if scenario == "output_overrun" else 5
+                            None
+                            if scenario == "unknown"
+                            else 128
+                            if scenario == "output_overrun"
+                            else 5
                         ),
                     },
                 },
@@ -416,7 +421,11 @@ def check_reserved_supervisor_session() -> None:
                 "fixture", "fixture", strategy_id, 1, asyncio.Lock()
             )
         review = record["supervisor_reviews"][0]
-        assert "assessment" not in review
+        if scenario == "valid":
+            assert review["assessment"]["assessment"] == assessment["assessment"]
+            assert review["status"] == "completed"
+        else:
+            assert "assessment" not in review
         if scenario in {"sibling_block", "sibling_integrity"}:
             assert not seen and not ledger["calls"]
             assert record["calls_used"] == 0
@@ -427,7 +436,7 @@ def check_reserved_supervisor_session() -> None:
             return
         assert len(seen) == 1
         assert len(ledger["calls"]) == 1
-        assert review["status"] == "failed"
+        assert review["status"] == ("completed" if scenario == "valid" else "failed")
         if scenario == "unknown":
             assert ledger["calls"][0]["status"] == "unknown"
             assert ledger["blocked_reason"]
@@ -442,11 +451,19 @@ def check_reserved_supervisor_session() -> None:
         else:
             assert ledger["calls"][0]["status"] == "settled"
             assert ledger["calls"][0]["input_tokens"] == 100
-            assert ledger["calls"][0]["output_tokens"] == (128 if scenario == "output_overrun" else 5)
+            assert ledger["calls"][0]["output_tokens"] == (
+                128 if scenario == "output_overrun" else 5
+            )
             assert review["attempt_status"] == "settled"
 
     for scenario in (
-        "reported", "unknown", "input_overrun", "output_overrun", "sibling_block", "sibling_integrity"
+        "valid",
+        "reported",
+        "unknown",
+        "input_overrun",
+        "output_overrun",
+        "sibling_block",
+        "sibling_integrity",
     ):
         asyncio.run(exercise(scenario))
     print("PASS actual Supervisor exact reservation, sibling fences and metered failure isolation")

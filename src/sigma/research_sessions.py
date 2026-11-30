@@ -18843,7 +18843,7 @@ async def _portfolio_supervisor_call(
         provider_started: float | None = None
         transport_fenced = False
 
-        async def fence_dispatch() -> None:
+        async def fence_dispatch(binding: Mapping[str, Any] | None = None) -> None:
             nonlocal transport_fenced
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
@@ -18866,12 +18866,16 @@ async def _portfolio_supervisor_call(
                         or record.get("reasoning_effort") != effort
                         or record.get("identity_hash") != expected_identity
                         or record.get("mode") != expected_mode
+                        or review.get("attempt_status") != "reserved"
+                        or binding is None
+                        or binding.get("token") != credential["token"]
                         or not isinstance(saved_ledger, dict)
                         or saved_ledger.get("strict_output_cap") is not True
                         or saved_ledger.get("blocked_reason")
                         or saved_ledger.get("strict_integrity_error")
                         or len(matches) != 1
                         or matches[0].get("status") != "reserved"
+                        or matches[0].get("purpose") != "supervisor"
                         or matches[0].get("request_body_sha256") != reserved_wire.sha256
                         or matches[0].get("request_body_bytes") != reserved_wire.byte_count
                         or matches[0].get("output_token_reservation") != reserved_wire.output_cap
@@ -19054,13 +19058,17 @@ async def _portfolio_supervisor_call(
                                 if reserved_wire is not None:
                                     assessment = None
                                     original_proposal = None
-                                    failure_reason = "Supervisor usage violated its frozen reservation."
+                                    failure_reason = (
+                                        "Supervisor usage violated its frozen reservation."
+                                    )
                         else:
                             mark_unknown(ledger, call_id=call_id)
                             if reserved_wire is not None:
                                 assessment = None
                                 original_proposal = None
-                                failure_reason = "Supervisor usage is unknown; no guidance delivered."
+                                failure_reason = (
+                                    "Supervisor usage is unknown; no guidance delivered."
+                                )
                     review["status"] = "completed" if assessment else "failed"
                     review["finished_at"] = _now()
                     review["provider_attempt_duration_seconds"] = provider_duration
@@ -19096,7 +19104,10 @@ async def _portfolio_supervisor_call(
                         review["assessment"] = assessment
                         if original_proposal is not None:
                             review["original_process_proposal"] = original_proposal
-                        if safe_process_policy and assessment.get("action") in ("nudge", "redirect"):
+                        if safe_process_policy and assessment.get("action") in (
+                            "nudge",
+                            "redirect",
+                        ):
                             review["recurrence_status"] = (
                                 "comparison_unavailable_or_changed"
                                 if previous is not None
@@ -19124,8 +19135,12 @@ async def _portfolio_supervisor_call(
                             cloud_research.settle_call(
                                 session_id,
                                 call_id,
-                                input_tokens=usage["input_tokens"] if valid_usage and usage else None,
-                                output_tokens=usage["output_tokens"] if valid_usage and usage else None,
+                                input_tokens=(
+                                    usage["input_tokens"] if valid_usage and usage else None
+                                ),
+                                output_tokens=(
+                                    usage["output_tokens"] if valid_usage and usage else None
+                                ),
                                 estimated_cost_usd=(
                                     _estimate_cost(model, usage) if valid_usage and usage else None
                                 ),
