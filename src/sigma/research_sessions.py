@@ -8830,6 +8830,10 @@ async def start_session(
             ) = _prior_session_failures_index(view.path, record["id"])
             if arm_marker is not None:
                 record["deadline_at"] = arm_marker["deadline_at"]
+                record["matched_arm_initial_questions"] = [
+                    {"strategy_id": row["strategy_id"], "question": row["current_question"]}
+                    for row in record["strategy_runs"]
+                ]
                 if preview_only:
                     return deepcopy(record)
                 rq_bounded_admission.validate_record(arm_marker, record, view.path)
@@ -9533,6 +9537,8 @@ async def control_session(
         else await auth_context()
     )
     guard_state_hash = _project_guard_state(view.project)
+    if arm_marker is not None and guard_state_hash != arm_marker["guard_state_hash"]:
+        raise ProjectError("Bounded arm project inputs changed before Resume")
     if not _same_session_project(record, view):
         record["message"] = "Project identity changed; research remains paused."
         _save(record["project_path"], record)
@@ -9615,12 +9621,16 @@ async def control_session(
                     ).isoformat()
                 record.pop("stopped_at", None)
             locked_view, _locked_guard = _snapshot(record["project_path"])
+            if arm_marker is not None and (
+                _project_guard_state(locked_view.project) != arm_marker["guard_state_hash"]
+            ):
+                raise ProjectError("Bounded arm project inputs changed during Resume")
             if not _same_session_project(record, locked_view):
                 record["message"] = "Project identity changed; research remains paused."
                 _save(record["project_path"], record)
                 raise ProjectError(record["message"])
-            record["guard_hash"] = guard
             if arm_marker is None:
+                record["guard_hash"] = guard
                 record["guard_state_hash"] = guard_state_hash
             current_limits = get_limits(path)
             previous_cost_limit = record.get("maximum_estimated_cost_usd")
@@ -10141,6 +10151,9 @@ async def _call_provider(
             rq_bounded_admission.validate_wire_reservation(
                 latest, step_id, _serialized_role_request(payload), payload["max_output_tokens"]
             )
+            view, _ = _snapshot(latest["project_path"])
+            if _project_guard_state(view.project) != arm_marker["guard_state_hash"]:
+                raise ProjectError("Bounded arm project inputs changed before transport")
             timeout_seconds = min(timeout_seconds, _call_timeout_seconds(latest))
             if timeout_seconds <= 0:
                 raise ProjectError("Bounded arm deadline expired before role transport")
@@ -15798,6 +15811,8 @@ async def _portfolio_role_call(
         view, _guard = _snapshot(path)
     except Exception as exc:
         raise ProjectError(f"Project snapshot failed before dispatch: {exc}") from exc
+    if arm_marker is not None and _project_guard_state(view.project) != arm_marker["guard_state_hash"]:
+        raise ProjectError("Bounded arm project inputs changed before role preflight")
     if not _same_session_project(record_for_preflight, view):
         raise ProjectError("Project identity changed; session paused before a new call.")
     preflight_branch = next(

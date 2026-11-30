@@ -335,6 +335,10 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
     fields = (
         "problem",
         "desired_outcomes",
+        "matched_arm_initial_questions",
+        "backend_build_commit",
+        "research_method_references",
+        "use_saved_project_type_settings",
         "research_ethos",
         "research_method_version",
         "research_context_version",
@@ -344,6 +348,10 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
         "session_settings",
         "scheduler_version",
         "cycle_limit",
+        "research_round_limit",
+        "turns_per_round",
+        "turns_are_flat",
+        "max_concurrent_sessions",
         "configured_duration_limit_minutes",
         "duration_limit_minutes",
         "research_method_sources",
@@ -423,6 +431,28 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
         or admission_controls_digest(record) != marker["controls_digest"]
     ):
         raise ProjectError("Bounded arm saved execution policy changed")
+    questions = record.get("matched_arm_initial_questions")
+    runs = record.get("strategy_runs")
+    if (
+        not isinstance(questions, list)
+        or not isinstance(runs, list)
+        or any(not isinstance(row, dict) for row in questions + runs)
+        or [row.get("strategy_id") for row in questions] != marker["strategy_ids"]
+        or [row.get("strategy_id") for row in runs] != marker["strategy_ids"]
+        or any(
+            set(row) != {"strategy_id", "question"}
+            or not isinstance(row.get("question"), str)
+            or not row["question"].strip()
+            for row in questions
+        )
+        or (
+            record.get("status") == "queued"
+            and record.get("calls_used") == 0
+            and [row["question"] for row in questions]
+            != [row.get("current_question") for row in runs]
+        )
+    ):
+        raise ProjectError("Bounded arm initial question or strategy roster changed")
     sources = record.get("research_method_sources")
     if (
         not isinstance(sources, dict)

@@ -1729,6 +1729,9 @@ class BoundedArmRegistryTests(unittest.TestCase):
                 "input_price_per_million": 1.0,
                 "output_price_per_million": 5.0,
             }
+            strategy_id = str(uuid4())
+            questions = [{"strategy_id": strategy_id, "question": "Test the bounded claim."}]
+            runs = [{"strategy_id": strategy_id, "current_question": questions[0]["question"]}]
             fields = {
                 "slot_id": str(uuid4()),
                 "project_id": str(uuid4()),
@@ -1742,13 +1745,14 @@ class BoundedArmRegistryTests(unittest.TestCase):
                 "controls_digest": admission_controls_digest(
                     {
                         "scheduler_version": 2,
-                        "strategy_runs": [{}],
+                        "strategy_runs": runs,
+                        "matched_arm_initial_questions": questions,
                         "session_settings": settings,
                         "research_method_sources": sources,
                     }
                 ),
                 "settings_digest": rq.freeze({"settings": settings}),
-                "strategy_ids": [str(uuid4())],
+                "strategy_ids": [strategy_id],
                 "model": "gpt-6-luna",
                 "reasoning_effort": "low",
                 "mode": "api_key",
@@ -1799,7 +1803,8 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     "id": marker["session_id"],
                     "cloud_sponsored": False,
                     "scheduler_version": 2,
-                    "strategy_runs": [{}],
+                    "strategy_runs": runs,
+                    "matched_arm_initial_questions": questions,
                     "session_settings": settings,
                     "research_method_sources": sources,
                     "hard_budget_ledger": {**limits, "version": 1, "strict_output_cap": True},
@@ -1841,6 +1846,7 @@ class BoundedArmRegistryTests(unittest.TestCase):
                     validate_execution_record(without_marker, str(path))
                 for field, replacement in (
                     ("model", "different"),
+                    ("matched_arm_initial_questions", []),
                     ("deadline_at", "2027-01-01T00:00:00+00:00"),
                     ("call_limit", 100),
                     (KEY, None),
