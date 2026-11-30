@@ -1157,7 +1157,6 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     [step["iteration_dispatch"] for step in final["steps"]],
                 )
 
-
     async def test_api_start_and_resume_preserve_frozen_research_profile(self):
         """Exercise the actual browser-origin HTTP routes and real paired worker."""
         from sigma.api import app
