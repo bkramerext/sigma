@@ -170,7 +170,8 @@ request_body_sha256 (SHA-256 of those exact bytes). The evaluator validates
 the digest and observes the positive integer max_output_tokens field of a
 Responses-style request. Duplicate JSON fields are rejected as ambiguous.
 Unsupported or missing caps remain unknown, but independently observable
-input-byte bounds and minimum input liability are still checked. It reuses the frozen treatment ledger reservation helper on an empty ledger to
+input-byte bounds and minimum input liability are still checked. It reuses
+the frozen treatment ledger reservation helper on an empty ledger to
 identify a request that could never fit even in an empty arm. A requested cap
 above the frozen ceiling, reported usage above the request cap, or an unknown
 hold below the reconstructed reservation disqualifies session comparison.

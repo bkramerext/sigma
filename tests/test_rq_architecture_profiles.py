@@ -1568,9 +1568,7 @@ class MatchedRunTests(unittest.TestCase):
         external_trial["recorded_overhead"] = overhead
         external_trial["expected_overhead_sha256"] = rq.freeze(overhead)
         external_report = compare_runs(protocol, protocol["sha256"], [external_trial], case=case)
-        external_row = next(
-            row for row in external_report["runs"] if row["arm"] == "paired_control"
-        )
+        external_row = next(row for row in external_report["runs"] if row["arm"] == "paired_control")
         self.assertTrue(external_row["experiment_accounting"]["treatment_budget_exceeded"])
         self.assertFalse(external_row["comparable_session"])
         self.assertIsNone(external_row["per_million_tokens"])

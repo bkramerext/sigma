@@ -579,8 +579,7 @@ def _recorded_external_request(
     input_bound = len(raw) + INPUT_TOKEN_OVERHEAD_PER_CALL
     input_cost = input_bound * budget["input_price_per_million"] / 1_000_000
     exceeded = (
-        input_bound > budget["input_token_limit"]
-        or input_cost > budget["cost_limit_usd"] + 1e-9
+        input_bound > budget["input_token_limit"] or input_cost > budget["cost_limit_usd"] + 1e-9
     )
     if row["status"] in ("settled", "rejected"):
         exceeded = exceeded or row["input_tokens"] > input_bound
