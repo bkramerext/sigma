@@ -68,3 +68,89 @@ files; no overwrite. On rejection no private diagnostic is printed.
 See rq_acceptance_yellow.md for preregistered falsification rules. Do not
 enable any defaults on fixture success. A lower-context result is not a
 scientific gain. Actual trial authorization remains with the operator.
+
+## Pilot-readiness accounting and baseline boundary (#1017)
+
+The existing T114 draft, `scripts/t114_cumulative_dry_run.py`, plans opaque
+paired slots and audits retention. It does not start research or persist
+a baseline. T146's actual `sigma.increment22_baseline.dispatch_turn` invokes
+a caller-supplied transport under the shared hard ledger and retains uncertain
+reservations; its historical four-turn runner used caller-managed transcript
+and ledger files. The matched comparator above is independent sampling or
+one unaided response, **not** a competitive persistent single-role baseline.
+The existing architecture-profile suite now also exercises the T146 dispatch
+boundary with caller-saved/reloaded history and ledger, separate arm state and
+ambiguous refusal; this is a fixture, not an autonomous longitudinal runner.
+A shared aggregate reservation across multiple SIGMA sessions, equivalent tool
+permissions and persistence/recovery of both actual arms remain prerequisites.
+
+An optional compare trial may supply `recorded_overhead` (private JSON path)
+and `expected_overhead_sha256` (independently retained canonical digest).
+The inventory must bind version `rq-recorded-overhead-v1`, run_sha256,
+packet_sha256 and review_sha256 to the exact rebuilt run/packet/review and
+include categories retrieval, tool, synthesis and independent_review, each
+with inventory_status (complete or unknown) and calls. Each call supplies
+call_id, purpose, status, cost_bound_usd and the ledger's settled input/output
+counts or held input_token_bound/output_token_reservation. A settled receipt,
+when retained, supplies receipt (private provider response object) and its
+canonical receipt_sha256; receipt usage must agree with settlement. Missing
+receipt or provider receipt identity is unknown. IDs, receipt identities and
+receipt hashes cannot be reused across trials.
+Do not supply zero for absent evidence. A complete empty inventory is a
+custodian assertion, not proof of no spend; non-provider tool cost is not
+measured by a provider ledger.
+
+The report adds a session purpose/status partition, separate external
+categories, treatment known/held totals, separately reported independent
+reviewer usage and aggregate post-hoc cap-overrun detection. It does not
+declare a combined pre-dispatch cap, actual charge, authenticated custody,
+complete experiment denominator or empirical effect. External treatment
+known/held spend over the registered cap disqualifies session comparison;
+recorded rates are not a substitute for authorization. The private external
+receipt inventory is never exported in a blinded packet or report.
+
+### Persistent single-role fixture adapter
+
+The Coordinator authorized a narrow offline persistent adapter on #1017.
+Use the existing `comparator-plan` command with kind
+`persistent_single_role`, sample_count (total turns), seed (registered slot)
+and session_turns (two or more positive per-session counts summing to
+sample_count). It freezes the same scientific input, model/effort, access
+and starting-state digests, aggregate shared hard ledger and wall allowance.
+It deliberately does **not** dispatch tools or contact providers.
+
+With the existing workflow command, use `baseline-fixture-status` or
+`baseline-fixture-step` and the same protocol/expected_protocol_sha256,
+admission, comparator, expected_plan_sha256 and private journal directory.
+The status operation initializes or reconstructs the journal without any
+transport; next_request_sha256 identifies the exact next request. The step
+operation additionally takes fixture (a private file containing that
+request_sha256 and a recorded response object). No command constructs a
+provider client. Use a new private directory for each independently assigned
+arm; do not copy a journal to retry a stopped arm. Journal reservation and
+result files are exclusive-created, fsynced, and replay-validated under a
+process lock. Exact requests and responses stay private. An unresolved
+reservation at restart becomes unknown with full held liability and no retry.
+Prior accepted responses carry into subsequent scheduled sessions.
+
+The transport-injected adapter reuses T146 dispatch_turn and its shared
+ledger; it saves that exact reservation before invoking the fixture, compares
+settlement against the existing ledger helpers and never rewrites prior
+records. It is not an authorized live runner. The SIGMA-side aggregate guard
+across multiple saved product Sessions, tool execution/source parity,
+blinded baseline packet integration, external receipt custody and measured
+longitudinal results remain unverified.
+
+A recorded fixture with a mismatched next-request digest is rejected before
+reservation or transport. The preflight also reports a budget-cap stop if
+even the next conservative reservation will not fit. The journal is a
+private POSIX filesystem mechanism (local lock and fsync), not an
+authenticated or rollback-proof store; independent custody and retention
+remain mandatory.
+
+Treatment external settlement and held cost must be at least the equivalent
+amount under the frozen arm rates. Higher recorded liability is retained;
+reviewer cost remains separately recorded and its price basis unverified.
+Known saved provider response IDs (including audit response IDs) fence external
+receipt reuse across all submitted trials. Missing saved response identities
+leave disjointness unverified, even if the supplied external inventory is complete.

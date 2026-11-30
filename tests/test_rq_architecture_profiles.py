@@ -8,10 +8,13 @@ import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from sigma import rq_benchmarks as rq
 from sigma import rq_case_oracles as oracles
+from sigma.increment22_baseline import dispatch_turn
 from sigma.research_budget import (
+    BudgetExceeded,
     mark_unknown,
     new_ledger,
     reserve_before_dispatch,
@@ -21,12 +24,20 @@ from sigma.research_iteration import CONTRACT_VERSION
 from sigma.rq_architecture_profiles import Profile, freeze_arm, profiles, validate_matched
 from sigma.rq_benchmarks import RUBRIC_VERSION
 from sigma.rq_matched_comparator import (
+    advance_persistent_fixture,
     freeze_comparator,
     replay_comparator,
     scientific_starting_input,
 )
 from sigma.rq_matched_review import bind_review, compare_runs, make_packet, ordered_packets
-from sigma.rq_matched_runs import VERSION, VERSION_V2, bind_saved_run, freeze_protocol
+from sigma.rq_matched_runs import (
+    OVERHEAD_VERSION,
+    VERSION,
+    VERSION_V2,
+    account_experiment_usage,
+    bind_saved_run,
+    freeze_protocol,
+)
 from sigma.rq_matched_workflow import bind_onp_order
 from sigma.rq_matched_workflow import main as workflow_main
 
@@ -274,6 +285,62 @@ class MatchedRunTests(unittest.TestCase):
                 "arm-config", {**common, "arm": "iteration", "seed": 3}, "arm.json"
             )
             self.assertEqual(configuration["iteration_repeat_matching"], 1)
+            baseline_path, baseline = invoke(
+                "comparator-plan",
+                {
+                    **common,
+                    "admission": admission_path,
+                    "kind": "persistent_single_role",
+                    "sample_count": 2,
+                    "session_turns": [1, 1],
+                    "seed": 3,
+                },
+                "baseline-plan.json",
+            )
+            baseline_spec = {
+                **common,
+                "admission": admission_path,
+                "comparator": str(baseline_path),
+                "expected_plan_sha256": baseline["plan"]["sha256"],
+                "journal": str(root / "baseline-journal"),
+            }
+            _, status = invoke("baseline-fixture-status", baseline_spec, "baseline-status.json")
+            self.assertEqual(status["turns_retained"], 0)
+            response = {
+                "id": "fixture-private-response",
+                "model": admission["model"],
+                "status": "completed",
+                "usage": {"input_tokens": 12, "output_tokens": 4},
+                "output": "PRIVATE BASELINE RESPONSE",
+            }
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "baseline-fixture-step",
+                    {
+                        **baseline_spec,
+                        "fixture": write(
+                            "wrong-fixture.json", {"request_sha256": "0" * 64, "response": response}
+                        ),
+                    },
+                    "bad-baseline.json",
+                )
+            self.assertFalse((root / "baseline-journal" / "0001-reservation.json").exists())
+            for index in range(2):
+                response["id"] = f"fixture-response-{index}"
+                _, status = invoke(
+                    "baseline-fixture-step",
+                    {
+                        **baseline_spec,
+                        "fixture": write(
+                            "fixture.json",
+                            {"request_sha256": status["next_request_sha256"], "response": response},
+                        ),
+                    },
+                    f"baseline-turn-{index}.json",
+                )
+            self.assertEqual(status["stop_reason"], "completed_schedule")
+            self.assertEqual(status["accepted_turns"], 2)
+            self.assertNotIn("PRIVATE BASELINE RESPONSE", json.dumps(status))
             _, visible = invoke(
                 "review-export",
                 {
@@ -355,6 +422,70 @@ class MatchedRunTests(unittest.TestCase):
                     "bad.json",
                 )
             self.assertFalse((root / "bad.json").exists())
+            packet_digest = envelope["private_binding"]["packet_sha256"]
+            bound_review = bind_review(
+                envelope,
+                [],
+                reviewer_packet_sha256=packet_digest,
+                reviewer_id="fixture-reviewer",
+                protocol=protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                admission=admission,
+                result=result,
+            )
+            receipt = {
+                "id": "fixture-synthesis-receipt",
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+                "output": "PRIVATE OVERHEAD PAYLOAD",
+            }
+            recorded: dict[str, Any] = {
+                "version": OVERHEAD_VERSION,
+                "run_sha256": envelope["private_binding"]["run"]["sha256"],
+                "packet_sha256": packet_digest,
+                "review_sha256": bound_review["sha256"],
+                "categories": {
+                    key: {"inventory_status": "unknown", "calls": []}
+                    for key in ("retrieval", "tool", "synthesis", "independent_review")
+                },
+            }
+            recorded["categories"]["synthesis"] = {
+                "inventory_status": "complete",
+                "calls": [
+                    {
+                        "call_id": "fixture-synthesis-call",
+                        "purpose": "synthesis",
+                        "status": "settled",
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "cost_bound_usd": 0.001,
+                        "receipt": receipt,
+                        "receipt_sha256": rq.freeze(receipt),
+                    }
+                ],
+            }
+            overhead_trial = {
+                **report_spec["trials"][0],
+                "recorded_overhead": write("overhead.json", recorded),
+                "expected_overhead_sha256": rq.freeze(recorded),
+            }
+            _, overhead_report = invoke(
+                "compare", {**common, "trials": [overhead_trial]}, "overhead-report.json"
+            )
+            failed = next(row for row in overhead_report["runs"] if row["status"] == "failed")
+            self.assertEqual(
+                failed["review_and_synthesis_usage"]["synthesis"]["known_input_tokens"], 10
+            )
+            self.assertFalse(failed["total_experiment_usage_complete"])
+            self.assertNotIn("PRIVATE OVERHEAD PAYLOAD", json.dumps(overhead_report))
+            with self.assertRaises(SystemExit):
+                invoke(
+                    "compare",
+                    {
+                        **common,
+                        "trials": [{**overhead_trial, "expected_overhead_sha256": "0" * 64}],
+                    },
+                    "bad-overhead.json",
+                )
 
     def test_versioned_iteration_revision_preserves_legacy_protocol(self):
         admission = self.admission()
@@ -381,6 +512,11 @@ class MatchedRunTests(unittest.TestCase):
             result=result,
         )
         self.assertEqual(old["version"], VERSION)
+        # Canonical digest independently reconstructed from the pre-v2 freeze
+        # contract and fixture at d63942336edc8da104f2f8fefa7a3b12ada6725c.
+        self.assertEqual(
+            legacy["sha256"], "1444fa8685ebb5d1e1169e1969e94213dd97f4f29e9f2816a41be5ce2877fb7d"
+        )
         self.assertNotIn("iteration_repeat_matching", legacy)
         protocol = self.protocol(admission)
         self.assertEqual(protocol["version"], VERSION_V2)
@@ -417,6 +553,459 @@ class MatchedRunTests(unittest.TestCase):
                 admission=admission,
                 result=result,
             )
+
+    def test_external_overhead_is_bound_separate_and_never_assumed_zero(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        result = deepcopy(admission)
+        result["status"] = "ended"
+        run = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        kwargs = {"packet_sha256": "a" * 64, "review_sha256": "b" * 64}
+        absent = account_experiment_usage(
+            result,
+            run,
+            packet_sha256=kwargs["packet_sha256"],
+            review_sha256=kwargs["review_sha256"],
+        )
+        self.assertIsNone(absent["recorded_treatment_tokens"])
+        self.assertIsNone(absent["recorded_independent_reviewer_tokens"])
+        receipt = {"id": "receipt-1", "usage": {"input_tokens": 12, "output_tokens": 4}}
+        synthesis = {
+            "call_id": "synthesis-1",
+            "purpose": "synthesis",
+            "status": "settled",
+            "input_tokens": 12,
+            "output_tokens": 4,
+            "cost_bound_usd": 0.001,
+            "receipt": receipt,
+            "receipt_sha256": rq.freeze(receipt),
+        }
+        recorded: dict[str, Any] = {
+            "version": OVERHEAD_VERSION,
+            "run_sha256": run["sha256"],
+            **kwargs,
+            "categories": {
+                "retrieval": {"inventory_status": "unknown", "calls": []},
+                "tool": {"inventory_status": "complete", "calls": []},
+                "synthesis": {"inventory_status": "complete", "calls": [synthesis]},
+                "independent_review": {
+                    "inventory_status": "complete",
+                    "calls": [
+                        {
+                            "call_id": "review-1",
+                            "purpose": "independent_review",
+                            "status": "unknown",
+                            "input_token_bound": 90,
+                            "output_token_reservation": 40,
+                            "cost_bound_usd": 0.03,
+                        }
+                    ],
+                },
+            },
+        }
+
+        def account(inventory):
+            return account_experiment_usage(
+                result,
+                run,
+                packet_sha256=kwargs["packet_sha256"],
+                review_sha256=kwargs["review_sha256"],
+                recorded=inventory,
+                expected_sha256=rq.freeze(inventory),
+            )
+
+        accounted = account(recorded)
+        self.assertEqual(accounted["treatment_known_and_held"]["known_input_tokens"], 12)
+        self.assertEqual(accounted["treatment_known_and_held"]["known_output_tokens"], 4)
+        self.assertEqual(accounted["treatment_known_and_held"]["held_input_tokens"], 0)
+        reviewer = accounted["external_by_purpose"]["independent_review"]
+        self.assertEqual(reviewer["held_input_tokens"], 90)
+        self.assertEqual(reviewer["held_cost_usd"], 0.03)
+        self.assertIsNone(accounted["recorded_independent_reviewer_tokens"])
+        self.assertFalse(accounted["total_experiment_usage_complete"])
+        self.assertFalse(accounted["combined_pre_dispatch_cap_verified"])
+        for mutation in (
+            "duplicate",
+            "purpose",
+            "receipt",
+            "binding",
+            "provider_identity",
+            "understated_cost",
+        ):
+            changed = deepcopy(recorded)
+            row = changed["categories"]["synthesis"]["calls"][0]
+            if mutation == "duplicate":
+                changed["categories"]["synthesis"]["calls"].append(deepcopy(row))
+            elif mutation == "purpose":
+                row["purpose"] = "retrieval"
+            elif mutation == "receipt":
+                row["receipt"]["usage"]["input_tokens"] = 13
+            elif mutation == "provider_identity":
+                second = deepcopy(row)
+                second["call_id"] = "synthesis-2"
+                second["receipt"]["other"] = "different payload"
+                second["receipt_sha256"] = rq.freeze(second["receipt"])
+                changed["categories"]["synthesis"]["calls"].append(second)
+            elif mutation == "understated_cost":
+                row["cost_bound_usd"] = 0
+            else:
+                changed["review_sha256"] = "0" * 64
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                account(changed)
+        with self.assertRaises(ValueError):
+            account_experiment_usage(
+                result,
+                run,
+                packet_sha256=kwargs["packet_sha256"],
+                review_sha256=kwargs["review_sha256"],
+                recorded=recorded,
+                expected_sha256="0" * 64,
+            )
+        changed = deepcopy(recorded)
+        changed["categories"]["synthesis"]["calls"][0]["cost_bound_usd"] = 6.0
+        self.assertTrue(account(changed)["treatment_budget_exceeded"])
+        # Hold both liability bounds and enforce the per-call output ceiling.
+        for status in ("reserved", "unknown"):
+            for output_bound in (4000, 4001):
+                changed = deepcopy(recorded)
+                changed["categories"]["synthesis"]["calls"] = [
+                    {
+                        "call_id": "held-synthesis",
+                        "purpose": "synthesis",
+                        "status": status,
+                        "input_token_bound": 90,
+                        "output_token_reservation": output_bound,
+                        "cost_bound_usd": 0.05,
+                    }
+                ]
+                with self.subTest(status=status, output_bound=output_bound):
+                    held = account(changed)
+                    self.assertEqual(held["treatment_budget_exceeded"], output_bound > 4000)
+                    self.assertEqual(
+                        held["treatment_known_and_held"]["held_output_tokens"], output_bound
+                    )
+                    self.assertEqual(held["treatment_known_and_held"]["held_cost_usd"], 0.05)
+        changed = deepcopy(recorded)
+        row = changed["categories"]["synthesis"]["calls"][0]
+        row.pop("receipt")
+        row.pop("receipt_sha256")
+        self.assertFalse(
+            account(changed)["external_by_purpose"]["synthesis"]["recorded_receipts_complete"]
+        )
+
+    def test_external_receipt_cannot_reuse_saved_response_identity(self):
+        admission = self.admission()
+        protocol = freeze_protocol(
+            admission,
+            case_sha256="d" * 64,
+            starting_state_sha256="e" * 64,
+            access_sha256="f" * 64,
+            arms=["paired_control", "iteration"],
+            seeds=[3, 4],
+            reviewer_seed=5,
+        )
+        result = deepcopy(admission)
+        ledger = result["hard_budget_ledger"]
+        reserve_before_dispatch(ledger, call_id="role-call", request_body=b"request")
+        settle_after_response(ledger, call_id="role-call", input_tokens=12, output_tokens=4)
+        result.update(status="ended", calls_used=1)
+        result["steps"] = [
+            {
+                "id": "role-call",
+                "role": "investigator",
+                "status": "completed",
+                "token_usage_status": "reported",
+                "token_usage": {"input_tokens": 12, "output_tokens": 4},
+                "provider_response_id": "saved-provider-response",
+                "output": {"claim": "fixture"},
+            }
+        ]
+        run = bind_saved_run(
+            protocol,
+            expected_protocol_sha256=protocol["sha256"],
+            arm="paired_control",
+            seed=3,
+            admission=admission,
+            result=result,
+        )
+        receipt = {
+            "id": "saved-provider-response",
+            "usage": {"input_tokens": 12, "output_tokens": 4},
+        }
+        recorded: dict[str, Any] = {
+            "version": OVERHEAD_VERSION,
+            "run_sha256": run["sha256"],
+            "packet_sha256": "a" * 64,
+            "review_sha256": "b" * 64,
+            "categories": {
+                key: {"inventory_status": "unknown", "calls": []}
+                for key in ("retrieval", "tool", "synthesis", "independent_review")
+            },
+        }
+        recorded["categories"]["synthesis"] = {
+            "inventory_status": "complete",
+            "calls": [
+                {
+                    "call_id": "new-external-call",
+                    "purpose": "synthesis",
+                    "status": "settled",
+                    "input_tokens": 12,
+                    "output_tokens": 4,
+                    "cost_bound_usd": 0.001,
+                    "receipt": receipt,
+                    "receipt_sha256": rq.freeze(receipt),
+                }
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "Duplicate provider receipt"):
+            account_experiment_usage(
+                result,
+                run,
+                packet_sha256="a" * 64,
+                review_sha256="b" * 64,
+                recorded=recorded,
+                expected_sha256=rq.freeze(recorded),
+            )
+
+        # Across distinct trial slots, the same receipt cannot be assigned
+        # to a new external call in another arm's private overhead.
+        def reviewed(saved_admission, saved_result, seed):
+            envelope = make_packet(
+                protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                arm="paired_control",
+                seed=seed,
+                admission=saved_admission,
+                result=saved_result,
+            )
+            packet_digest = envelope["private_binding"]["packet_sha256"]
+            review = bind_review(
+                envelope,
+                [],
+                reviewer_packet_sha256=packet_digest,
+                reviewer_id="fixture-reviewer",
+                protocol=protocol,
+                expected_protocol_sha256=protocol["sha256"],
+                admission=saved_admission,
+                result=saved_result,
+            )
+            trial = {
+                "envelope": envelope,
+                "admission": saved_admission,
+                "result": saved_result,
+                "reviewer_id": "fixture-reviewer",
+                "reviewer_packet_sha256": packet_digest,
+                "assessments": [],
+            }
+            return trial, review
+
+        first, _ = reviewed(admission, result, 3)
+        other_admission = deepcopy(admission)
+        other_admission["id"] = "other-run"
+        other = deepcopy(other_admission)
+        other["status"] = "ended"
+        second, second_review = reviewed(other_admission, other, 4)
+        foreign = deepcopy(recorded)
+        foreign["run_sha256"] = second["envelope"]["private_binding"]["run"]["sha256"]
+        foreign["packet_sha256"] = second["reviewer_packet_sha256"]
+        foreign["review_sha256"] = second_review["sha256"]
+        second["recorded_overhead"] = foreign
+        second["expected_overhead_sha256"] = rq.freeze(foreign)
+        with self.assertRaisesRegex(ValueError, "reused across trials"):
+            compare_runs(protocol, protocol["sha256"], [second, first])
+
+        # Independently bound run, distinct provider response and trial slot,
+        # but the same saved call ID. Receipt identity alone is insufficient.
+        duplicate = deepcopy(result)
+        duplicate["id"] = other_admission["id"]
+        duplicate["steps"][0]["provider_response_id"] = "different-response"
+        duplicate["steps"][0]["output"] = {"claim": "different fixture"}
+        duplicate_trial, _ = reviewed(other_admission, duplicate, 4)
+        with self.assertRaisesRegex(ValueError, "Saved session call ID reused"):
+            compare_runs(protocol, protocol["sha256"], [first, duplicate_trial])
+
+    def test_persistent_fixture_journal_retains_cross_session_history_and_unknown(self):
+        admission = self.admission()
+        protocol = self.protocol(admission)
+        starting = scientific_starting_input(admission)
+        plan = freeze_comparator(
+            protocol,
+            protocol["sha256"],
+            admission,
+            kind="persistent_single_role",
+            sample_count=4,
+            starting_input=starting,
+            session_turns=[2, 2],
+            seed=3,
+        )
+        with TemporaryDirectory() as directory:
+            journal = Path(directory) / "persistent"
+            foreign = Path(directory) / "other"
+            calls: list[dict[str, Any]] = []
+
+            def fixture(raw: bytes) -> dict[str, Any]:
+                body = json.loads(raw)
+                calls.append(body)
+                reserved = journal / f"{len(calls):04d}-reservation.json"
+                saved = json.loads(reserved.read_text())
+                self.assertEqual(saved["request_body"].encode(), raw)
+                self.assertEqual(saved["request_sha256"], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(saved["ledger"]["calls"][-1]["status"], "reserved")
+                self.assertEqual(reserved.stat().st_mode & 0o777, 0o600)
+                return {
+                    "id": f"fixture-response-{len(calls)}",
+                    "model": plan["model"],
+                    "status": "completed",
+                    "usage": {"input_tokens": 12, "output_tokens": 4},
+                    "output": f"prior result {len(calls)}",
+                }
+
+            def advance(transport=None):
+                return advance_persistent_fixture(
+                    plan, plan["sha256"], starting, journal, transport
+                )
+
+            report = advance()
+            self.assertEqual(report["turns_retained"], 0)
+            for _ in range(3):
+                report = advance(fixture)
+            self.assertEqual([row["session"] for row in calls], [1, 1, 2])
+            self.assertEqual(
+                [row["output"] for row in calls[2]["history"]],
+                ["prior result 1", "prior result 2"],
+            )
+            self.assertEqual(report["accepted_turns"], 3)
+            self.assertEqual(report["bounds"]["input_tokens_used_or_reserved"], 36)
+            self.assertEqual(report["bounds"]["calls_including_unknown"], 3)
+            separate = advance_persistent_fixture(plan, plan["sha256"], starting, foreign)
+            self.assertEqual(separate["turns_retained"], 0)
+            self.assertEqual(separate["accepted_turns"], 0)
+
+            class InterruptedError(BaseException):
+                pass
+
+            def interrupt(_raw: bytes) -> dict[str, Any]:
+                raise InterruptedError
+
+            with self.assertRaises(InterruptedError):
+                advance(interrupt)
+            self.assertTrue((journal / "0004-reservation.json").exists())
+            self.assertFalse((journal / "0004-result.json").exists())
+            recovered = advance(fixture)
+            self.assertEqual(recovered["stop_reason"], "unknown_usage_or_transport")
+            self.assertEqual(recovered["turns_retained"], 4)
+            self.assertEqual(recovered["accepted_turns"], 3)
+            self.assertEqual(len(calls), 3)
+            self.assertGreater(recovered["bounds"]["input_tokens_used_or_reserved"], 36)
+            self.assertEqual(advance(fixture), recovered)
+            self.assertEqual(len(calls), 3)
+            with self.assertRaises(ValueError):
+                advance_persistent_fixture(plan, "0" * 64, starting, journal, fixture)
+            result_file = journal / "0001-result.json"
+            altered = json.loads(result_file.read_text())
+            altered["response"]["output"] = "changed"
+            result_file.write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):
+                advance(fixture)
+
+    def test_persistent_fixture_refuses_frozen_aggregate_cap_before_transport(self):
+        admission = self.admission()
+        admission["maximum_input_tokens_per_session"] = 1
+        admission["hard_budget_ledger"]["input_token_limit"] = 1
+        protocol = self.protocol(admission)
+        starting = scientific_starting_input(admission)
+        plan = freeze_comparator(
+            protocol,
+            protocol["sha256"],
+            admission,
+            kind="persistent_single_role",
+            sample_count=2,
+            starting_input=starting,
+            session_turns=[1, 1],
+            seed=3,
+        )
+        calls = []
+
+        def forbidden(raw):
+            calls.append(raw)
+            return {}
+
+        with TemporaryDirectory() as directory:
+            report = advance_persistent_fixture(
+                plan, plan["sha256"], starting, Path(directory) / "capped", forbidden
+            )
+            self.assertEqual(report["stop_reason"], "budget_cap")
+            self.assertEqual(report["turns_retained"], 0)
+            self.assertEqual(calls, [])
+
+    def test_single_role_adapter_shared_budget_across_caller_saved_turns(self):
+        # Actual T146 transport boundary. The caller persists the transcript and
+        # ledger here; this fixture is not a production longitudinal adapter.
+        admission = self.admission()
+        frozen = self.protocol(admission)
+        plan = freeze_comparator(
+            frozen,
+            frozen["sha256"],
+            admission,
+            kind="independent_sampling",
+            sample_count=2,
+            starting_input=scientific_starting_input(admission),
+        )
+        budget = {key: value for key, value in plan["hard_budget"].items() if key != "version"}
+        state: dict[str, Any] = {"ledger": new_ledger(**budget), "history": []}
+        independent = new_ledger(**budget)
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "baseline.json"
+
+            def transport(raw):
+                wire = json.loads(raw)
+                self.assertEqual(wire["history"], state["history"])
+                self.assertEqual(wire["model"], admission["model"])
+                self.assertEqual(wire["effort"], admission["reasoning_effort"])
+                self.assertEqual(wire["input"], scientific_starting_input(admission))
+                self.assertEqual(
+                    wire["max_output_tokens"], state["ledger"]["output_tokens_per_call"]
+                )
+                self.assertEqual(state["ledger"]["calls"][-1]["status"], "reserved")
+                self.assertEqual(state["ledger"]["calls"][-1]["request_body_bytes"], len(raw))
+                return {"usage": {"input_tokens": 12, "output_tokens": 4}, "answer": "partial"}
+
+            for index in range(2):
+                body = json.dumps(
+                    {
+                        "history": state["history"],
+                        "input": scientific_starting_input(admission),
+                        "model": admission["model"],
+                        "effort": admission["reasoning_effort"],
+                        "max_output_tokens": state["ledger"]["output_tokens_per_call"],
+                    }
+                ).encode()
+                response = dispatch_turn(state["ledger"], f"baseline-{index}", body, transport)
+                state["history"].append(response["answer"])
+                checkpoint.write_text(json.dumps(state))
+                state = json.loads(checkpoint.read_text())
+            self.assertEqual(state["history"], ["partial", "partial"])
+            self.assertEqual(len(state["ledger"]["calls"]), 2)
+            self.assertEqual(independent["calls"], [])
+
+            def unavailable(_body):
+                raise TimeoutError("uncertain")
+
+            with self.assertRaises(TimeoutError):
+                dispatch_turn(state["ledger"], "uncertain", b"next", unavailable)
+            checkpoint.write_text(json.dumps(state))
+            recovered = json.loads(checkpoint.read_text())
+            with self.assertRaises(BudgetExceeded):
+                dispatch_turn(recovered["ledger"], "no-retry", b"next", transport)
+            self.assertEqual(recovered["ledger"]["calls"][-1]["status"], "unknown")
+            self.assertEqual(len(recovered["ledger"]["calls"]), 3)
 
     def test_exact_saved_run_and_unknown_liability(self):
         admission = self.admission()

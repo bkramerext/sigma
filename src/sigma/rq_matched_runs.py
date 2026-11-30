@@ -12,7 +12,7 @@ import math
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 from sigma import rq_benchmarks as rq
 from sigma import session_observability as obs
@@ -252,6 +252,32 @@ def _require_queued(record: dict[str, Any]) -> None:
         raise ValueError("Capture the actual queued record before any provider attempt")
 
 
+def _matched_attempts(record: dict[str, Any]) -> tuple[list[dict[str, Any]], int, bool]:
+    """Use the shared full inventory when available, never count curation twice.
+
+    The explicit v1 compatibility path is needed for isolated RED/GREEN builds
+    and historical deployments. New shared observability owns normalization.
+    """
+    if getattr(obs, "ATTEMPT_INVENTORY_VERSION", 1) >= 2:
+        rows, gap = cast(Any, obs.attempts)(record, include_auxiliary=True)
+        complete = cast(Any, obs.inventory_complete)(record, rows, gap, include_auxiliary=True)
+        return rows, gap, complete
+    auxiliary = record.get("obligation_curation_attempts", [])
+    if not isinstance(auxiliary, list) or any(not isinstance(item, dict) for item in auxiliary):
+        raise TypeError("Invalid auxiliary attempt inventory")
+    auxiliary_count = sum(item.get("attempt_status") != "not_dispatched" for item in auxiliary)
+    counted = record.get("calls_used")
+    if not _integer(counted) or counted < auxiliary_count:
+        raise ValueError("Invalid saved attempt count")
+    role_record = {**record, "calls_used": counted - auxiliary_count}
+    rows, gap = obs.attempts(role_record)
+    complete = obs.inventory_complete(role_record, rows, gap)
+    rows.extend(
+        {**item, "id": item.get("request_id"), "role": "obligation_curation"} for item in auxiliary
+    )
+    return rows, gap, complete
+
+
 def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     """Account every budget reservation, including failed and auxiliary calls.
 
@@ -309,40 +335,23 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         else:
             wire_complete = False
     bounds = totals(ledger)
-    # Match every persisted attempt to exactly one reservation. Auxiliary
-    # requests have their own saved inventory, outside obs.attempts.
-    auxiliary = record.get("obligation_curation_attempts", [])
-    if not isinstance(auxiliary, list) or any(not isinstance(item, dict) for item in auxiliary):
-        raise TypeError("Invalid auxiliary attempt inventory")
-    auxiliary_count = sum(item.get("attempt_status") != "not_dispatched" for item in auxiliary)
-    # The production counter includes curation; the shared role/Compiler
-    # observability inventory does not. Reconcile the two disjoint inventories.
-    counted = record.get("calls_used")
-    if not _integer(counted) or counted < auxiliary_count:
-        raise ValueError("Invalid saved attempt count")
-    role_record = {**record, "calls_used": counted - auxiliary_count}
-    inventory, gap = obs.attempts(role_record)
-    complete_inventory = obs.inventory_complete(role_record, inventory, gap)
+    inventory, gap, complete_inventory = _matched_attempts(record)
     attempts: dict[str, tuple[str, dict[str, Any]]] = {}
     for item in inventory:
         if item.get("attempt_status") == "not_dispatched":
             continue
         identifier = item.get("id") or item.get("attempt_id")
         role = item.get("role")
-        if not isinstance(identifier, str) or identifier in attempts or not isinstance(role, str):
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or identifier in attempts
+            or not isinstance(role, str)
+            or item.get("observability_conflict")
+        ):
             complete_inventory = False
             continue
         attempts[identifier] = (role, item)
-    for item in auxiliary:
-        if not isinstance(item, dict):
-            raise TypeError("Invalid auxiliary attempt")
-        if item.get("attempt_status") == "not_dispatched":
-            continue
-        identifier = item.get("request_id")
-        if not isinstance(identifier, str) or not identifier or identifier in attempts:
-            complete_inventory = False
-            continue
-        attempts[identifier] = ("obligation_curation", item)
     missing = len(set(attempts) - ids) + gap
     orphaned = len(ids - set(attempts))
     complete_inventory = complete_inventory and not missing and not orphaned
@@ -357,7 +366,15 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
         group["attempts"] += 1
         purpose = row.get("purpose")
         if (
-            role in ("investigator", "skeptic")
+            role
+            not in (
+                "investigator",
+                "skeptic",
+                "supervisor",
+                "obligation_curation",
+                "reference_compiler",
+            )
+            or role in ("investigator", "skeptic")
             and purpose not in (None, "research")
             or role == "supervisor"
             and purpose != "supervisor"
@@ -365,6 +382,12 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
             and purpose != "obligation_curation"
             or role == "reference_compiler"
             and purpose not in ("reference_compiler", "compiler")
+            or row["status"] == "unknown_supervisor_abandoned"
+            and role != "supervisor"
+            or row["status"] == "unknown_compiler_abandoned"
+            and role != "reference_compiler"
+            or row["status"] == "unknown_curation_abandoned"
+            and role != "obligation_curation"
         ):
             usage_consistent = False
         if row["status"] == "settled":
@@ -428,13 +451,268 @@ def account_usage(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+OVERHEAD_VERSION = "rq-recorded-overhead-v1"
+_OVERHEAD_PURPOSES = ("retrieval", "tool", "synthesis", "independent_review")
+
+
+def _purpose_totals(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """Report disjoint known settlements and held liabilities without estimating usage."""
+    settled = [row for row in calls if row["status"] == "settled"]
+    held = [row for row in calls if row["status"] not in ("settled", "rejected")]
+    return {
+        "status_counts": dict(Counter(row["status"] for row in calls)),
+        "known_input_tokens": sum(row["input_tokens"] for row in settled),
+        "known_output_tokens": sum(row["output_tokens"] for row in settled),
+        "known_equivalent_cost_usd": round(sum(row["cost_bound_usd"] for row in settled), 9),
+        "held_input_tokens": sum(row["input_token_bound"] for row in held),
+        "held_output_tokens": sum(row["output_token_reservation"] for row in held),
+        "held_cost_usd": round(sum(row["cost_bound_usd"] for row in held), 9),
+        "calls_including_unknown": len(calls),
+    }
+
+
+def saved_response_identities(record: dict[str, Any]) -> tuple[set[str], bool]:
+    """Collect persisted response identities, not request IDs or request hashes."""
+    rows, gap, complete = _matched_attempts(record)
+    identities: set[str] = set()
+    observed_calls: set[str] = set()
+    for row in rows:
+        if row.get("attempt_status") == "not_dispatched":
+            continue
+        audit = row.get("provider_input_audit")
+        values = {
+            value
+            for value in (
+                row.get("provider_response_id"),
+                audit.get("provider_response_id") if isinstance(audit, dict) else None,
+            )
+            if isinstance(value, str) and value
+        }
+        hashed = {rq.freeze({"provider_receipt_id": value}) for value in values}
+        if len(hashed) != 1 or hashed.intersection(identities):
+            complete = False
+        identities.update(hashed)
+        identifier = row.get("id") or row.get("attempt_id")
+        if len(hashed) == 1 and isinstance(identifier, str):
+            observed_calls.add(identifier)
+    ledger_ids = {row["call_id"] for row in record["hard_budget_ledger"]["calls"]}
+    return identities, complete and not gap and ledger_ids == observed_calls
+
+
+def account_experiment_usage(
+    result: dict[str, Any],
+    run: dict[str, Any],
+    *,
+    packet_sha256: str,
+    review_sha256: str,
+    recorded: dict[str, Any] | None = None,
+    expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Passive accounting of separately retained provider receipts, not authorization.
+
+    Existing session ledger is authoritative for its attempts. The local custodian
+    may supply a digest-bound inventory of external work; omission is unknown.
+    External ledgers cannot establish pre-dispatch enforcement of a combined cap.
+    """
+    session_calls = result["hard_budget_ledger"]["calls"]
+    purpose_calls: dict[str, list[dict[str, Any]]] = {}
+    seen = {row["call_id"] for row in session_calls}
+    for row in session_calls:
+        purpose = row.get("purpose") or "legacy_unspecified"
+        if not isinstance(purpose, str):
+            raise TypeError("Invalid saved call purpose")
+        purpose_calls.setdefault(purpose, []).append(row)
+    categories: dict[str, Any] = {}
+    if recorded is not None:
+        if (
+            not _digest(expected_sha256)
+            or rq.freeze(recorded) != expected_sha256
+            or set(recorded)
+            != {
+                "version",
+                "run_sha256",
+                "packet_sha256",
+                "review_sha256",
+                "categories",
+            }
+            or recorded["version"] != OVERHEAD_VERSION
+            or recorded["run_sha256"] != run["sha256"]
+            or recorded["packet_sha256"] != packet_sha256
+            or recorded["review_sha256"] != review_sha256
+            or not isinstance(recorded["categories"], dict)
+            or set(recorded["categories"]) != set(_OVERHEAD_PURPOSES)
+        ):
+            raise ValueError("Changed or unmatched external usage inventory")
+        categories = recorded["categories"]
+    elif expected_sha256 is not None:
+        raise ValueError("Missing registered overhead inventory")
+    overhead: dict[str, Any] = {}
+    treatment_calls: list[dict[str, Any]] = []
+    external_ids: list[str] = []
+    receipt_digests: set[str] = set()
+    receipt_ids: set[str] = set()
+    saved_ids, saved_ids_complete = saved_response_identities(result)
+    budget = result["hard_budget_ledger"]
+    for purpose in _OVERHEAD_PURPOSES:
+        category = categories.get(purpose, {"inventory_status": "unknown", "calls": []})
+        if (
+            not isinstance(category, dict)
+            or set(category) != {"inventory_status", "calls"}
+            or category["inventory_status"] not in ("complete", "unknown")
+            or not isinstance(category["calls"], list)
+        ):
+            raise ValueError("Malformed overhead inventory category")
+        calls = category["calls"]
+        complete = category["inventory_status"] == "complete"
+        for row in calls:
+            if not isinstance(row, dict):
+                raise TypeError("Malformed external call")
+            identifier, status = row.get("call_id"), row.get("status")
+            if (
+                not isinstance(identifier, str)
+                or not identifier
+                or identifier in seen
+                or row.get("purpose") != purpose
+                or status not in ("settled", "rejected", "reserved", "unknown")
+                or not _amount(row.get("cost_bound_usd"))
+            ):
+                raise ValueError("Duplicate or malformed external call")
+            seen.add(identifier)
+            external_ids.append(identifier)
+            if status in ("settled", "rejected"):
+                inp, out = row.get("input_tokens"), row.get("output_tokens")
+                if not _integer(inp) or not _integer(out):
+                    raise ValueError("Missing external settlement")
+                if status == "rejected":
+                    if inp or out or row["cost_bound_usd"]:
+                        raise ValueError("Rejected external call has nonzero settlement")
+                    complete = False
+                else:
+                    receipt, digest = row.get("receipt"), row.get("receipt_sha256")
+                    if receipt is None and digest is None:
+                        complete = False
+                    elif (
+                        not isinstance(receipt, dict)
+                        or not isinstance(digest, str)
+                        or not _digest(digest)
+                        or rq.freeze(receipt) != digest
+                        or digest in receipt_digests
+                        or not isinstance(receipt.get("usage"), dict)
+                        or not _integer(receipt["usage"].get("input_tokens"))
+                        or not _integer(receipt["usage"].get("output_tokens"))
+                        or receipt["usage"].get("input_tokens") != inp
+                        or receipt["usage"].get("output_tokens") != out
+                    ):
+                        raise ValueError("Changed, duplicate or inconsistent external receipt")
+                    else:
+                        receipt_digests.add(digest)
+                        provider_id = receipt.get("id")
+                        if not isinstance(provider_id, str) or not provider_id:
+                            complete = False
+                        else:
+                            identity = rq.freeze({"provider_receipt_id": provider_id})
+                            if identity in receipt_ids or identity in saved_ids:
+                                raise ValueError("Duplicate provider receipt identity")
+                            receipt_ids.add(identity)
+            else:
+                complete = False
+                inp = row.get("input_token_bound")
+                out = row.get("output_token_reservation")
+                if not _integer(inp) or not _integer(out):
+                    raise ValueError("Missing external call liability")
+            if purpose != "independent_review":
+                # Frozen arm rates define a conservative equivalent-cost floor.
+                # Higher recorded liability is retained, not silently reduced.
+                minimum = (
+                    inp * budget["input_price_per_million"]
+                    + out * budget["output_price_per_million"]
+                ) / 1_000_000
+                if row["cost_bound_usd"] + 1e-9 < minimum:
+                    raise ValueError("External treatment cost below frozen equivalent-cost floor")
+        overhead[purpose] = {
+            **_purpose_totals(calls),
+            "equivalent_cost_basis": (
+                "recorded_reviewer_cost_unverified"
+                if purpose == "independent_review"
+                else "at_least_frozen_arm_rates"
+            ),
+            "inventory_status": category["inventory_status"],
+            "recorded_receipts_complete": complete,
+        }
+        if purpose != "independent_review":
+            treatment_calls.extend(calls)
+    treatment = _purpose_totals([*session_calls, *treatment_calls])
+    exceeded = (
+        treatment["calls_including_unknown"] > budget["call_limit"]
+        or treatment["known_input_tokens"] + treatment["held_input_tokens"]
+        > budget["input_token_limit"]
+        or treatment["known_equivalent_cost_usd"] + treatment["held_cost_usd"]
+        > budget["cost_limit_usd"] + 1e-9
+        or any(
+            (
+                row["output_tokens"]
+                if row["status"] in ("settled", "rejected")
+                else row["output_token_reservation"]
+            )
+            > budget["output_tokens_per_call"]
+            for row in treatment_calls
+        )
+    )
+    session_complete = run["usage"]["reported_total_tokens"] is not None
+    treatment_complete = (
+        session_complete
+        and saved_ids_complete
+        and all(
+            overhead[purpose]["recorded_receipts_complete"]
+            for purpose in _OVERHEAD_PURPOSES
+            if purpose != "independent_review"
+        )
+    )
+    reviewer = overhead["independent_review"]
+    return {
+        "session_by_saved_purpose": {
+            purpose: _purpose_totals(rows) for purpose, rows in sorted(purpose_calls.items())
+        },
+        "external_by_purpose": overhead,
+        "treatment_known_and_held": treatment,
+        "treatment_budget_exceeded": exceeded or run["budget_exceeded"],
+        "recorded_treatment_tokens": (
+            treatment["known_input_tokens"] + treatment["known_output_tokens"]
+            if treatment_complete
+            else None
+        ),
+        "recorded_treatment_equivalent_cost_usd": (
+            treatment["known_equivalent_cost_usd"] if treatment_complete else None
+        ),
+        "recorded_independent_reviewer_tokens": (
+            reviewer["known_input_tokens"] + reviewer["known_output_tokens"]
+            if reviewer["recorded_receipts_complete"]
+            else None
+        ),
+        "recorded_experiment_inventory_complete": (
+            treatment_complete and reviewer["recorded_receipts_complete"]
+        ),
+        "external_call_ids": sorted(external_ids),
+        "external_receipt_sha256s": sorted(receipt_digests),
+        "external_receipt_identity_sha256s": sorted(receipt_ids),
+        "registered_overhead_sha256": expected_sha256,
+        "saved_response_identity_inventory_complete": saved_ids_complete,
+        "receipt_disjointness_verified": False,
+        "total_experiment_usage_complete": False,
+        "combined_pre_dispatch_cap_verified": False,
+        "qualification": (
+            "Recorded settlements and held liabilities only; external receipt custody, "
+            "local tool cost and combined pre-dispatch enforcement are not established. "
+            "Reviewer usage is separate from treatment. No actual invoice or live RQ evidence."
+        ),
+    }
+
+
 def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, Any]:
     """Observe exact saved wire, never infer a provider ceiling from a reservation."""
     from sigma.research_sessions import _expand_role_input_audit
 
-    auxiliary = record.get("obligation_curation_attempts", [])
-    auxiliary_count = sum(item.get("attempt_status") != "not_dispatched" for item in auxiliary)
-    rows, gap = obs.attempts({**record, "calls_used": record["calls_used"] - auxiliary_count})
+    rows, gap, complete_inventory = _matched_attempts(record)
     cap_values: dict[str, int] = {}
     missing_caps: list[str] = []
     retrieval: Counter[str] = Counter()
@@ -450,6 +728,10 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
             continue
         audit = row.get("provider_input_audit")
         role = row.get("role")
+        if role == "obligation_curation":
+            # Saved plan/settlement is not an exact observed provider wire receipt.
+            missing_caps.append(identifier)
+            continue
         if role in ("investigator", "skeptic"):
             role_attempt_count += 1
         if not isinstance(audit, dict):
@@ -491,17 +773,14 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
                 outcome = item.get("dependency_outcome")
                 if isinstance(outcome, str):
                     retrieval[outcome] += 1
-    for item in record.get("obligation_curation_attempts", []):
-        if isinstance(item, dict) and item.get("attempt_status") != "not_dispatched":
-            identifier = item.get("request_id")
-            if isinstance(identifier, str):
-                missing_caps.append(identifier)
     excess = sorted(key for key, value in cap_values.items() if value > output_limit)
     return {
         "observed_dispatch_output_caps": cap_values,
         "unverified_dispatch_output_cap_ids": sorted(set(missing_caps)),
         "dispatch_caps_above_reservation": excess,
-        "all_dispatch_caps_observed": bool(cap_values) and not missing_caps and not gap,
+        "all_dispatch_caps_observed": (
+            bool(cap_values) and not missing_caps and not gap and complete_inventory
+        ),
         "role_context_bytes_known": role_context_bytes,
         "role_context_bytes": (
             role_context_bytes
