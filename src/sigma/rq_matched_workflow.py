@@ -59,8 +59,31 @@ def bind_onp_order(
         or stage not in ("pre_stagnation", "blocked")
     ):
         raise ValueError("Invalid exploratory ONP order")
-    rows = [row for row in order["blocks"] if row["stage"] == stage]
+    blocks = order["blocks"]
     arms = {"paired_control", "combined_deterministic_v2"}
+    if (
+        not isinstance(blocks, list)
+        or len(blocks) != 8
+        or order.get("arm_count") != 16
+        or {row["stage"] for row in blocks} != {"blocked", "pre_stagnation"}
+    ):
+        raise ValueError("Incomplete exploratory order")
+    snapshots = set()
+    for label in ("blocked", "pre_stagnation"):
+        group = [row for row in blocks if row["stage"] == label]
+        hashes = {row["snapshot_sha256"] for row in group}
+        if (
+            len(group) != 4
+            or {row["block"] for row in group} != {1, 2, 3, 4}
+            or len(hashes) != 1
+            or any(len(row["arms"]) != 2 or set(row["arms"]) != arms for row in group)
+            or sum(row["arms"][0] == "paired_control" for row in group) != 2
+        ):
+            raise ValueError("Invalid exploratory block or counterbalance")
+        snapshots.update(hashes)
+    if len(snapshots) != 2:
+        raise ValueError("Exploratory stages require distinct snapshots")
+    rows = [row for row in blocks if row["stage"] == stage]
     if (
         len(rows) != 4
         or {row["block"] for row in rows} != set(protocol["seeds"])
@@ -123,14 +146,21 @@ def execute(action: str, spec: dict[str, Any]) -> Any:
             protocol, _load(spec["order"]), spec["expected_order_sha256"], spec["stage"]
         )
     if action == "review-export":
-        envelopes = [_load(path) for path in spec["envelopes"]]
-        for envelope in envelopes:
-            binding = envelope["private_binding"]
-            if (
-                binding["run"]["protocol_sha256"] != digest
-                or binding["packet_sha256"] != rq.freeze(envelope["packet"])
-            ):
+        envelopes = []
+        for row in spec["trials"]:
+            envelope = _load(row["envelope"])
+            run = envelope["private_binding"]["run"]
+            rebuilt = make_packet(
+                protocol,
+                expected_protocol_sha256=digest,
+                arm=run["arm"],
+                seed=run["seed"],
+                admission=_load(row["admission"]),
+                result=_load(row["result"]),
+            )
+            if rebuilt != envelope:
                 raise ValueError("Unmatched review packet")
+            envelopes.append(rebuilt)
         return ordered_packets(envelopes)
     if action == "packet":
         return make_packet(

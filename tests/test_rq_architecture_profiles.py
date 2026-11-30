@@ -167,13 +167,19 @@ class MatchedRunTests(unittest.TestCase):
             "planning_only": True,
             "held_out": False,
             "confirmatory_eligible": False,
+            "arm_count": 16,
             "blocks": [
                 {
-                    "stage": "blocked",
-                    "snapshot_sha256": "e" * 64,
+                    "stage": stage,
+                    "snapshot_sha256": digest,
                     "block": block,
-                    "arms": ["paired_control", "combined_deterministic_v2"],
+                    "arms": (
+                        ["paired_control", "combined_deterministic_v2"]
+                        if block % 2
+                        else ["combined_deterministic_v2", "paired_control"]
+                    ),
                 }
+                for stage, digest in (("blocked", "e" * 64), ("pre_stagnation", "a" * 64))
                 for block in (3, 1, 4, 2)
             ],
         }
@@ -241,7 +247,18 @@ class MatchedRunTests(unittest.TestCase):
             )
             self.assertEqual(configuration["iteration_repeat_matching"], 1)
             _, visible = invoke(
-                "review-export", {**common, "envelopes": [str(packet_path)]}, "visible.json"
+                "review-export",
+                {
+                    **common,
+                    "trials": [
+                        {
+                            "envelope": str(packet_path),
+                            "admission": admission_path,
+                            "result": result_path,
+                        }
+                    ],
+                },
+                "visible.json"
             )
             self.assertEqual(visible, [envelope["packet"]])
             self.assertNotIn("private_binding", visible[0])
