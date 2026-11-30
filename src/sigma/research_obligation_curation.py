@@ -22,6 +22,7 @@ from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION,
 
 VERSION = "attention-curation-v1"
 VERSION_V2 = "attention-curation-v2"
+MAX_OPERATIONS = 24
 
 
 def _checkpoint_version(policy_version: str) -> str:
@@ -30,8 +31,6 @@ def _checkpoint_version(policy_version: str) -> str:
     if policy_version == ATTENTION_V2:
         return VERSION_V2
     raise ValueError("Unknown curation policy")
-
-MAX_OPERATIONS = 24
 
 
 class AliasProposal(BaseModel):

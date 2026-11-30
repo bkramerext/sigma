@@ -940,7 +940,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                         after_by_id[original["obligation_id"]]["text"], original["text"]
                     )
             self.assertGreater(measurements["curated48"][2], measurements["control48"][2])
-        self.assertLess(measurements["curated48"][0], measurements["control80"][0])
+            self.assertLess(measurements["curated48"][0], measurements["control80"][0])
             self.assertLess(measurements["curated48"][1], measurements["control80"][1])
             print(f"ONP-shaped offline wire counts/bytes: {measurements}")
 

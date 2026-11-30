@@ -36,6 +36,7 @@ def _request_version(policy_version: str) -> str:
         return VERSION_V2
     raise ValueError("Unknown curation request policy")
 
+
 INSTRUCTIONS = (
     "Review only the supplied scoped obligations for administrative attention. "
     "Propose grouping only if the propositions have the same scope, assumptions, "
