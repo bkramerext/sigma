@@ -1,0 +1,186 @@
+"""Executable inventory guard for the explicitly authorized CI redistribution.
+
+The baseline Git blob digests refer to main 43b44f80. Undo only the reviewed
+assignment/timing edits; the result must byte-match the original workflows.
+Intentional future command changes require an explicit inventory revision.
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _replace_once(text: str, before: str, after: str) -> str:
+    assert text.count(before) == 1, before
+    return text.replace(before, after)
+
+
+def _blob_digest(text: str) -> str:
+    data = text.encode("utf-8")
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+
+
+def _read(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
+    seen_owners = set()
+    seen_timing = set()
+    blocks = re.split(r"(?=^      - (?:name: |uses:))", text, flags=re.MULTILINE)
+    for index, block in enumerate(blocks):
+        match = re.match(r"      - name: (.+)\n", block)
+        if not match:
+            continue
+        name = match[1]
+        if name in inventory[kind]:
+            assert name not in seen_owners, name
+            seen_owners.add(name)
+            owner = inventory[kind][name]
+            if kind == "core":
+                block = _replace_once(block, f"matrix.shard == '{owner}'", "matrix.shard == '6'")
+            else:
+                block = _replace_once(
+                    block,
+                    f"matrix.group == '{owner['after']}'",
+                    f"matrix.group == '{owner['before']}'",
+                )
+        if name in inventory["timed"][kind] and not (
+            kind == "core" and name == "Install locked dependencies" and name in seen_timing
+        ):
+            assert name not in seen_timing, name
+            seen_timing.add(name)
+            timing = inventory["timed"][kind][name]
+            line = (
+                "        shell: bash scripts/ci_timed_step.sh "
+                f"{timing['mode']} {timing['label']} {{0}}\n"
+            )
+            original = "        shell: bash\n" if timing["mode"] == "strict" else ""
+            block = _replace_once(block, line, original)
+        blocks[index] = block
+    assert seen_owners == set(inventory[kind])
+    assert seen_timing == set(inventory["timed"][kind])
+    restored = "".join(blocks)
+    if kind == "core":
+        restored = _replace_once(
+            restored,
+            "          path: |\n"
+            "            ${{ runner.temp }}/sigma-test-timing.json\n"
+            "            ${{ runner.temp }}/sigma-ci-step-timing.jsonl\n",
+            "          path: ${{ runner.temp }}/sigma-test-timing.json\n",
+        )
+    else:
+        restored = _replace_once(
+            restored,
+            "Browser acceptance (${{ matrix.group }}/4)",
+            "Browser acceptance (${{ matrix.group }}/3)",
+        )
+        restored = _replace_once(restored, "group: ['1', '2', '3', '4']", "group: ['1', '2', '3']")
+        restored = _replace_once(
+            restored,
+            "Require all four browser groups to pass",
+            "Require all three browser groups to pass",
+        )
+        path = "            ${{ runner.temp }}/sigma-ci-step-timing.jsonl\n"
+        assert restored.count(path) == 2
+        restored = restored.replace(path, "")
+    return restored
+
+
+def check_ci_rebalance_inventory() -> None:
+    inventory = json.loads(_read("tests/ci_rebalance_inventory.json"))
+    assert len(inventory["core"]) == 21
+    assert len(inventory["browser"]) == 16
+    assert set(inventory["core"].values()) == {1, 2, 4, 5, 6, 7, 8}
+    assert {owner["after"] for owner in inventory["browser"].values()} == set(range(1, 5))
+    for kind, path in (
+        ("core", ".github/workflows/verify.yml"),
+        ("browser", ".github/workflows/browser-verification.yml"),
+    ):
+        original = _restore_workflow(_read(path), kind, inventory)
+        assert _blob_digest(original) == inventory["baseline"][kind], kind
+    assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
+    tooling = _replace_once(
+        _read("src/sigma/tooling.py"),
+        '            elif "tests/sage_execution.py" in step:\n'
+        "                owner = 8\n"
+        '            elif "tests/research_sessions_part4.py" in step:\n'
+        "                owner = 4",
+        '            elif "tests/sage_execution.py" in step:\n                owner = 1',
+    )
+    # Expand equivalent Ruff-consolidated conditions before reversing ownership.
+    for first, second, owner in (
+        ("tests/project_settings.py", "tests/test_sample_copies.py", 3),
+        ("tests/cloud_auth_part2.py", "tests/papers_part1.py", 5),
+        ("tests/recents.py", "tests/storage.py", 2),
+    ):
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{first}" in step or "{second}" in step:\n'
+            f"                owner = {owner}\n",
+            f'            elif "{first}" in step:\n                owner = {owner}\n'
+            f'            elif "{second}" in step:\n                owner = {owner}\n',
+        )
+    round_six = inventory["normal_rebalance_round6"]
+    filenames = "".join(f'                    "{name}",\n' for name in round_six)
+    prefix = "            elif any(\n                filename in step\n                for filename in (\n"
+    suffix = "                )\n            ):\n                owner = 1\n"
+    tooling = _replace_once(tooling, prefix + filenames + suffix, "")
+    for filename, move in inventory["normal_rebalance_round4"].items():
+        owner = move["after"]
+        previous = move["before"]
+        replacement = (
+            f'            elif "{filename}" in step:\n                owner = {previous}\n'
+            if move["prior_override"]
+            else ""
+        )
+        tooling = _replace_once(
+            tooling,
+            f'            elif "{filename}" in step:\n                owner = {owner}\n',
+            replacement,
+        )
+    for round_name in ("normal_rebalance_round2", "normal_rebalance_round3"):
+        for filename, move in inventory[round_name].items():
+            owner = move["after"]
+            tooling = _replace_once(
+                tooling,
+                f'            elif "{filename}" in step:\n                owner = {owner}\n',
+                "",
+            )
+    assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
+
+    # The wrapper must not mask failing scripts or change shell/trap semantics.
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        summary = root / "summary"
+        env = {**os.environ, "RUNNER_TEMP": directory, "GITHUB_STEP_SUMMARY": str(summary)}
+        fixture = root / "fixture.sh"
+        fixture.write_text("trap 'echo cleanup' EXIT\nfalse | true\necho passed\n")
+        for mode, expected in (("default", 0), ("strict", 1)):
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts/ci_timed_step.sh"), mode, mode, str(fixture)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == expected, result
+            assert "cleanup" in result.stdout
+            assert ("passed" in result.stdout) == (expected == 0)
+        rows = [
+            json.loads(line)
+            for line in (root / "sigma-ci-step-timing.jsonl").read_text().splitlines()
+        ]
+        assert [row["exit_code"] for row in rows] == [0, 1]
+        assert all(row["duration_seconds"] >= 0 for row in rows)
+        assert "strict:" in summary.read_text()
+
+
+if __name__ == "__main__":
+    check_ci_rebalance_inventory()

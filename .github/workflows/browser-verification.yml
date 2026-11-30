@@ -15,13 +15,13 @@ concurrency:
 
 jobs:
   browser:
-    name: Browser acceptance (${{ matrix.group }}/3)
+    name: Browser acceptance (${{ matrix.group }}/4)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: ['1', '2', '3']
+        group: ['1', '2', '3', '4']
     env:
       CI: "true"
       SIGMA_CLOUD_AUTH_ENABLED: "false"
@@ -47,13 +47,14 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies once
         id: dependencies
+        shell: bash scripts/ci_timed_step.sh default install-locked-dependencies-once {0}
         run: ./sigma setup
       # CI caches only the browser binary, not uv's environment (which has
       # previously caused cleanup stalls). Version the cache by the actual
       # Playwright wheel and runner OS/arch to avoid stale browser revisions.
       - name: Identify Playwright version for browser cache
         id: playwright-version
-        shell: bash
+        shell: bash scripts/ci_timed_step.sh strict identify-playwright-version-for-browser-cache {0}
         run: |
           set -euo pipefail
           echo "version=$(uv run --with playwright python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
@@ -68,7 +69,7 @@ jobs:
       # browser groups. Cached runs skip the download entirely.
       - name: Prepare and smoke-test Chromium (no apt)
         id: chromium
-        shell: bash
+        shell: bash scripts/ci_timed_step.sh strict prepare-and-smoke-test-chromium-no-apt {0}
         timeout-minutes: 6
         env:
           CHROMIUM_CACHE_HIT: ${{ steps.chromium-cache.outputs.cache-hit }}
@@ -107,67 +108,67 @@ jobs:
           cat /tmp/sigma-chromium-smoke.log
           echo "::endgroup::"
       - name: Persistent research knowledge browser acceptance
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict persistent-research-knowledge-browser-acceptance {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/persistent_research_knowledge.py
       - name: Independent persistent source quality browser acceptance (E11)
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict independent-persistent-source-quality-browser-acceptance-e11 {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/persistent_source_quality.py
       - name: Project diagnostics copy/download browser acceptance (#525)
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict project-diagnostics-copy-download-browser-acceptance-525 {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/issue525_project_diagnostics.py
       - name: Hosted sponsored provider and OAuth readiness browser regression
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict hosted-sponsored-provider-and-oauth-readiness-browser-regression {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           SIGMA_HOSTED_CONNECTION_FOCUSED=1 uv run --with playwright python browser_checks/hosted_sponsored_connection.py
       - name: Public Samples guest star and PDF acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict public-samples-guest-star-and-pdf-acceptance {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/guest_samples.py
       - name: Research Outcome browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict research-outcome-browser-acceptance {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/t47_conclusion.py
       - name: Session label hovertext browser acceptance (#957)
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict session-label-hovertext-browser-acceptance-957 {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/session_label_hovertext.py
       - name: Combined approved research disclosures browser acceptance
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict combined-approved-research-disclosures-browser-acceptance {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/combined_research_disclosures.py
       - name: Project Types browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict project-types-browser-acceptance {0}
         run: |
           set -euo pipefail
           export SIGMA_PROJECTS_ROOT="$(mktemp -d)"
@@ -192,8 +193,8 @@ jobs:
       # of the Project Types fixture. Run it on a dedicated matrix worker to
       # remove the original 162-second browser long pole without dropping checks.
       - name: Real two-account collaboration browser acceptance
-        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict real-two-account-collaboration-browser-acceptance {0}
         run: |
           set -euo pipefail
           started=$SECONDS
@@ -203,8 +204,8 @@ jobs:
           uv run --with playwright python browser_checks/collaboration_local_accounts.py 2>&1 | tee /tmp/collaboration-local-accounts.log
           echo "- Real two-account collaboration browser acceptance: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
       - name: About dialog and information architecture browser acceptance (#931)
-        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '4' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict about-dialog-and-information-architecture-browser-acceptance-931 {0}
         run: |
           set -euo pipefail
           export SIGMA_BROWSER_FIXTURE_PROJECTS_ROOT="$(mktemp -d)"
@@ -230,8 +231,8 @@ jobs:
           exit "$failed"
       - name: Research Q/A browser acceptance
         # Validate the exact Q/A toolbar, scroll and source navigation in real Chrome.
-        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict research-q-a-browser-acceptance {0}
         run: |
           set -euo pipefail
           # Other browser suites can leave port 5173 occupied briefly after teardown.
@@ -253,8 +254,8 @@ jobs:
           uv run --with playwright python browser_checks/research_qa.py
       - name: Model availability browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict model-availability-browser-acceptance {0}
         run: |
           set -euo pipefail
           uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8001 >/tmp/t200-api.log 2>&1 &
@@ -276,8 +277,8 @@ jobs:
           uv run --with playwright python browser_checks/pane_collapse_autosave.py
       - name: Obligation recovery and public legal pages browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict obligation-recovery-and-public-legal-pages-browser-acceptance {0}
         run: |
           set -euo pipefail
           uv run uvicorn browser_checks.t201_fixture:app --host 127.0.0.1 --port 8000 >/tmp/t201-api.log 2>&1 &
@@ -295,8 +296,8 @@ jobs:
           uv run --with playwright python browser_checks/t81_public_legal_pages.py
       - name: Recent Projects browser acceptance
         # Independent suites should all run, even after another suite fails.
-        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict recent-projects-browser-acceptance {0}
         run: |
           set -euo pipefail
           uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8001 >/tmp/t92-api.log 2>&1 &
@@ -312,8 +313,8 @@ jobs:
           export SIGMA_BROWSER_EXECUTABLE="$(uv run --with playwright python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           uv run --with playwright python browser_checks/t92_recent_running.py
       - name: Save As browser acceptance
-        if: ${{ matrix.group == '2' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
-        shell: bash
+        if: ${{ matrix.group == '1' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
+        shell: bash scripts/ci_timed_step.sh strict save-as-browser-acceptance {0}
         run: |
           set -euo pipefail
           uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8001 >/tmp/save-as-api.log 2>&1 &
@@ -338,6 +339,7 @@ jobs:
         with:
           name: consolidated-browser-evidence-${{ matrix.group }}
           path: |
+            ${{ runner.temp }}/sigma-ci-step-timing.jsonl
             /tmp/sigma-chromium-setup.log
             /tmp/sigma-chromium-smoke.log
             /tmp/sigma-about-acceptance/**
@@ -368,6 +370,7 @@ jobs:
         with:
           name: consolidated-browser-evidence-${{ matrix.group }}-retry
           path: |
+            ${{ runner.temp }}/sigma-ci-step-timing.jsonl
             /tmp/sigma-chromium-setup.log
             /tmp/sigma-chromium-smoke.log
             /tmp/sigma-about-acceptance/**
@@ -411,7 +414,7 @@ jobs:
     needs: browser
     runs-on: ubuntu-24.04
     steps:
-      - name: Require all three browser groups to pass
+      - name: Require all four browser groups to pass
         env:
           BROWSER_RESULT: ${{ needs.browser.result }}
         run: test "$BROWSER_RESULT" = "success"

@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
 
+from ci_rebalance_inventory import check_ci_rebalance_inventory
+
 from sigma.cli import main as cli_main
 from sigma.projects import ROOT
 from sigma.tooling import _safe_independent_test_step, _zstd_setup_steps, run_tooling
@@ -44,6 +46,7 @@ def check_zstd_setup() -> None:
 
 
 def check_failures() -> None:
+    check_ci_rebalance_inventory()
     check_zstd_setup()
     assert _safe_independent_test_step(
         ["uv", "run", "--locked", "--no-sync", "python", "tests/gce_host.py"]
@@ -179,6 +182,24 @@ def check_failures() -> None:
             owner = "1"
         elif step == ["npm", "--prefix", "frontend", "run", "build"]:
             owner = "7"
+        elif any(
+            filename in step
+            for filename in (
+                "tests/project_bundle.py",
+                "tests/research_qa.py",
+                "tests/model_connection.py",
+                "tests/research_batch.py",
+                "tests/test_paper_preview_markdown.py",
+                "tests/test_provider_schema_contract.py",
+            )
+        ):
+            owner = "1"
+        elif "tests/cloud_research.py" in step:
+            owner = "5"
+        elif "tests/research_state.py" in step:
+            owner = "3"
+        elif "tests/research_supplied_evidence_integration.py" in step:
+            owner = "4"
         elif "tests/crucible_scheduler_evidence.py" in step:
             owner = "1"
         elif "tests/papers_part2.py" in step:
@@ -186,8 +207,16 @@ def check_failures() -> None:
         elif "tests/research_sessions_part2.py" in step:
             owner = "5"
         elif "tests/sage_execution.py" in step:
-            owner = "1"
-        elif "tests/storage.py" in step:
+            owner = "8"
+        elif "tests/research_sessions_part4.py" in step:
+            owner = "4"
+        elif "tests/project_settings.py" in step or "tests/test_sample_copies.py" in step:
+            owner = "3"
+        elif "tests/reference_compiler_integration.py" in step:
+            owner = "2"
+        elif "tests/cloud_auth_part2.py" in step or "tests/papers_part1.py" in step:
+            owner = "5"
+        elif "tests/recents.py" in step or "tests/storage.py" in step:
             owner = "2"
         elif "pyright" in step:
             owner = "4"
@@ -213,10 +242,27 @@ def check_failures() -> None:
     assert any(step[-2:] == ["run", "build"] for step in combined)
     # Runtime-based moves must remain disjoint, exhaustive and intentional.
     for shard, filename in (
+        ("1", "tests/project_bundle.py"),
+        ("1", "tests/research_qa.py"),
+        ("1", "tests/model_connection.py"),
+        ("1", "tests/research_batch.py"),
+        ("1", "tests/test_paper_preview_markdown.py"),
+        ("1", "tests/test_provider_schema_contract.py"),
+        ("3", "tests/research_state.py"),
+        ("4", "tests/research_supplied_evidence_integration.py"),
+        ("5", "tests/cloud_research.py"),
+        ("4", "tests/session_log.py"),
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),
-        ("1", "tests/sage_execution.py"),
+        ("8", "tests/sage_execution.py"),
+        ("4", "tests/research_sessions_part4.py"),
+        ("3", "tests/project_settings.py"),
+        ("3", "tests/test_sample_copies.py"),
+        ("2", "tests/reference_compiler_integration.py"),
+        ("5", "tests/cloud_auth_part2.py"),
+        ("5", "tests/papers_part1.py"),
+        ("2", "tests/recents.py"),
         ("2", "tests/storage.py"),
         ("4", "pyright"),
     ):
@@ -709,11 +755,12 @@ def check_browser_pdf_ci_distribution() -> None:
     browser_workflow = (ROOT / ".github/workflows/browser-verification.yml").read_text(
         encoding="utf-8"
     )
-    assert "group: ['1', '2', '3']" in browser_workflow
-    assert "Browser acceptance (${{ matrix.group }}/3)" in browser_workflow
-    assert "Require all three browser groups to pass" in browser_workflow
+    assert "group: ['1', '2', '3', '4']" in browser_workflow
+    assert "Browser acceptance (${{ matrix.group }}/4)" in browser_workflow
+    assert "Require all four browser groups to pass" in browser_workflow
     assert "needs: browser" in browser_workflow
-    assert "matrix.group == '3'" in browser_workflow
+    for group in range(1, 5):
+        assert f"matrix.group == '{group}'" in browser_workflow
     scripts = (
         "issue525_project_diagnostics.py",
         "guest_samples.py",
@@ -731,7 +778,7 @@ def check_browser_pdf_ci_distribution() -> None:
     )
     for filename in scripts:
         assert browser_workflow.count(f"python browser_checks/{filename}") == 1, filename
-    # Both evidence uploads must include third-group collaboration output.
+    # Both evidence uploads must include the relocated collaboration output.
     assert browser_workflow.count("            /tmp/collaboration-local-accounts.log") == 2
     assert "pipefail" in browser_workflow
 

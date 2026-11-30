@@ -287,6 +287,24 @@ def run_tooling(command: str) -> int:
                 owner = 1
             elif step == ["npm", "--prefix", "frontend", "run", "build"]:
                 owner = 7
+            elif any(
+                filename in step
+                for filename in (
+                    "tests/project_bundle.py",
+                    "tests/research_qa.py",
+                    "tests/model_connection.py",
+                    "tests/research_batch.py",
+                    "tests/test_paper_preview_markdown.py",
+                    "tests/test_provider_schema_contract.py",
+                )
+            ):
+                owner = 1
+            elif "tests/cloud_research.py" in step:
+                owner = 5
+            elif "tests/research_state.py" in step:
+                owner = 3
+            elif "tests/research_supplied_evidence_integration.py" in step:
+                owner = 4
             elif "tests/crucible_scheduler_evidence.py" in step:
                 owner = 1
             elif "tests/papers_part2.py" in step:
@@ -294,8 +312,16 @@ def run_tooling(command: str) -> int:
             elif "tests/research_sessions_part2.py" in step:
                 owner = 5
             elif "tests/sage_execution.py" in step:
-                owner = 1
-            elif "tests/storage.py" in step:
+                owner = 8
+            elif "tests/research_sessions_part4.py" in step:
+                owner = 4
+            elif "tests/project_settings.py" in step or "tests/test_sample_copies.py" in step:
+                owner = 3
+            elif "tests/reference_compiler_integration.py" in step:
+                owner = 2
+            elif "tests/cloud_auth_part2.py" in step or "tests/papers_part1.py" in step:
+                owner = 5
+            elif "tests/recents.py" in step or "tests/storage.py" in step:
                 owner = 2
             elif "pyright" in step:
                 owner = 4

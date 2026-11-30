@@ -1,0 +1,359 @@
+{
+  "baseline": {
+    "core": "93127779d48c7b5b4bd197337310c1ad41a37019",
+    "browser": "71ca6f3a3ee6b238461bbc63f571b764586f6789",
+    "ruff": "e6bf8b5d93a7ffeef65ee4bf5285ccf56d45f3ed",
+    "tooling": "adde04c935a8f1748f94a4790409872d3cafe793"
+  },
+  "core": {
+    "Mandatory auxiliary funding portability": 4,
+    "Mandatory auxiliary curation transport contract": 5,
+    "Mandatory question-dependent finite research replay": 6,
+    "Mandatory finite research correctness oracle": 2,
+    "Mandatory combined research architecture replay": 8,
+    "Mandatory offline research architecture profile validation": 6,
+    "Mandatory adaptive scheduling boundaries": 7,
+    "Mandatory targeted context selection": 5,
+    "Mandatory scoped evidence dependency outcomes": 5,
+    "Mandatory auxiliary curation request and replay contract": 6,
+    "Mandatory obligation curation validation": 4,
+    "Mandatory obligation attention projection": 7,
+    "Mandatory adaptive research iteration policy": 5,
+    "Mandatory paired iteration architecture contract": 2,
+    "Mandatory combined obligation and context contract": 1,
+    "Mandatory combined measurement contract": 1,
+    "Mandatory combined source and peer context contract": 4,
+    "Mandatory combined Supervisor and output-bound evaluation contract": 6,
+    "Mandatory combined authorized acquisition and exact source permissions": 2,
+    "Mandatory canonical matched Supervisor Stage-0 dry-run": 6,
+    "Mandatory strict production replay": 6
+  },
+  "browser": {
+    "Persistent research knowledge browser acceptance": {
+      "before": 1,
+      "after": 4
+    },
+    "Independent persistent source quality browser acceptance (E11)": {
+      "before": 1,
+      "after": 2
+    },
+    "Project diagnostics copy/download browser acceptance (#525)": {
+      "before": 1,
+      "after": 3
+    },
+    "Hosted sponsored provider and OAuth readiness browser regression": {
+      "before": 1,
+      "after": 4
+    },
+    "Public Samples guest star and PDF acceptance": {
+      "before": 1,
+      "after": 4
+    },
+    "Research Outcome browser acceptance": {
+      "before": 1,
+      "after": 3
+    },
+    "Session label hovertext browser acceptance (#957)": {
+      "before": 1,
+      "after": 4
+    },
+    "Combined approved research disclosures browser acceptance": {
+      "before": 1,
+      "after": 2
+    },
+    "Project Types browser acceptance": {
+      "before": 1,
+      "after": 2
+    },
+    "Real two-account collaboration browser acceptance": {
+      "before": 3,
+      "after": 1
+    },
+    "About dialog and information architecture browser acceptance (#931)": {
+      "before": 3,
+      "after": 4
+    },
+    "Research Q/A browser acceptance": {
+      "before": 2,
+      "after": 3
+    },
+    "Model availability browser acceptance": {
+      "before": 2,
+      "after": 3
+    },
+    "Obligation recovery and public legal pages browser acceptance": {
+      "before": 2,
+      "after": 3
+    },
+    "Recent Projects browser acceptance": {
+      "before": 2,
+      "after": 3
+    },
+    "Save As browser acceptance": {
+      "before": 2,
+      "after": 1
+    }
+  },
+  "timed": {
+    "core": {
+      "Install locked dependencies": {
+        "mode": "strict",
+        "label": "install-locked-dependencies"
+      },
+      "Check host safety and environment-isolated lifecycle tests": {
+        "mode": "default",
+        "label": "check-host-safety-and-environment-isolated-lifecycle-tests"
+      },
+      "Run full repository verification": {
+        "mode": "strict",
+        "label": "run-full-repository-verification"
+      },
+      "Mandatory auxiliary funding portability": {
+        "mode": "default",
+        "label": "mandatory-auxiliary-funding-portability"
+      },
+      "Mandatory auxiliary curation transport contract": {
+        "mode": "default",
+        "label": "mandatory-auxiliary-curation-transport-contract"
+      },
+      "Mandatory question-dependent finite research replay": {
+        "mode": "default",
+        "label": "mandatory-question-dependent-finite-research-replay"
+      },
+      "Mandatory finite research correctness oracle": {
+        "mode": "default",
+        "label": "mandatory-finite-research-correctness-oracle"
+      },
+      "Mandatory combined research architecture replay": {
+        "mode": "default",
+        "label": "mandatory-combined-research-architecture-replay"
+      },
+      "Mandatory offline research architecture profile validation": {
+        "mode": "default",
+        "label": "mandatory-offline-research-architecture-profile-validation"
+      },
+      "Mandatory adaptive scheduling boundaries": {
+        "mode": "default",
+        "label": "mandatory-adaptive-scheduling-boundaries"
+      },
+      "Mandatory targeted context selection": {
+        "mode": "default",
+        "label": "mandatory-targeted-context-selection"
+      },
+      "Mandatory scoped evidence dependency outcomes": {
+        "mode": "default",
+        "label": "mandatory-scoped-evidence-dependency-outcomes"
+      },
+      "Mandatory auxiliary curation request and replay contract": {
+        "mode": "default",
+        "label": "mandatory-auxiliary-curation-request-and-replay-contract"
+      },
+      "Mandatory obligation curation validation": {
+        "mode": "default",
+        "label": "mandatory-obligation-curation-validation"
+      },
+      "Mandatory obligation attention projection": {
+        "mode": "default",
+        "label": "mandatory-obligation-attention-projection"
+      },
+      "Mandatory adaptive research iteration policy": {
+        "mode": "default",
+        "label": "mandatory-adaptive-research-iteration-policy"
+      },
+      "Mandatory paired iteration architecture contract": {
+        "mode": "default",
+        "label": "mandatory-paired-iteration-architecture-contract"
+      },
+      "Mandatory combined obligation and context contract": {
+        "mode": "default",
+        "label": "mandatory-combined-obligation-and-context-contract"
+      },
+      "Mandatory combined measurement contract": {
+        "mode": "default",
+        "label": "mandatory-combined-measurement-contract"
+      },
+      "Mandatory combined source and peer context contract": {
+        "mode": "default",
+        "label": "mandatory-combined-source-and-peer-context-contract"
+      },
+      "Mandatory combined Supervisor and output-bound evaluation contract": {
+        "mode": "default",
+        "label": "mandatory-combined-supervisor-and-output-bound-evaluation-contract"
+      },
+      "Mandatory combined authorized acquisition and exact source permissions": {
+        "mode": "default",
+        "label": "mandatory-combined-authorized-acquisition-and-exact-source-permissions"
+      },
+      "Mandatory canonical matched Supervisor Stage-0 dry-run": {
+        "mode": "default",
+        "label": "mandatory-canonical-matched-supervisor-stage-0-dry-run"
+      },
+      "Mandatory strict production replay": {
+        "mode": "default",
+        "label": "mandatory-strict-production-replay"
+      }
+    },
+    "browser": {
+      "Install locked dependencies once": {
+        "mode": "default",
+        "label": "install-locked-dependencies-once"
+      },
+      "Identify Playwright version for browser cache": {
+        "mode": "strict",
+        "label": "identify-playwright-version-for-browser-cache"
+      },
+      "Prepare and smoke-test Chromium (no apt)": {
+        "mode": "strict",
+        "label": "prepare-and-smoke-test-chromium-no-apt"
+      },
+      "Persistent research knowledge browser acceptance": {
+        "mode": "strict",
+        "label": "persistent-research-knowledge-browser-acceptance"
+      },
+      "Independent persistent source quality browser acceptance (E11)": {
+        "mode": "strict",
+        "label": "independent-persistent-source-quality-browser-acceptance-e11"
+      },
+      "Project diagnostics copy/download browser acceptance (#525)": {
+        "mode": "strict",
+        "label": "project-diagnostics-copy-download-browser-acceptance-525"
+      },
+      "Hosted sponsored provider and OAuth readiness browser regression": {
+        "mode": "strict",
+        "label": "hosted-sponsored-provider-and-oauth-readiness-browser-regression"
+      },
+      "Public Samples guest star and PDF acceptance": {
+        "mode": "strict",
+        "label": "public-samples-guest-star-and-pdf-acceptance"
+      },
+      "Research Outcome browser acceptance": {
+        "mode": "strict",
+        "label": "research-outcome-browser-acceptance"
+      },
+      "Session label hovertext browser acceptance (#957)": {
+        "mode": "strict",
+        "label": "session-label-hovertext-browser-acceptance-957"
+      },
+      "Combined approved research disclosures browser acceptance": {
+        "mode": "strict",
+        "label": "combined-approved-research-disclosures-browser-acceptance"
+      },
+      "Project Types browser acceptance": {
+        "mode": "strict",
+        "label": "project-types-browser-acceptance"
+      },
+      "Real two-account collaboration browser acceptance": {
+        "mode": "strict",
+        "label": "real-two-account-collaboration-browser-acceptance"
+      },
+      "About dialog and information architecture browser acceptance (#931)": {
+        "mode": "strict",
+        "label": "about-dialog-and-information-architecture-browser-acceptance-931"
+      },
+      "Research Q/A browser acceptance": {
+        "mode": "strict",
+        "label": "research-q-a-browser-acceptance"
+      },
+      "Model availability browser acceptance": {
+        "mode": "strict",
+        "label": "model-availability-browser-acceptance"
+      },
+      "Obligation recovery and public legal pages browser acceptance": {
+        "mode": "strict",
+        "label": "obligation-recovery-and-public-legal-pages-browser-acceptance"
+      },
+      "Recent Projects browser acceptance": {
+        "mode": "strict",
+        "label": "recent-projects-browser-acceptance"
+      },
+      "Save As browser acceptance": {
+        "mode": "strict",
+        "label": "save-as-browser-acceptance"
+      }
+    }
+  },
+  "normal_rebalance_round2": {
+    "tests/project_settings.py": {
+      "before": 7,
+      "after": 3,
+      "seconds": 2.851
+    },
+    "tests/test_sample_copies.py": {
+      "before": 7,
+      "after": 3,
+      "seconds": 2.371
+    },
+    "tests/reference_compiler_integration.py": {
+      "before": 8,
+      "after": 2,
+      "seconds": 14.075
+    },
+    "tests/cloud_auth_part2.py": {
+      "before": 8,
+      "after": 5,
+      "seconds": 7.295
+    },
+    "tests/papers_part1.py": {
+      "before": 6,
+      "after": 5,
+      "seconds": 12.432
+    },
+    "tests/recents.py": {
+      "before": 6,
+      "after": 2,
+      "seconds": 4.87
+    }
+  },
+  "normal_rebalance_round3": {
+    "tests/research_state.py": {
+      "before": 1,
+      "after": 3,
+      "seconds": 0.801
+    },
+    "tests/research_supplied_evidence_integration.py": {
+      "before": 1,
+      "after": 4,
+      "seconds": 4.349
+    }
+  },
+  "normal_rebalance_round4": {
+    "tests/cloud_research.py": {
+      "before": 4,
+      "after": 5,
+      "seconds": 15.347,
+      "prior_override": false
+    }
+  },
+  "normal_rebalance_round6": {
+    "tests/project_bundle.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 2.625
+    },
+    "tests/research_qa.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 3.746
+    },
+    "tests/model_connection.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.875
+    },
+    "tests/research_batch.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.667
+    },
+    "tests/test_paper_preview_markdown.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.611
+    },
+    "tests/test_provider_schema_contract.py": {
+      "before": 3,
+      "after": 1,
+      "seconds": 0.689
+    }
+  }
+}
