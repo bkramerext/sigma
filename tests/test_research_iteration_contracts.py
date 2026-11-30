@@ -253,7 +253,6 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 results.append((calls, artifact["coordinator_decision"], artifact["next_question"]))
         self.assertEqual(results[0], results[1])
 
-
     def assert_copy_roundtrip(self, path, saved, directory):
         imported = Path(directory) / "imported.sigma"
         project_transfer.import_project(json.loads(project_transfer.export_project(path)), imported)
