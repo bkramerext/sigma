@@ -12,7 +12,16 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from research_sessions_part1 import investigation, setup, skeptic, wait_for
+import httpx
+import test_validation_recovery_interruptions
+from research_sessions_part1 import (
+    REAL_CLIENT,
+    investigation,
+    provider_response,
+    setup,
+    skeptic,
+    wait_for,
+)
 
 from sigma import chat, project_transfer, projects, research_sessions, session_supervisor
 from sigma.research_adaptive_iteration import AdaptivePolicy
@@ -416,7 +425,241 @@ class IterationContractTests(unittest.TestCase):
             visit(module, set())
 
 
+class ValidationRecoveryInterruptionTests(
+    test_validation_recovery_interruptions.ValidationRecoveryInterruptionTests
+):
+    """Run the interruption fixtures in the registered paired-contract CI suite."""
+
+
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+        ):
+            input_cap = 600_000
+            for scenario in (
+                "corrected",
+                "repeated",
+                "unknown_usage",
+                "unknown_retry",
+                "budget_calibration",
+                "budget_refused",
+            ):
+                with self.subTest(scenario=scenario):
+                    path = Path(directory) / f"{scenario}.sigma"
+                    view, strategy, credential, config = await setup(path)
+                    seen = []
+                    retry_snapshots = []
+                    wire_bounds = []
+                    hard_budget = scenario in {"budget_calibration", "budget_refused"}
+                    limits = None
+                    if hard_budget:
+                        limits = research_sessions.save_limits(
+                            str(path),
+                            {
+                                **research_sessions.DEFAULT_LIMITS,
+                                "maximum_estimated_cost_usd": 10.0,
+                                "maximum_input_tokens_per_session": input_cap,
+                            },
+                        )
+                    original_save = research_sessions._save
+
+                    def inspect_save(
+                        project_path, record, snapshots=retry_snapshots, save=original_save
+                    ):
+                        save(project_path, record)
+                        if (
+                            any(
+                                step.get("validation_recovery_scheduled")
+                                for step in record["steps"]
+                            )
+                            and len(record["steps"]) == 2
+                        ):
+                            snapshots.append((record["tokens_used"], list(record["current_steps"])))
+
+                    async def handler(request, seen=seen, scenario=scenario, bounds=wire_bounds):
+                        bounds.append(len(request.content) + 8192)
+                        payload = json.loads(request.content)
+                        context = json.loads(payload["input"])
+                        role = payload["text"]["format"]["name"]
+                        seen.append((role, context))
+                        if role == "research_investigator":
+                            output = investigation(1)
+                            # A claim without a whole argument can be cited, but
+                            # it cannot establish closure of an open obligation.
+                            output["reasoning_steps"] = []
+                        else:
+                            self.assertIn("closure_argument=true", payload["instructions"])
+                            current = context["evidence_catalog"]["current_investigator"]
+                            self.assertFalse(current["closure_argument"])
+                            self.assertTrue(current["step_id"])
+                            obligation = context["obligation_ledger"][0]
+                            retry = len(seen) == 3
+                            self.assertEqual(
+                                bool(context.get("retry_after_obligation_validation")), retry
+                            )
+                            if retry:
+                                self.assertIn("was rejected", payload["instructions"])
+                            if retry and scenario == "unknown_retry":
+                                raise httpx.ReadTimeout("fixture timeout", request=request)
+                            accepted = retry and scenario in {"corrected", "budget_calibration"}
+                            output = skeptic(1)
+                            output["reasoning_assessments"] = []
+                            output["obligation_reviews"] = [
+                                {
+                                    "obligation_id": obligation["obligation_id"],
+                                    "status": "unresolved" if accepted else "addressed",
+                                    "basis_artifact_ids": [],
+                                    "basis_step_ids": [] if accepted else [current["step_id"]],
+                                    "rationale": "The available material does not settle the obligation.",
+                                }
+                            ]
+                        properties = payload["text"]["format"]["schema"]["properties"]
+                        output = {
+                            key: value
+                            for key, value in output.items()
+                            if key in properties or value != []
+                        }
+                        response = provider_response(output)
+                        response["id"] = f"fixture-{len(seen)}"
+                        if role == "research_skeptic" and scenario == "unknown_usage":
+                            response.pop("usage")
+                        if (
+                            role == "research_skeptic"
+                            and len(seen) == 2
+                            and scenario in {"budget_calibration", "budget_refused"}
+                        ):
+                            # Report known usage within the actual reserved input bound.
+                            response["usage"]["input_tokens"] = bounds[-1] - 32
+                        return httpx.Response(200, json=response)
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                                "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                                "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                            },
+                        ),
+                        patch.object(
+                            research_sessions,
+                            "auth_context",
+                            new=AsyncMock(return_value=credential),
+                        ),
+                        patch.object(
+                            research_sessions, "configuration", new=AsyncMock(return_value=config)
+                        ),
+                        patch(
+                            "sigma.research_sessions.httpx.AsyncClient",
+                            side_effect=lambda **kwargs: REAL_CLIENT(
+                                transport=httpx.MockTransport(handler), **kwargs
+                            ),
+                        ),
+                        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                        patch.object(
+                            chat,
+                            "respond",
+                            new=AsyncMock(
+                                return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                            ),
+                        ),
+                        patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                        patch.object(research_sessions, "_save", side_effect=inspect_save),
+                    ):
+                        started = await research_sessions.start_session(
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            expected_limits=limits,
+                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                        )
+                        await wait_for(path, started["id"])
+                        saved = research_sessions._read(str(path), started["id"])
+                    attempts = saved["steps"]
+                    no_correction = scenario in {"unknown_usage", "budget_refused"}
+                    self.assertEqual(len(attempts), 2 if no_correction else 3)
+                    self.assertEqual(len(seen), len(attempts))
+                    first = attempts[1]
+                    self.assertEqual(first["status"], "failed")
+                    self.assertEqual(first["failure_kind"], "response_invalid")
+                    self.assertEqual(
+                        first["response_validation_kind"], "research_validation_failure"
+                    )
+                    self.assertNotIn("output", first)
+                    self.assertEqual(
+                        first["provider_input_audit"]["status"], "provider_response_invalid"
+                    )
+                    self.assertEqual(saved["call_limit"], started["call_limit"])
+                    self.assertLessEqual(saved["calls_used"], saved["call_limit"])
+                    self.assertEqual(
+                        bool(first.get("validation_recovery_scheduled")),
+                        scenario != "unknown_usage",
+                    )
+                    if scenario != "unknown_usage":
+                        self.assertEqual(first["token_usage_status"], "reported")
+                        self.assertEqual(first["attempt_status"], "usage_estimated")
+                        self.assertTrue(retry_snapshots)
+                        expected_tokens = 400 if not hard_budget else 200 + wire_bounds[1] + 48
+                        self.assertEqual(retry_snapshots[0], (expected_tokens, []))
+                    if scenario == "budget_calibration":
+                        # Freeze a new session's input ceiling from the measured real wire
+                        # bounds, not an in-flight budget mutation or a mocked refusal.
+                        input_cap = max(wire_bounds[0], 120 + wire_bounds[1]) + 2048
+                    if scenario == "budget_refused":
+                        self.assertIn(
+                            "No additional Skeptic attempt was dispatched", saved["message"]
+                        )
+                        self.assertEqual(
+                            saved["hard_budget_ledger"]["input_token_limit"], input_cap
+                        )
+                        self.assertEqual(len(saved["hard_budget_ledger"]["calls"]), 2)
+                        self.assertTrue(
+                            all(
+                                row["status"] == "settled"
+                                for row in saved["hard_budget_ledger"]["calls"]
+                            )
+                        )
+                        self.assertIsNotNone(saved["strategy_runs"][0]["pending_investigation"])
+                        self.assertEqual(saved["calls_used"], 2)
+                    if not no_correction:
+                        retry = attempts[2]
+                        self.assertEqual(retry["automatic_retry_of"], first["id"])
+                        self.assertNotEqual(retry["id"], first["id"])
+                        self.assertEqual(retry["cycle"], first["cycle"])
+                        self.assertEqual(retry["role"], "skeptic")
+                        self.assertFalse(retry.get("validation_recovery_scheduled"))
+                    known_role_tokens = sum(
+                        step["token_usage"]["input_tokens"] + step["token_usage"]["output_tokens"]
+                        for step in attempts
+                        if step.get("token_usage_status") == "reported"
+                    )
+                    known_review_tokens = sum(
+                        review["token_usage"]["input_tokens"]
+                        + review["token_usage"]["output_tokens"]
+                        for review in saved["supervisor_reviews"]
+                        if isinstance(review.get("token_usage"), dict)
+                    )
+                    self.assertEqual(saved["tokens_used"], known_role_tokens + known_review_tokens)
+                    if scenario in {"corrected", "budget_calibration"}:
+                        self.assertEqual(attempts[2]["status"], "completed")
+                        self.assertEqual(len(saved["artifacts"]), 1)
+                        self.assertEqual(
+                            attempts[2]["output"]["obligation_reviews"][0]["status"], "unresolved"
+                        )
+                    else:
+                        self.assertFalse(saved["artifacts"])
+                        self.assertFalse(
+                            any(step["status"] == "completed" for step in attempts[1:])
+                        )
+
     async def test_supervisor_invalid_then_valid_pair_preserves_usage_and_research(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "supervisor-validation.sigma"

@@ -4692,6 +4692,28 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             else ""
         )
         + (
+            " For obligation_reviews, an evidence ID being citable does not make it eligible "
+            "to close an obligation. Use addressed only when the final evidence_catalog "
+            "identifies the cited current Investigator step or cited nonconflicted artifact "
+            "as closure_argument=true, or when an exact result computational_citation "
+            "matches a closure_output=true or closure_filenames permission and its cited "
+            "step/artifact. An extract alone, pointer, conflict or retracted argument "
+            "cannot establish closure. Eligibility is not proof: explain the actual support "
+            "and satisfy all prerequisite obligations. Otherwise leave the obligation "
+            "unresolved, actionable, blocked or unknown as warranted; do not invent support. "
+            if role == "skeptic" and context.get("obligation_closure_contract") is True
+            else ""
+        )
+        + (
+            " The previous completed Skeptic response for this same role and turn was "
+            "rejected because an addressed obligation lacked eligible evidence. It is not "
+            "accepted research and is not supplied as evidence. Independently review "
+            "the accepted Investigator result and current exact catalog; produce a fresh "
+            "complete response. Leave unsupported obligations open rather than claiming closure. "
+            if role == "skeptic" and context.get("retry_after_obligation_validation") is True
+            else ""
+        )
+        + (
             " For a blocked adaptive opportunity requiring a new related result from a known peer, "
             "use peer_artifact with target followup:<exact previously visible peer artifact ID>. "
             "Only a later accepted same-peer result explicitly relating to your blocked pair "
@@ -16206,6 +16228,33 @@ async def _portfolio_role_call(
                 )
                 if clipped_prior_attempts:
                     context["retry_after_clipped_response"] = True
+                prior_role_attempts = [
+                    item
+                    for item in record.get("steps", [])
+                    if item.get("role") == role
+                    and item.get("cycle") == cycle
+                    and item.get("strategy_id") == strategy_id
+                ]
+                validation_recovery_already_scheduled = any(
+                    item.get("validation_recovery_scheduled") is True
+                    for item in prior_role_attempts
+                )
+                if (
+                    role == "skeptic"
+                    and record.get("research_context_version") == 3
+                    and arm_marker is None
+                    and not _bounded_arm_external_guard(record)
+                ):
+                    context["obligation_closure_contract"] = True
+                    if any(
+                        item.get("id") == _observed_retry_of.get()
+                        and item.get("status") == "failed"
+                        and item.get("failure_kind") == "response_invalid"
+                        and item.get("response_validation_kind") == "research_validation_failure"
+                        and item.get("validation_recovery_scheduled") is True
+                        for item in prior_role_attempts
+                    ):
+                        context["retry_after_obligation_validation"] = True
                 if _bounded_arm_external_guard(record):
                     context["execution_tools"] = _bounded_arm_disabled_tools()
                     context["external_evidence_acquisition"] = {
@@ -16353,7 +16402,9 @@ async def _portfolio_role_call(
                         f"after {record.get('calls_used', 0)}/{record.get('call_limit', 0)} agent turns "
                         f"because the hard token/cost budget refused another provider call. Research is incomplete. {exc}"
                         + (
-                            " No Skeptic agent turn was dispatched for this round."
+                            " No additional Skeptic attempt was dispatched for this round."
+                            if context.get("retry_after_obligation_validation") is True
+                            else " No Skeptic agent turn was dispatched for this round."
                             if role == "skeptic"
                             else ""
                         )
@@ -16842,6 +16893,7 @@ async def _portfolio_role_call(
                     )
                     retry_allowed = (
                         clipped_prior_attempts < MAX_CLIPPED_AUTO_RETRIES
+                        and not validation_recovery_already_scheduled
                         and enough_calls
                         and known_usage
                         and not budget_error
@@ -17044,8 +17096,50 @@ async def _portfolio_role_call(
                 # Every retry is a new, separately reserved provider attempt.
                 # Ambiguous API-key billing is not retried under an explicit
                 # session cost ceiling because its first charge is unknown.
+                validation_rejection = (
+                    role == "skeptic"
+                    and step.get("failure_kind") == "response_invalid"
+                    and step.get("response_validation_kind") == "research_validation_failure"
+                )
+                if (
+                    validation_rejection
+                    and response_received
+                    and reported_usage
+                    and response_cost is not None
+                    and not cloud_research.billing_enabled()
+                ):
+                    # Known rejected model output is still metered, including
+                    # locally billed API-key sessions. Unknown usage stays unknown.
+                    step["attempt_status"] = "usage_estimated"
+                # One known-settled correction may consume an existing attempt,
+                # never additional authority. A failed correction is not a new
+                # automatic transport/clipping recovery opportunity.
+                validation_retry_allowed = (
+                    validation_rejection
+                    and context.get("obligation_closure_contract") is True
+                    and arm_marker is None
+                    and not _bounded_arm_external_guard(record)
+                    and isinstance(context.get("evidence_catalog"), dict)
+                    and response_received
+                    and reported_usage
+                    and response_cost is not None
+                    and not step.get("hard_budget_error")
+                    and (
+                        not isinstance(record.get("hard_budget_ledger"), dict)
+                        or step.get("hard_budget_status") == "settled"
+                    )
+                    and not prior_role_attempts
+                    and not validation_recovery_already_scheduled
+                    and remaining_turns >= 1
+                    and _call_timeout_seconds(record) >= 10
+                    and record.get("status") == "running"
+                    and not record.get("stop_advisory")
+                    and not record.get("turn_limit_stop_requested")
+                    and branch.get("pending_investigation") is not None
+                )
                 retry_allowed = (
-                    retry_kind is not None
+                    not validation_recovery_already_scheduled
+                    and retry_kind is not None
                     and prior_transient_retries < MAX_TRANSIENT_AUTO_RETRIES
                     and remaining_turns >= (2 if role == "investigator" else 1)
                     and _call_timeout_seconds(record) >= 10
@@ -17055,6 +17149,13 @@ async def _portfolio_role_call(
                         and not response_received
                     )
                 )
+                if validation_rejection and not validation_retry_allowed:
+                    branch["retry_blocked_reason"] = (
+                        "A previous attempt already exists for this role and turn; "
+                        "automatic evidence correction is not authorized."
+                        if prior_role_attempts
+                        else "No safely settled, budgeted automatic evidence correction was authorized."
+                    )
                 if retry_kind is not None and not retry_allowed:
                     if prior_transient_retries >= MAX_TRANSIENT_AUTO_RETRIES:
                         branch["recovery_attempts_exhausted"] = True
@@ -17094,6 +17195,27 @@ async def _portfolio_role_call(
                     or step.get("failure_kind")
                     or "provider_failure"
                 )
+                if validation_retry_allowed:
+                    step["validation_recovery_scheduled"] = True
+                    record["current_steps"] = [
+                        item["id"] for item in record["steps"] if item.get("status") == "running"
+                    ]
+                    record["current_step"] = (
+                        record["current_steps"][-1] if record["current_steps"] else None
+                    )
+                    _refresh_token_accounting(record)
+                    branch["status"] = "queued"
+                    branch["current_action"] = "Retrying evidence review"
+                    branch["reason"] = (
+                        "The completed Skeptic response failed an obligation evidence rule. "
+                        "The rejected attempt and its reported usage are retained; one new "
+                        "independent same-turn review is allowed within existing limits."
+                    )
+                    record["current_action"] = branch["current_action"]
+                    record["message"] = branch["reason"]
+                    _event(record, "call.retry_scheduled", record["message"], role)
+                    _save(path, record)
+                    return "retry"
                 if retry_allowed:
                     branch["status"] = "queued"
                     branch["current_action"] = "Retrying provider attempt"
@@ -17722,7 +17844,7 @@ async def _portfolio_role_call_with_recovery(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool:
-    """Retry only explicitly bounded clipped or transient attempts."""
+    """Retry explicitly bounded clipped, transient, or known-settled evidence attempts."""
     max_attempts = MAX_CLIPPED_AUTO_RETRIES + MAX_TRANSIENT_AUTO_RETRIES + 1
     retry_of: str | None = None
     for attempt in range(max_attempts):

@@ -902,6 +902,113 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(any("was not successfully completed" in note for note in notes), notes)
 
+    async def test_rejected_obligation_recovers_without_losing_sibling_or_later_pairs(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "validation-recovery.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(
+                path, "Second", "Find a different consequence."
+            ).project.strategies[-1]
+            configure_role_only(path, cap=3)
+            requests = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                strategy = context["strategy"]["id"]
+                cycle = context["cycle"]
+                slot = (strategy, role, cycle)
+                repeated = slot in requests
+                requests.append(slot)
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                affected = strategy == first.id and cycle == 1
+                if role == "investigator" and affected:
+                    output["reasoning_steps"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    if cycle >= 2:
+                        output["next_question"] = ""
+                    self.assertEqual(
+                        bool(context.get("retry_after_obligation_validation")),
+                        affected and repeated,
+                    )
+                    if affected:
+                        output["reasoning_assessments"] = []
+                        current = context["evidence_catalog"]["current_investigator"]
+                        self.assertFalse(current["closure_argument"])
+                        output["obligation_reviews"] = [
+                            {
+                                "obligation_id": context["obligation_ledger"][0]["obligation_id"],
+                                "status": "unresolved" if repeated else "addressed",
+                                "basis_artifact_ids": [],
+                                "basis_step_ids": [] if repeated else [current["step_id"]],
+                                "rationale": "The supplied argument does not settle the obligation.",
+                            }
+                        ]
+                properties = payload["text"]["format"]["schema"]["properties"]
+                output = {
+                    key: value for key, value in output.items() if key in properties or value != []
+                }
+                response = provider_response(output)
+                response["id"] = f"adaptive-fixture-{len(requests)}"
+                return httpx.Response(200, json=response)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=[first.id, second.id],
+                )
+                await wait_for(path, started["id"])
+                saved = sessions._read(str(path), started["id"])
+            self.assertEqual(saved["adaptive_schedule_version"], "adaptive-schedule-v1")
+            self.assertEqual(saved["call_limit"], started["call_limit"])
+            steps = saved["steps"]
+            accepted = [
+                (step["strategy_id"], step["role"], step["cycle"])
+                for step in steps
+                if step["status"] == "completed"
+            ]
+            expected = {
+                (identifier, role, cycle)
+                for identifier in (first.id, second.id)
+                for role in ("investigator", "skeptic")
+                for cycle in (1, 2)
+            }
+            self.assertEqual(set(accepted), expected)
+            self.assertEqual(len(accepted), len(expected))
+            failed = [step for step in steps if step["status"] == "failed"]
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0]["response_validation_kind"], "research_validation_failure")
+            correction = [step for step in steps if step.get("automatic_retry_of")]
+            self.assertEqual(len(correction), 1)
+            self.assertEqual(correction[0]["automatic_retry_of"], failed[0]["id"])
+            self.assertEqual(correction[0]["strategy_id"], first.id)
+            self.assertEqual(correction[0]["cycle"], 1)
+            self.assertEqual(len(requests), 9)
+            self.assertEqual(saved["calls_used"], 9)
+            self.assertEqual(len(saved["artifacts"]), 4)
+            self.assertEqual(saved["tokens_used"], 1800)
+            self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 9)
+            self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
+
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.sigma"
