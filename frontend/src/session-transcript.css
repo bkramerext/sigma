@@ -89,7 +89,7 @@
 .session-log-page .session-transcript-entry .chat-disclosure-button {
   box-sizing: border-box;
   display: inline-flex;
-  /* Default role column fits Investigator; Brainstorm turns widen it below. */
+  /* The role column contains only the role, not provenance metadata. */
   flex: 0 0 116px;
   width: 116px;
   white-space: nowrap;
@@ -117,6 +117,25 @@
 .session-log-page .session-transcript-entry .chat-disclosure-button strong {
   color: inherit;
   font-size: .86rem;
+}
+/* Non-role notices keep their existing titles and can wrap rather than
+   overflowing the role column into adjacent action buttons. */
+.session-log-page .session-transcript-entry.chat-history-other .chat-disclosure-button {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.session-log-page .session-transcript-entry-metadata {
+  display: block;
+  min-width: 0;
+  margin: 1px 0 5px 24px;
+  color: #a69d92;
+  font: 12px/1.45 Inter, ui-sans-serif, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button:hover:not(:disabled) {
   color: #ffe0ae;
@@ -207,10 +226,6 @@
 }
 .session-log-page .session-transcript-pending-heading .disclosure-chevron {
   visibility: hidden;
-}
-.session-log-page .session-transcript-pending {
-  color: #a69d92;
-  font: 12px/1.45 Inter, ui-sans-serif, system-ui, sans-serif;
 }
 .session-log-page .session-transcript-entry [hidden] { display: none; }
 .session-log-page .session-transcript-plain {

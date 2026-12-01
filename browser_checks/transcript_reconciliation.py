@@ -39,6 +39,43 @@ def main():
                     oldPolls: [], pendingConfig: null, pendingConversion: null,
                 };
                 const snapshot = name => {
+                    if (name === 'presentation') {
+                        const strategy = '11111111-2222-3333-4444-555555555555';
+                        const request = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+                        const step = '12345678-1234-1234-1234-123456789abc';
+                        const rawText = 'Original raw evidence: ' + request;
+                        fixture.rawText = rawText;
+                        const identity = {
+                            role: 'investigator', strategy_id: strategy, round: 3,
+                            step_id: step, request_id: request, timestamp: stamp,
+                        };
+                        return {
+                            events: [
+                                { ...identity, seq: 81, type: 'provider_request' },
+                                { ...identity, seq: 89, type: 'provider_response',
+                                    response: { output_text: rawText } },
+                                { seq: 90, type: 'provider_request', timestamp: stamp,
+                                    role: 'skeptic', strategy_id: strategy, round: 2,
+                                    step_id: 'pending-step', request_id: 'pending-request',
+                                    brainstorm_mode: true },
+                                { seq: 91, type: 'session_event', timestamp: stamp,
+                                    role: 'supervisor', strategy_id: strategy, round: 3,
+                                    step_id: request, event_kind: 'supervisor.review',
+                                    message: 'Unverified review.' },
+                            ],
+                            transcript_state: [
+                                { step_id: step, role: 'investigator', strategy_id: strategy,
+                                    round: 3, status: 'completed', text: 'Saved result.' },
+                                { step_id: 'pending-step', request_id: 'pending-request',
+                                    role: 'skeptic', strategy_id: strategy, round: 2,
+                                    status: 'running', brainstorm_mode: true },
+                            ],
+                            cursor: 91, project_id: 'presentation-fixture',
+                            project_title: 'Presentation fixture', short_name: 'Presentation',
+                            session: { number: 3, status: 'running' },
+                            transcript_state_version: 'presentation-version',
+                        };
+                    }
                     const text = name === 'a'
                         ? 'Session A accepted original text for a sufficiently long result.'
                         : 'Session B accepted original text for a sufficiently long result.';
@@ -75,7 +112,8 @@ def main():
                 window.fetch = async (input, init) => {
                     const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
                     if (url.pathname.endsWith('/log')) {
-                        const name = url.pathname.includes('/a/log') ? 'a' : 'b';
+                        const name = url.pathname.includes('/presentation/log')
+                            ? 'presentation' : url.pathname.includes('/a/log') ? 'a' : 'b';
                         if (name === 'a' && url.searchParams.get('after') !== '0') {
                             // Deliberately ignore abort to exercise the stale-response guard.
                             return new Promise(resolve => fixture.oldPolls.push(
@@ -168,8 +206,91 @@ def main():
         expect(recovered).to_contain_text("Session B saved critique")
         # The only conversion was the intentionally mocked A request.
         assert page.evaluate("window.transcriptFixture.conversions") == 1
+
+        # Role labels and secondary metadata are independent of body disclosure.
+        # Keep the original raw identity in the evidence body and copy action,
+        # but never expose it in normal labels or group headings.
+        page.evaluate(
+            """() => {
+                Object.defineProperty(navigator, 'clipboard', {
+                    configurable: true,
+                    value: {writeText: async text => {window.transcriptFixture.copiedText = text;}},
+                });
+                window.transcriptFixture.navigate('presentation');
+            }"""
+        )
+        expect(page).to_have_title("Presentation, Session 3")
+        raw = page.locator('[data-transcript-entry="raw-response-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-89"]')
+        saved = page.locator('[data-transcript-entry="saved-12345678-1234-1234-1234-123456789abc"]')
+        pending = page.locator('[data-transcript-entry="pending-pending-request"]')
+        review = page.locator('[data-transcript-entry="raw-event-91"]')
+        disclosure = raw.locator("button[aria-expanded]")
+        metadata = raw.locator(".session-transcript-entry-metadata")
+        expect(disclosure).to_have_text("Investigator")
+        expect(metadata).to_have_text(
+            "Raw response (acceptance unverified) · Uncertain attribution · Raw #89 · Request #81"
+        )
+        expect(disclosure).to_have_attribute("aria-expanded", "false")
+        expect(metadata).to_be_visible()
+        expect(saved.locator(".chat-disclosure-button strong")).to_have_text("Investigator")
+        expect(saved.locator(".session-transcript-entry-metadata")).to_have_text(
+            "Reconstructed from saved state · Time unavailable"
+        )
+        expect(pending.locator(".chat-disclosure-button strong")).to_have_text("Co-investigator")
+        expect(pending.locator(".session-transcript-entry-metadata")).to_have_text(
+            "Awaiting response… · Raw #90"
+        )
+        expect(review.locator(".chat-disclosure-button strong")).to_have_text("Supervisor")
+        expect(review.locator(".session-transcript-entry-metadata")).to_contain_text(
+            "Raw review (acceptance unverified)"
+        )
+        assert page.evaluate(
+            """() => [...document.querySelectorAll(
+                '.session-transcript-turn-heading, .session-transcript-entry-heading, '
+                + '.session-transcript-entry-metadata'
+            )].every(node => !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+                .test(node.textContent))"""
+        )
+        for width in (1200, 360):
+            page.set_viewport_size({"width": width, "height": 900})
+            expect(metadata).to_be_visible()
+            # The metadata starts below the disclosure/actions, never inside
+            # the fixed-width role column or overlapping an action.
+            assert raw.evaluate(
+                """node => {
+                    const heading = node.querySelector('.session-transcript-entry-heading');
+                    const button = heading.querySelector('.chat-disclosure-button');
+                    const markdown = heading.querySelector('.session-transcript-entry-markdown');
+                    const copy = heading.querySelector('.session-transcript-entry-copy');
+                    const meta = node.querySelector('.session-transcript-entry-metadata');
+                    const [b, m, c, t, h] = [button, markdown, copy, meta, heading]
+                        .map(element => element.getBoundingClientRect());
+                    const label = button.querySelector('strong').getBoundingClientRect();
+                    return label.right <= b.right && b.right <= m.left && m.right <= c.left
+                        && t.top >= h.bottom && t.right <= node.getBoundingClientRect().right + 1;
+                }"""
+            )
+        disclosure.focus()
+        disclosure.press("Enter")
+        expect(disclosure).to_have_attribute("aria-expanded", "true")
+        expect(metadata).to_be_visible()
+        original = page.evaluate("window.transcriptFixture.rawText")
+        expect(raw.locator(".session-transcript-plain")).to_have_text(original)
+        raw.locator(".session-transcript-entry-copy").click()
+        page.wait_for_function(
+            "() => window.transcriptFixture.copiedText === window.transcriptFixture.rawText"
+        )
+        raw.locator(".session-transcript-entry-markdown").click()
+        expect(raw.locator(".session-transcript-entry-markdown")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(metadata).to_be_visible()
+        disclosure.press("Space")
+        expect(disclosure).to_have_attribute("aria-expanded", "false")
+        expect(metadata).to_be_visible()
+        assert page.evaluate("window.transcriptFixture.conversions") == 1
         browser.close()
-    print("PASS provider-free transcript navigation, stale async guards and reconstructed Markdown")
+    print("PASS provider-free transcript navigation, stale async guards, Markdown and metadata layout")
 
 
 if __name__ == "__main__":
