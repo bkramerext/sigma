@@ -21,7 +21,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
-
 from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
 
@@ -472,11 +471,17 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     responses = iter((investigation(1), skeptic(1)))
 
     def handler(_request):
-        return httpx.Response(200, json=provider_response(next(responses)))
+        response = provider_response(next(responses))
+        response.update({"id": f"historical-fixture-{uuid4()}", "model": MODEL})
+        return httpx.Response(200, json=response)
 
     with synthetic_transport(credential, config, handler):
         started = await sessions.start_session(
-            str(path), strategy_id, str(uuid4()), fresh["project_id"], "api_key",
+            str(path),
+            strategy_id,
+            str(uuid4()),
+            fresh["project_id"],
+            "api_key",
             session_settings=SETTINGS,
         )
         await wait_for(path, started["id"])
@@ -484,6 +489,11 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     saved = sessions._read(str(path), started["id"])
     assert saved["status"] == "ended"
     assert len(saved["artifacts"]) == 1
+    ledger = saved["hard_budget_ledger"]
+    assert isinstance(ledger, dict)
+    assert ledger.get("strict_output_cap") is not True
+    statuses = [row.get("status") for row in ledger["calls"]]
+    assert all(status in {"settled", "rejected", "cancelled"} for status in statuses), statuses
     prior_id = str(uuid4())
     obligations = sessions._prior_session_obligations_index(str(path), prior_id, [strategy_id])
     findings = sessions._prior_session_findings_index(
@@ -556,14 +566,18 @@ async def restore_stage_preview(
             ],
         },
     }
-    source_bytes = canonical_bytes({
-        "methodology": queued["research_method_sources"],
-        "uploaded": queued.get("uploaded_project_evidence", []),
-    })
+    source_bytes = canonical_bytes(
+        {
+            "methodology": queued["research_method_sources"],
+            "uploaded": queued.get("uploaded_project_evidence", []),
+        }
+    )
     access = source_access(queued)
     assert hashlib.sha256(source_bytes).hexdigest() == access["source_sha256"]
     projection = freeze_history_projection(
-        queued, access=access, expected_source_sha256=access["source_sha256"],
+        queued,
+        access=access,
+        expected_source_sha256=access["source_sha256"],
         history_inventory=inventory,
     )
     logical = live._logical_starting(projection["starting_input"], receipt)
@@ -595,14 +609,19 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             with (
-                patch.dict(os.environ, {
-                    **profiles()["paired_control"].experiment_environment(),
-                    "SIGMA_PROJECTS_ROOT": str(root),
-                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
-                    "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
-                }),
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
+                    },
+                ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 configure_method_sources(root)
@@ -619,22 +638,28 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 for key in STAGES:
                     stage = stages[key]
                     initial = clones[key][0]
-                    cases[key] = freeze_case({
-                        "version": "rq-general-case-v1",
-                        "case_id": f"synthetic-restored-{key}",
-                        "category": "onp",
-                        "partition": "historical_exploratory",
-                        "objective": stage["objective"],
-                        "evaluator_id": "synthetic-independent-fixture",
-                        "rubric": rq_benchmarks.RUBRIC_VERSION,
-                        "advances": [
-                            {"id": "material-1", "criterion": "Support the local finite claim."}
-                        ],
-                        "starting_state_sha256": rq_benchmarks.freeze(initial["logical"]),
-                        "access_sha256": rq_benchmarks.freeze(initial["access"]),
-                        "source_snapshot_sha256": hashlib.sha256(initial["source_bytes"]).hexdigest(),
-                        "custody_commitment_sha256": hashlib.sha256(stage["custody_bytes"]).hexdigest(),
-                    })
+                    cases[key] = freeze_case(
+                        {
+                            "version": "rq-general-case-v1",
+                            "case_id": f"synthetic-restored-{key}",
+                            "category": "onp",
+                            "partition": "historical_exploratory",
+                            "objective": stage["objective"],
+                            "evaluator_id": "synthetic-independent-fixture",
+                            "rubric": rq_benchmarks.RUBRIC_VERSION,
+                            "advances": [
+                                {"id": "material-1", "criterion": "Support the local finite claim."}
+                            ],
+                            "starting_state_sha256": rq_benchmarks.freeze(initial["logical"]),
+                            "access_sha256": rq_benchmarks.freeze(initial["access"]),
+                            "source_snapshot_sha256": hashlib.sha256(
+                                initial["source_bytes"]
+                            ).hexdigest(),
+                            "custody_commitment_sha256": hashlib.sha256(
+                                stage["custody_bytes"]
+                            ).hexdigest(),
+                        }
+                    )
                     for clone in clones[key]:
                         self.assertEqual(clone["logical"], initial["logical"])
                         self.assertEqual(clone["source_bytes"], initial["source_bytes"])
@@ -663,34 +688,44 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "restore_receipt": receipt,
                         "expected_restore_sha256": receipt["sha256"],
                     }
-                    binding = live.freeze_live_binding(
-                        slot, clone["preview"], projection, **kwargs
-                    )
+                    binding = live.freeze_live_binding(slot, clone["preview"], projection, **kwargs)
                     self.assertEqual(binding["snapshot_sha256"], snapshots[key])
-                    self.assertEqual(binding["starting_state_sha256"], cases[key]["starting_state_sha256"])
-                    self.assertEqual(binding["preview_sha256"], rq_benchmarks.freeze(clone["preview"]))
-                    self.assertEqual(binding["source_snapshot_sha256"], cases[key]["source_snapshot_sha256"])
+                    self.assertEqual(
+                        binding["starting_state_sha256"], cases[key]["starting_state_sha256"]
+                    )
+                    self.assertEqual(
+                        binding["preview_sha256"], rq_benchmarks.freeze(clone["preview"])
+                    )
+                    self.assertEqual(
+                        binding["source_snapshot_sha256"], cases[key]["source_snapshot_sha256"]
+                    )
                     with self.assertRaises(ValueError):
                         live.freeze_live_binding(
-                            slot, clone["preview"], projection,
+                            slot,
+                            clone["preview"],
+                            projection,
                             **{**kwargs, "source_bytes": b"changed exact source"},
                         )
                     with self.assertRaises(ValueError):
                         live.freeze_live_binding(
-                            slot, clone["preview"], projection,
+                            slot,
+                            clone["preview"],
+                            projection,
                             **{**kwargs, "custody_bytes": b"changed custody bytes"},
                         )
                     with self.assertRaises(ValueError):
                         live.freeze_live_binding(
                             {**slot, "snapshot_sha256": "f" * 64},
-                            clone["preview"], projection, **kwargs,
+                            clone["preview"],
+                            projection,
+                            **kwargs,
                         )
                     self.assertEqual(clone["preview"]["hard_budget_ledger"]["calls"], [])
                     bindings.append(binding)
-                    contexts[binding['slot_id']] = {
+                    contexts[binding["slot_id"]] = {
                         **kwargs,
-                        'preview': clone['preview'],
-                        'history_projection': projection,
+                        "preview": clone["preview"],
+                        "history_projection": projection,
                     }
                 self.assertEqual(positions, dict.fromkeys(STAGES, 4))
                 self.assertEqual(len({b["physical_slot_id"] for b in bindings}), 8)
