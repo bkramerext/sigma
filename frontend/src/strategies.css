@@ -1510,3 +1510,21 @@
   height: 9px;
   flex: 0 0 9px;
 }
+
+/* Source warnings use the existing in-flow notice and disclosure styling. */
+.workspace-page .session-source-warning-group {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workspace-page .session-source-warning-group .session-source-warning-toggle {
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  text-align: left;
+}
+.workspace-page .session-source-warning-summary > p { margin-top: 5px; }

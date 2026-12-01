@@ -538,6 +538,183 @@ def main():
                 title.click()
                 expect(headings[0]).to_have_attribute("aria-expanded", "true")
                 expect(field).to_have_attribute("aria-expanded", "false")
+                # Synthetic warning presentation only: intercept the read response,
+                # preserving the original saved session and all backend/provider guards.
+                warning_sources = [
+                    {
+                        "id": "warning-a",
+                        "status": "unavailable",
+                        "url": "https://example.org/a",
+                        "reason": "http_403",
+                    },
+                    {
+                        "id": "warning-b",
+                        "status": "unavailable",
+                        "url": "https://example.org/b",
+                        "reason": "http_403",
+                    },
+                    {
+                        "id": "warning-c",
+                        "status": "unavailable",
+                        "url": "https://example.org/c",
+                        "reason": "timeout",
+                    },
+                ]
+                warning_session = dict(
+                    saved_view,
+                    supplied_evidence_compilation={
+                        "status": "completed",
+                        "sources": warning_sources,
+                    },
+                )
+                page.route(
+                    "**/api/projects/research-sessions?*",
+                    lambda route: route.fulfill(json={"sessions": [warning_session]}),
+                )
+                page.goto(url)
+                warnings = row.locator(".session-source-warning-group")
+                toggle = warnings.get_by_role("button", name="Source Material Warnings (3)")
+                expect(toggle).to_be_visible()
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(toggle).to_have_attribute("data-tooltip", "Expand source warnings")
+                expect(warnings).to_contain_text("HTTP 403: 2 · timeout: 1")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(0)
+                toggle.focus()
+                toggle.press("Enter")
+                expect(toggle).to_have_attribute("aria-expanded", "true")
+                expect(toggle).to_have_attribute("data-tooltip", "Collapse source warnings")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(3)
+                for source in warning_sources:
+                    card = warnings.locator(".session-source-warning").filter(
+                        has_text=source["url"]
+                    )
+                    expect(card).to_contain_text(source["reason"])
+                    expect(card.get_by_role("link", name="Source Material")).to_be_visible()
+                    expect(card).to_contain_text(
+                        "This session can continue without the unavailable source."
+                    )
+                page.set_viewport_size({"width": 320, "height": 844})
+                assert warnings.evaluate("el => el.getBoundingClientRect().width <= innerWidth + 1")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                toggle.press("Space")
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(0)
+                toggle.press("Enter")
+                warnings.locator(".session-source-warning").filter(
+                    has_text=warning_sources[0]["url"]
+                ).get_by_role("button", name=re.compile("Dismiss source warning")).click()
+                expect(
+                    warnings.get_by_role("button", name="Source Material Warnings (2)")
+                ).to_be_visible()
+                expect(warnings).to_contain_text("HTTP 403: 1 · timeout: 1")
+                page.reload()
+                toggle = warnings.get_by_role("button", name="Source Material Warnings (2)")
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                toggle.click()
+                expect(warnings.locator(".session-source-warning")).to_have_count(2)
+                expect(warnings).not_to_contain_text(warning_sources[0]["url"])
+                # Project-wide collapse also resets this controlled disclosure.
+                title.click()
+                expect(headings[2]).to_have_attribute("aria-expanded", "false")
+                headings[2].click()
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                toggle.click()
+                warnings.locator(".session-source-warning").filter(
+                    has_text=warning_sources[1]["url"]
+                ).get_by_role("button", name=re.compile("Dismiss source warning")).click()
+                expect(warnings.locator(".session-source-warning-summary")).to_have_count(0)
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(1)
+                expect(warnings.locator(".session-source-warning")).to_contain_text(
+                    "https://example.org/c"
+                )
+                # A second session uses its own warning keys. Active updates arrive
+                # through the actual read-only polling endpoint, not a reload.
+                active_id = "a54b45fc-27e2-4446-a41e-92368f856260"
+                stamp = saved_view["updated_at"]
+
+                def source_failure(sequence, message):
+                    return {
+                        "sequence": sequence,
+                        "kind": "source_material.source_failed",
+                        "timestamp": stamp,
+                        "message": message,
+                    }
+
+                first_failure = source_failure(1, "https://example.org/active-a (http_403)")
+                second_failure = source_failure(2, "https://example.org/active-b (timeout)")
+                active_warning_session = dict(
+                    saved_view,
+                    id=active_id,
+                    session_number=saved_view["session_number"] + 1,
+                    status="running",
+                    supplied_evidence_compilation={"status": "retrieving"},
+                    events=[first_failure, second_failure, first_failure],
+                )
+                page.unroute("**/api/projects/research-sessions?*")
+                page.route(
+                    "**/api/projects/research-sessions?*",
+                    lambda route: route.fulfill(
+                        json={"sessions": [warning_session, active_warning_session]}
+                    ),
+                )
+                page.route(
+                    f"**/api/projects/research-sessions/{active_id}?*",
+                    lambda route: route.fulfill(json=active_warning_session),
+                )
+                page.goto(url)
+                active_row = page.locator(f'li[data-session-id="{active_id}"]')
+                active_warnings = active_row.locator(".session-source-warning-group")
+                active_toggle = active_warnings.get_by_role(
+                    "button", name="Source Material Warnings (2)"
+                )
+                expect(active_toggle).to_be_visible()
+                expect(warnings.locator(".session-source-warning")).to_have_count(1)
+                active_toggle.click()
+                expect(active_warnings.locator(".session-source-warning:visible")).to_have_count(2)
+                expect(active_warnings).to_contain_text("Then Resume.")
+                active_warning_session["events"].append(
+                    source_failure(3, "https://example.org/active-c (http_403)")
+                )
+                active_toggle = active_warnings.get_by_role(
+                    "button", name="Source Material Warnings (3)"
+                )
+                expect(active_toggle).to_have_attribute("aria-expanded", "true", timeout=15000)
+                expect(active_warnings.locator(".session-source-warning:visible")).to_have_count(3)
+                expect(active_warnings).to_contain_text("HTTP 403: 2")
+                active_warnings.locator(".session-source-warning").filter(
+                    has_text="https://example.org/active-a"
+                ).get_by_role("button", name=re.compile("Dismiss source warning")).click()
+                active_toggle = active_warnings.get_by_role(
+                    "button", name="Source Material Warnings (2)"
+                )
+                expect(active_toggle).to_have_attribute("aria-expanded", "true")
+                # A subsequent real poll with the same events must not
+                # resurrect the dismissed notice or duplicate either survivor.
+                with page.expect_response(
+                    lambda response: f"/research-sessions/{active_id}?" in response.url,
+                    timeout=15000,
+                ):
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                expect(active_warnings.locator(".session-source-warning:visible")).to_have_count(2)
+                expect(active_warnings).not_to_contain_text("https://example.org/active-a")
+                expect(warnings.locator(".session-source-warning")).to_have_count(1)
+                active_warning_session["events"].extend(
+                    [
+                        {
+                            "sequence": 4,
+                            "kind": "source_material.selection_refreshed",
+                            "timestamp": stamp,
+                            "message": "Refresh synthetic source selection",
+                        },
+                        source_failure(5, "https://example.org/active-d (http_404)"),
+                    ]
+                )
+                expect(active_warnings.locator(".session-source-warning:visible")).to_have_count(
+                    1, timeout=15000
+                )
+                expect(active_warnings).to_contain_text("https://example.org/active-d")
+                expect(active_warnings).not_to_contain_text("https://example.org/active-a")
+                expect(warnings.locator(".session-source-warning")).to_have_count(1)
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors
