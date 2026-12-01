@@ -118,9 +118,15 @@ def _original(reference: Record) -> bytes:
 
 def _checkout(checkout: Path, expected: str) -> str:
     _require(isinstance(expected, str) and len(expected) == 40)
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=checkout, text=True, stderr=subprocess.DEVNULL
+    ).strip()
     _require(head == expected)
-    _require(not subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout).strip())
+    _require(
+        not subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=checkout, stderr=subprocess.DEVNULL
+        ).strip()
+    )
     return hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest()
 
 
@@ -187,8 +193,10 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
     source = _ref(root, data["source"])
     custody = _ref(root, data["custody"])
     _require(bool(custody))
+    _keys(access, {"mode", "source_sha256", *history._ACCESS_FLAGS})
     _require(
-        access.get("mode") == "bounded_live"
+        all(access[key] is False for key in history._ACCESS_FLAGS)
+        and access.get("mode") == "bounded_live"
         and hashlib.sha256(source).hexdigest() == access.get("source_sha256")
         and access["source_sha256"]
         == freeze(
@@ -797,8 +805,13 @@ async def prepare_historical(
     )
 
 
+class _PrivateParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, "Private historical preparation arguments rejected.\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _PrivateParser(description=__doc__)
     parser.add_argument("--action", choices=("check", "prepare"), required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--checkout-sha", required=True)

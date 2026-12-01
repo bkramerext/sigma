@@ -966,8 +966,31 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             "wrong-evaluator.json", {**evaluator, "objective": "changed objective"}
                         ),
                     }
+                    wrong_access = {
+                        **stage_inputs[key],
+                        "access": record_ref(
+                            "external-access.json",
+                            {
+                                **prepare._json_ref(root, stage_inputs[key]["access"]),
+                                "external_tools": True,
+                            },
+                        ),
+                    }
+                    wrong_criteria = {
+                        **stage_inputs[key],
+                        "evaluator": record_ref(
+                            "empty-criteria.json", {**evaluator, "advances": []}
+                        ),
+                    }
                     for index, wrong_input in enumerate(
-                        (wrong_stage, wrong_boundary, wrong_source, wrong_evaluator)
+                        (
+                            wrong_stage,
+                            wrong_boundary,
+                            wrong_source,
+                            wrong_evaluator,
+                            wrong_access,
+                            wrong_criteria,
+                        )
                     ):
                         wrong_spec = {
                             **specification,
@@ -1000,30 +1023,44 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     for index, bad in enumerate(
                         (
                             {
-                            **specification,
-                            "review": {
-                                **specification["review"],
-                                "consents": {},
+                                **specification,
+                                "review": {
+                                    **specification["review"],
+                                    "consents": {},
+                                },
                             },
-                        },
-                        {
-                            **specification,
-                            "review": {
-                                **specification["review"],
-                                "producers": [reviewers[0]],
+                            {
+                                **specification,
+                                "review": {
+                                    **specification["review"],
+                                    "producers": [reviewers[0]],
+                                },
                             },
-                        },
-                        {
-                            **specification,
-                            "campaign": {
-                                **specification["campaign"],
-                                "total_cost_nanos": 41_000_000_000,
+                            {
+                                **specification,
+                                "campaign": {
+                                    **specification["campaign"],
+                                    "total_cost_nanos": 41_000_000_000,
+                                },
                             },
-                        },
+                            {
+                                **specification,
+                                "campaign": {
+                                    **specification["campaign"],
+                                    "total_calls": 1,
+                                },
+                            },
                         )
                     ):
                         with self.assertRaises(ValueError):
                             await invoke(record_ref(f"wrong-phase-{index}.json", bad))
+                    self.assertFalse((root / "prepare-projects").exists())
+                    occupied = root / "protocol.json"
+                    live._write_once(occupied, b"fixture-existing-output")
+                    with self.assertRaises(ValueError):
+                        await invoke(spec_ref)
+                    self.assertEqual(occupied.read_bytes(), b"fixture-existing-output")
+                    occupied.unlink()
                     self.assertFalse((root / "prepare-projects").exists())
                     # Fully rehashed independent inventory that omits a real original
                     # failure must be rejected by the actual projection, not just a hash.
@@ -1110,9 +1147,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         [row["slot_id"] for row in protocol["slots"]],
                     )
                     for slot in protocol["slots"]:
-                        context = local._json(
-                            prepare._ref(root, unsigned["slots"][slot["slot_id"]])
-                        )
+                        context = prepare._json_ref(root, unsigned["slots"][slot["slot_id"]])
                         self.assertNotIn("fixture-hidden-oracle-sentinel", str(context))
                         self.assertEqual(
                             live._logical_starting(
