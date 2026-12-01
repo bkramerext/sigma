@@ -743,6 +743,46 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertFalse(review["evaluation"]["assessment_complete"])
                     self.assertIsNone(review["evaluation"]["contributions_per_100k_tokens"])
+                    # Synthetic reviewer rows exercise exact evidence binding,
+                    # not a claim of independent scientific adjudication.
+                    self.assertTrue(packet["findings"])
+                    assessments = [
+                        {
+                            "reviewer_kind": "human",
+                            "reviewer_id": "synthetic-review-fixture",
+                            "finding_id": finding["id"],
+                            "kind": "new",
+                            "rigor": "unknown",
+                            "importance": "unknown",
+                            "alignment": "unknown",
+                            "rationale": "Synthetic binding test; no scientific judgment.",
+                            "evidence_ids": [],
+                            "reviewed_packet_sha256": packet_digest,
+                        }
+                        for finding in packet["findings"]
+                    ]
+                    reviewed = bind_registered_fixture_review(
+                        envelope,
+                        assessments,
+                        reviewer_packet_sha256=packet_digest,
+                        reviewer_id="synthetic-review-fixture",
+                        **review_inputs,
+                    )
+                    self.assertTrue(reviewed["evaluation"]["assessment_complete"])
+                    self.assertEqual(
+                        reviewed["evaluation"]["material_supported_objective_contributions"],
+                        0,
+                    )
+                    wrong_evidence = deepcopy(assessments)
+                    wrong_evidence[0]["evidence_ids"] = ["foreign-fixture-evidence"]
+                    with self.assertRaises(ValueError):
+                        bind_registered_fixture_review(
+                            envelope,
+                            wrong_evidence,
+                            reviewer_packet_sha256=packet_digest,
+                            reviewer_id="synthetic-review-fixture",
+                            **review_inputs,
+                        )
                     changed_packet = deepcopy(envelope)
                     changed_packet["packet"]["objective"] += " Changed."
                     with self.assertRaises(ValueError):
