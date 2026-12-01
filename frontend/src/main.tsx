@@ -6752,10 +6752,17 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
         : chatPage ? null : <p className="expansion">Strategy Investigation, Generation, Measurement &amp; Assessment</p>}
       {chatPage && <div className="brainstorm-header-copy">
         <p className="chat-eyebrow">{sessionPage ? `Research session for ${projectTitle || 'project'}` : 'Open conversation'}</p>
-        <h1>{sessionPage ? <span className="session-page-title-and-activity">
-          <button type="button" className="session-page-title-reset"
+        <h1>{sessionPage ? <>
+          <span role="button" tabIndex={0} className="session-page-title-reset"
             aria-label="Restore default Session transcript expansion" data-tooltip="Restore transcript expansion"
-            onClick={onSessionTitleClick}>{sessionTitle || 'Session'}</button>
+            onClick={onSessionTitleClick}
+            onKeyDown={event => {
+              if (event.key === ' ' || event.key === 'Enter') event.preventDefault();
+              if (event.key === 'Enter' && !event.repeat) onSessionTitleClick?.();
+            }}
+            onKeyUp={event => {
+              if (event.key === ' ') { event.preventDefault(); onSessionTitleClick?.(); }
+            }}>{sessionTitle || 'Session'}</span>
           <span className="session-title-activity-slot">
             {['running', 'queued'].includes(sessionActivityStatus ?? '') &&
               <a className="research-running-indicator-frame session-title-activity session-activity-navigation"
@@ -6769,7 +6776,7 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
                 <span className="research-running-indicator"/>
               </a>}
           </span>
-        </span> : chatPageTitle}
+        </> : chatPageTitle}
           {sessionPage && sessionActions}
           {sessionPage && <button type="button" className="session-page-close workspace-icon-button" aria-label="Close Session page" data-tooltip="Close Session page" onClick={() => close?.action()}>
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M6 6 18 18M18 6 6 18"/></svg>

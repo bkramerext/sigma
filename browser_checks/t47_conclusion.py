@@ -1130,6 +1130,60 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             # itself, not just the independently rendered Session controls.
             expect(page.locator(".session-transcript-turn")).to_have_count(2)
             expect(page.locator(".session-transcript-turn-entries")).to_have_count(2)
+            title = page.get_by_role("button", name="Restore default Session transcript expansion")
+            expect(title).to_be_visible()
+            title.focus()
+            title.press("Enter")
+            title.press("Space")
+            # Check real mounted header geometry using a controlled long label.
+            # The empty activity slot is retained even in this inactive session.
+            for width in (1440, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                for label in (
+                    "Session 1",
+                    "Session 1 · A longer research session title with several wrapping words",
+                ):
+                    geometry = title.evaluate(
+                        """(title, label) => {
+                            title.textContent = label;
+                            const heading = title.closest('h1');
+                            const slot = heading.querySelector('.session-title-activity-slot');
+                            const controls = heading.querySelector('#session-page-controls');
+                            const close = heading.querySelector('.session-page-close');
+                            const range = document.createRange();
+                            range.selectNodeContents(title);
+                            const fragments = Array.from(range.getClientRects());
+                            const last = fragments.at(-1);
+                            const bounds = element => {
+                                const r = element.getBoundingClientRect();
+                                return {left: r.left, right: r.right, top: r.top, bottom: r.bottom};
+                            };
+                            const before = [slot, controls, close].map(bounds);
+                            const pulse = document.createElement('span');
+                            pulse.className = 'research-running-indicator';
+                            slot.append(pulse);
+                            const after = [slot, controls, close].map(bounds);
+                            pulse.remove();
+                            return {
+                                stable: JSON.stringify(before) === JSON.stringify(after),
+                                ordered: title.compareDocumentPosition(slot) & 4
+                                    && slot.compareDocumentPosition(controls) & 4
+                                    && controls.compareDocumentPosition(close) & 4,
+                                sameLine: before[0].top < last.bottom
+                                    && before[0].bottom > last.top,
+                                clearance: before[0].left - last.right,
+                                fits: heading.scrollWidth <= heading.clientWidth + 1,
+                            };
+                        }""",
+                        label,
+                    )
+                    assert geometry["stable"], geometry
+                    assert geometry["ordered"], geometry
+                    assert geometry["fits"], geometry
+                    if width == 1440 and label == "Session 1":
+                        assert geometry["sameLine"], geometry
+                        assert 0 < geometry["clearance"] <= 8, geometry
+            page.set_viewport_size({"width": 1440, "height": 1000})
             logo.click()
             expect(page).to_have_url(re.compile(r"/project\\?"))
             expect(page.get_by_role("heading", name="Strategies")).to_be_visible()
