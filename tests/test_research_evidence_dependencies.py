@@ -1339,10 +1339,75 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(expected["delivered"], 0)
             self.assertGreater(expected[initial["dependency_outcome"]], 0)
             self.assertTrue(blocked_outcome(initial))
+            self.assertEqual(delivered["dependency_outcome"], "delivered")
+            classifications = {
+                "delivered",
+                "budget_or_size",
+                "inaccessible",
+                "uncertain_delivery",
+                "transient_failure",
+                "absent_or_inaccessible",
+                "absent",
+                "unavailable",
+            }
+            self.assertIn(initial["dependency_outcome"], classifications - {"delivered"})
+
+            def classified_inventory(context):
+                rows = context.get("context_retrieval_results")
+                return isinstance(rows, list) and all(
+                    isinstance(row, dict)
+                    and isinstance(row.get("dependency_outcome"), str)
+                    and row["dependency_outcome"] in classifications
+                    for row in rows
+                )
+
+            expected_coverage = sum(classified_inventory(context) for context, _ in seen.values())
             output_limit = final["hard_budget_ledger"]["output_tokens_per_call"]
             measured = _wire_diagnostics(final, output_limit)
             self.assertEqual(measured["retrieval_outcome_occurrences"], dict(expected))
             self.assertEqual(measured["role_context_attempts_observed"], len(seen))
+            self.assertEqual(measured["role_context_attempts_parsed"], len(seen))
+            self.assertEqual(measured["retrieval_context_attempts_observed"], expected_coverage)
+            self.assertIs(
+                measured["retrieval_outcome_occurrences_complete"],
+                expected_coverage == len(seen),
+            )
+            # Independently aggregate the actual attention manifests and wire
+            # obligations from captured HTTP, not the saved diagnostic adapter.
+            def attention_from_http(exclude=None):
+                projected = Counter()
+                observed = 0
+                for key, (context, _) in seen.items():
+                    if key == exclude:
+                        continue
+                    manifest = context.get("context_manifest", {})
+                    attention = manifest.get("obligation_attention")
+                    if not isinstance(attention, dict):
+                        continue
+                    self.assertEqual(attention["version"], "attention-v2")
+                    observed += 1
+                    for field in (
+                        "available_ledger_count",
+                        "open_count",
+                        "active_count_before_wire_budget",
+                        "deferred_count",
+                        "deprioritized_count",
+                        "prerequisite_deferred_count",
+                        "protected_overflow",
+                    ):
+                        projected[field] += attention[field]
+                    projected["alias_count"] += attention.get("alias_count", 0)
+                    projected["wire_obligation_count"] += len(context["obligation_ledger"])
+                return dict(projected), observed
+
+            projected, projections = attention_from_http()
+            self.assertGreater(projections, 0)
+            self.assertEqual(measured["attention_projection_attempts_observed"], projections)
+            self.assertEqual(measured["attention_projection_counts_known"], projected)
+            self.assertEqual(
+                measured["attention_projection_counts"],
+                projected if projections == len(seen) else None,
+            )
             # Actual positive and failed retrievals are counted as distinct wire
             # outcomes; no source URL, source text or dependency identity is exposed.
             retrieval_json = json.dumps(measured["retrieval_outcome_occurrences"])
@@ -1371,6 +1436,21 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 {key: count for key, count in remaining.items() if count},
             )
             self.assertEqual(incomplete["role_context_attempts_observed"], len(seen) - 1)
+            self.assertEqual(incomplete["role_context_attempts_parsed"], len(seen) - 1)
+            self.assertEqual(
+                incomplete["retrieval_context_attempts_observed"],
+                expected_coverage - int(classified_inventory(reopened_context)),
+            )
+            self.assertFalse(incomplete["retrieval_outcome_occurrences_complete"])
+            partial_projection, partial_count = attention_from_http(
+                exclude=("blocked", "investigator", 2)
+            )
+            self.assertEqual(incomplete["attention_projection_attempts_observed"], partial_count)
+            self.assertEqual(
+                incomplete["attention_projection_counts_known"],
+                partial_projection if partial_count else None,
+            )
+            self.assertIsNone(incomplete["attention_projection_counts"])
             self.assertIsNone(incomplete["role_context_bytes"])
             self.assertFalse(incomplete["all_dispatch_caps_observed"])
             # Compare logical trajectories across independent sessions; exact IDs
