@@ -1488,8 +1488,38 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 process["attention_projection_counts"],
                 dict(projected) if projections == len(contexts) else None,
             )
+            expected_retrieval = Counter()
+            complete_contexts = 0
+            categories = {
+                "delivered",
+                "budget_or_size",
+                "inaccessible",
+                "uncertain_delivery",
+                "transient_failure",
+                "absent_or_inaccessible",
+                "absent",
+                "unavailable",
+            }
+            for context in contexts:
+                entries = context.get("context_retrieval_results")
+                if not isinstance(entries, list):
+                    continue
+                complete = True
+                for entry in entries:
+                    outcome = entry.get("dependency_outcome") if isinstance(entry, dict) else None
+                    if isinstance(outcome, str) and outcome in categories:
+                        expected_retrieval[outcome] += 1
+                    else:
+                        complete = False
+                if complete:
+                    complete_contexts += 1
             known = wire["retrieval_outcome_occurrences_known"]
+            self.assertEqual(known, dict(expected_retrieval))
             self.assertEqual(wire["retrieval_outcome_count_known"], sum(known.values()))
+            self.assertEqual(wire["retrieval_context_attempts_observed"], complete_contexts)
+            self.assertEqual(
+                wire["retrieval_outcome_occurrences_complete"], complete_contexts == len(contexts)
+            )
             if wire["retrieval_outcome_occurrences_complete"]:
                 self.assertEqual(wire["retrieval_outcome_occurrences"], known)
             else:
