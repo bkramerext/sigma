@@ -353,10 +353,93 @@ with sync_playwright() as playwright:
 
     with page.expect_response(settings_put, timeout=15000):
         turns.fill(updated_turns)
+        turns.press("Tab")
     assert page.request.get(settings_url).json()["default_turn_limit"] == int(updated_turns)
+    expect(turns).to_be_enabled()
     with page.expect_response(settings_put, timeout=15000):
         turns.fill(initial_turns)
+        turns.press("Tab")
     assert page.request.get(settings_url).json()["default_turn_limit"] == int(initial_turns)
+    expect(turns).to_be_enabled()
+
+    # Transient invalid text is local, quiet, and never a persistence payload.
+    baseline = page.request.get(settings_url).json()
+    concurrent = dialog.locator("#sigma-global-concurrent")
+    duration = dialog.locator("#sigma-global-duration")
+    input_ceiling = dialog.locator("#sigma-global-input")
+    cost_ceiling = dialog.locator("#sigma-global-cost")
+    for field, invalid in (
+        (turns, ""),
+        (turns, "1201"),
+        (turns, "1.5"),
+        (concurrent, "11"),
+        (concurrent, ""),
+        (input_ceiling, "4095"),
+        (cost_ceiling, "101"),
+    ):
+        previous = field.input_value()
+        field.fill(invalid)
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+        field.press("Tab")
+        expect(field).to_have_value(previous)
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+    if not duration.get_attribute("readonly"):
+        previous_duration = duration.input_value()
+        duration.fill("")
+        duration.press("Tab")
+        expect(duration).to_have_value(previous_duration)
+
+    # Waiting past the autosave debounce must not save an empty required field.
+    turns.fill("")
+    page.wait_for_timeout(800)
+    expect(turns).to_have_value("")
+    expect(dialog.get_by_role("alert")).to_have_count(0)
+    assert page.request.get(settings_url).json() == baseline
+
+    # The exact screenshot failure: leave Limits with an invalid value and
+    # close from Preferences, while an independent valid change still saves.
+    dialog.get_by_role("tab", name="Preferences").click()
+    advanced = dialog.get_by_label("Show advanced Outcome details")
+    before_advanced = advanced.is_checked()
+    with page.expect_response(settings_put, timeout=15000):
+        advanced.set_checked(not before_advanced)
+        dialog.get_by_role("button", name="Close Settings").click()
+    expect(dialog).not_to_be_visible()
+    after = page.request.get(settings_url).json()
+    assert after["limits"] == baseline["limits"]
+    assert after["default_turn_limit"] == baseline["default_turn_limit"]
+    assert after["show_advanced_outcome_details"] != before_advanced
+    settings.click()
+    dialog = page.get_by_role("dialog", name="User Settings")
+    advanced = dialog.get_by_label("Show advanced Outcome details")
+    with page.expect_response(settings_put, timeout=15000):
+        advanced.set_checked(before_advanced)
+    dialog.get_by_role("tab", name="Limits").click()
+    expect(turns).to_be_enabled()
+
+    # Escape and X must flush a valid pending edit, but discard a bad one.
+    turns.fill(updated_turns)
+    with page.expect_response(settings_put, timeout=15000):
+        turns.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert page.request.get(settings_url).json()["default_turn_limit"] == int(updated_turns)
+    settings.click()
+    dialog = page.get_by_role("dialog", name="User Settings")
+    expect(turns).to_have_value(updated_turns)
+    turns.fill(initial_turns)
+    with page.expect_response(settings_put, timeout=15000):
+        dialog.get_by_role("button", name="Close Settings").click()
+    expect(dialog).not_to_be_visible()
+    settings.click()
+    dialog = page.get_by_role("dialog", name="User Settings")
+    expect(turns).to_have_value(initial_turns)
+    concurrent.fill("11")
+    dialog.get_by_role("button", name="Close Settings").click()
+    expect(dialog).not_to_be_visible()
+    assert page.request.get(settings_url).json() == baseline
+    settings.click()
+    dialog = page.get_by_role("dialog", name="User Settings")
+    expect(turns).to_have_value(initial_turns)
     for tab in ("Preferences", "Research Ethos", "Project Types"):
         dialog.get_by_role("tab", name=tab, exact=True).click()
         expect(dialog).to_be_visible()
@@ -365,6 +448,16 @@ with sync_playwright() as playwright:
     expect(common.locator(".pt-reference-toggle[aria-pressed='true']")).to_have_count(4)
     original = page.request.get(f"{FIXTURE_URL}/api/project-types").json()
     assert original["revision"]
+
+    # An incomplete custom type must not strand the entire Settings dialog.
+    dialog.get_by_role("button", name="New project type").click()
+    dialog.get_by_role("tab", name="Preferences").click()
+    dialog.get_by_role("button", name="Close Settings").click()
+    expect(dialog).not_to_be_visible()
+    assert page.request.get(f"{FIXTURE_URL}/api/project-types").json()["revision"] == original["revision"]
+    settings.click()
+    dialog = page.get_by_role("dialog", name="User Settings")
+    dialog.get_by_role("tab", name="Project Types").click()
 
     def project_types_put(response):
         return response.url.endswith("/api/project-types") and response.request.method == "PUT"
