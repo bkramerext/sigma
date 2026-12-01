@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -915,11 +916,47 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 }
                 os.environ.pop("OPENAI_API_KEY", None)
                 forbidden = AssertionError("Preparation must not dispatch or authorize")
+                real_start = sessions.start_session
+
+                async def preview_only_start(*args, **kwargs):
+                    # preview_bounded_arm delegates to the real start_session;
+                    # allow its explicit private preview marker, never a start.
+                    call = inspect.signature(real_start).bind(*args, **kwargs)
+                    call.apply_defaults()
+                    values = call.arguments
+                    preview = values["_bounded_preview"]
+                    self.assertIsInstance(preview, dict)
+                    self.assertEqual(
+                        set(preview),
+                        {"session_id", "model", "reasoning_effort", "deadline_at", "limits"},
+                    )
+                    self.assertEqual(values["expected_binding"], "api_key")
+                    self.assertIsNone(values["matched_arm_slot"])
+                    self.assertIsNone(values["_bounded_queued_capture"])
+                    self.assertFalse(values["browser_presence_required"])
+                    self.assertFalse(values["continue_using_saved_type_settings"])
+                    receipt, expected = values["_bounded_historical_restore"]
+                    self.assertEqual(receipt["sha256"], expected)
+                    self.assertEqual(preview["model"], MODEL)
+                    self.assertEqual(preview["reasoning_effort"], EFFORT)
+                    self.assertEqual(preview["deadline_at"], deadline)
+                    path = values["path"]
+                    self.assertTrue(Path(path).is_relative_to(root))
+                    before = sessions.read_session_snapshot(path)
+                    with patch.object(sessions, "_save", side_effect=forbidden) as save:
+                        result = await real_start(*args, **kwargs)
+                        save.assert_not_called()
+                    self.assertEqual(sessions.read_session_snapshot(path), before)
+                    self.assertEqual(result["id"], preview["session_id"])
+                    self.assertEqual(result["hard_budget_ledger"]["calls"], [])
+                    self.assertNotIn(bounded.KEY, result)
+                    return result
+
                 with (
                     patch.object(sessions, "_worker", side_effect=forbidden) as worker,
                     patch.object(sessions, "configuration", side_effect=forbidden) as discovery,
                     patch.object(sessions, "auth_context", side_effect=forbidden) as auth_context,
-                    patch.object(sessions, "start_session", side_effect=forbidden) as start,
+                    patch.object(sessions, "start_session", side_effect=preview_only_start) as start,
                     patch.object(bounded, "register_arm", side_effect=forbidden) as register,
                     patch.object(campaign, "initialize", side_effect=forbidden) as initialize,
                     patch.object(campaign, "claim_slot", side_effect=forbidden) as claim,
@@ -1304,9 +1341,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             reference = real_write(target, name, value)
                             writes.append(name)
                             if len(writes) == 16:
-                                clock.now.return_value = (
-                                    datetime.fromisoformat(deadline) + timedelta(seconds=1)
-                                )
+                                clock.now.return_value = datetime.fromisoformat(
+                                    deadline
+                                ) + timedelta(seconds=1)
                             return reference
 
                         with (
@@ -1505,11 +1542,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse((root / "campaign-journal.json").exists())
                     for key, ref in originals.items():
                         self.assertEqual(Path(ref["path"]).read_bytes(), originals_before[key])
+                    start.assert_awaited()
+                    self.assertGreaterEqual(start.await_count, 20)
                     for forbidden_port in (
                         worker,
                         discovery,
                         auth_context,
-                        start,
                         register,
                         initialize,
                         claim,

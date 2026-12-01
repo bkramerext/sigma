@@ -1,7 +1,11 @@
 # Historical calibration: local preparation (no provider calls)
 
-Use only the two genuine original historical exports. Four sealed cases are
-not required here. Preparation never grants permission, retrieves a key,
+For SIGMA developers and local research operators: use this provider-free
+utility to check two genuine historical exports and assemble unsigned inputs
+for the initial historical calibration. Four sealed cases are not required.
+After independent review and explicit authorization, see the companion
+[historical calibration runner](rq_historical_runner.md) for execution.
+ Preparation never grants permission, retrieves a key,
 authenticates people, starts a Session, initializes the campaign journal or
 dispatches a request. It does not produce research conclusions. Keep all
 originals, sidecars, artifacts, private hashes and identities local.

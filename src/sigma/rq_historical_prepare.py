@@ -877,7 +877,9 @@ class _PrivateParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _PrivateParser(description=__doc__)
+    parser = _PrivateParser(
+        description=__doc__, epilog="Operator guide: docs/evaluations/rq_historical_prepare.md"
+    )
     parser.add_argument("--action", choices=("check", "prepare"), required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--checkout-sha", required=True)
