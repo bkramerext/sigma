@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import unittest
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -23,12 +25,20 @@ import httpx
 from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
 
-from sigma import global_research_settings, project_bundle, project_types, rq_benchmarks, session_log
+from sigma import (
+    chatgpt_auth,
+    global_research_settings,
+    project_bundle,
+    project_types,
+    rq_benchmarks,
+    session_log,
+)
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as bounded
 from sigma import rq_campaign_budget as campaign
 from sigma import rq_live_calibration as live
-from sigma.projects import create_strategy, initialize_project, inspect_project
+from sigma import rq_local_empirical as local
+from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
 from sigma.research_budget import BudgetExceeded
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_case_adjudication import freeze_case
@@ -635,6 +645,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 )
                 positions = dict.fromkeys(STAGES, 0)
                 bindings = []
+                contexts = {}
                 for slot in protocol["slots"]:
                     key = slot["case_key"]
                     clone = clones[key][positions[key]]
@@ -676,6 +687,11 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         )
                     self.assertEqual(clone["preview"]["hard_budget_ledger"]["calls"], [])
                     bindings.append(binding)
+                    contexts[binding['slot_id']] = {
+                        **kwargs,
+                        'preview': clone['preview'],
+                        'history_projection': projection,
+                    }
                 self.assertEqual(positions, dict.fromkeys(STAGES, 4))
                 self.assertEqual(len({b["physical_slot_id"] for b in bindings}), 8)
                 self.assertEqual(len({b["restore_sha256"] for b in bindings}), 8)
@@ -685,6 +701,289 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         canonical_bytes(project_bundle.snapshot(stage["path"])), stage["raw"]
                     )
+                await self._exercise_actual_transport(
+                    root, protocol, cases, snapshots, bindings, contexts
+                )
+
+
+
+    async def _exercise_actual_transport(
+        self, root, protocol, cases, snapshots, bindings, contexts
+    ):
+        """Use real local authorization, registry, HTTP seam, raw custody and journal."""
+        journal = root / "campaign-journal.json"
+        allocations = [
+            {
+                "slot_id": binding["slot_id"],
+                "kind": "comparator" if binding["arm"] == "unaided_single_model" else "paired",
+                "binding_sha256": binding["sha256"],
+                "limits": binding["limits"],
+            }
+            for binding in bindings
+        ]
+        reviewers = ["synthetic-reviewer-one", "synthetic-reviewer-two"]
+        review_slots = {}
+        for reviewer in reviewers:
+            slot = rq_benchmarks.freeze({"reviewer": reviewer, "protocol": protocol["sha256"]})
+            binding_sha256 = rq_benchmarks.freeze({"synthetic_review_only": slot})
+            limits = dict(bindings[0]["base_limits"])
+            limits["call_limit"] = 1
+            allocations.append({
+                "slot_id": slot, "kind": "review", "binding_sha256": binding_sha256,
+                "limits": limits,
+            })
+            review_slots[slot] = {"binding_sha256": binding_sha256, "reviewer_id": reviewer}
+        plan = campaign.freeze_campaign(
+            allocations,
+            total_cost_nanos=40_000_000_000,
+            total_calls=sum(row["limits"]["call_limit"] for row in allocations),
+            total_input=sum(row["limits"]["input_token_limit"] for row in allocations),
+            total_output=sum(row["limits"]["total_output_token_limit"] for row in allocations),
+        )
+        custodian = "synthetic-independent-custodian"
+        custody_keys = (
+            "history_projection_sha256", "restore_sha256", "source_snapshot_sha256",
+            "custody_commitment_sha256", "starting_state_sha256", "access_sha256",
+        )
+        artifacts = {
+            "protocol": protocol,
+            "cases": cases,
+            "snapshots": snapshots,
+            "campaign": plan,
+            "bindings": {binding["slot_id"]: binding for binding in bindings},
+            "custody": {
+                "version": "rq-live-custody-v1",
+                "protocol_sha256": protocol["sha256"],
+                "custodian": custodian,
+                "slot_commitments": {
+                    binding["slot_id"]: {key: binding[key] for key in custody_keys}
+                    for binding in bindings
+                },
+            },
+            "pricing": {
+                "version": "rq-live-pricing-v1",
+                "models": {
+                    MODEL: {key: bindings[0]["limits"][key] for key in campaign.LIMITS[-2:]}
+                },
+                "reviewed_at": datetime.now(UTC).isoformat(),
+            },
+            "review_plan": {
+                "version": "rq-live-human-review-v1",
+                "protocol_sha256": protocol["sha256"],
+                "reviewers": reviewers,
+                "slots": review_slots,
+                "provider_mode": "human_only",
+            },
+        }
+        references = {}
+        for name, value in artifacts.items():
+            filename = f"{name}.json"
+            local.write_new(root, filename, value)
+            references[name] = {
+                "file": filename,
+                "sha256": hashlib.sha256((root / filename).read_bytes()).hexdigest(),
+            }
+        checkout = Path(__file__).resolve().parents[1]
+        manifest = {
+            "version": local.VERSION,
+            "mode": "bounded_live",
+            "checkout_sha": subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+            ).strip(),
+            "lock_sha256": hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest(),
+            "operator": "synthetic-operator-fixture",
+            "custodian": custodian,
+            "approved_at": datetime.now(UTC).isoformat(),
+            "credential_mode": "api_key",
+            "fallback": False,
+            "retry_unknown": False,
+            "protocol_sha256": protocol["sha256"],
+            "campaign_sha256": plan["sha256"],
+            "artifacts": references,
+        }
+        local.write_new(root, "authorization.json", manifest)
+        auth_raw = (root / "authorization.json").read_bytes()
+        auth_sha = hashlib.sha256(auth_raw).hexdigest()
+        observed, retained = local.load_authorization(root, checkout, "authorization.json", auth_sha)
+        self.assertEqual(observed, manifest)
+        self.assertEqual(retained, artifacts)
+        local.validate_protocol(observed, retained)
+        local.validate_manifest_roster(
+            observed, retained, root, bounded.credential_fingerprint("fixture-only-key")
+        )
+        campaign.initialize(journal, plan, plan["sha256"])
+        consent = {
+            "mode": "bounded_live",
+            "case_protocol_sha256": protocol["sha256"],
+            "authorization_sha256": auth_sha,
+            "campaign_sha256": plan["sha256"],
+        }
+        credential = {
+            "mode": "api_key", "identity": "api_key", "token": "fixture-only-key",
+            "status": "connected",
+        }
+        config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
+        results = []
+        observed_wires = []
+        for position, binding in enumerate(bindings[:3]):
+            identifier = binding["slot_id"]
+            directory = root / identifier
+            directory.mkdir(mode=0o700)
+            validation = {
+                **contexts[identifier],
+                "protocol": protocol,
+                "expected_protocol_sha256": protocol["sha256"],
+                "cases": cases,
+                "snapshots": snapshots,
+                "reviewer_seed": protocol["reviewer_seed"],
+                "authorization_bytes": auth_raw,
+                "expected_authorization_sha256": auth_sha,
+                "consent": consent,
+                "campaign_plan": plan,
+                "expected_campaign_sha256": plan["sha256"],
+            }
+            preview = validation["preview"]
+            calls = []
+            collision = None
+
+            async def invoke(journal_path, slot_directory, inputs):
+                args = {
+                    "journal": journal_path, "directory": slot_directory, "validation": inputs,
+                }
+                if binding["arm"] == "unaided_single_model":
+                    return await live.run_unaided_slot(binding, binding["sha256"], **args)
+                return await live.run_paired_slot(
+                    binding, binding["sha256"], **args,
+                    start_args={
+                        "path": preview["project_path"],
+                        "strategy_id": preview["strategy_ids"][0],
+                        "strategy_ids": preview["strategy_ids"],
+                        "idempotency_key": preview["idempotency_key"],
+                        "expected_project_id": preview["project_id"],
+                        "session_settings": preview["session_settings"],
+                    },
+                )
+
+            def handler(request):
+                nonlocal collision
+                payload = json.loads(request.content)
+                self.assertEqual(payload["model"], MODEL)
+                self.assertEqual(payload["reasoning"]["effort"], EFFORT)
+                self.assertLessEqual(
+                    payload["max_output_tokens"], binding["limits"]["output_tokens_per_call"]
+                )
+                self.assertNotIn("tools", payload)
+                state = json.loads(journal.read_bytes())
+                claim = state["claims"][identifier]
+                self.assertFalse(claim["terminal"])
+                call_id = claim["dispatched_call_ids"][-1]
+                self.assertNotIn(call_id, [row["call_id"] for row in calls])
+                self.assertIn(call_id, claim["reservations"])
+                name = (payload.get("text") or {}).get("format", {}).get("name")
+                if binding["arm"] == "unaided_single_model":
+                    self.assertIsNone(name)
+                    output = {"claim": "Synthetic independent result; not human-adjudicated."}
+                else:
+                    self.assertIn(name, ("research_investigator", "research_skeptic"))
+                    output = investigation(2) if name == "research_investigator" else skeptic(2)
+                response = provider_response(output)
+                response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
+                raw = canonical_bytes(response) + b"\n"
+                calls.append({
+                    "call_id": call_id, "name": name, "raw": raw,
+                    "wire_sha256": hashlib.sha256(request.content).hexdigest(),
+                })
+                if position == 2:
+                    # Actual transport reached after durable reservation. Fail the exclusive
+                    # response file write without patching admission or the capture function.
+                    collision = directory / (hashlib.sha256(call_id.encode()).hexdigest() + ".response")
+                    collision.write_bytes(b"existing-private-capture")
+                    collision.chmod(0o600)
+                return httpx.Response(200, content=raw, headers={"Content-Type": "application/json"})
+
+            with (
+                TemporaryDirectory() as auth_home,
+                patch.dict(os.environ, {
+                    "OPENAI_API_KEY": "fixture-only-key",
+                    "SIGMA_AUTH_HOME": auth_home,
+                    "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
+                }),
+                synthetic_transport(credential, config, handler),
+            ):
+                await chatgpt_auth.select("api_key")
+                if position == 0:
+                    original = journal.read_bytes()
+                    alternate = root / "alternate"
+                    alternate.mkdir(mode=0o700)
+                    alternate_journal = alternate / journal.name
+                    campaign.initialize(alternate_journal, plan, plan["sha256"])
+                    for name in ["authorization.json", *(row["file"] for row in references.values())]:
+                        shutil.copy2(root / name, alternate / name)
+                    alternate_directory = alternate / identifier
+                    alternate_directory.mkdir(mode=0o700)
+                    alternate_before = alternate_journal.read_bytes()
+                    with self.assertRaises((ValueError, ProjectError, OSError)):
+                        await invoke(alternate_journal, alternate_directory, validation)
+                    self.assertEqual(alternate_before, alternate_journal.read_bytes())
+                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(calls, [])
+                    for altered in (
+                        {**validation, "consent": {**consent, "mode": "mock_fixture_only"}},
+                        {**validation, "source_bytes": b"changed actual source"},
+                        {**validation, "expected_authorization_sha256": "0" * 64},
+                    ):
+                        with self.assertRaises((ValueError, ProjectError)):
+                            await invoke(journal, directory, altered)
+                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(calls, [])
+                    self.assertFalse(list(directory.iterdir()))
+                if position < 2:
+                    result = await invoke(journal, directory, validation)
+                    results.append(result)
+                    self.assertFalse(result["scientific_result_accepted"])
+                    expected_count = 1 if binding["arm"] == "unaided_single_model" else 2
+                    self.assertEqual(len(calls), expected_count)
+                    claim = json.loads(journal.read_bytes())["claims"][identifier]
+                    self.assertTrue(claim["terminal"])
+                    self.assertEqual(len(claim["captures"]), expected_count)
+                    for call in calls:
+                        name = hashlib.sha256(call["call_id"].encode()).hexdigest()
+                        self.assertEqual((directory / (name + ".response")).read_bytes(), call["raw"])
+                    before_replay = journal.read_bytes()
+                    with self.assertRaises((ValueError, ProjectError, OSError)):
+                        await invoke(journal, directory, validation)
+                    self.assertEqual(before_replay, journal.read_bytes())
+                    self.assertEqual(len(calls), expected_count)
+                    observed_wires.extend(calls)
+                else:
+                    try:
+                        result = await invoke(journal, directory, validation)
+                    except (ValueError, ProjectError, OSError):
+                        pass
+                    else:
+                        self.assertFalse(result["scientific_result_accepted"])
+                    self.assertEqual(len(calls), 1)
+                    self.assertIsNotNone(collision)
+                    assert collision is not None
+                    self.assertEqual(collision.read_bytes(), b"existing-private-capture")
+                    state = json.loads(journal.read_bytes())
+                    self.assertTrue(state["stopped"])
+                    claim = state["claims"][identifier]
+                    self.assertEqual(len(claim["dispatched_call_ids"]), 1)
+                    self.assertNotIn(calls[0]["call_id"], claim["captures"])
+                    if claim["terminal"]:
+                        self.assertIsNone(claim["accounting"]["reported_tokens"])
+                        self.assertGreater(claim["accounting"]["held_tokens"], 0)
+                    else:
+                        self.assertIsNone(claim["accounting"])
+        self.assertEqual({row["version"] for row in results}, {
+            "rq-live-paired-v1", "rq-live-unaided-v1",
+        })
+        self.assertEqual(len(observed_wires), 3)
+        report = campaign.campaign_report(journal, plan, plan["sha256"])
+        self.assertTrue(report["stopped"])
+        self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
+        self.assertIsNone(report["groups"]["review"]["reported_tokens"])
 
 
 if __name__ == "__main__":

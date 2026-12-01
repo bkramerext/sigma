@@ -459,6 +459,115 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue(report["stopped"])
         self.assertIsNone(report["groups"]["review"]["reported_tokens"])
 
+    def live_boundary_fixture(self, ledger):
+        # This synthetic context exercises actual receipt/gate/observer ports,
+        # never the authorized runner, provider, or a positive admission gate.
+        from sigma import rq_bounded_admission as bounded
+
+        directory = self.path.parent / "slot"
+        directory.mkdir(mode=0o700)
+        state = {
+            "binding": {
+                "slot_id": "1",
+                "sha256": "1" * 64,
+                "physical_slot_id": "physical",
+            },
+            "journal": self.path,
+            "plan": self.plan,
+            "plan_sha256": self.digest,
+            "authorization_sha256": "a" * 64,
+            "directory": directory,
+            "receipts": [],
+            "capture_failed": False,
+        }
+        record = {
+            bounded.KEY: {
+                "slot_id": "physical",
+                "live_binding_sha256": "1" * 64,
+                "manifest_digest": "a" * 64,
+            },
+            "hard_budget_ledger": ledger,
+        }
+        campaign.claim_slot(*self.args(1, ledger))
+        return state, record
+
+    def test_live_ports_exact_bytes_and_terminal_reader(self):
+        from sigma import rq_live_calibration as live
+
+        ledger = self.ledger()
+        state, record = self.live_boundary_fixture(ledger)
+        raw = b' { "id": "wire", "usage": {"input_tokens": 10, "output_tokens": 20} }\n'
+        with live._activate(state):
+            self.reserve(ledger, "first")
+            live.gate_live_dispatch(record, "first")
+            live.capture_live_receipt("first", raw, 200)
+            settle_after_response(ledger, call_id="first", input_tokens=10, output_tokens=20)
+            live.observe_saved_live_budget(record)
+        filename = hashlib.sha256(b"first").hexdigest()
+        self.assertEqual((state["directory"] / (filename + ".response")).read_bytes(), raw)
+        receipt = json.loads((state["directory"] / (filename + ".receipt.json")).read_bytes())
+        self.assertEqual(receipt["sha256"], hashlib.sha256(raw).hexdigest())
+        accounting = live._reconcile(state, ledger)
+        self.assertEqual(accounting["reported_tokens"], 30)
+        saved = self.path.read_bytes()
+        self.assertEqual(
+            campaign.read_reconciled_slot(*self.args(1, ledger), state["receipts"]), accounting
+        )
+        self.assertEqual(self.path.read_bytes(), saved)
+
+    def test_live_capture_collision_fences_sibling_and_preserves_hold(self):
+        from sigma import rq_bounded_admission as bounded
+        from sigma import rq_live_calibration as live
+
+        ledger = self.ledger()
+        state, record = self.live_boundary_fixture(ledger)
+        with live._activate(state):
+            self.reserve(ledger, "first")
+            live.gate_live_dispatch(record, "first")
+            self.reserve(ledger, "sibling", concurrent=True)
+            live.gate_live_dispatch(record, "sibling")
+            filename = hashlib.sha256(b"first").hexdigest()
+            collision = state["directory"] / (filename + ".response")
+            collision.write_bytes(b"prior evidence")
+            collision.chmod(0o600)
+            with self.assertRaises(FileExistsError):
+                live.capture_live_receipt("first", b"replacement", 200)
+            self.assertTrue(state["capture_failed"])
+            self.assertEqual(collision.read_bytes(), b"prior evidence")
+            self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+            with self.assertRaises(bounded.BoundedDispatchDenied):
+                live.gate_live_dispatch(record, "sibling")
+            mark_unknown(ledger, call_id="first")
+            live.observe_saved_live_budget(record)
+        accounting = live._reconcile(state, ledger)
+        self.assertEqual(accounting["unknown_or_reserved_calls"], 2)
+        self.assertGreater(accounting["held_tokens"], 0)
+        self.assertIsNone(accounting["reported_tokens"])
+        self.assertEqual(ledger["calls"][1]["status"], "reserved")
+        with self.assertRaises(BudgetExceeded):
+            campaign.claim_slot(*self.args(2, self.ledger(2)))
+
+    def test_live_observer_fences_mutated_settlement(self):
+        from sigma import rq_bounded_admission as bounded
+        from sigma import rq_live_calibration as live
+
+        ledger = self.ledger()
+        state, record = self.live_boundary_fixture(ledger)
+        raw = b'{"id":"wire","usage":{"input_tokens":10,"output_tokens":20}}'
+        with live._activate(state):
+            self.reserve(ledger, "first")
+            live.gate_live_dispatch(record, "first")
+            live.capture_live_receipt("first", raw, 200)
+            settle_after_response(ledger, call_id="first", input_tokens=10, output_tokens=20)
+            live.observe_saved_live_budget(record)
+            self.reserve(ledger, "sibling")
+            ledger["calls"][0]["cost_bound_usd"] = 0.0
+            with self.assertRaises(BudgetExceeded):
+                live.observe_saved_live_budget(record)
+            with self.assertRaises(bounded.BoundedDispatchDenied):
+                live.gate_live_dispatch(record, "sibling")
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
     def test_binding_and_ledger_drift(self):
         ledger = self.ledger()
         ledger["total_output_token_limit"] = 33

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import stat
 import subprocess
@@ -135,6 +136,7 @@ def load_authorization(
             "cases",
             "snapshots",
             "campaign",
+            "bindings",
             "custody",
             "review_plan",
             "pricing",
@@ -185,14 +187,149 @@ def validate_protocol(manifest: dict[str, Any], artifacts: dict[str, Any]) -> No
     _require(any(row["kind"] == "review" for row in campaign["slots"]))
 
 
+def validate_manifest_roster(
+    manifest: dict[str, Any],
+    artifacts: dict[str, Any],
+    root: Path,
+    credential_digest: str,
+) -> None:
+    """Cross-check the complete frozen roster, not custody authentication.
+
+    The live runner must still rebuild the selected binding from actual
+    restored records and raw source/access/custody bytes before dispatch.
+    """
+    from datetime import datetime
+
+    from sigma.rq_benchmarks import freeze
+
+    _require(_digest(credential_digest))
+    protocol, campaign = artifacts["protocol"], artifacts["campaign"]
+    bindings, custody = artifacts["bindings"], artifacts["custody"]
+    pricing, review = artifacts["pricing"], artifacts["review_plan"]
+    slots = protocol["slots"]
+    by_slot = {slot["slot_id"]: slot for slot in slots}
+    _require(isinstance(bindings, dict) and set(bindings) == set(by_slot))
+    execution = [row for row in campaign["slots"] if row["kind"] != "review"]
+    reviews = [row for row in campaign["slots"] if row["kind"] == "review"]
+    _require([row["slot_id"] for row in execution] == [row["slot_id"] for row in slots])
+    _require(
+        isinstance(custody, dict)
+        and set(custody) == {"version", "protocol_sha256", "custodian", "slot_commitments"}
+        and custody["version"] == "rq-live-custody-v1"
+        and custody["protocol_sha256"] == manifest["protocol_sha256"]
+        and custody["custodian"] == manifest["custodian"]
+        and isinstance(custody["slot_commitments"], dict)
+        and set(custody["slot_commitments"]) == set(by_slot)
+    )
+    _require(
+        isinstance(pricing, dict)
+        and set(pricing) == {"version", "models", "reviewed_at"}
+        and pricing["version"] == "rq-live-pricing-v1"
+        and isinstance(pricing["models"], dict)
+        and datetime.fromisoformat(pricing["reviewed_at"]).tzinfo is not None
+    )
+    _require(
+        isinstance(review, dict)
+        and set(review) == {"version", "protocol_sha256", "reviewers", "slots", "provider_mode"}
+        and review["version"] == "rq-live-human-review-v1"
+        and review["protocol_sha256"] == manifest["protocol_sha256"]
+        and review["provider_mode"] == "human_only"
+        and isinstance(review["reviewers"], list)
+        and len(review["reviewers"]) >= 2
+        and all(isinstance(x, str) and bool(x.strip()) for x in review["reviewers"])
+        and len(set(review["reviewers"])) == len(review["reviewers"])
+        and isinstance(review["slots"], dict)
+        and bool(reviews)
+        and set(review["slots"]) == {row["slot_id"] for row in reviews}
+    )
+    for row in reviews:
+        assigned = review["slots"][row["slot_id"]]
+        _require(
+            isinstance(assigned, dict)
+            and set(assigned) == {"binding_sha256", "reviewer_id"}
+            and assigned["binding_sha256"] == row["binding_sha256"]
+            and assigned["reviewer_id"] in review["reviewers"]
+        )
+    custody_keys = (
+        "history_projection_sha256",
+        "restore_sha256",
+        "source_snapshot_sha256",
+        "custody_commitment_sha256",
+        "starting_state_sha256",
+        "access_sha256",
+    )
+    models: set[str] = set()
+    physical: set[str] = set()
+    matched: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+    for allocation in execution:
+        identifier = allocation["slot_id"]
+        slot, binding = by_slot[identifier], bindings[identifier]
+        _require(
+            isinstance(binding, dict)
+            and binding["mode"] == "bounded_live"
+            and binding["slot_id"] == identifier
+            and binding["sha256"] == allocation["binding_sha256"]
+            and freeze({k: v for k, v in binding.items() if k != "sha256"})
+            == binding["sha256"]
+            and binding["limits"] == allocation["limits"]
+            and binding["credential_digest"] == credential_digest
+            and binding["campaign_journal"] == str(root / "campaign-journal.json")
+            and binding["arm"] == slot["arm"]
+            and binding["physical_slot_id"] not in physical
+        )
+        physical.add(binding["physical_slot_id"])
+        for key in (
+            "case_sha256",
+            "starting_state_sha256",
+            "source_snapshot_sha256",
+            "access_sha256",
+            "custody_commitment_sha256",
+            "snapshot_sha256",
+        ):
+            if key in slot:
+                _require(binding[key] == slot[key])
+        _require(all(_digest(binding[key]) for key in custody_keys))
+        _require(
+            custody["slot_commitments"][identifier] == {key: binding[key] for key in custody_keys}
+        )
+        model = binding["model"]
+        _require(isinstance(model, str) and bool(model.strip()))
+        models.add(model)
+        rates = pricing["models"][model]
+        rate_keys = {"input_price_per_million", "output_price_per_million"}
+        _require(isinstance(rates, dict) and set(rates) == rate_keys)
+        for key in rate_keys:
+            rate = rates[key]
+            _require(
+                type(rate) in (int, float)
+                and math.isfinite(rate)
+                and rate > 0
+                and rate == binding["limits"][key]
+            )
+        pair = (slot["case_key"], slot["block"], slot.get("contrast"))
+        match = (
+            model,
+            binding["reasoning_effort"],
+            binding["limits"]["output_tokens_per_call"],
+            binding["limits"]["input_price_per_million"],
+            binding["limits"]["output_price_per_million"],
+        )
+        _require(matched.setdefault(pair, match) == match)
+    _require(set(pricing["models"]) == models)
+
+
 async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[str, Any]:
     manifest, artifacts = load_authorization(root, checkout, name, digest)
     validate_protocol(manifest, artifacts)
-    from sigma import chat, chatgpt_auth
+    from sigma import chat, chatgpt_auth, rq_bounded_admission
 
     chat.require_local_supervisor_wire_transport()
     _require((await chatgpt_auth.preferences())["mode"] == "api_key")
-    _require(bool(os.environ.get("OPENAI_API_KEY", "").strip()))
+    token = os.environ.get("OPENAI_API_KEY", "").strip()
+    _require(bool(token))
+    validate_manifest_roster(
+        manifest, artifacts, root, rq_bounded_admission.credential_fingerprint(token)
+    )
     _require(os.environ.get("SIGMA_RQ_BOUNDED_ARMS_ENABLED") != "1")
     return {
         "version": VERSION,
@@ -203,6 +340,7 @@ async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[
         "launch_authorized": False,
         "custody_authenticated": False,
         "campaign_plan_rebuilt": True,
+        "manifest_roster_cross_checked": True,
         "campaign_enforcement_verified": False,
         "status": "NO_GO_PENDING_LIVE_ADMISSION_AND_CAMPAIGN_VALIDATION",
     }
