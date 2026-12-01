@@ -827,7 +827,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     for identifier in reviewers
                 }
                 review_limits = {**expected_limits, "call_limit": 1, "cost_limit_usd": 0.8}
-                runtime = {
+                runtime: dict[str, Any] = {
                     "model": MODEL,
                     "reasoning_effort": EFFORT,
                     "session_settings": SETTINGS,
@@ -838,7 +838,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     "schedule_seconds": [1] * 8,
                     "contingency_seconds": 5,
                 }
-                specification = {
+                specification: dict[str, Any] = {
                     "version": prepare.VERSION,
                     "stages": {
                         key: record_ref(key + "-input.json", value)
@@ -857,7 +857,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                                 "case_key": key,
                                 "block": block,
                                 "primary": reviewers[0],
-                                "secondary": reviewers[1] if key == STAGES[0] and block == 1 else None,
+                                "secondary": (
+                                    reviewers[1] if key == STAGES[0] and block == 1 else None
+                                ),
                             }
                             for key in STAGES
                             for block in (1, 2)
@@ -878,7 +880,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 checkout = Path(__file__).resolve().parents[1]
                 head = (
                     await asyncio.to_thread(
-                        subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout,
+                        subprocess.check_output,
+                        ["git", "rev-parse", "HEAD"],
+                        cwd=checkout,
                         text=True,
                     )
                 ).strip()
@@ -888,15 +892,15 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 os.environ.pop("OPENAI_API_KEY", None)
                 forbidden = AssertionError("Preparation must not dispatch or authorize")
                 with (
-                    patch.object(sessions, "_worker", side_effect=forbidden),
-                    patch.object(sessions, "configuration", side_effect=forbidden),
-                    patch.object(sessions, "auth_context", side_effect=forbidden),
-                    patch.object(sessions, "start_session", side_effect=forbidden),
-                    patch.object(bounded, "register_arm", side_effect=forbidden),
-                    patch.object(campaign, "initialize", side_effect=forbidden),
-                    patch.object(campaign, "claim_slot", side_effect=forbidden),
-                    patch.object(live, "run_paired_slot", side_effect=forbidden),
-                    patch.object(live, "run_unaided_slot", side_effect=forbidden),
+                    patch.object(sessions, "_worker", side_effect=forbidden) as worker,
+                    patch.object(sessions, "configuration", side_effect=forbidden) as discovery,
+                    patch.object(sessions, "auth_context", side_effect=forbidden) as auth_context,
+                    patch.object(sessions, "start_session", side_effect=forbidden) as start,
+                    patch.object(bounded, "register_arm", side_effect=forbidden) as register,
+                    patch.object(campaign, "initialize", side_effect=forbidden) as initialize,
+                    patch.object(campaign, "claim_slot", side_effect=forbidden) as claim,
+                    patch.object(live, "run_paired_slot", side_effect=forbidden) as paired,
+                    patch.object(live, "run_unaided_slot", side_effect=forbidden) as comparator,
                 ):
                     async def invoke(ref, *, action="prepare", run_root=root, files=originals):
                         return await prepare.prepare_historical(
@@ -904,11 +908,18 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         )
 
                     cli_args = [
-                        "--root", str(root), "--checkout-sha", head,
-                        "--pre-stagnation", originals[STAGES[0]]["path"],
-                        "--pre-sha256", originals[STAGES[0]]["sha256"],
-                        "--blocked", originals[STAGES[1]]["path"],
-                        "--blocked-sha256", originals[STAGES[1]]["sha256"],
+                        "--root",
+                        str(root),
+                        "--checkout-sha",
+                        head,
+                        "--pre-stagnation",
+                        originals[STAGES[0]]["path"],
+                        "--pre-sha256",
+                        originals[STAGES[0]]["sha256"],
+                        "--blocked",
+                        originals[STAGES[1]]["path"],
+                        "--blocked-sha256",
+                        originals[STAGES[1]]["sha256"],
                     ]
                     # First invocation needs no reviewer, model, key or invented case.
                     with redirect_stdout(io.StringIO()) as output:
@@ -948,12 +959,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         **stage_inputs[key],
                         "source": raw_ref("changed-source.bin", b"changed original source"),
                     }
-                    evaluator = local._json(
-                        local.read_artifact(root, **{
-                            "name": stage_inputs[key]["evaluator"]["file"],
-                            "expected_sha256": stage_inputs[key]["evaluator"]["sha256"],
-                        })
-                    )
+                    evaluator = prepare._json_ref(root, stage_inputs[key]["evaluator"])
                     wrong_evaluator = {
                         **stage_inputs[key],
                         "evaluator": record_ref(
@@ -979,33 +985,43 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         {
                             **runtime,
                             "expected_limits": {
-                                **expected_limits, "input_price_per_million": 0,
+                                **expected_limits,
+                                "input_price_per_million": 0,
                             },
                         },
                     )
                     for index, bad in enumerate(bad_runtime):
                         with self.assertRaises((ValueError, KeyError)):
-                            await invoke(record_ref(
-                                f"wrong-runtime-{index}.json", {**specification, "runtime": bad}
-                            ))
-                    for index, bad in enumerate((
-                        {
+                            await invoke(
+                                record_ref(
+                                    f"wrong-runtime-{index}.json", {**specification, "runtime": bad}
+                                )
+                            )
+                    for index, bad in enumerate(
+                        (
+                            {
                             **specification,
                             "review": {
-                                **specification["review"], "consents": {},
+                                **specification["review"],
+                                "consents": {},
                             },
                         },
                         {
                             **specification,
                             "review": {
-                                **specification["review"], "producers": [reviewers[0]],
+                                **specification["review"],
+                                "producers": [reviewers[0]],
                             },
                         },
                         {
                             **specification,
-                            "campaign": {**specification["campaign"], "total_cost_nanos": 41_000_000_000},
+                            "campaign": {
+                                **specification["campaign"],
+                                "total_cost_nanos": 41_000_000_000,
+                            },
                         },
-                    )):
+                        )
+                    ):
                         with self.assertRaises(ValueError):
                             await invoke(record_ref(f"wrong-phase-{index}.json", bad))
                     self.assertFalse((root / "prepare-projects").exists())
@@ -1013,9 +1029,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     # failure must be rejected by the actual projection, not just a hash.
                     bad_root = root / "wrong-projection"
                     bad_root.mkdir(mode=0o700)
-                    bad_inventory = local._json(
-                        prepare._ref(root, stage_inputs[key]["inventory"])
-                    )
+                    bad_inventory = prepare._json_ref(root, stage_inputs[key]["inventory"])
                     self.assertTrue(bad_inventory["prior_session_failures"])
                     bad_inventory["prior_session_failures"] = []
                     bad_input = {
@@ -1036,9 +1050,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(bad_ref, run_root=bad_root)
                     self.assertFalse((bad_root / "unsigned-preparation.json").exists())
 
-                    draft = await invoke(record_ref(
-                        "draft-input.json", {**specification, "credential_digest": None}
-                    ))
+                    draft = await invoke(
+                        record_ref("draft-input.json", {**specification, "credential_digest": None})
+                    )
                     self.assertEqual(draft["status"], "NO_GO_INPUTS_OR_APPROVAL_PENDING")
                     self.assertIn("credential_digest", draft["missing"])
                     self.assertTrue((root / "draft-protocol.json").is_file())
@@ -1048,8 +1062,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         result = await asyncio.to_thread(
                             prepare.main,
                             [
-                                "--action", "prepare", *cli_args,
-                                "--spec", spec_ref["file"], "--spec-sha256", spec_ref["sha256"],
+                                "--action",
+                                "prepare",
+                                *cli_args,
+                                "--spec",
+                                spec_ref["file"],
+                                "--spec-sha256",
+                                spec_ref["sha256"],
                             ],
                         )
                     self.assertEqual(result, 0)
@@ -1078,8 +1097,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         protocol,
                         freeze_case_protocol(
-                            "historical_calibration", artifacts["cases"],
-                            snapshots=artifacts["snapshots"], reviewer_seed=17,
+                            "historical_calibration",
+                            artifacts["cases"],
+                            snapshots=artifacts["snapshots"],
+                            reviewer_seed=17,
                         ),
                     )
                     self.assertEqual(len(unsigned["slots"]), 8)
@@ -1148,6 +1169,18 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse((root / "campaign-journal.json").exists())
                     for key, ref in originals.items():
                         self.assertEqual(Path(ref["path"]).read_bytes(), originals_before[key])
+                    for forbidden_port in (
+                        worker,
+                        discovery,
+                        auth_context,
+                        start,
+                        register,
+                        initialize,
+                        claim,
+                        paired,
+                        comparator,
+                    ):
+                        forbidden_port.assert_not_called()
 
     async def _exercise_roster(self, *, fault: bool, ambiguous: bool = False):
         """Actual historical I/S fixtures and complete case/physical allocation roster.

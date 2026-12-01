@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -99,9 +100,7 @@ def _original(reference: Record) -> bytes:
     path = Path(reference["path"])
     _require(path.is_absolute() and path.resolve(strict=True) == path)
     _require(local._digest(reference["sha256"]))
-    with os.fdopen(
-        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-    ) as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         _require(
             stat.S_ISREG(info.st_mode)
@@ -112,8 +111,7 @@ def _original(reference: Record) -> bytes:
         )
         raw = stream.read(MAX_ORIGINAL_BYTES + 1)
     _require(
-        len(raw) <= MAX_ORIGINAL_BYTES
-        and hashlib.sha256(raw).hexdigest() == reference["sha256"]
+        len(raw) <= MAX_ORIGINAL_BYTES and hashlib.sha256(raw).hexdigest() == reference["sha256"]
     )
     return raw
 
@@ -151,9 +149,19 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
     _keys(
         data,
         {
-            "stage", "original_sha256", "project_id", "boundary_session_id",
-            "boundary_session_sha256", "strategy_id", "inventory", "starting",
-            "access", "source", "custody", "evaluator", "scientific_sidecar",
+            "stage",
+            "original_sha256",
+            "project_id",
+            "boundary_session_id",
+            "boundary_session_sha256",
+            "strategy_id",
+            "inventory",
+            "starting",
+            "access",
+            "source",
+            "custody",
+            "evaluator",
+            "scientific_sidecar",
         },
     )
     _require(data["stage"] == key and data["original_sha256"] == expected)
@@ -182,9 +190,12 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
     _require(
         access.get("mode") == "bounded_live"
         and hashlib.sha256(source).hexdigest() == access.get("source_sha256")
-        and access["source_sha256"] == freeze(
-            {"methodology": starting["research_method_sources"],
-             "uploaded": starting["uploaded_project_evidence"]}
+        and access["source_sha256"]
+        == freeze(
+            {
+                "methodology": starting["research_method_sources"],
+                "uploaded": starting["uploaded_project_evidence"],
+            }
         )
     )
     case = None
@@ -193,8 +204,13 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
         _keys(
             evaluator,
             {
-                "version", "stage", "case_id", "evaluator_id", "objective",
-                "advances", "scientific_sidecar_sha256",
+                "version",
+                "stage",
+                "case_id",
+                "evaluator_id",
+                "objective",
+                "advances",
+                "scientific_sidecar_sha256",
             },
         )
         sidecar = _ref(root, data["scientific_sidecar"])
@@ -238,8 +254,14 @@ def _runtime(value: Record) -> None:
     _keys(
         value,
         {
-            "model", "reasoning_effort", "session_settings", "total_output_token_limit",
-            "deadline_at", "expected_limits", "pricing_reviewed_at", "schedule_seconds",
+            "model",
+            "reasoning_effort",
+            "session_settings",
+            "total_output_token_limit",
+            "deadline_at",
+            "expected_limits",
+            "pricing_reviewed_at",
+            "schedule_seconds",
             "contingency_seconds",
         },
     )
@@ -303,6 +325,19 @@ def _restore(raw: bytes, expected: str, destination: Path) -> Record:
 
 async def _preview(stage: Record, runtime: Record, destination: Path) -> Record:
     receipt = _restore(stage["raw"], stage["original_sha256"], destination)
+    # Preserve the explicit original strategy roster. Do not guess a capability
+    # or substitute a single strategy for a historical multi-strategy input.
+    selected = [row["id"] for row in stage["starting"]["strategies"]]
+    _require(
+        bool(selected)
+        and len(set(selected)) == len(selected)
+        and selected[0] == stage["data"]["strategy_id"]
+    )
+    selection: Record = {}
+    if "strategy_ids" in inspect.signature(sessions.preview_bounded_arm).parameters:
+        selection["strategy_ids"] = selected
+    else:
+        _require(len(selected) == 1)
     preview = await sessions.preview_bounded_arm(
         str(destination),
         stage["data"]["strategy_id"],
@@ -316,6 +351,7 @@ async def _preview(stage: Record, runtime: Record, destination: Path) -> Record:
         total_output_token_limit=runtime["total_output_token_limit"],
         historical_restore_receipt=receipt,
         expected_restore_sha256=receipt["sha256"],
+        **selection,
     )
     inventory = restore._rebind(stage["inventory"], receipt["identity_mapping"])
     projection = history.freeze_history_projection(
@@ -331,7 +367,8 @@ async def _preview(stage: Record, runtime: Record, destination: Path) -> Record:
     live._verify_profile("paired_control", preview, None)
     ledger = preview["hard_budget_ledger"]
     _require(
-        preview["model"] == runtime["model"]
+        preview["strategy_ids"] == selected
+        and preview["model"] == runtime["model"]
         and preview["reasoning_effort"] == runtime["reasoning_effort"]
         and preview["mode"] == preview["funding_source"] == "api_key"
         and preview["cloud_sponsored"] is False
@@ -373,17 +410,16 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
     )
     for reviewer in reviewers:
         consent = _json_ref(root, spec["consents"][reviewer])
-        _require(
-            freeze(consent) == freeze({
-                "version": "rq-historical-review-consent-v1",
-                "reviewer_id": reviewer,
-                "phase": "historical_calibration",
-                "qualified": True,
-                "independent": True,
-                "prior_answer_exposure": False,
-                "consents": True,
-            })
-        )
+        expected = {
+            "version": "rq-historical-review-consent-v1",
+            "reviewer_id": reviewer,
+            "phase": "historical_calibration",
+            "qualified": True,
+            "independent": True,
+            "prior_answer_exposure": False,
+            "consents": True,
+        }
+        _require(freeze(consent) == freeze(expected))
     _keys(spec["limits"], set(campaign.LIMITS))
     new_ledger(**spec["limits"], strict_output_cap=True)
     _require(spec["limits"]["call_limit"] == 1)
@@ -473,8 +509,12 @@ async def prepare_historical(
             _require(not Path(originals[key]["path"]).is_relative_to(checkout.resolve()))
             raw[key] = _original(originals[key])
     for name in (
-        "authorization.json", "run-spec.json", "campaign-journal.json",
-        "campaign-journal.json.lock", "historical-run.lock", "unsigned-preparation.json",
+        "authorization.json",
+        "run-spec.json",
+        "campaign-journal.json",
+        "campaign-journal.json.lock",
+        "historical-run.lock",
+        "unsigned-preparation.json",
     ):
         _require(not os.path.lexists(root / name))
     spec = _json_ref(root, specification) if specification is not None else None
@@ -485,8 +525,14 @@ async def prepare_historical(
         _keys(
             spec,
             {
-                "version", "stages", "runtime", "credential_digest", "custodian",
-                "reviewer_seed", "review", "campaign",
+                "version",
+                "stages",
+                "runtime",
+                "credential_digest",
+                "custodian",
+                "reviewer_seed",
+                "review",
+                "campaign",
             },
         )
         _require(spec["version"] == VERSION)
@@ -539,14 +585,19 @@ async def prepare_historical(
                         local.write_new(root, name + "-" + key + "-receipt.json", receipt)
                         status[key] = "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"
         if (
-            action == "prepare" and len(stages) == 2 and runtime is not None
+            action == "prepare"
+            and len(stages) == 2
+            and runtime is not None
             and all(stages[key]["case"] is not None for key in STAGES)
-            and spec is not None and type(spec["reviewer_seed"]) is int
+            and spec is not None
+            and type(spec["reviewer_seed"]) is int
         ):
             cases = {key: stages[key]["case"] for key in STAGES}
             snapshots = {key: originals[key]["sha256"] for key in STAGES}
             protocol = freeze_case_protocol(
-                "historical_calibration", cases, snapshots=snapshots,
+                "historical_calibration",
+                cases,
+                snapshots=snapshots,
                 reviewer_seed=spec["reviewer_seed"],
             )
             for key, value in (("protocol", protocol), ("cases", cases), ("snapshots", snapshots)):
@@ -565,8 +616,22 @@ async def prepare_historical(
     _require(
         type(caps["total_cost_nanos"]) is int and 0 < caps["total_cost_nanos"] <= 40_000_000_000
     )
-    _require(sum(campaign._nanos(row["limits"]["cost_limit_usd"])
-                 for row in review_allocations) <= 8_000_000_000)
+    review_cost = sum(
+        campaign._nanos(row["limits"]["cost_limit_usd"]) for row in review_allocations
+    )
+    _require(review_cost <= 8_000_000_000)
+    base_limits = runtime["expected_limits"]
+    proposed = {
+        "total_cost_nanos": 8 * campaign._nanos(base_limits["cost_limit_usd"]) + review_cost,
+        "total_calls": 4 * base_limits["call_limit"] + 4
+        + sum(row["limits"]["call_limit"] for row in review_allocations),
+        "total_input": 8 * base_limits["input_token_limit"]
+        + sum(row["limits"]["input_token_limit"] for row in review_allocations),
+        "total_output": 4 * base_limits["total_output_token_limit"]
+        + 4 * base_limits["output_tokens_per_call"]
+        + sum(row["limits"]["total_output_token_limit"] for row in review_allocations),
+    }
+    _require(all(type(caps[key]) is int and caps[key] >= used for key, used in proposed.items()))
     for name in _ARTIFACTS:
         _require(not os.path.lexists(root / (name + ".json")))
     for slot in protocol["slots"]:
@@ -603,14 +668,17 @@ async def prepare_historical(
                 restore_receipt=receipt,
                 expected_restore_sha256=receipt["sha256"],
             )
-            match = freeze({"controls": binding["controls_sha256"],
-                            "limits": binding["base_limits"]})
+            match = freeze(
+                {"controls": binding["controls_sha256"], "limits": binding["base_limits"]}
+            )
             _require(controls.setdefault(slot["case_key"], match) == match)
             if slot["arm"] == "unaided_single_model":
                 ledger = new_ledger(**binding["limits"], strict_output_cap=True)
                 wire = live._unaided_wire(binding, stage["starting"])
                 reserve_before_dispatch(
-                    ledger, call_id="offline-check", request_body=wire,
+                    ledger,
+                    call_id="offline-check",
+                    request_body=wire,
                     output_token_reservation=binding["limits"]["output_tokens_per_call"],
                 )
                 comparator_reserves += 1
@@ -625,19 +693,28 @@ async def prepare_historical(
                 }
             )
     for field in (
-        "project_id", "project_path", "session_id", "idempotency_key",
-        "physical_slot_id", "restore_sha256", "preview_sha256",
+        "project_id",
+        "project_path",
+        "session_id",
+        "idempotency_key",
+        "physical_slot_id",
+        "restore_sha256",
+        "preview_sha256",
     ):
         _require(len({row[field] for row in bindings.values()}) == 8)
     _require(comparator_reserves == 4)
     _require(
-        sum(campaign._nanos(row["limits"]["cost_limit_usd"])
-            for row in treatment_allocations) <= 32_000_000_000
+        sum(campaign._nanos(row["limits"]["cost_limit_usd"]) for row in treatment_allocations)
+        <= 32_000_000_000
     )
     plan = campaign.freeze_campaign(treatment_allocations + review_allocations, **caps)
     custody_keys = (
-        "history_projection_sha256", "restore_sha256", "source_snapshot_sha256",
-        "custody_commitment_sha256", "starting_state_sha256", "access_sha256",
+        "history_projection_sha256",
+        "restore_sha256",
+        "source_snapshot_sha256",
+        "custody_commitment_sha256",
+        "starting_state_sha256",
+        "access_sha256",
     )
     artifacts: Record = {
         "protocol": protocol,
@@ -674,6 +751,15 @@ async def prepare_historical(
     local.validate_protocol(commitments, artifacts)
     local.validate_manifest_roster(commitments, artifacts, root, spec["credential_digest"])
     _schedule(runtime, datetime.now(UTC))
+    assert specification is not None
+    _require(_json_ref(root, specification) == spec)
+    for key in STAGES:
+        _require(_original(originals[key]) == raw[key])
+        # Recheck every independently retained input, not only the output hashes.
+        refreshed = _stage(root, key, spec["stages"][key], raw[key], originals[key]["sha256"])
+        _require(refreshed == stages[key])
+    final_review, final_review_allocations = _review_plan(root, protocol, spec["review"])
+    _require(final_review == review_plan and final_review_allocations == review_allocations)
     refs = {key: _write_ref(root, key + ".json", value) for key, value in artifacts.items()}
     sidecars = {
         identifier: _write_ref(root, identifier + "-context.json", context)
@@ -699,9 +785,15 @@ async def prepare_historical(
     return _summary(
         "UNSIGNED_CANDIDATE_PREPARED",
         dict.fromkeys(STAGES, "BOUNDED_INPUT_VERIFIED"),
-        ["authenticated_custody_and_reviewers", "actual_credential_verification",
-         "independent_operator_authorization_and_run_spec", "paired_wire_and_runtime_uncertainty"],
-        prepared_treatments=8, prepared_reviews=10, comparator_reservations_verified=4,
+        [
+            "authenticated_custody_and_reviewers",
+            "actual_credential_verification",
+            "independent_operator_authorization_and_run_spec",
+            "paired_wire_and_runtime_uncertainty",
+        ],
+        prepared_treatments=8,
+        prepared_reviews=10,
+        comparator_reservations_verified=4,
     )
 
 
