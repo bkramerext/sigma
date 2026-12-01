@@ -1063,6 +1063,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIn(name, ("research_investigator", "research_skeptic", None))
                     output = investigation(2) if name == "research_investigator" else skeptic(2)
+                    if name == "research_skeptic":
+                        output["supporting_cycles"] = [1]
                 if binding["arm"] != "unaided_single_model" and name is None:
                     response = provider_response(json.loads(SUPERVISOR_RESPONSE))
                 else:
@@ -1142,7 +1144,26 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(result["scientific_result_accepted"])
                     expected_count = 1 if binding["arm"] == "unaided_single_model" else 3
                     self.assertEqual(len(calls), expected_count)
-                    claim = json.loads(journal.read_bytes())["claims"][identifier]
+                    completed_state = json.loads(journal.read_bytes())
+                    claim = completed_state["claims"][identifier]
+                    if binding["arm"] == "unaided_single_model":
+                        terminal = {}
+                        ledger = json.loads((directory / "terminal-ledger.json").read_bytes())
+                    else:
+                        terminal = json.loads((directory / "terminal.json").read_bytes())
+                        ledger = terminal["hard_budget_ledger"]
+                    self.assertFalse(
+                        completed_state["stopped"],
+                        {
+                            "arm": binding["arm"],
+                            "position": position,
+                            "terminal_status": terminal.get("status"),
+                            "termination_reason_code": terminal.get("termination_reason_code"),
+                            "ledger_blocked_reason": ledger.get("blocked_reason"),
+                            "strict_integrity_error": ledger.get("strict_integrity_error"),
+                            "accounting": claim.get("accounting"),
+                        },
+                    )
                     self.assertTrue(claim["terminal"])
                     self.assertEqual(len(claim["captures"]), expected_count)
                     for call in calls:
