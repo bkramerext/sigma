@@ -57,7 +57,29 @@ def _load(root: Path, checkout: Path, auth_sha: str) -> tuple[Record, Record]:
     local.validate_protocol(manifest, artifacts)
     protocol = artifacts["protocol"]
     _require(protocol["phase"] == "historical_calibration" and len(protocol["slots"]) == 8)
+    allocations = artifacts["campaign"]["slots"]
+    order = [slot["slot_id"] for slot in protocol["slots"]]
+    _require(
+        [slot["slot_id"] for slot in allocations[:8]] == order
+        and all(slot["kind"] != "review" for slot in allocations[:8])
+        and all(slot["kind"] == "review" for slot in allocations[8:])
+    )
     return manifest, artifacts
+
+
+def validate_output_name(root: Path, checkout: Path, auth_sha: str, name: str) -> None:
+    """Do not let a report occupy an allocated or reserved runtime path."""
+    root = local.private_root(root, checkout)
+    _, artifacts = _load(root, checkout, auth_sha)
+    reserved = {slot["slot_id"] for slot in artifacts["campaign"]["slots"]}
+    reserved.update(("campaign-journal.json", "campaign-journal.json.lock", "historical-run.lock"))
+    _require(
+        Path(name).name == name
+        and name not in ("", ".", "..")
+        and name not in reserved
+        and not name.startswith("checkpoint-")
+        and not os.path.lexists(root / name)
+    )
 
 
 def _state(journal: Path, plan: Record) -> Record | None:

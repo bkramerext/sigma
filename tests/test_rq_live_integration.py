@@ -1290,6 +1290,84 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "NOT_INITIALIZED",
                     )
                     self.assertFalse(journal.exists())
+                    # Re-freeze a structurally valid but interleaved campaign, with
+                    # independently recomputed manifest and consent commitments.
+                    interleaved = campaign.freeze_campaign(
+                        [allocations[0], allocations[8], *allocations[1:8], *allocations[9:]],
+                        total_cost_nanos=plan["total_cost_nanos"],
+                        total_calls=plan["total_calls"],
+                        total_input=plan["total_input"],
+                        total_output=plan["total_output"],
+                    )
+                    bad_plan_ref = artifact_ref("interleaved-campaign.json", interleaved)
+                    bad_manifest = {
+                        **manifest,
+                        "campaign_sha256": interleaved["sha256"],
+                        "artifacts": {**references, "campaign": bad_plan_ref},
+                    }
+                    bad_auth = live._record_bytes(bad_manifest)
+                    bad_auth_sha = hashlib.sha256(bad_auth).hexdigest()
+                    bad_spec_ref = artifact_ref(
+                        "interleaved-run.json",
+                        {
+                            **run_spec,
+                            "authorization_sha256": bad_auth_sha,
+                            "consent": {
+                                **consent,
+                                "authorization_sha256": bad_auth_sha,
+                                "campaign_sha256": interleaved["sha256"],
+                            },
+                        },
+                    )
+                    auth_path = root / "authorization.json"
+                    try:
+                        auth_path.write_bytes(bad_auth)
+                        bad_observed, bad_artifacts = local.load_authorization(
+                            root, checkout, "authorization.json", bad_auth_sha
+                        )
+                        local.validate_protocol(bad_observed, bad_artifacts)
+                        local.validate_manifest_roster(
+                            bad_observed,
+                            bad_artifacts,
+                            root,
+                            bounded.credential_fingerprint("fixture-only-key"),
+                        )
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, bad_auth_sha, run_spec=bad_spec_ref
+                            )
+                        self.assertFalse(journal.exists())
+                        self.assertEqual(calls, [])
+                    finally:
+                        auth_path.write_bytes(auth_raw)
+                    # Neither command may create a future allocated directory as a file.
+                    future = bindings[-1]["slot_id"]
+                    future_review = allocations[-1]["slot_id"]
+                    for reserved in (future, future_review):
+                        self.assertFalse((root / reserved).exists())
+                        for action in ("historical-status", "run-historical"):
+                            args = [
+                                "--action",
+                                action,
+                                "--root",
+                                str(root),
+                                "--manifest",
+                                "authorization.json",
+                                "--expected-sha256",
+                                auth_sha,
+                                "--out",
+                                reserved,
+                                "--run-spec",
+                                run_ref["file"],
+                                "--run-spec-sha256",
+                                run_ref["sha256"],
+                            ]
+                            with self.assertRaises(SystemExit) as rejected:
+                                await asyncio.to_thread(local.main, args)
+                            self.assertEqual(rejected.exception.code, 2)
+                            self.assertFalse((root / reserved).exists())
+                            self.assertFalse(journal.exists())
+                            self.assertEqual(calls, [])
                     if ambiguous:
                         campaign.initialize(journal, plan, plan["sha256"])
                         campaign.claim_slot(
@@ -1315,6 +1393,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 if not fault or position < 2:
                     if position == 1 or (fault and position):
                         self.assertIsNotNone(checkpoint)
+                        assert checkpoint is not None
                         before = journal.read_bytes()
                         for invalid_checkpoint in (
                             None,
@@ -1332,15 +1411,51 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(journal.read_bytes(), before)
                             self.assertEqual(calls, [])
                     if fault or position < 2:
-                        phase = await runner.run_historical_calibration(
-                            root,
-                            checkout,
-                            auth_sha,
-                            run_spec=run_ref,
-                            checkpoint=checkpoint,
-                            max_slots=1 if fault or position == 0 else 8,
-                        )
+                        if fault:
+                            phase = await runner.run_historical_calibration(
+                                root,
+                                checkout,
+                                auth_sha,
+                                run_spec=run_ref,
+                                checkpoint=checkpoint,
+                                max_slots=1,
+                            )
+                        else:
+                            name = f"cli-run-{position}.json"
+                            args = [
+                                "--action",
+                                "run-historical",
+                                "--root",
+                                str(root),
+                                "--manifest",
+                                "authorization.json",
+                                "--expected-sha256",
+                                auth_sha,
+                                "--run-spec",
+                                run_ref["file"],
+                                "--run-spec-sha256",
+                                run_ref["sha256"],
+                                "--max-slots",
+                                "1" if position == 0 else "8",
+                                "--out",
+                                name,
+                            ]
+                            if checkpoint is not None:
+                                args.extend(
+                                    [
+                                        "--checkpoint",
+                                        checkpoint["file"],
+                                        "--checkpoint-sha256",
+                                        checkpoint["sha256"],
+                                    ]
+                                )
+                            self.assertEqual(await asyncio.to_thread(local.main, args), 0)
+                            phase = json.loads((root / name).read_bytes())
                         checkpoint = phase["checkpoint"]
+                        self.assertEqual(
+                            hashlib.sha256((root / checkpoint["file"]).read_bytes()).hexdigest(),
+                            checkpoint["sha256"],
+                        )
                         expected_terminal = position + 1 if fault or position == 0 else 8
                         self.assertEqual(phase["terminal_treatments"], expected_terminal)
                     result = json.loads((directory / "result.json").read_bytes())

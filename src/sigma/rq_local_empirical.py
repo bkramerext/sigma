@@ -380,21 +380,15 @@ def main(argv: list[str] | None = None) -> int:
                 preflight(args.root, checkout, args.manifest, args.expected_sha256)
             )
         elif args.action in ("run-historical", "historical-status"):
-            from sigma.rq_historical_runner import historical_status, run_historical_calibration
+            from sigma.rq_historical_runner import (
+                historical_status,
+                run_historical_calibration,
+                validate_output_name,
+            )
 
             root = private_root(args.root, checkout)
             _require(args.manifest == "authorization.json")
-            _require(Path(args.out).name == args.out and args.out not in ("", ".", ".."))
-            _require(not os.path.lexists(root / args.out))
-            _require(
-                args.out
-                not in (
-                    "campaign-journal.json",
-                    "campaign-journal.json.lock",
-                    "historical-run.lock",
-                )
-                and not args.out.startswith("checkpoint-")
-            )
+            validate_output_name(root, checkout, args.expected_sha256, args.out)
             if args.action == "historical-status":
                 report = historical_status(root, checkout, args.expected_sha256)
             else:
