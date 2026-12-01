@@ -1166,6 +1166,18 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 await chatgpt_auth.select("api_key")
                 if position == 0:
                     self.assertFalse(journal.exists())
+                    with patch.dict(os.environ, {"SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0"}):
+                        report = await local.preflight(
+                            root, checkout, "authorization.json", auth_sha
+                        )
+                        self.assertEqual(report["provider_calls"], 0)
+                        self.assertFalse(report["launch_authorized"])
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=run_ref
+                            )
+                    self.assertEqual(calls, [])
+                    self.assertFalse(journal.exists())
                     original = None
 
                     def journal_bytes():
@@ -1260,6 +1272,24 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         runner.historical_status(root, checkout, auth_sha)["status"],
                         "NOT_INITIALIZED",
                     )
+                    status_args = [
+                        "--action",
+                        "historical-status",
+                        "--root",
+                        str(root),
+                        "--manifest",
+                        "authorization.json",
+                        "--expected-sha256",
+                        auth_sha,
+                        "--out",
+                        "status-before.json",
+                    ]
+                    self.assertEqual(local.main(status_args), 0)
+                    self.assertEqual(
+                        json.loads((root / "status-before.json").read_bytes())["status"],
+                        "NOT_INITIALIZED",
+                    )
+                    self.assertFalse(journal.exists())
                     if ambiguous:
                         campaign.initialize(journal, plan, plan["sha256"])
                         campaign.claim_slot(
@@ -1283,7 +1313,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(status["stopped"])
                         return
                 if not fault or position < 2:
-                    if position == 1 or fault and position:
+                    if position == 1 or (fault and position):
+                        self.assertIsNotNone(checkpoint)
                         before = journal.read_bytes()
                         for invalid_checkpoint in (
                             None,

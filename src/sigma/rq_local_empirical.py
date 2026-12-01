@@ -388,7 +388,11 @@ def main(argv: list[str] | None = None) -> int:
             _require(not os.path.lexists(root / args.out))
             _require(
                 args.out
-                not in ("campaign-journal.json", "campaign-journal.json.lock", "historical-run.lock")
+                not in (
+                    "campaign-journal.json",
+                    "campaign-journal.json.lock",
+                    "historical-run.lock",
+                )
                 and not args.out.startswith("checkpoint-")
             )
             if args.action == "historical-status":
@@ -425,9 +429,12 @@ def main(argv: list[str] | None = None) -> int:
         write_new(args.root, args.out, report)
     except (Exception, KeyboardInterrupt) as exc:
         if args.action == "run-historical":
-            parser.exit(2, "Historical runner stopped; retain journal and artifacts, do not retry.\n")
+            parser.exit(
+                2, "Historical runner stopped; retain journal and artifacts, do not retry.\n"
+            )
         if isinstance(
-            exc, (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError)
+            exc,
+            (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError),
         ):
             parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
         raise
