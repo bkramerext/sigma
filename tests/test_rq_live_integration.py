@@ -1300,6 +1300,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("private_binding", packet)
             self.assertNotIn(slot_id, str(packet))
+            starting = packet["starting"]
+            for obligation in starting["prior_obligations"]:
+                for source in obligation["source_refs"]:
+                    self.assertEqual(len(source["project_id"]), 32)
             self.assertEqual(
                 review_port.claim_live_review(
                     directory,

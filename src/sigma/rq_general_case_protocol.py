@@ -30,12 +30,14 @@ _COMMITMENTS = (
     "custody_commitment_sha256",
 )
 
+
 def _digest(value: Any) -> bool:
     return (
         isinstance(value, str)
         and len(value) == 64
         and all(ch in "0123456789abcdef" for ch in value)
     )
+
 
 def freeze_case_protocol(
     phase: str,
@@ -133,6 +135,7 @@ def freeze_case_protocol(
     }
     return {**body, "sha256": rq.freeze(body)}
 
+
 def validate_case_slot(
     protocol: dict[str, Any],
     expected_protocol_sha256: str,
@@ -158,6 +161,7 @@ def validate_case_slot(
     if observed_commitments != {key: slot[key] for key in keys}:
         raise ValueError("Observed case commitments differ from registered slot")
     return deepcopy(slot)
+
 
 def validate_case_consent(
     protocol: dict[str, Any],
@@ -196,6 +200,7 @@ def validate_case_consent(
         }
     ):
         raise ValueError("Missing or changed independent bounded-live declaration")
+
 
 def summarize_case_observations(
     protocol: dict[str, Any],
@@ -347,6 +352,7 @@ def summarize_case_observations(
         "custody_authenticated": False,
         "confirmatory_eligible": False,
     }
+
 
 def summarize_reconciled_rates(
     protocol: dict[str, Any],
@@ -506,6 +512,7 @@ def summarize_reconciled_rates(
     )
     return report
 
+
 def _conditional_effect_screen(
     phase: str,
     metrics: dict[str, Any],
@@ -541,6 +548,7 @@ def _conditional_effect_screen(
     # eligibility, nor provider receipt provenance follows from arithmetic.
     return "conditional_threshold_met_not_acceptance"
 
+
 def read_reconciled_case_accounting(
     path: Path,
     plan: dict[str, Any],
@@ -556,6 +564,7 @@ def read_reconciled_case_accounting(
     return read_reconciled_slot(
         path, plan, expected_campaign_sha256, slot_id, binding_sha256, ledger, receipts
     )
+
 
 def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, str]) -> float | None:
     """Use only actual saved timestamps of independently adjudicated advances."""
@@ -579,6 +588,7 @@ def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, st
         return min(times.values()) if set(times) == supported else None
     except (KeyError, TypeError, ValueError):
         return None
+
 
 def paired_adjudication_diagnostics(
     case: dict[str, Any], record: dict[str, Any], bound_review: dict[str, Any]
@@ -624,6 +634,7 @@ def _resource_diagnostics(accounting: dict[str, Any]) -> dict[str, Any]:
         "provider_invoice_verified": False,
     }
 
+
 def _category_counts(counts: dict[str, int], allowed: set[str]) -> dict[str, int]:
     """Retain finite category counts, never arbitrary private text as a key."""
     result = {key: value for key, value in counts.items() if key in allowed}
@@ -631,6 +642,7 @@ def _category_counts(counts: dict[str, int], allowed: set[str]) -> dict[str, int
     if other:
         result["other_or_unknown"] = other
     return result
+
 
 def _review_diagnostics(review: dict[str, Any]) -> dict[str, Any]:
     evaluation = review["evaluation"]
@@ -650,6 +662,7 @@ def _review_diagnostics(review: dict[str, Any]) -> dict[str, Any]:
         "semantic_method_diversity": None,
         "prematurely_discarded_productive_directions": None,
     }
+
 
 def _review_overhead(
     assigned: dict[str, Any], reviews: dict[str, Any]
@@ -676,6 +689,7 @@ def _review_overhead(
         "human_review_elapsed_seconds": None,
     }
 
+
 def read_live_slot_diagnostics(
     directory: Path,
     *,
@@ -695,8 +709,8 @@ def read_live_slot_diagnostics(
     unreviewed run never produces a scientific advance count. This private
     diagnostic returns no actual scientific text, identity, path or receipt.
     """
-    from sigma.rq_live_calibration import bind_terminal_live_result
     from sigma.obligation_lifecycle import STATES
+    from sigma.rq_live_calibration import bind_terminal_live_result
     from sigma.rq_matched_runs import _process_diagnostics, _wire_diagnostics
 
     rebuilt = freeze_case_protocol(phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed)
@@ -813,6 +827,7 @@ def read_live_slot_diagnostics(
         "primary_rates_verified": False,
     }
 
+
 def read_live_campaign_diagnostics(
     root: Path,
     *,
@@ -886,6 +901,7 @@ def read_live_campaign_diagnostics(
         "primary_rates_verified": False,
         "confirmatory_eligible": False,
     }
+
 
 def read_live_scientific_report(
     root: Path,
@@ -1068,7 +1084,9 @@ def read_live_scientific_report(
             "independent_custody_authenticated": False,
             "comparative_context_reduction_is_scientific_benefit": False,
             "unaided_dispatch_to_result_time_verified": False,
-            "qualification": "Journal totals include closed slots; unclosed allocations remain held separately.",
+            "qualification": (
+                "Journal totals include closed slots; unclosed allocations remain held separately."
+            ),
         },
         "primary_rates_verified": False,
         "independent_custody_authenticated_here": False,

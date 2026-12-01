@@ -74,6 +74,7 @@ def validate_review_allocations(protocol: Record, review_plan: Record) -> Record
 # fail closed rather than quietly losing content needed for adjudication.
 _ID_FIELDS = {
     "id",
+    "project_id",
     "obligation_id",
     "attempt_id",
     "strategy_id",
