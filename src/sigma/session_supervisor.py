@@ -85,6 +85,10 @@ Action may be continue, nudge, or redirect. For continue, the recipient
 must be null and guidance empty. Otherwise recipient must be ai_1, ai_2,
 or both and guidance must be a short PROCESS-ONLY sentence. Breakthrough
 detail is an unverified candidate description, not a finding or proof.
+Keep assessment within 1000 characters, guidance within 700 characters, and
+breakthrough_detail within 1200 characters. Keep the entire JSON response within
+10000 characters. Use an empty breakthrough_detail when breakthrough_candidate
+is false; when true, provide a nonempty description within that limit.
 """
 
 
@@ -836,16 +840,24 @@ def suppress_recent_recurrence(
     return None
 
 
+class AssessmentError(ProjectError):
+    """A rejected review with a fixed, content-free validation code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def parse_assessment(raw: str) -> dict[str, Any]:
     if not isinstance(raw, str) or len(raw) > 10_000:
-        raise ProjectError("Session supervisor response is invalid.")
+        raise AssessmentError("response_size_or_type", "Session supervisor response is invalid.")
     text = raw.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
     try:
         result = json.loads(text)
-    except (TypeError, ValueError) as exc:
-        raise ProjectError("Session supervisor returned invalid JSON.") from exc
+    except (TypeError, ValueError, RecursionError):
+        raise AssessmentError("invalid_json", "Session supervisor returned invalid JSON.") from None
     if not isinstance(result, dict) or set(result) != {
         "assessment",
         "dimensions",
@@ -855,7 +867,7 @@ def parse_assessment(raw: str) -> dict[str, Any]:
         "breakthrough_candidate",
         "breakthrough_detail",
     }:
-        raise ProjectError("Session supervisor returned an invalid response shape.")
+        raise AssessmentError("response_shape", "Session supervisor returned an invalid response shape.")
     dimensions = result["dimensions"]
     expected_dimensions = {
         "objective_alignment",
@@ -868,11 +880,13 @@ def parse_assessment(raw: str) -> dict[str, Any]:
         not isinstance(dimensions, dict)
         or set(dimensions) != expected_dimensions
         or any(
-            type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 10
+            type(value) not in (int, float) or not 0 <= value <= 10 or not math.isfinite(value)
             for value in dimensions.values()
         )
     ):
-        raise ProjectError("Supervisor dimension scores must be finite values from 0 to 10.")
+        raise AssessmentError(
+            "dimension_scores", "Supervisor dimension scores must be finite values from 0 to 10."
+        )
     action = result["action"]
     recipient = result["recipient"]
     guidance = result["guidance"]
@@ -880,7 +894,8 @@ def parse_assessment(raw: str) -> dict[str, Any]:
     assessment = result["assessment"]
     candidate = result["breakthrough_candidate"]
     if (
-        action not in {"continue", "nudge", "redirect"}
+        type(action) is not str
+        or action not in {"continue", "nudge", "redirect"}
         or type(assessment) is not str
         or not assessment.strip()
         or len(assessment) > 1000
@@ -890,16 +905,26 @@ def parse_assessment(raw: str) -> dict[str, Any]:
         or len(detail) > 1200
         or type(candidate) is not bool
     ):
-        raise ProjectError("Session supervisor response failed validation.")
+        raise AssessmentError("field_validation", "Session supervisor response failed validation.")
     if action == "continue":
         if recipient is not None or guidance:
-            raise ProjectError("A continuing supervisor cannot inject guidance.")
-    elif recipient not in {"ai_1", "ai_2", "both"} or not guidance.strip():
-        raise ProjectError("Supervisor guidance requires a recipient and process nudge.")
+            raise AssessmentError("continue_guidance", "A continuing supervisor cannot inject guidance.")
+    elif (
+        type(recipient) is not str
+        or recipient not in {"ai_1", "ai_2", "both"}
+        or not guidance.strip()
+    ):
+        raise AssessmentError(
+            "guidance_recipient", "Supervisor guidance requires a recipient and process nudge."
+        )
     if candidate and not detail.strip():
-        raise ProjectError("An unverified breakthrough candidate needs a description.")
+        raise AssessmentError(
+            "candidate_description", "An unverified breakthrough candidate needs a description."
+        )
     if not candidate and detail:
-        raise ProjectError("Non-breakthrough assessments cannot contain a candidate.")
+        raise AssessmentError(
+            "unexpected_candidate", "Non-breakthrough assessments cannot contain a candidate."
+        )
     return {
         "assessment": assessment.strip(),
         "dimensions": {
