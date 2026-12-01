@@ -52,6 +52,11 @@ from sigma.projects import ProjectError, create_strategy, initialize_project
 from sigma.research_budget import totals
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_case_oracles import public_cases
+from sigma.rq_matched_review import (
+    bind_registered_fixture_review,
+    make_registered_fixture_packet,
+    ordered_packets,
+)
 from sigma.rq_matched_runs import bind_registered_run
 
 Record = dict[str, Any]
@@ -666,6 +671,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 accounts = []
                 bound_inputs = []
+                envelopes = []
                 for slot, marker in zip(bridge["slots"], markers, strict=True):
                     self.assertEqual(marker, slot["registry_marker"])
                     with patch.dict(os.environ, profiles()[slot["arm"]].experiment_environment()):
@@ -700,6 +706,62 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(bound["logical_projection_sha256"], projection["sha256"])
                     accounts.append(bound)
                     bound_inputs.append(bind_args)
+                    # Rebuild the actual saved V4 fixture; no independent
+                    # reviewer has evaluated this synthetic output.
+                    binding_inputs = {
+                        "bridge": bridge,
+                        **{
+                            key: value
+                            for key, value in bind_args.items()
+                            if key not in {"admission", "result"}
+                        },
+                    }
+                    review_inputs = {
+                        "reviewer_seed": 17,
+                        "admission": accepted,
+                        "result": result,
+                        "binding_inputs": binding_inputs,
+                    }
+                    envelope = make_registered_fixture_packet(**review_inputs)
+                    self.assertEqual(envelope["private_binding"]["run"], bound)
+                    packet = envelope["packet"]
+                    packet_digest = rq_benchmarks.freeze(packet)
+                    self.assertEqual(
+                        envelope["private_binding"]["packet_sha256"], packet_digest
+                    )
+                    self.assertEqual(packet["objective"], accepted["problem"])
+                    self.assertNotIn("private_binding", packet)
+                    self.assertFalse(
+                        {"arm", "model", "seed", "registered_accounting"} & set(packet)
+                    )
+                    review = bind_registered_fixture_review(
+                        envelope,
+                        [],
+                        reviewer_packet_sha256=packet_digest,
+                        reviewer_id="synthetic-review-fixture",
+                        **review_inputs,
+                    )
+                    self.assertFalse(review["evaluation"]["assessment_complete"])
+                    self.assertIsNone(review["evaluation"]["contributions_per_100k_tokens"])
+                    changed_packet = deepcopy(envelope)
+                    changed_packet["packet"]["objective"] += " Changed."
+                    with self.assertRaises(ValueError):
+                        bind_registered_fixture_review(
+                            changed_packet,
+                            [],
+                            reviewer_packet_sha256=rq_benchmarks.freeze(
+                                changed_packet["packet"]
+                            ),
+                            reviewer_id="synthetic-review-fixture",
+                            **review_inputs,
+                        )
+                    envelopes.append(envelope)
+                visible = ordered_packets(envelopes)
+                self.assertEqual(len(visible), 4)
+                self.assertEqual(len({row["blind_id"] for row in visible}), 4)
+                self.assertEqual(visible, sorted(visible, key=lambda row: row["blind_id"]))
+                with self.assertRaises(ValueError):
+                    ordered_packets([envelopes[0], envelopes[0]])
                 self.assertEqual(len(accounts), 4)
                 self.assertEqual(len({row["pilot_slot_id"] for row in accounts}), 4)
                 first, second = bound_inputs[:2]
