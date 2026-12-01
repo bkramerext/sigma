@@ -12,7 +12,8 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from research_sessions_part1 import investigation, setup, skeptic, wait_for
+import httpx
+from research_sessions_part1 import REAL_CLIENT, investigation, provider_response, setup, skeptic, wait_for
 
 from sigma import chat, project_transfer, projects, research_sessions
 from sigma.research_adaptive_iteration import AdaptivePolicy
@@ -373,6 +374,136 @@ class IterationContractTests(unittest.TestCase):
 
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
+        with TemporaryDirectory() as directory:
+            for scenario in ("corrected", "repeated", "unknown_usage", "unknown_retry"):
+                with self.subTest(scenario=scenario):
+                    path = Path(directory) / f"{scenario}.sigma"
+                    view, strategy, credential, config = await setup(path)
+                    seen = []
+
+                    async def handler(request):
+                        payload = json.loads(request.content)
+                        context = json.loads(payload["input"])
+                        role = payload["text"]["format"]["name"]
+                        seen.append((role, context))
+                        if role == "research_investigator":
+                            output = investigation(1)
+                            # A claim without a whole argument can be cited, but
+                            # it cannot establish closure of an open obligation.
+                            output["reasoning_steps"] = []
+                        else:
+                            self.assertIn("closure_argument=true", payload["instructions"])
+                            current = context["evidence_catalog"]["current_investigator"]
+                            self.assertFalse(current["closure_argument"])
+                            self.assertTrue(current["step_id"])
+                            obligation = context["obligation_ledger"][0]
+                            retry = len(seen) == 3
+                            self.assertEqual(
+                                bool(context.get("retry_after_obligation_validation")), retry
+                            )
+                            if retry:
+                                self.assertIn("was rejected", payload["instructions"])
+                            if retry and scenario == "unknown_retry":
+                                raise httpx.ReadTimeout("fixture timeout", request=request)
+                            accepted = retry and scenario == "corrected"
+                            output = skeptic(1)
+                            output["reasoning_assessments"] = []
+                            output["obligation_reviews"] = [
+                                {
+                                    "obligation_id": obligation["obligation_id"],
+                                    "status": "unresolved" if accepted else "addressed",
+                                    "basis_artifact_ids": [],
+                                    "basis_step_ids": [] if accepted else [current["step_id"]],
+                                    "rationale": "The available material does not settle the obligation.",
+                                }
+                            ]
+                        properties = payload["text"]["format"]["schema"]["properties"]
+                        output = {
+                            key: value
+                            for key, value in output.items()
+                            if key in properties or value != []
+                        }
+                        response = provider_response(output)
+                        response["id"] = f"fixture-{len(seen)}"
+                        if role == "research_skeptic" and scenario == "unknown_usage":
+                            response.pop("usage")
+                        return httpx.Response(200, json=response)
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                                "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                                "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                            },
+                        ),
+                        patch.object(
+                            research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                        ),
+                        patch.object(
+                            research_sessions, "configuration", new=AsyncMock(return_value=config)
+                        ),
+                        patch(
+                            "sigma.research_sessions.httpx.AsyncClient",
+                            side_effect=lambda **kwargs: REAL_CLIENT(
+                                transport=httpx.MockTransport(handler), **kwargs
+                            ),
+                        ),
+                        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                        patch.object(
+                            chat,
+                            "respond",
+                            new=AsyncMock(
+                                return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}
+                            ),
+                        ),
+                        patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
+                    ):
+                        started = await research_sessions.start_session(
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                        )
+                        await wait_for(path, started["id"])
+                        saved = research_sessions._read(str(path), started["id"])
+                    attempts = saved["steps"]
+                    self.assertEqual(len(attempts), 2 if scenario == "unknown_usage" else 3)
+                    self.assertEqual(len(seen), len(attempts))
+                    first = attempts[1]
+                    self.assertEqual(first["status"], "failed")
+                    self.assertEqual(first["failure_kind"], "response_invalid")
+                    self.assertEqual(first["response_validation_kind"], "research_validation_failure")
+                    self.assertNotIn("output", first)
+                    self.assertEqual(first["provider_input_audit"]["status"], "provider_response_invalid")
+                    self.assertEqual(saved["call_limit"], started["call_limit"])
+                    self.assertLessEqual(saved["calls_used"], saved["call_limit"])
+                    self.assertEqual(
+                        bool(first.get("validation_recovery_scheduled")), scenario != "unknown_usage"
+                    )
+                    if scenario != "unknown_usage":
+                        self.assertEqual(first["token_usage_status"], "reported")
+                        retry = attempts[2]
+                        self.assertEqual(retry["automatic_retry_of"], first["id"])
+                        self.assertNotEqual(retry["id"], first["id"])
+                        self.assertEqual(retry["cycle"], first["cycle"])
+                        self.assertEqual(retry["role"], "skeptic")
+                        self.assertFalse(retry.get("validation_recovery_scheduled"))
+                    if scenario == "corrected":
+                        self.assertEqual(attempts[2]["status"], "completed")
+                        self.assertEqual(len(saved["artifacts"]), 1)
+                        self.assertEqual(
+                            attempts[2]["output"]["obligation_reviews"][0]["status"], "unresolved"
+                        )
+                    else:
+                        self.assertFalse(saved["artifacts"])
+                        self.assertFalse(any(step["status"] == "completed" for step in attempts[1:]))
+
     async def test_saved_dispatch_and_pair_through_real_worker(self):
         results = []
         with TemporaryDirectory() as directory:
