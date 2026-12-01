@@ -353,7 +353,9 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertNotIn(alias, row["alias_ids"])
                         probe = {**row, "alias_ids": [*row["alias_ids"], alias]}
-                        self.assertEqual(original_obligation_aliases(probe, receipt), row["alias_ids"])
+                        self.assertEqual(
+                            original_obligation_aliases(probe, receipt), row["alias_ids"]
+                        )
                         foreign = "f" * 64
                         probe["alias_ids"].append(foreign)
                         self.assertEqual(
@@ -365,9 +367,7 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                                 {**probe, "obligation_id": "o999999"}, receipt
                             )
                         with self.assertRaises(ValueError):
-                            original_obligation_aliases(
-                                {**probe, "alias_ids": [alias]}, receipt
-                            )
+                            original_obligation_aliases({**probe, "alias_ids": [alias]}, receipt)
                     expected = {
                         "prior_session_findings": _rebind(findings[0], mapping),
                         "prior_session_obligations": _rebind(obligations[0], mapping),

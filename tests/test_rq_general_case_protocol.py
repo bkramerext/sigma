@@ -19,7 +19,10 @@ from sigma.research_budget import (
 )
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
+    _category_counts,
     _elapsed_to_supported_finding,
+    _resource_diagnostics,
+    _review_overhead,
     freeze_case_protocol,
     paired_adjudication_diagnostics,
     read_live_campaign_diagnostics,
@@ -675,6 +678,44 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         changed["evaluation"]["review_observations"][0]["reviewed_case_sha256"] = "c" * 64
         with self.assertRaises(ValueError):
             paired_adjudication_diagnostics(case, output, changed)
+
+
+    def test_diagnostics_preserve_held_liabilities_and_unknown_review_overhead(self):
+        accounting = {
+            "known_tokens": 30,
+            "known_equivalent_cost_usd": 0.01,
+            "held_tokens": 1000,
+            "held_equivalent_cost_usd": 0.2,
+            "reported_tokens": None,
+            "equivalent_cost_usd": None,
+            "unknown_or_reserved_calls": 1,
+        }
+        actual = _resource_diagnostics(accounting)
+        self.assertEqual(actual["held_tokens"], 1000)
+        self.assertEqual(actual["held_equivalent_cost_usd"], 0.2)
+        self.assertIsNone(actual["reported_tokens"])
+        self.assertIsNone(actual["equivalent_cost_usd"])
+        self.assertFalse(actual["provider_invoice_verified"])
+        self.assertEqual(
+            _category_counts({"blocked": 2, "private text": 1}, {"blocked"}),
+            {"blocked": 2, "other_or_unknown": 1},
+        )
+        assigned = {"primary": {}, "secondary": {}}
+        human = {
+            "review_accounting": {
+                "known_tokens": 0,
+                "known_equivalent_cost_usd": 0.0,
+                "reported_tokens": 0,
+                "equivalent_cost_usd": 0.0,
+            }
+        }
+        partial = _review_overhead(assigned, {"primary": human})
+        self.assertIsNone(partial["reported_provider_tokens"])
+        self.assertIsNone(partial["provider_equivalent_cost_usd"])
+        complete = _review_overhead(assigned, {"primary": human, "secondary": human})
+        self.assertEqual(complete["reported_provider_tokens"], 0)
+        self.assertIsNone(complete["human_labor_cost_usd"])
+        self.assertIsNone(complete["human_review_elapsed_seconds"])
 
 
 if __name__ == "__main__":

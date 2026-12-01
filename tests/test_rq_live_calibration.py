@@ -294,7 +294,12 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             for slot in slots:
                 ledger = new_ledger(**limits, strict_output_cap=True)
                 args: tuple[Path, dict, str, str, str, dict] = (
-                    journal, plan, digest, slot["slot_id"], slot["binding_sha256"], ledger
+                    journal,
+                    plan,
+                    digest,
+                    slot["slot_id"],
+                    slot["binding_sha256"],
+                    ledger,
                 )
                 campaign.claim_slot(*args)
                 call_id = "call"
@@ -364,6 +369,31 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     completed=True,
                 )
             self.assertEqual(journal.read_bytes(), saved)
+
+    def test_exact_unaided_wire_refuses_resource_and_access_drift(self):
+        starting = {"objective": "Synthetic claim", "strategies": []}
+        binding = {
+            "starting_state_sha256": freeze(starting),
+            "model": "fixture-model",
+            "reasoning_effort": "medium",
+            "limits": {"output_tokens_per_call": 32},
+        }
+        wire = live._unaided_wire(binding, starting)
+        live._verify_unaided_wire(binding, starting, wire)
+        request = json.loads(wire)
+        for altered in (
+            {**request, "model": "other"},
+            {**request, "reasoning": {"effort": "high"}},
+            {**request, "max_output_tokens": 33},
+            {**request, "input": "{}"},
+            {**request, "instructions": "Use external evidence."},
+            {**request, "store": True},
+            {**request, "tools": [{"type": "web_search"}]},
+        ):
+            with self.assertRaisesRegex(ValueError, "scientific input, access or resource"):
+                live._verify_unaided_wire(binding, starting, live.chat.response_body(altered))
+        with self.assertRaisesRegex(ValueError, "logical scientific input changed"):
+            live._unaided_wire(binding, {**starting, "objective": "Changed"})
 
     def test_unmetered_auxiliary_live_profiles_are_refused(self):
         for name in ("combined_auxiliary", "combined_auxiliary_v2", "unregistered"):

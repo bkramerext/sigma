@@ -158,11 +158,15 @@ def fresh_inventory(queued: dict) -> dict:
         "prior_session_findings": [],
         "prior_session_obligations": [],
         "prior_session_failures": [],
-        "approved_continuations": None,
+        "approved_continuations": deepcopy(queued.get("approved_continuations")),
         "initial_question_provenance": {
-            "primary": _rebind(stage["followup"], mapping),
+            "primary": deepcopy(queued.get("initial_question_source")),
             "strategies": [
-                {"strategy_id": stage["strategy_id"], "source": _rebind(stage["followup"], mapping)}
+                {
+                    "strategy_id": row["strategy_id"],
+                    "source": deepcopy(row.get("initial_question_source")),
+                }
+                for row in queued["strategy_runs"]
             ],
         },
     }
@@ -578,9 +582,9 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     assert (findings[1], obligations[1], failures[1]) == (0, 0, 0)
     original_records, unavailable = sessions.read_session_snapshot(str(path))
     assert unavailable == 0
-    followup = sessions._saved_followup_questions(
-        original_records, [strategy_id], findings[0]
-    )[strategy_id]
+    followup = sessions._saved_followup_questions(original_records, [strategy_id], findings[0])[
+        strategy_id
+    ]
     raw = project_bundle.encode(path)
     return {
         "followup": followup,
@@ -1209,6 +1213,28 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             for position, row in positions.items()
         }
         refs = {}
+        accounts = json.loads(journal.read_bytes())["claims"]
+        slots = {row["slot_id"]: row for row in protocol["slots"]}
+        supported_pairs = {
+            (slot["case_key"], slot["block"])
+            for slot in slots.values()
+            if len(assignments[slot["slot_id"]]) == 1
+        }
+        supported_pair = next(
+            pair
+            for pair in sorted(supported_pairs)
+            if all(
+                len(assignments[slot["slot_id"]]) == 1
+                for slot in slots.values()
+                if (slot["case_key"], slot["block"]) == pair
+            )
+        )
+        supported_slots = {
+            slot["slot_id"]
+            for slot in slots.values()
+            if (slot["case_key"], slot["block"]) == supported_pair
+        }
+        self.assertEqual(len(supported_slots), 2)
         missing = read_live_scientific_report(
             root,
             expected_authorization_sha256=auth_sha,
@@ -1218,6 +1244,15 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(missing["review_slots"]), 8)
         self.assertTrue(all(row["bound_review_count"] == 0 for row in missing["review_slots"]))
         self.assertFalse(missing["primary_rates_verified"])
+        self.assertTrue(
+            all(
+                row["review_overhead"]["reported_provider_tokens"] is None
+                for row in missing["review_slots"]
+            )
+        )
+        self.assertEqual(
+            missing["campaign_accounting"], campaign.campaign_report(journal, plan, plan["sha256"])
+        )
         for allocation in plan["slots"]:
             if allocation["kind"] != "review":
                 continue
@@ -1262,11 +1297,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     position=position,
                 )
             self.assertEqual(claimed, journal.read_bytes())
-            arm = next(row["arm"] for row in protocol["slots"] if row["slot_id"] == slot_id)
+            arm = slots[slot_id]["arm"]
+            supported = slot_id in supported_slots
             rows = []
             for group in packet["evidence_groups"]:
-                # Synthetic reviews explicitly withhold scientific support.
+                # Exercise both conditional supported rates and absent/unknown review
+                # outcomes using synthetic declarations, never scientific evidence.
                 evidence = group["ids"]
+                verdict = "supported" if supported and not group["withdrawn"] else "unsupported"
                 row = {
                     "finding_id": (
                         packet["criteria"][0]["id"]
@@ -1277,12 +1315,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     "reviewer_kind": "human",
                     "reviewed_packet_sha256": digest,
                     "kind": "new",
-                    "rigor": "unsupported",
+                    "rigor": verdict,
                     "importance": "material",
                     "alignment": "objective",
-                    "rationale": "Synthetic review: evidence does not establish the criterion.",
+                    "rationale": "Synthetic review declaration; not empirical evidence.",
                     "evidence_ids": evidence,
-                    "advance_verdict": "unsupported",
+                    "advance_verdict": verdict,
                 }
                 if arm != "unaided_single_model":
                     row["advance_id"] = packet["criteria"][0]["id"]
@@ -1338,7 +1376,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             imported = review_port.import_live_review(
                 directory, **common, position=position, **reference
             )
-            self.assertEqual(imported["advance_count"], 0)
+            self.assertEqual(imported["advance_count"], int(supported))
             self.assertFalse(imported["scientific_result_accepted"])
             self.assertEqual(imported["review_accounting"]["reported_tokens"], 0)
             self.assertIs(
@@ -1365,6 +1403,40 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report["confirmatory_eligible"])
         self.assertFalse(report["independent_custody_authenticated_here"])
         self.assertTrue(all(row["complete_review_positions"] for row in report["review_slots"]))
+        diagnostics = report["terminal_diagnostics"]
+        self.assertEqual(diagnostics["bound_slots"], 8)
+        self.assertEqual(diagnostics["missing_or_unbound_slots"], 0)
+        for row in diagnostics["slots"]:
+            actual = row["diagnostic"]["resource_accounting"]
+            authoritative = accounts[row["slot_id"]]["accounting"]
+            for key in actual.keys() - {"provider_invoice_verified"}:
+                self.assertEqual(actual[key], authoritative[key])
+            self.assertFalse(actual["provider_invoice_verified"])
+        rates = {
+            row["slot_id"]: row
+            for row in report["conditional_comparison"]["conditional_rate_rows"]
+        }
+        for row in report["review_slots"]:
+            slot_id = row["slot_id"]
+            overhead = row["review_overhead"]
+            self.assertEqual(overhead["bound_review_slots"], overhead["allocated_review_slots"])
+            self.assertEqual(overhead["reported_provider_tokens"], 0)
+            self.assertEqual(overhead["provider_equivalent_cost_usd"], 0)
+            self.assertIsNone(overhead["human_labor_cost_usd"])
+            self.assertIsNone(overhead["human_review_elapsed_seconds"])
+            if slot_id in supported_slots:
+                accounting = accounts[slot_id]["accounting"]
+                self.assertEqual(row["advance_count"], 1)
+                self.assertIs(row["validity_regression"], False)
+                self.assertAlmostEqual(
+                    rates[slot_id]["per_million_tokens"], 1_000_000 / accounting["reported_tokens"]
+                )
+                self.assertAlmostEqual(
+                    rates[slot_id]["per_equivalent_dollar"], 1 / accounting["equivalent_cost_usd"]
+                )
+            if row["validity_regression"] is None:
+                self.assertIsNone(rates[slot_id]["per_million_tokens"])
+                self.assertIsNone(rates[slot_id]["per_equivalent_dollar"])
         wrong_refs = deepcopy(refs)
         first, second = list(refs)[:2]
         wrong_refs[first]["primary"] = refs[second]["primary"]
@@ -1378,6 +1450,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(before, journal.read_bytes())
         final = campaign.campaign_report(journal, plan, plan["sha256"])
+        self.assertEqual(report["campaign_accounting"], final)
         self.assertEqual(final["groups"]["review"]["closed_slots"], 10)
         self.assertEqual(final["groups"]["review"]["reported_tokens"], 0)
 

@@ -106,6 +106,7 @@ _ID_FIELDS = {
     "basis_step_ids",
     "disposition_source_artifact_id",
     "prior_session_failure_attempt_ids",
+    "research_artifact_id",
 }
 _SCI_FIELDS = (
     packets._ARTIFACT_FIELDS
@@ -333,7 +334,14 @@ def _build_packet(terminal: Record, starting: Record, case: Record, reviewer_see
             withdrawn = _withdrawn(output, finding, skeptic)
             for row, identity in zip((finding, investigator, skeptic), ids, strict=True):
                 source = row if row is finding else row["output"]
-                fields = packets._ARTIFACT_FIELDS if row is finding else _ROLE_SCIENCE
+                # The committed pair validator has already checked the exact saved
+                # role outputs. Export each accepted role once, not the duplicated
+                # artifact copies containing coordinator scheduling metadata.
+                fields = (
+                    packets._ARTIFACT_FIELDS - {"investigator_output", "skeptic_output"}
+                    if row is finding
+                    else _ROLE_SCIENCE
+                )
                 science = {key: item for key, item in source.items() if key in fields}
                 _require(bool(science))
                 evidence.append(
@@ -373,6 +381,7 @@ def _build_packet(terminal: Record, starting: Record, case: Record, reviewer_see
         "packet": packet,
         "private_binding": {
             "terminal_sha256": binding["sha256"],
+            "output_sha256": binding["output_sha256"],
             "packet_sha256": rq.freeze(packet),
             "case_sha256": case["sha256"],
             "evidence_groups": pairs,
@@ -465,6 +474,7 @@ def _evaluate_review(
             and row["reviewer_kind"] == "human"
             and row["reviewed_packet_sha256"] == private["packet_sha256"]
             and rq._assessment(row, evidence)
+            and len(row["evidence_ids"]) == len(set(row["evidence_ids"]))
             and row.get("advance_verdict") in {"supported", "unsupported", "unknown"}
         )
         verdict = row["advance_verdict"]
@@ -516,7 +526,6 @@ def _evaluate_review(
     }
 
 
-
 def _validity(review: Record, evidence: set[str]) -> bool | None:
     """Explicit independent judgment, separate from number of advances."""
     value = review["validity"]
@@ -528,6 +537,7 @@ def _validity(review: Record, evidence: set[str]) -> bool | None:
         and bool(value["rationale"].strip())
         and isinstance(value["evidence_ids"], list)
         and all(isinstance(item, str) and item in evidence for item in value["evidence_ids"])
+        and len(value["evidence_ids"]) == len(set(value["evidence_ids"]))
         and (value["verdict"] == "unknown" or bool(value["evidence_ids"]))
     )
     return None if value["verdict"] == "unknown" else value["verdict"] == "regression"
@@ -552,6 +562,7 @@ def evaluate_bound_science(
         and review["reviewer_id"] == reviewer_id
         and review["packet_sha256"] == private["packet_sha256"] == rq.freeze(packet)
         and private["case_sha256"] == case["sha256"]
+        and private["output_sha256"] == rq.freeze({"output": actual_output})
         and isinstance(review["assessments"], list)
     )
     visible = {row["id"] for row in packet["evidence"]}
@@ -600,6 +611,7 @@ def evaluate_bound_science(
             and row["reviewer_kind"] == "human"
             and row["reviewed_packet_sha256"] == private["packet_sha256"]
             and rq._assessment(row, visible)
+            and len(row["evidence_ids"]) == len(set(row["evidence_ids"]))
             and (advance is None or advance in criteria)
         )
         seen.add(identifier)

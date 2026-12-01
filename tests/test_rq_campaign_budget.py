@@ -703,9 +703,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(result["known_tokens"], 0)
         self.assertEqual(result["held_tokens"], inp + out)
         self.assertTrue(result["budget_exceeded"])
-        self.assertEqual(
-            result["held_equivalent_cost_usd"], round((inp + 2 * out) / 1_000_000, 9)
-        )
+        self.assertEqual(result["held_equivalent_cost_usd"], round((inp + 2 * out) / 1_000_000, 9))
         self.assertIsNone(result["reported_tokens"])
         self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
 

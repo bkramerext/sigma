@@ -30,14 +30,12 @@ _COMMITMENTS = (
     "custody_commitment_sha256",
 )
 
-
 def _digest(value: Any) -> bool:
     return (
         isinstance(value, str)
         and len(value) == 64
         and all(ch in "0123456789abcdef" for ch in value)
     )
-
 
 def freeze_case_protocol(
     phase: str,
@@ -135,7 +133,6 @@ def freeze_case_protocol(
     }
     return {**body, "sha256": rq.freeze(body)}
 
-
 def validate_case_slot(
     protocol: dict[str, Any],
     expected_protocol_sha256: str,
@@ -161,7 +158,6 @@ def validate_case_slot(
     if observed_commitments != {key: slot[key] for key in keys}:
         raise ValueError("Observed case commitments differ from registered slot")
     return deepcopy(slot)
-
 
 def validate_case_consent(
     protocol: dict[str, Any],
@@ -200,7 +196,6 @@ def validate_case_consent(
         }
     ):
         raise ValueError("Missing or changed independent bounded-live declaration")
-
 
 def summarize_case_observations(
     protocol: dict[str, Any],
@@ -352,7 +347,6 @@ def summarize_case_observations(
         "custody_authenticated": False,
         "confirmatory_eligible": False,
     }
-
 
 def summarize_reconciled_rates(
     protocol: dict[str, Any],
@@ -512,7 +506,6 @@ def summarize_reconciled_rates(
     )
     return report
 
-
 def _conditional_effect_screen(
     phase: str,
     metrics: dict[str, Any],
@@ -548,7 +541,6 @@ def _conditional_effect_screen(
     # eligibility, nor provider receipt provenance follows from arithmetic.
     return "conditional_threshold_met_not_acceptance"
 
-
 def read_reconciled_case_accounting(
     path: Path,
     plan: dict[str, Any],
@@ -564,7 +556,6 @@ def read_reconciled_case_accounting(
     return read_reconciled_slot(
         path, plan, expected_campaign_sha256, slot_id, binding_sha256, ledger, receipts
     )
-
 
 def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, str]) -> float | None:
     """Use only actual saved timestamps of independently adjudicated advances."""
@@ -589,7 +580,6 @@ def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, st
     except (KeyError, TypeError, ValueError):
         return None
 
-
 def paired_adjudication_diagnostics(
     case: dict[str, Any], record: dict[str, Any], bound_review: dict[str, Any]
 ) -> dict[str, Any]:
@@ -612,6 +602,80 @@ def paired_adjudication_diagnostics(
     }
 
 
+def _resource_diagnostics(accounting: dict[str, Any]) -> dict[str, Any]:
+    """Preserve known and held liabilities without normalizing missing usage."""
+    fields = (
+        "calls",
+        "known_tokens",
+        "known_equivalent_cost_usd",
+        "held_tokens",
+        "held_equivalent_cost_usd",
+        "captured_http_responses",
+        "settled_receipts",
+        "missing_settled_receipts",
+        "unknown_or_reserved_calls",
+        "rejected_calls",
+        "budget_exceeded",
+        "reported_tokens",
+        "equivalent_cost_usd",
+    )
+    return {
+        **{key: accounting.get(key) for key in fields},
+        "provider_invoice_verified": False,
+    }
+
+def _category_counts(counts: dict[str, int], allowed: set[str]) -> dict[str, int]:
+    """Retain finite category counts, never arbitrary private text as a key."""
+    result = {key: value for key, value in counts.items() if key in allowed}
+    other = sum(value for key, value in counts.items() if key not in allowed)
+    if other:
+        result["other_or_unknown"] = other
+    return result
+
+def _review_diagnostics(review: dict[str, Any]) -> dict[str, Any]:
+    evaluation = review["evaluation"]
+    dimensions = evaluation["dimensions"]
+    return {
+        "independently_assessed": evaluation["independently_assessed"],
+        "unassessed_or_conflicting": evaluation["unassessed_or_conflicting"],
+        "reviewed_kind_counts": _category_counts(dimensions["kind"], rq.KINDS),
+        "reviewed_rigor_counts": _category_counts(dimensions["rigor"], rq.RIGOR),
+        "reviewed_importance_counts": _category_counts(dimensions["importance"], rq.IMPORTANCE),
+        "reviewed_alignment_counts": _category_counts(dimensions["alignment"], rq.ALIGNMENT),
+        "assessment_complete": evaluation["assessment_complete"],
+        # Unsupported is not necessarily an incorrect result; a correction is
+        # not necessarily an independently supported negative result.
+        "independently_verified_incorrect_conclusions": None,
+        "independently_verified_useful_negative_results": None,
+        "semantic_method_diversity": None,
+        "prematurely_discarded_productive_directions": None,
+    }
+
+def _review_overhead(
+    assigned: dict[str, Any], reviews: dict[str, Any]
+) -> dict[str, Any]:
+    """Account each actual validated review once; do not price human labor."""
+    complete = set(assigned) == set(reviews)
+    accounts = [row["review_accounting"] for row in reviews.values()]
+    return {
+        "allocated_review_slots": len(assigned),
+        "bound_review_slots": len(accounts),
+        "known_provider_tokens": sum(row["known_tokens"] for row in accounts),
+        "known_provider_equivalent_cost_usd": round(
+            sum(row["known_equivalent_cost_usd"] for row in accounts), 9
+        ),
+        "reported_provider_tokens": (
+            sum(row["reported_tokens"] for row in accounts) if complete else None
+        ),
+        "provider_equivalent_cost_usd": (
+            round(sum(row["equivalent_cost_usd"] for row in accounts), 9)
+            if complete
+            else None
+        ),
+        "human_labor_cost_usd": None,
+        "human_review_elapsed_seconds": None,
+    }
+
 def read_live_slot_diagnostics(
     directory: Path,
     *,
@@ -632,6 +696,7 @@ def read_live_slot_diagnostics(
     diagnostic returns no actual scientific text, identity, path or receipt.
     """
     from sigma.rq_live_calibration import bind_terminal_live_result
+    from sigma.obligation_lifecycle import STATES
     from sigma.rq_matched_runs import _process_diagnostics, _wire_diagnostics
 
     rebuilt = freeze_case_protocol(phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed)
@@ -671,6 +736,19 @@ def read_live_slot_diagnostics(
             "coordinator_decision_count": sum(process_full["coordinator_decisions"].values()),
             "scheduler_state_count": sum(process_full["saved_scheduler_states"].values()),
             "reported_opportunity_count": sum(process_full["selected_opportunity_modes"].values()),
+            "starting_obligation_scientific_status": _category_counts(
+                process_full["starting_obligation_scientific_status"], set(STATES)
+            ),
+            "reported_attempt_outcomes": _category_counts(
+                process_full["skeptic_reported_outcomes"],
+                {"blocked", "stalled", "progress", "completed", "failed", "unknown"},
+            ),
+            "selected_opportunity_modes": _category_counts(
+                process_full["selected_opportunity_modes"],
+                {"deepen", "discriminate", "challenge", "acquire", "reframe", "integrate", "defer"},
+            ),
+            "attention_projection_counts": None,
+            "qualification": process_full["qualification"],
         }
         ledger = record["hard_budget_ledger"]
         wire_full = _wire_diagnostics(record, ledger["output_tokens_per_call"])
@@ -679,8 +757,17 @@ def read_live_slot_diagnostics(
         wire = {
             "all_dispatch_caps_observed": wire_full["all_dispatch_caps_observed"],
             "role_context_bytes": wire_full["role_context_bytes"],
+            "role_context_bytes_known": wire_full["role_context_bytes_known"],
             "role_context_attempts_observed": wire_full["role_context_attempts_observed"],
             "retrieval_outcome_count": sum(wire_full["retrieval_outcome_occurrences"].values()),
+            "retrieval_outcome_occurrences": _category_counts(
+                wire_full["retrieval_outcome_occurrences"],
+                {
+                    "delivered", "verified", "unavailable", "failed", "blocked", "unknown",
+                    "resolved", "unresolved", "not_requested", "not_delivered",
+                },
+            ),
+            "retrieval_qualification": wire_full["retrieval_qualification"],
             "unverified_dispatch_count": len(wire_full["unverified_dispatch_output_cap_ids"]),
             "dispatch_overrun_count": len(wire_full["dispatch_caps_above_reservation"]),
         }
@@ -689,10 +776,26 @@ def read_live_slot_diagnostics(
             purpose = row.get("purpose")
             if purpose not in {"role", "supervisor", "obligation_curation"}:
                 purpose = "unknown"
-            group = overhead.setdefault(purpose, {"calls": 0, "known_tokens": 0})
+            group = overhead.setdefault(
+                purpose,
+                {
+                    "calls": 0,
+                    "known_tokens": 0,
+                    "known_equivalent_cost_usd": 0.0,
+                    "unknown_or_reserved_calls": 0,
+                    "rejected_calls": 0,
+                },
+            )
             group["calls"] += 1
             if row["status"] == "settled":
                 group["known_tokens"] += row["input_tokens"] + row["output_tokens"]
+                group["known_equivalent_cost_usd"] = round(
+                    group["known_equivalent_cost_usd"] + row["cost_bound_usd"], 9
+                )
+            elif row["status"] == "rejected":
+                group["rejected_calls"] += 1
+            else:
+                group["unknown_or_reserved_calls"] += 1
     # No trustworthy comparator wall clock is supplied by the current
     # terminal binder. A provider creation time is not dispatch-to-result time.
     return {
@@ -700,6 +803,7 @@ def read_live_slot_diagnostics(
         "terminal_review_eligible": terminal["review_eligible"],
         "reported_tokens": terminal["accounting"]["reported_tokens"],
         "equivalent_cost_usd": terminal["accounting"]["equivalent_cost_usd"],
+        "resource_accounting": _resource_diagnostics(terminal["accounting"]),
         "process_diagnostics": process,
         "wire_diagnostics": wire,
         "internal_overhead_by_purpose": overhead,
@@ -708,7 +812,6 @@ def read_live_slot_diagnostics(
         "scientific_advance_count": None,
         "primary_rates_verified": False,
     }
-
 
 def read_live_campaign_diagnostics(
     root: Path,
@@ -784,7 +887,6 @@ def read_live_campaign_diagnostics(
         "confirmatory_eligible": False,
     }
 
-
 def read_live_scientific_report(
     root: Path,
     *,
@@ -799,6 +901,7 @@ def read_live_scientific_report(
     or unresolved validity remains explicit. No caller-supplied scientific scores.
     """
     from sigma import rq_local_empirical as local
+    from sigma.rq_campaign_budget import campaign_report
     from sigma.rq_live_calibration import bind_terminal_live_result
     from sigma.rq_live_review import read_live_review, review_agreement, validate_review_allocations
 
@@ -934,6 +1037,9 @@ def read_live_scientific_report(
                 if usable and primary
                 else None,
                 "time_to_first_supported_advance_seconds": time_to_advance,
+                "review_metrics": _review_diagnostics(primary) if usable and primary else None,
+                "review_overhead": _review_overhead(assigned, reviews),
+                "full_success": primary["full_success"] if usable and primary else None,
                 "reviewer_identity_authenticated_here": False,
                 "human_review_fees_verified": False,
             }
@@ -953,7 +1059,17 @@ def read_live_scientific_report(
         "protocol_sha256": manifest["protocol_sha256"],
         "terminal_diagnostics": diagnostic,
         "review_slots": rows,
+        "campaign_accounting": campaign_report(
+            root / "campaign-journal.json", artifacts["campaign"], manifest["campaign_sha256"]
+        ),
         "conditional_comparison": comparison,
+        "confounds": {
+            "human_labor_cost_verified": False,
+            "independent_custody_authenticated": False,
+            "comparative_context_reduction_is_scientific_benefit": False,
+            "unaided_dispatch_to_result_time_verified": False,
+            "qualification": "Journal totals include closed slots; unclosed allocations remain held separately.",
+        },
         "primary_rates_verified": False,
         "independent_custody_authenticated_here": False,
         "confirmatory_eligible": False,

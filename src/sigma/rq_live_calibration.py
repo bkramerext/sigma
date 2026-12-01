@@ -841,6 +841,34 @@ def _stop(state: Record, ledger: Record) -> None:
     campaign.stop_campaign(*_campaign_args(state, ledger))
 
 
+def _unaided_wire(binding: Record, starting: Record) -> bytes:
+    """One exact preregistered request; same constructor at dispatch and readback."""
+    _require(
+        freeze(starting) == binding["starting_state_sha256"],
+        "Comparator logical scientific input changed",
+    )
+    payload = {
+        "model": binding["model"],
+        "reasoning": {"effort": binding["reasoning_effort"]},
+        "max_output_tokens": binding["limits"]["output_tokens_per_call"],
+        "instructions": (
+            "Investigate the stated objective independently using only the supplied "
+            "starting knowledge. Report evidence, valid advances, uncertainty and "
+            "unresolved obligations. Do not request tools or invent external evidence."
+        ),
+        "input": json.dumps(starting, sort_keys=True, ensure_ascii=False, allow_nan=False),
+        "store": False,
+    }
+    return chat.response_body(payload)
+
+
+def _verify_unaided_wire(binding: Record, starting: Record, raw: bytes) -> None:
+    _require(
+        raw == _unaided_wire(binding, starting),
+        "Changed comparator scientific input, access or resource controls",
+    )
+
+
 async def run_unaided_slot(
     binding: Record,
     expected_binding_sha256: str,
@@ -876,26 +904,12 @@ async def run_unaided_slot(
                 freeze(input_data) == binding["starting_state_sha256"],
                 "Comparator logical scientific input changed",
             )
-            payload = {
-                "model": binding["model"],
-                "reasoning": {"effort": binding["reasoning_effort"]},
-                "max_output_tokens": binding["limits"]["output_tokens_per_call"],
-                "instructions": (
-                    "Investigate the stated objective independently using only the supplied "
-                    "starting knowledge. Report evidence, valid advances, uncertainty and "
-                    "unresolved obligations. Do not request tools or invent external evidence."
-                ),
-                "input": json.dumps(
-                    input_data, sort_keys=True, ensure_ascii=False, allow_nan=False
-                ),
-                "store": False,
-            }
-            wire = chat.response_body(payload)
+            wire = _unaided_wire(binding, input_data)
             reservation = reserve_before_dispatch(
                 ledger,
                 call_id=call_id,
                 request_body=wire,
-                output_token_reservation=payload["max_output_tokens"],
+                output_token_reservation=binding["limits"]["output_tokens_per_call"],
             )
             reservation["purpose"] = "unaided_single_model"
             reservation["request_body_sha256"] = hashlib.sha256(wire).hexdigest()
@@ -1344,15 +1358,7 @@ def bind_terminal_live_result(
             "Changed comparator terminal ledger",
         )
         call = ledger["calls"][0]
-        request = local._json(raw_file("request.json"))
-        _require(
-            request["model"] == binding["model"]
-            and request["reasoning"] == {"effort": binding["reasoning_effort"]}
-            and request["max_output_tokens"] == binding["limits"]["output_tokens_per_call"]
-            and freeze(local._json(request["input"].encode("utf-8")))
-            == binding["starting_state_sha256"],
-            "Changed comparator scientific input or resource controls",
-        )
+        _verify_unaided_wire(binding, starting, raw_file("request.json"))
         _require(
             call["call_id"] == binding["slot_id"] + ":unaided"
             and call["purpose"] == "unaided_single_model"

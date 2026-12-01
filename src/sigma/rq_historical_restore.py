@@ -199,9 +199,7 @@ def _generated_obligation_aliases(
     return result
 
 
-def original_obligation_aliases(
-    row: dict[str, Any], receipt: dict[str, Any]
-) -> list[str]:
+def original_obligation_aliases(row: dict[str, Any], receipt: dict[str, Any]) -> list[str]:
     """Project original aliases after full receipt verification at admission.
 
     Only a copy-created alias with the same canonical obligation and an

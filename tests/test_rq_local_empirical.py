@@ -353,6 +353,22 @@ class LiveReviewProjectionTests(unittest.TestCase):
                     "claim_or_question": investigation["claim"],
                     "investigator_output": investigation,
                     "skeptic_output": skepticism,
+                    "reasoning_steps": [
+                        {
+                            "number": 1,
+                            "title": "A bounded derivation",
+                            "argument": "Derive it.",
+                            "epistemic_status": "deduction",
+                            "basis_artifact_ids": [],
+                            "research_artifact_id": "private-finding",
+                            "review": {
+                                "disposition": "accepted",
+                                "rationale": "The derivation follows.",
+                                "objection": "",
+                                "basis_artifact_ids": [],
+                            },
+                        }
+                    ],
                     "iteration_checkpoint": {
                         "contract_version": CONTRACT_VERSION,
                         "investigator_step_id": "private-investigation",
@@ -398,6 +414,14 @@ class LiveReviewProjectionTests(unittest.TestCase):
         private = envelope["private_binding"]
         digest = private["packet_sha256"]
         group = packet["evidence_groups"][0]["ids"]
+        scientific_finding = packet["evidence"][0]["scientific"]
+        self.assertEqual(
+            scientific_finding["reasoning_steps"][0]["research_artifact_id"], group[0]
+        )
+        self.assertNotIn("investigator_output", scientific_finding)
+        self.assertNotIn("skeptic_output", scientific_finding)
+        self.assertEqual(packet["evidence"][1]["scientific"]["claim"], investigation["claim"])
+        self.assertEqual(packet["evidence"][2]["scientific"]["response"], skepticism["response"])
         row = {
             "finding_id": group[0],
             "advance_id": packet["criteria"][0]["id"],
@@ -452,6 +476,21 @@ class LiveReviewProjectionTests(unittest.TestCase):
             evaluate({**review, "assessments": [{**row, "evidence_ids": group[:1]}]})
         with self.assertRaises(ValueError):
             evaluate({**review, "assessments": [row, row]})
+        with self.assertRaises(ValueError):
+            evaluate({**review, "assessments": [{**row, "evidence_ids": [*group, group[0]]}]})
+        with self.assertRaises(ValueError):
+            evaluate(
+                {
+                    **review,
+                    "validity": {**review["validity"], "evidence_ids": [*group, group[0]]},
+                }
+            )
+        changed_output = deepcopy(output)
+        changed_output["artifacts"][0]["claim_or_question"] = "Foreign output."
+        with self.assertRaises(ValueError):
+            evaluate_bound_science(
+                envelope, review, "reviewer", 12, case=case, actual_output=changed_output
+            )
 
     def test_secondary_allocation_is_preregistered_for_entire_matched_block(self):
         from sigma.rq_live_review import review_allocation_digest, validate_review_allocations
