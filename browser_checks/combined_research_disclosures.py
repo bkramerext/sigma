@@ -538,6 +538,84 @@ def main():
                 title.click()
                 expect(headings[0]).to_have_attribute("aria-expanded", "true")
                 expect(field).to_have_attribute("aria-expanded", "false")
+                # Synthetic warning presentation only: intercept the read response,
+                # preserving the original saved session and all backend/provider guards.
+                warning_sources = [
+                    {
+                        "id": "warning-a",
+                        "status": "unavailable",
+                        "url": "https://example.org/a",
+                        "reason": "http_403",
+                    },
+                    {
+                        "id": "warning-b",
+                        "status": "unavailable",
+                        "url": "https://example.org/b",
+                        "reason": "http_403",
+                    },
+                    {
+                        "id": "warning-c",
+                        "status": "unavailable",
+                        "url": "https://example.org/c",
+                        "reason": "timeout",
+                    },
+                ]
+                warning_session = dict(
+                    saved_view,
+                    supplied_evidence_compilation={"status": "completed", "sources": warning_sources},
+                )
+                page.route(
+                    "**/api/projects/research-sessions?*",
+                    lambda route: route.fulfill(json={"sessions": [warning_session]}),
+                )
+                page.goto(url)
+                warnings = row.locator(".session-source-warning-group")
+                toggle = warnings.get_by_role("button", name="Source Material Warnings (3)")
+                expect(toggle).to_be_visible()
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(toggle).to_have_attribute("data-tooltip", "Expand source warnings")
+                expect(warnings).to_contain_text("HTTP 403: 2 · timeout: 1")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(0)
+                toggle.focus()
+                toggle.press("Enter")
+                expect(toggle).to_have_attribute("aria-expanded", "true")
+                expect(toggle).to_have_attribute("data-tooltip", "Collapse source warnings")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(3)
+                for source in warning_sources:
+                    card = warnings.locator(".session-source-warning").filter(has_text=source["url"])
+                    expect(card).to_contain_text(source["reason"])
+                    expect(card.get_by_role("link", name="Source Material")).to_be_visible()
+                    expect(card).to_contain_text(
+                        "This session can continue without the unavailable source."
+                    )
+                page.set_viewport_size({"width": 320, "height": 844})
+                assert warnings.evaluate("el => el.getBoundingClientRect().width <= innerWidth + 1")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                toggle.press("Space")
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(0)
+                toggle.press("Enter")
+                warnings.locator(".session-source-warning").filter(
+                    has_text=warning_sources[0]["url"]
+                ).get_by_role("button", name=re.compile("Dismiss source warning")).click()
+                expect(
+                    warnings.get_by_role("button", name="Source Material Warnings (2)")
+                ).to_be_visible()
+                expect(warnings).to_contain_text("HTTP 403: 1 · timeout: 1")
+                page.reload()
+                toggle = warnings.get_by_role("button", name="Source Material Warnings (2)")
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                toggle.click()
+                expect(warnings.locator(".session-source-warning")).to_have_count(2)
+                expect(warnings).not_to_contain_text(warning_sources[0]["url"])
+                warnings.locator(".session-source-warning").filter(
+                    has_text=warning_sources[1]["url"]
+                ).get_by_role("button", name=re.compile("Dismiss source warning")).click()
+                expect(warnings.locator(".session-source-warning-summary")).to_have_count(0)
+                expect(warnings.locator(".session-source-warning:visible")).to_have_count(1)
+                expect(warnings.locator(".session-source-warning")).to_contain_text(
+                    "https://example.org/c"
+                )
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

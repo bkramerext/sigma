@@ -20,7 +20,7 @@ import { openReusableTab } from './reusable-tabs';
 import ProjectDiagnosticsPanel, { type ProjectDiagnostic } from './ProjectDiagnosticsPanel';
 import { reportProjectDiagnostic } from './project-diagnostic-report';
 import { removeResearchSession } from './session-removal-request';
-import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
+import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
 import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunReadyForHandoff, publishedRunStillFinishing, savedPaperAwaitingGenerationFinish, unlistedPublicationIds } from './paper-publication-handoff';
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
 import { activatePaperScoreStep } from './paper-score-action';
@@ -951,6 +951,51 @@ function SessionNotice({ number, onDismiss, title, kind, ariaLabel, dismissLabel
         </div>
         {children}
       </div>
+    </div>
+  </div>;
+}
+
+// The summary is a presentation-only projection of the original individual notices.
+function SourceMaterialWarnings({ session, dismissed, onDismiss }: {
+  session: ResearchSession; dismissed: ReadonlySet<string>; onDismiss: (key: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  useProjectDisclosureReset(() => setExpanded(false));
+  const keyFor = (sequence: number) => `${session.id}:source-warning:${sequence}`;
+  const warnings = currentSourceMaterialWarnings(session.events, session.supplied_evidence_compilation)
+    .filter(warning => !dismissed.has(keyFor(warning.sequence)));
+  const grouped = warnings.length > 1;
+  useEffect(() => { if (!grouped) setExpanded(false); }, [grouped]);
+  if (!warnings.length) return null;
+  const detailsId = `session-source-warnings-${session.id}`;
+  return <div className="session-source-warning-group">
+    {grouped && <div className="stopped-session-guidance session-source-warning-summary" role="alert">
+      <button type="button" className="workspace-section-disclosure session-source-warning-toggle"
+        aria-expanded={expanded} aria-controls={detailsId}
+        data-tooltip={`${expanded ? 'Collapse' : 'Expand'} source warnings`}
+        onClick={() => setExpanded(value => !value)}>
+        <DisclosureChevron expanded={expanded}/><strong className="session-notice-title">Source Material Warnings ({warnings.length})</strong>
+      </button>
+      <p>{summarizeSourceMaterialWarnings(warnings)}</p>
+    </div>}
+    <div id={detailsId} hidden={grouped && !expanded}>
+      {warnings.map(warning => {
+        const key = keyFor(warning.sequence);
+        return <SessionNotice key={key} number={session.session_number}
+          title="Source Material Warning" kind="stopped-session-guidance session-source-warning"
+          ariaLabel={`Source Material warning for Session ${session.session_number}`}
+          dismissLabel={`Dismiss source warning for Session ${session.session_number}`}
+          onDismiss={() => onDismiss(key)}>
+          <p>{warning.message}</p>
+          <p>In Project → <a href="#sigma-supplied-evidence-heading" className="session-notice-source-link"
+            onClick={event => {
+              event.preventDefault();
+              window.dispatchEvent(new Event('sigma-reveal-source-material'));
+            }}>Source Material</a>{session.supplied_evidence_compilation?.status === 'completed'
+              ? ', you can replace the link or upload a readable copy for future sessions. This session can continue without the unavailable source.'
+              : ', replace the link or upload a readable copy, or disable the source if unnecessary. Then Resume.'}</p>
+        </SessionNotice>;
+      })}
     </div>
   </div>;
 }
@@ -2532,24 +2577,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                     </SessionNotice>)
                   : (['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
                     && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>}
-                {currentSourceMaterialWarnings(item.events, item.supplied_evidence_compilation).map(warning => {
-                  const key = `${item.id}:source-warning:${warning.sequence}`;
-                  if (dismissedNoticeKeys.has(key)) return null;
-                  return <SessionNotice key={key} number={item.session_number}
-                    title="Source Material Warning" kind="stopped-session-guidance session-source-warning"
-                    ariaLabel={`Source Material warning for Session ${item.session_number}`}
-                    dismissLabel={`Dismiss source warning for Session ${item.session_number}`}
-                    onDismiss={() => dismissSessionNotice(key)}>
-                    <p>{warning.message}</p>
-                    <p>In Project → <a href="#sigma-supplied-evidence-heading" className="session-notice-source-link"
-                      onClick={event => {
-                        event.preventDefault();
-                        window.dispatchEvent(new Event('sigma-reveal-source-material'));
-                      }}>Source Material</a>{item.supplied_evidence_compilation?.status === 'completed'
-                      ? ', you can replace the link or upload a readable copy for future sessions. This session can continue without the unavailable source.'
-                      : ', replace the link or upload a readable copy, or disable the source if unnecessary. Then Resume.'}</p>
-                  </SessionNotice>;
-                })}
+                <SourceMaterialWarnings key={item.id} session={item} dismissed={dismissedNoticeKeys} onDismiss={dismissSessionNotice}/>
                 <small className="session-run-metadata" tabIndex={0} data-tooltip={getHoverText('sessionRunMetadata')}>{dateLabel(item.created_at)}{typeof item.elapsed_seconds === 'number' ? ` · Elapsed ${formatDuration(item.elapsed_seconds)}` : ''} · {formatRunAttribution({ kind: 'session', creator, model: item.model, thinking: item.reasoning_effort })}{pendingAction ? ` · ${statusLabel}` : (['ended', 'completed', 'failed'].includes(item.status)) ? ` · Outcome: ${outcomeDisplayLabel(item)}` : ''}</small>
                 <small className="session-progress-inline" tabIndex={0} data-tooltip={getHoverText('sessionProgress')}>{pendingAction === 'stop' || pendingAction === 'pause'
                   ? 'Stopping · findings remain available'

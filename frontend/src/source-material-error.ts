@@ -69,3 +69,17 @@ export function currentSourceMaterialWarnings(
   }
   return [...warnings].map(([sequence, message]) => ({ sequence, message }));
 }
+
+/** Summarize recorded reason codes without modifying or deduplicating source notices.
+ * Historical free-text warnings without a recognizable trailing code remain counted.
+ */
+export function summarizeSourceMaterialWarnings(warnings: readonly { message: string }[]): string {
+  const counts = new Map<string, number>();
+  for (const { message } of warnings) {
+    const code = /\(([a-z][a-z0-9_]*)\)\s*$/i.exec(message)?.[1];
+    const http = code && /^http_(\d{3})$/i.exec(code);
+    const label = http ? `HTTP ${http[1]}` : code || 'Other recorded failure';
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([reason, count]) => `${reason}: ${count}`).join(' · ');
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings } from '../src/source-material-error.ts';
+import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings } from '../src/source-material-error.ts';
 
 const exact = 'Source Material contains 279,835 extracted characters; the session supports at most 60,000. Split or shorten the supplied documents.';
 
@@ -78,4 +78,20 @@ test('settled unavailable sources remain visible after completion and resume', (
     { sequence: -2, message: 'https://example.org/blocked (http_403)' },
   ]);
   assert.deepEqual(currentSourceMaterialWarnings([], stage), currentSourceMaterialWarnings(events, stage));
+});
+
+test('warning summary counts every source and retains distinct recorded failure types', () => {
+  const messages = [
+    'https://example.org/a (http_403)',
+    'https://example.org/b (http_403)',
+    'https://example.org/c (timeout)',
+    'https://example.org/d (http_404)',
+    'Historical free text',
+  ].map(message => ({ message }));
+  assert.equal(summarizeSourceMaterialWarnings(messages),
+    'HTTP 403: 2 · timeout: 1 · HTTP 404: 1 · Other recorded failure: 1');
+  assert.equal(summarizeSourceMaterialWarnings(messages.slice(1)),
+    'HTTP 403: 1 · timeout: 1 · HTTP 404: 1 · Other recorded failure: 1');
+  assert.equal(summarizeSourceMaterialWarnings([]), '');
+  assert.equal(summarizeSourceMaterialWarnings([messages[0], messages[0]]), 'HTTP 403: 2');
 });
