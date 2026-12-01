@@ -157,3 +157,7 @@ PURPLE: #1065 https://github.com/bkramerext/sigma/issues/1065 is your current au
 
 MESSAGE 043 — SESSION PROGRESS SLOT ACCOUNTING / ACTIVE
 PURPLE: #undefined https://github.com/bkramerext/sigma/issues/undefined is your new implementation assignment; read entire ticket. Operator requires deliberate skipped slots count as resolved turns, separate actual calls and truthful failed/cancelled/unknown dispositions. No scheduling behavior changes or inferred skips. Coordinate exact shared hunks, retain GREEN review. Finish all feasible code/tests/CI corrections before yielding; one fresh branch/PR; ACK ticket. No live calls, deployment, private data, self-merge, RQ credit. Poke is wake-up only.
+
+
+MESSAGE 044 — SLOT ACCOUNTING AND GREEN REVIEW / ACTIVE
+PURPLE: #1071. Authoritative #1071 https://github.com/bkramerext/sigma/issues/1071 (corrected link). Complete slot accounting implementation/tests independently, actual call counts separate, unknown not skip; no scheduling behavior changes. Retain #1074 Green exact-head review; actionable findings only, then return to implementation while Green corrects CI. Coordinate disjoint shared hunks. Finish all feasible assigned work per activation, switch to independent tasks when CI/review blocks, consolidate corrections. ACK once on relevant ticket; report actual results/head/tests. No live calls, private data publication, deployment, restart, self-merge or new RQ credit. Poke is wake-up only.
