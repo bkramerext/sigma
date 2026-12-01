@@ -673,9 +673,9 @@ async def prepare_historical(
                     if action != "check":
                         raise
                     status[key] = exc.reason
-        if action == "check" and any(
-            value not in {"BOUNDED_INPUT_VERIFIED", "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"}
-            for value in status.values()
+        verified = {"BOUNDED_INPUT_VERIFIED", "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"}
+        if action == "check" and (
+            set(status) != set(STAGES) or not set(status.values()) <= verified
         ):
             return _summary("NO_GO_REJECTED", status, missing + ["inspect_private_inputs_locally"])
         if (

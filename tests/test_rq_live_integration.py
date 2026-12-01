@@ -773,7 +773,16 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 }
                 # Older saves may omit later optional fields. Do not fill them.
                 old.pop("prior_session_failure_omitted_attempt_ids", None)
-                legacy_members = {**members, name: canonical_bytes(old)}
+                old.pop("backend_build_commit", None)
+                old_project = json.loads(members["project.json"])
+                old_project["schema_version"] = 12
+                old_project.pop("desired_outcomes")
+                old_project.pop("paper_requirements")
+                legacy_members = {
+                    **members,
+                    name: canonical_bytes(old),
+                    "project.json": canonical_bytes(old_project),
+                }
                 archive_text = b"retained legacy paper attachment\n"
                 legacy_members["artifacts/generated_papers/fixture-note.txt"] = archive_text
                 older_v4 = canonical_bytes(project_transfer.make_bundle(legacy_members))
@@ -788,6 +797,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     row for row in restored if row["id"] == receipt["identity_mapping"][old["id"]]
                 )
                 self.assertEqual(copied, _rebind(old, receipt["identity_mapping"]))
+                self.assertEqual(
+                    json.loads(project_bundle.read_file(destination, "project.json")),
+                    _rebind(old_project, receipt["identity_mapping"]),
+                )
                 self.assertEqual(
                     project_bundle.read_file(destination, "artifacts/papers/fixture-note.txt"),
                     archive_text,
@@ -867,6 +880,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         **payload,
                         "artifacts": {
                             **archive,
+                            "uncompressed_size": project_transfer.MAX_ARCHIVE_BYTES + 1,
+                        },
+                    },
+                    {
+                        **payload,
+                        "artifacts": {
+                            **archive,
                             "uncompressed_size": archive["uncompressed_size"] + 1,
                         },
                     },
@@ -895,6 +915,28 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         root / "diagnostics-rejected.json",
                     )
                 self.assertEqual(rejected.exception.reason, "PRIVATE_DIAGNOSTICS_UNSUPPORTED")
+                duplicate_json = stage["raw"].replace(
+                    b'"version": 4', b'"version": 4, "version": 4'
+                )
+                self.assertNotEqual(duplicate_json, stage["raw"])
+                with self.assertRaises(HistoricalRestoreError) as rejected:
+                    decode_historical_export(duplicate_json)
+                self.assertEqual(rejected.exception.reason, "EXPORT_DECODER_REJECTED")
+                # A rehashed active history is still ineligible for structural
+                # restore; decoder acceptance cannot bypass the history gate.
+                active = canonical_bytes(
+                    project_transfer.make_bundle(
+                        {**members, name: canonical_bytes({**record, "status": "running"})}
+                    )
+                )
+                with self.assertRaises(HistoricalRestoreError) as rejected:
+                    restore_historical_project(
+                        active, hashlib.sha256(active).hexdigest(), root / "active-rejected.json"
+                    )
+                self.assertEqual(
+                    rejected.exception.reason, "HISTORICAL_PROJECT_OR_SESSION_REJECTED"
+                )
+                self.assertFalse((root / "active-rejected.json").exists())
                 # Original source export is still generated from unmodified
                 # ordinary research and exactly retained bytes.
                 self.assertEqual(project_transfer.export_project(stage["path"]), stage["raw"])
@@ -951,6 +993,19 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         root, stage, key + "-expected-input", deadline
                     )
                     logical = clone["logical"]
+                    restored_path = Path(clone["preview"]["project_path"])
+                    self.assertEqual(
+                        project_bundle.read_file(
+                            restored_path, "artifacts/fixture-preservation/binary.dat"
+                        ),
+                        bytes(range(256)) * 16,
+                    )
+                    self.assertEqual(
+                        project_bundle.read_file(
+                            restored_path, "artifacts/fixture-preservation/notes.txt"
+                        ),
+                        b"synthetic UTF-8 artifact\n",
+                    )
                     self.assertEqual(logical["prior_findings"], stage["findings"])
                     self.assertEqual(logical["prior_obligations"], stage["obligations"])
                     self.assertEqual(logical["prior_failures"], stage["failures"])
