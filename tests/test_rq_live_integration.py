@@ -158,15 +158,11 @@ def fresh_inventory(queued: dict) -> dict:
         "prior_session_findings": [],
         "prior_session_obligations": [],
         "prior_session_failures": [],
-        "approved_continuations": deepcopy(queued.get("approved_continuations")),
+        "approved_continuations": None,
         "initial_question_provenance": {
-            "primary": deepcopy(queued.get("initial_question_source")),
+            "primary": _rebind(stage["followup"], mapping),
             "strategies": [
-                {
-                    "strategy_id": row["strategy_id"],
-                    "source": deepcopy(row.get("initial_question_source")),
-                }
-                for row in queued["strategy_runs"]
+                {"strategy_id": stage["strategy_id"], "source": _rebind(stage["followup"], mapping)}
             ],
         },
     }
@@ -580,8 +576,14 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     failures = sessions._prior_session_failures_index(str(path), prior_id)
     assert findings[0] and obligations[0] and failures[0]
     assert (findings[1], obligations[1], failures[1]) == (0, 0, 0)
+    original_records, unavailable = sessions.read_session_snapshot(str(path))
+    assert unavailable == 0
+    followup = sessions._saved_followup_questions(
+        original_records, [strategy_id], findings[0]
+    )[strategy_id]
     raw = project_bundle.encode(path)
     return {
+        "followup": followup,
         "path": path,
         "strategy_id": strategy_id,
         "objective": fresh["problem"],
@@ -649,6 +651,24 @@ async def restore_stage_preview(
         **source_access(queued),
         "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
     }
+    # Independent source rows must survive the exact physical copy projection.
+    # A useful failure identifies the actual differing synthetic field, rather
+    # than retrying blind or weakening the complete inventory equality.
+    for key in ("prior_session_findings", "prior_session_obligations", "prior_session_failures"):
+        expected_rows = inventory[key]
+        actual_rows = queued[key]
+        assert len(actual_rows) == len(expected_rows), (
+            key,
+            len(expected_rows),
+            len(actual_rows),
+        )
+        for expected, actual in zip(expected_rows, actual_rows, strict=True):
+            differences = {
+                field: (expected.get(field), actual.get(field))
+                for field in set(expected) | set(actual)
+                if expected.get(field) != actual.get(field)
+            }
+            assert not differences, (key, differences)
     projection = freeze_history_projection(
         queued,
         access=access,
@@ -660,6 +680,7 @@ async def restore_stage_preview(
     assert logical["prior_obligations"] == stage["obligations"]
     assert logical["prior_failures"] == stage["failures"]
     assert logical["objective"] == stage["objective"]
+    assert logical["initial_question_provenance"]["primary"] == stage["followup"]
     records, unavailable = sessions.read_session_snapshot(str(target))
     assert unavailable == 0
     verify_historical_restore(target, receipt, receipt["sha256"], records)
