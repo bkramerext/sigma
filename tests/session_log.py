@@ -1836,6 +1836,87 @@ def test_transcript_content_evidence_preserves_types_and_rejects_malformed() -> 
     assert "Reconstructed from saved state" in report
 
 
+def test_transcript_accepted_wire_commitment_survives_normalization() -> None:
+    from sigma import research_sessions
+
+    original = '{"claim":"original reply","reasoning_steps":[]}'
+    response = {"output_text": original}
+    digest = session_log.transcript_accepted_response_digest(response, original)
+    assert digest is not None
+    assert session_log.transcript_accepted_response_digest(response, "{}") is None
+    assert (
+        session_log.transcript_accepted_response_digest(
+            {"output_text": '{"password":"secret"}'}, '{"password":"secret"}'
+        )
+        is None
+    )
+    step = {
+        "id": "step",
+        "role": "investigator",
+        "status": "completed",
+        "output": {"claim": "original reply", "reasoning_steps": [], "continuation_reviews": []},
+    }
+    research_sessions._save_transcript_acceptance(
+        step,
+        {
+            "_session_log_request_id": "request",
+            "_provider_response_audit": {
+                "status": "provider_response_received",
+                "transcript_accepted_response_digest": digest,
+            },
+        },
+    )
+    record = {"steps": [step], "status": "ended"}
+    saved = session_log.transcript_saved_steps(record)
+    assert saved[0]["accepted_response_digest"] == digest
+    assert saved[0]["content_digest"] != digest
+    raw = {
+        "seq": 2,
+        "type": "provider_response",
+        "step_id": "step",
+        "request_id": "request",
+        "role": "investigator",
+        "response": response,
+    }
+    request = {**raw, "seq": 1, "type": "provider_request"}
+    events = [request, raw]
+    report = session_log.transcript_markdown_export(events, [], record, "Test", saved)
+    assert report.count("Accepted response (saved output differs)") == 1
+    assert "Saved result (after local processing)" in report
+    assert "Continuation reviews" in report
+    assert "Reconstructed from saved state" not in report
+    assert "acceptance unverified" not in report
+    assert session_log.transcript_conversion_source(
+        {"events": events, "session": record, "transcript_state": saved}, 2
+    ) is None
+
+    # Even a raw reply equal to normalized saved text is not the committed reply.
+    wrong = {**raw, "response": {"output_text": json.dumps(step["output"])}}
+    for invalid_events in (
+        [request, wrong],
+        [request, {**raw, "request_id": "different"}],
+        [request, raw, {**raw, "seq": 3}],
+        [request, raw, {**raw, "seq": 3, "type": "provider_failure"}],
+        [request],
+        [],
+    ):
+        report = session_log.transcript_markdown_export(invalid_events, [], record, "Test", saved)
+        assert "Accepted response" not in report
+        assert "Reconstructed from saved state" in report
+    for invalid_digest in (None, "malformed"):
+        unavailable = session_log.transcript_saved_steps(
+            {"steps": [{**step, "transcript_accepted_response_digest": invalid_digest}]}
+        )
+        assert unavailable[0]["accepted_response_digest"] is None
+        report = session_log.transcript_markdown_export([wrong], [], record, "Test", unavailable)
+        assert "Accepted response" not in report
+        assert "Reconstructed from saved state" in report
+    running = session_log.transcript_saved_steps({"steps": [{**step, "status": "running"}]})
+    assert "accepted_response_digest" not in running[0]
+    report = session_log.transcript_markdown_export(events, [], {"status": "running"}, "Test", running)
+    assert "Accepted response" not in report
+
+
 def test_transcript_legacy_strings_and_contradictory_terminal_evidence() -> None:
     module = (Path(__file__).resolve().parents[1] / "frontend/src/session-transcript.ts").as_uri()
 
@@ -2107,6 +2188,7 @@ def main() -> None:
         test_transcript_exact_attempt_binding_and_uncertainty()
         test_transcript_unanswered_attempts_and_supervisor_mismatch()
         test_transcript_content_evidence_preserves_types_and_rejects_malformed()
+        test_transcript_accepted_wire_commitment_survives_normalization()
         test_transcript_legacy_strings_and_contradictory_terminal_evidence()
         test_transcript_checkpoint_skips_unchanged_large_projection(root)
         test_supervisor_gate_requires_saved_pairs_across_parallel_resume(root)

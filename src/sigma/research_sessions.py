@@ -10699,6 +10699,11 @@ async def _call_provider(
             str(record.get("problem", "")),
             validated["claim"],
         )
+    # The wire response precedes schema normalization and local enrichment.
+    # Bind the exact original reply only after all provider-output checks pass.
+    context["_provider_response_audit"]["transcript_accepted_response_digest"] = (
+        session_log.transcript_accepted_response_digest(raw, texts[0])
+    )
     return validated, _usage(raw)
 
 
@@ -10734,8 +10739,20 @@ def _session_log_context(record: dict[str, Any]) -> dict[str, Any] | None:
 def _save_transcript_acceptance(step: dict[str, Any], context: dict[str, Any]) -> None:
     """Bind a saved accepted result to the request that actually produced it."""
     request_id = context.get("_session_log_request_id")
+    step.pop("transcript_accepted_response_digest", None)
     if isinstance(request_id, str) and request_id:
         step["request_id"] = request_id
+        audit = context.get("_provider_response_audit")
+        if (
+            isinstance(audit, dict)
+            and audit.get("status") == "provider_response_received"
+            and "transcript_accepted_response_digest" in audit
+        ):
+            # A null commitment explicitly records that exact content could not
+            # be established. It must not fall back to normalized equality.
+            step["transcript_accepted_response_digest"] = audit[
+                "transcript_accepted_response_digest"
+            ]
     attribution = context.get("_session_log_attribution")
     if isinstance(attribution, dict) and type(attribution.get("brainstorm_mode")) is bool:
         step["brainstorm_mode"] = attribution["brainstorm_mode"]

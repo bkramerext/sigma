@@ -192,6 +192,12 @@ def main(mode: str = "api_key") -> None:
                         json={"error": {"code": "fixture_server_error", "message": "fixture"}},
                     )
                 output = investigator if role == "research_investigator" else skeptic
+                # Match the actual wire schema: inactive empty lists are omitted
+                # by a compliant provider and restored by the saved-result path.
+                properties = payload["text"]["format"]["schema"]["properties"]
+                output = {
+                    key: value for key, value in output.items() if key in properties or value != []
+                }
                 if mode == "chatgpt":
                     assert payload["stream"] is True and "max_output_tokens" not in payload
                     value = provider_response(output) | {"id": "resp_fixture"}
@@ -432,6 +438,37 @@ def main(mode: str = "api_key") -> None:
                 assert saved["status"] == "ended", saved
                 assert len(saved["steps"]) == 10
                 assert len(provider_calls) == 10
+                from sigma import session_log
+
+                session_log.flush()
+                transcript = client.get(
+                    f"/api/projects/research-sessions/{session_id}/log", params={"path": path}
+                )
+                assert transcript.status_code == 200, transcript.text
+                snapshot = transcript.json()
+                responses = {
+                    row["request_id"]: snapshot["transcript_responses"][str(row["seq"])]
+                    for row in snapshot["events"]
+                    if row["type"] == "provider_response"
+                }
+                rows = snapshot["transcript_state"]
+                completed = [row for row in rows if row["status"] == "completed"]
+                assert len(responses) == len(completed) == 10
+                assert all(
+                    row["accepted_response_digest"]
+                    and row["accepted_response_digest"] == responses[row["request_id"]]["content_digest"]
+                    for row in completed
+                )
+                assert any(
+                    row["accepted_response_digest"] != row["content_digest"] for row in completed
+                ), "Fixture must exercise actual wire-to-saved normalization"
+                rendered = session_log.transcript_markdown_export(
+                    snapshot["events"], [], snapshot["session"], "Fixture", rows
+                )
+                assert rendered.count("Accepted response") == 10
+                assert "Accepted response (saved output differs)" in rendered
+                assert "Raw response (acceptance unverified)" not in rendered
+                assert "Reconstructed from saved state" not in rendered
                 assert provider_calls == [
                     role for _ in range(5) for role in ("research_investigator", "research_skeptic")
                 ]

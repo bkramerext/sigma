@@ -546,3 +546,36 @@ test('missing or null raw timestamps remain unknown during multi-row reconciliat
   assert.ok(rows.some(row => row.title.includes('contradictory terminal evidence')));
   assert.equal(groupTranscriptTurns(rows).flatMap(group => group.entries).length, 3);
 });
+
+
+test('accepted original response and normalized saved output share one truthful entry', () => {
+  const request = { seq: 1, timestamp: '', type: 'provider_request', request_id: 'r',
+    step_id: 's', role: 'investigator' };
+  const event = { ...request, seq: 2, type: 'provider_response' };
+  const saved = { step_id: 's', request_id: 'r', role: 'investigator', status: 'completed',
+    text: 'normalized saved output', content_digest: 'normalized', accepted_response_digest: 'original' };
+  const evidence = { '2': { text: 'original provider text with sufficient length for conversion',
+    content_digest: 'original', conversion_digest: 'raw-only' } };
+  const rows = projectTranscript([request, event], [], [saved], 'ended', evidence);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].title, 'Accepted response (saved output differs)');
+  assert.ok(rows[0].text.startsWith(evidence['2'].text));
+  assert.ok(rows[0].text.includes('Saved result (after local processing)'));
+  assert.ok(rows[0].text.endsWith(saved.text));
+  assert.ok(!rows[0].reconstructed && !convertibleTranscriptEntry(rows[0]));
+  assert.equal(rows[0].conversionDigest, undefined);
+  for (const [events, record, responseEvidence] of [
+    [[request, event], saved, { '2': { text: saved.text, content_digest: 'normalized' } }],
+    [[request, event], { ...saved, accepted_response_digest: null }, evidence],
+    [[request, { ...event, request_id: 'different' }], saved, evidence],
+    [[request, event, { ...event, seq: 3 }], saved, evidence],
+    [[request, event, { ...event, seq: 3, type: 'provider_failure' }], saved, evidence],
+    [[request, event], { ...saved, status: 'running' }, evidence],
+    [[request], saved, {}],
+    [[], saved, {}],
+  ]) {
+    const rejected = projectTranscript(events, [], [record], 'ended', responseEvidence);
+    assert.ok(rejected.some(row => row.reconstructed));
+    assert.ok(rejected.every(row => !row.title.startsWith('Accepted response')));
+  }
+});
