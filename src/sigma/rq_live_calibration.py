@@ -1232,9 +1232,7 @@ def _terminal_review_eligible(
     return True
 
 
-def _comparator_terminal_elapsed(
-    result: Record, binding: Record, output: Record
-) -> float | None:
+def _comparator_terminal_elapsed(result: Record, binding: Record, output: Record) -> float | None:
     """Validate retained local chronology; incomplete or late responses have no elapsed result."""
     dispatched = datetime.fromisoformat(result["dispatch_started_at"])
     received = datetime.fromisoformat(result["response_received_at"])

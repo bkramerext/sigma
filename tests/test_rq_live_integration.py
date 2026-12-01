@@ -1250,7 +1250,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             changed = deepcopy(terminal)
             target = next(row for row in changed["steps"] if row["id"] == identifier)
             reservation = next(
-                row for row in changed["hard_budget_ledger"]["calls"] if row["call_id"] == identifier
+                row
+                for row in changed["hard_budget_ledger"]["calls"]
+                if row["call_id"] == identifier
             )
             audit = target["provider_input_audit"]
             self.assertEqual(audit["request_body_sha256"], reservation["request_body_sha256"])

@@ -1372,6 +1372,7 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 measured["retrieval_outcome_occurrences_complete"],
                 expected_coverage == len(seen),
             )
+
             # Independently aggregate the actual attention manifests and wire
             # obligations from captured HTTP, not the saved diagnostic adapter.
             def attention_from_http(exclude=None):

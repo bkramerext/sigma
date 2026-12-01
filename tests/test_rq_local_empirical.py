@@ -505,9 +505,7 @@ class LiveReviewProjectionTests(unittest.TestCase):
         unsupported = evaluate(
             {
                 **review,
-                "assessments": [
-                    {**row, "rigor": "unsupported", "advance_verdict": "unsupported"}
-                ],
+                "assessments": [{**row, "rigor": "unsupported", "advance_verdict": "unsupported"}],
             }
         )
         self.assertEqual(unsupported["advance_count"], 0)
