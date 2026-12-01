@@ -8418,9 +8418,7 @@ async def start_session(
                 }
             runtime_limits = _effective_limits(limits)
             records = (
-                historical_records()
-                if _bounded_historical_restore is not None
-                else _all(view.path)
+                historical_records() if _bounded_historical_restore is not None else _all(view.path)
             )
             existing = next(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
@@ -8451,10 +8449,14 @@ async def start_session(
                 and "live_binding_sha256" in arm_marker
                 and _bounded_historical_restore is None
             ):
-                raise ProjectError("Live historical calibration requires a verified restore receipt")
+                raise ProjectError(
+                    "Live historical calibration requires a verified restore receipt"
+                )
             # Restored histories were independently checked as terminal and
             # complete; do not recover or mutate them during preview/admission.
-            active = [] if _bounded_historical_restore is not None else [_recover(r) for r in records]
+            active = (
+                [] if _bounded_historical_restore is not None else [_recover(r) for r in records]
+            )
             active = [r for r in active if r["status"] in {"queued", "running"}]
             # Resource concurrency is enforced at worker dispatch, not at
             # admission. Independent collaborators get durable queue records
@@ -20772,7 +20774,7 @@ def _prior_session_failures_index(
         return [], 0, []
     failures: list[dict[str, Any]] = []
     all_failures: list[dict[str, Any]] = []
-    for session in (historical_records if historical_records is not None else _all(project_path)):
+    for session in historical_records if historical_records is not None else _all(project_path):
         if session.get("id") == current_session_id or session.get("status") in {
             "queued",
             "running",

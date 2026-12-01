@@ -142,13 +142,20 @@ def freeze_live_binding(
         preview, history_projection, expected_history_sha256,
         access=access, history_inventory=history_inventory,
     )
+    logical_starting = _logical_starting(starting, restore_receipt)
     _require(
         access.get("mode") == "bounded_live"
         and type(source_bytes) is bytes
         and type(custody_bytes) is bytes
-        and hashlib.sha256(source_bytes).hexdigest() == slot["source_snapshot_sha256"]
+        and hashlib.sha256(source_bytes).hexdigest()
+        == slot["source_snapshot_sha256"]
+        == access.get("source_sha256")
+        == freeze({
+            "methodology": logical_starting["research_method_sources"],
+            "uploaded": logical_starting["uploaded_project_evidence"],
+        })
         and hashlib.sha256(custody_bytes).hexdigest() == slot["custody_commitment_sha256"]
-        and freeze(_logical_starting(starting, restore_receipt)) == slot["starting_state_sha256"]
+        and freeze(logical_starting) == slot["starting_state_sha256"]
         and freeze(access) == slot["access_sha256"],
         "Actual scientific input/source/access/custody differs from frozen case",
     )
@@ -255,9 +262,22 @@ def validate_live_binding(
     auth = json.loads(authorization_bytes)
     _require(
         isinstance(auth, dict)
-        and set(auth) == {"version", "mode", "checkout_sha", "lock_sha256", "operator",
-                          "custodian", "approved_at", "credential_mode", "fallback",
-                          "retry_unknown", "protocol_sha256", "campaign_sha256", "artifacts"}
+        and set(auth)
+        == {
+            "version",
+            "mode",
+            "checkout_sha",
+            "lock_sha256",
+            "operator",
+            "custodian",
+            "approved_at",
+            "credential_mode",
+            "fallback",
+            "retry_unknown",
+            "protocol_sha256",
+            "campaign_sha256",
+            "artifacts",
+        }
         and auth.get("version") == "rq-local-authorization-v1"
         and auth.get("mode") == "bounded_live"
         and auth.get("credential_mode") == "api_key"
@@ -265,12 +285,16 @@ def validate_live_binding(
         and auth.get("retry_unknown") is False
         and auth.get("protocol_sha256") == expected_protocol_sha256
         and auth.get("campaign_sha256") == expected_campaign_sha256
-        and all(isinstance(auth.get(key), str) and bool(auth[key].strip())
-                for key in ("operator", "custodian", "approved_at")),
+        and all(
+            isinstance(auth.get(key), str) and bool(auth[key].strip())
+            for key in ("operator", "custodian", "approved_at")
+        ),
         "Missing exact bounded-live operator authorization",
     )
     general.validate_case_consent(
-        protocol, expected_protocol_sha256, consent=consent,
+        protocol,
+        expected_protocol_sha256,
+        consent=consent,
         expected_authorization_sha256=expected_authorization_sha256,
         expected_campaign_sha256=expected_campaign_sha256,
     )
@@ -327,18 +351,24 @@ def validate_live_binding(
         and {row["slot_id"]: row["kind"] for row in treatment} == expected_kinds
         and sum(row["limits"]["cost_limit_usd"] for row in treatment) <= 32
         and all(row["limits"]["cost_limit_usd"] <= 4 for row in treatment)
-        and sum(row["limits"]["cost_limit_usd"] for row in campaign_plan["slots"]
-                if row["kind"] == "review") <= 8,
+        and sum(
+            row["limits"]["cost_limit_usd"]
+            for row in campaign_plan["slots"]
+            if row["kind"] == "review"
+        )
+        <= 8,
         "Campaign roster or treatment/reviewer split changed",
     )
     rows = [row for row in treatment if row["slot_id"] == binding["slot_id"]]
     _require(
-        len(rows) == 1 and rows[0]["binding_sha256"] == expected_binding_sha256
+        len(rows) == 1
+        and rows[0]["binding_sha256"] == expected_binding_sha256
         and rows[0]["limits"] == binding["limits"],
         "Physical binding differs from allocated slot",
     )
     _require(
-        0 < (datetime.fromisoformat(binding["deadline_at"]) - datetime.now(UTC)).total_seconds()
+        0
+        < (datetime.fromisoformat(binding["deadline_at"]) - datetime.now(UTC)).total_seconds()
         <= 3600,
         "Live binding expired or exceeds absolute wall limit",
     )
@@ -346,7 +376,10 @@ def validate_live_binding(
 
 
 def marker_for_live_binding(
-    binding: Record, preview: Record, *, expected_binding_sha256: str,
+    binding: Record,
+    preview: Record,
+    *,
+    expected_binding_sha256: str,
     expected_authorization_sha256: str,
 ) -> Record:
     """Prepare a physical marker; no registration, claim, or transport."""
@@ -361,7 +394,8 @@ def marker_for_live_binding(
         "Unmatched live paired marker",
     )
     return bounded.marker_from_preview(
-        preview, slot_id=binding["physical_slot_id"],
+        preview,
+        slot_id=binding["physical_slot_id"],
         manifest_digest=expected_authorization_sha256,
         live_binding_sha256=expected_binding_sha256,
     )
@@ -375,8 +409,10 @@ _ACTIVE: ContextVar[Record | None] = ContextVar("rq_live_context", default=None)
 def _private_directory(path: Path) -> None:
     info = path.stat()
     _require(
-        path.is_absolute() and path.resolve() == path
-        and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+        path.is_absolute()
+        and path.resolve() == path
+        and stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.geteuid()
         and not info.st_mode & 0o077,
         "Owner-only canonical calibration directory required",
     )
@@ -384,8 +420,9 @@ def _private_directory(path: Path) -> None:
 
 def _write_once(path: Path, data: bytes) -> None:
     _private_directory(path.parent)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                           0o600), "wb") as stream:
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb"
+    ) as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
@@ -427,8 +464,12 @@ def require_live_context(marker: Record) -> None:
 def _campaign_args(state: Record, ledger: Record) -> tuple[Path, Record, str, str, str, Record]:
     binding = state["binding"]
     return (
-        state["journal"], state["plan"], state["plan_sha256"],
-        binding["slot_id"], binding["sha256"], ledger,
+        state["journal"],
+        state["plan"],
+        state["plan_sha256"],
+        binding["slot_id"],
+        binding["sha256"],
+        ledger,
     )
 
 
@@ -453,15 +494,29 @@ def capture_live_receipt(call_id: str, raw: bytes, status: int) -> None:
     name = hashlib.sha256(call_id.encode()).hexdigest()
     digest = hashlib.sha256(raw).hexdigest()
     binding = state["binding"]
-    claim = (state["journal"], state["plan"], state["plan_sha256"],
-             binding["slot_id"], binding["sha256"])
+    claim = (
+        state["journal"],
+        state["plan"],
+        state["plan_sha256"],
+        binding["slot_id"],
+        binding["sha256"],
+    )
     try:
         _write_once(state["directory"] / (name + ".response"), raw)
-        _write_record(state["directory"] / (name + ".receipt.json"), {
-            "call_id": call_id, "sha256": hashlib.sha256(raw).hexdigest(), "http_status": status,
-        })
+        _write_record(
+            state["directory"] / (name + ".receipt.json"),
+            {
+                "call_id": call_id,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "http_status": status,
+            },
+        )
         campaign.capture_slot_receipt(
-            *claim, call_id=call_id, raw=raw, sha256=digest, http_status=status,
+            *claim,
+            call_id=call_id,
+            raw=raw,
+            sha256=digest,
+            http_status=status,
         )
         state["receipts"].append({"call_id": call_id, "raw": raw, "sha256": digest})
         state["receipt_status"][call_id] = status
@@ -476,7 +531,10 @@ def _validate_binding_roster(
 ) -> None:
     """Reuse the canonical manifest verifier and add physical run invariants."""
     local.validate_manifest_roster(manifest, artifacts, journal.parent, binding["credential_digest"])
+    from sigma.rq_live_review import validate_review_allocations
+
     protocol = artifacts["protocol"]
+    validate_review_allocations(protocol, artifacts["review_plan"])
     slots = {row["slot_id"]: row for row in protocol["slots"]}
     bindings = artifacts["bindings"]
     _require(bindings[binding["slot_id"]] == binding, "Selected physical allocation changed")
@@ -545,8 +603,12 @@ def _validate_local_manifest(binding: Record, journal: Path, validation: Record)
 
 
 async def _prepare_context(
-    binding: Record, expected_binding_sha256: str, *, journal: Path,
-    directory: Path, validation: Record,
+    binding: Record,
+    expected_binding_sha256: str,
+    *,
+    journal: Path,
+    directory: Path,
+    validation: Record,
 ) -> Record:
     # This path is intentionally local and explicit. The independently
     # retained authorization artifact is validated again at every new slot.
@@ -554,11 +616,15 @@ async def _prepare_context(
     _validate_local_manifest(verified, journal, validation)
     bounded.require_integrated_ports()
     chat.require_local_supervisor_wire_transport()
-    _require((await chatgpt_auth.preferences())["mode"] == "api_key",
-             "Explicit local API-key selection required")
+    _require(
+        (await chatgpt_auth.preferences())["mode"] == "api_key",
+        "Explicit local API-key selection required",
+    )
     token = os.environ.get("OPENAI_API_KEY", "").strip()
-    _require(bounded.credential_fingerprint(token) == verified["credential_digest"],
-             "Local credential differs from frozen binding")
+    _require(
+        bounded.credential_fingerprint(token) == verified["credential_digest"],
+        "Local credential differs from frozen binding",
+    )
     _private_directory(directory)
     _private_directory(journal.parent)
     # Only one named journal in the independently authorized local run root.
@@ -596,9 +662,12 @@ def _activate(state: Record) -> Iterator[None]:
 
 def _reconcile(state: Record, ledger: Record) -> Record:
     receipts = [
-        row for row in state["receipts"]
-        if any(call["call_id"] == row["call_id"] and call["status"] == "settled"
-               for call in ledger["calls"])
+        row
+        for row in state["receipts"]
+        if any(
+            call["call_id"] == row["call_id"] and call["status"] == "settled"
+            for call in ledger["calls"]
+        )
     ]
     if state["capture_failed"]:
         campaign.stop_campaign(*_campaign_args(state, ledger))
@@ -648,7 +717,11 @@ async def run_unaided_slot(
     call_id = binding["slot_id"] + ":unaided"
     with _activate(state):
         try:
-            input_data = validation["history_projection"]["starting_input"]
+            input_data = _logical_starting(
+                validation["history_projection"]["starting_input"], state["restore_receipt"],
+            )
+            _require(freeze(input_data) == binding["starting_state_sha256"],
+                     "Comparator logical scientific input changed")
             payload = {
                 "model": binding["model"],
                 "reasoning": {"effort": binding["reasoning_effort"]},
@@ -658,32 +731,44 @@ async def run_unaided_slot(
                     "starting knowledge. Report evidence, valid advances, uncertainty and "
                     "unresolved obligations. Do not request tools or invent external evidence."
                 ),
-                "input": json.dumps(input_data, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                "input": json.dumps(
+                    input_data, sort_keys=True, ensure_ascii=False, allow_nan=False
+                ),
                 "store": False,
             }
             wire = chat.response_body(payload)
             reservation = reserve_before_dispatch(
-                ledger, call_id=call_id, request_body=wire,
+                ledger,
+                call_id=call_id,
+                request_body=wire,
                 output_token_reservation=payload["max_output_tokens"],
             )
             reservation["purpose"] = "unaided_single_model"
             reservation["request_body_sha256"] = hashlib.sha256(wire).hexdigest()
             _write_once(directory / "request.json", wire)
             _write_record(directory / "reserved-ledger.json", ledger)
-            timeout = (datetime.fromisoformat(binding["deadline_at"]) -
-                       datetime.now(UTC)).total_seconds()
+            timeout = (
+                datetime.fromisoformat(binding["deadline_at"]) - datetime.now(UTC)
+            ).total_seconds()
             _require(timeout > 0, "Comparator deadline expired")
             token = os.environ.get("OPENAI_API_KEY", "").strip()
-            _require(bounded.credential_fingerprint(token) == binding["credential_digest"],
-                     "Comparator credential changed")
+            _require(
+                bounded.credential_fingerprint(token) == binding["credential_digest"],
+                "Comparator credential changed",
+            )
             campaign.check_slot_dispatch(*_campaign_args(state, ledger), call_id=call_id)
             async with (
                 asyncio.timeout(timeout),
-                httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client,
+                httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False, trust_env=False
+                ) as client,
                 client.stream(
-                    "POST", "https://api.openai.com/v1/responses",
-                    headers={"Authorization": "Bearer " + token,
-                             "Content-Type": "application/json"},
+                    "POST",
+                    "https://api.openai.com/v1/responses",
+                    headers={
+                        "Authorization": "Bearer " + token,
+                        "Content-Type": "application/json",
+                    },
                     content=wire,
                 ) as response,
             ):
@@ -696,15 +781,21 @@ async def run_unaided_slot(
                 _require(response.status_code == 200, "Comparator provider response not successful")
             receipt = json.loads(raw)
             usage = receipt["usage"]
-            _require(isinstance(receipt.get("id"), str) and bool(receipt["id"])
-                     and receipt.get("model") == binding["model"]
-                     and type(usage["input_tokens"]) is int
-                     and type(usage["output_tokens"]) is int
-                     and usage["input_tokens"] >= 0 and usage["output_tokens"] >= 0,
-                     "Comparator receipt identity/model/usage unavailable or changed")
+            _require(
+                isinstance(receipt.get("id"), str)
+                and bool(receipt["id"])
+                and receipt.get("model") == binding["model"]
+                and type(usage["input_tokens"]) is int
+                and type(usage["output_tokens"]) is int
+                and usage["input_tokens"] >= 0
+                and usage["output_tokens"] >= 0,
+                "Comparator receipt identity/model/usage unavailable or changed",
+            )
             try:
                 settle_after_response(
-                    ledger, call_id=call_id, input_tokens=usage["input_tokens"],
+                    ledger,
+                    call_id=call_id,
+                    input_tokens=usage["input_tokens"],
                     output_tokens=usage["output_tokens"],
                 )
             except BudgetExceeded:
@@ -725,8 +816,9 @@ async def run_unaided_slot(
             _write_record(directory / "result.json", result)
             return result
         except BaseException:
-            if any(row["call_id"] == call_id and row["status"] == "reserved"
-                   for row in ledger["calls"]):
+            if any(
+                row["call_id"] == call_id and row["status"] == "reserved" for row in ledger["calls"]
+            ):
                 mark_unknown(ledger, call_id=call_id)
             _stop(state, ledger)
             if not (directory / "terminal-ledger.json").exists():
@@ -740,16 +832,23 @@ def validate_live_queued(marker: Record, record: Record) -> None:
     _verify_profile(state["binding"]["arm"], record,
                     state["binding"]["verification_dependency_version"])
     actual = history.validate_history_projection(
-        record, state["history_projection"], state["history_sha256"],
-        access=state["access"], history_inventory=state["history_inventory"],
+        record,
+        state["history_projection"],
+        state["history_sha256"],
+        access=state["access"],
+        history_inventory=state["history_inventory"],
     )
-    _require(freeze(_logical_starting(actual, state["restore_receipt"]))
-             == state["binding"]["starting_state_sha256"],
-             "Actual queued scientific state differs from registered case")
+    _require(
+        freeze(_logical_starting(actual, state["restore_receipt"]))
+        == state["binding"]["starting_state_sha256"],
+        "Actual queued scientific state differs from registered case",
+    )
     preview_start = datetime.fromisoformat(state["preview"]["started_at"])
     actual_start = datetime.fromisoformat(record["started_at"])
-    _require(preview_start <= actual_start < datetime.fromisoformat(marker["deadline_at"]),
-             "Actual start extended frozen deadline")
+    _require(
+        preview_start <= actual_start < datetime.fromisoformat(marker["deadline_at"]),
+        "Actual start extended frozen deadline",
+    )
 
 
 def observe_saved_live_budget(record: Record) -> None:
@@ -843,8 +942,10 @@ async def run_paired_slot(
         try:
             bounded.register_arm(marker, credential_digest=binding["credential_digest"])
             await sessions.start_session(
-                **start_args, expected_binding="api_key",
-                matched_arm_slot=marker["slot_id"], _bounded_queued_capture=capture,
+                **start_args,
+                expected_binding="api_key",
+                matched_arm_slot=marker["slot_id"],
+                _bounded_queued_capture=capture,
                 _bounded_historical_restore=(state["restore_receipt"], binding["restore_sha256"]),
             )
             if queued is None:
@@ -861,7 +962,9 @@ async def run_paired_slot(
             if terminal["status"] in {"failed", "stopped", "paused"}:
                 _stop(state, ledger)
             accounting = account_registered_arm(
-                queued, terminal, expected_marker_digest=marker["admission_digest"],
+                queued,
+                terminal,
+                expected_marker_digest=marker["admission_digest"],
             )
             allocation = _reconcile(state, ledger)
             result = {
@@ -924,6 +1027,7 @@ def bind_terminal_live_result(
         "Result identity differs from frozen allocation",
     )
     files = evidence["files"]
+
     def raw_file(name: str) -> bytes:
         return local.read_artifact(directory, name, files[name])
 
@@ -954,6 +1058,15 @@ def bind_terminal_live_result(
         _require(ledger == result["ledger"] and len(ledger["calls"]) == 1,
                  "Changed comparator terminal ledger")
         call = ledger["calls"][0]
+        request = local._json(raw_file("request.json"))
+        _require(
+            request["model"] == binding["model"]
+            and request["reasoning"] == {"effort": binding["reasoning_effort"]}
+            and request["max_output_tokens"] == binding["limits"]["output_tokens_per_call"]
+            and freeze(local._json(request["input"].encode("utf-8")))
+            == binding["starting_state_sha256"],
+            "Changed comparator scientific input or resource controls",
+        )
         _require(call["call_id"] == binding["slot_id"] + ":unaided"
                  and call["purpose"] == "unaided_single_model"
                  and hashlib.sha256(raw_file("request.json")).hexdigest() == call["request_body_sha256"],
@@ -970,7 +1083,9 @@ def bind_terminal_live_result(
         claim = deepcopy(campaign._read(journal, digest, plan)["claims"][binding["slot_id"]])
     _require(claim["terminal"] is True and claim["accounting"] == accounting
              and claim["binding_sha256"] == binding["sha256"], "Unclosed or changed campaign claim")
+    recorded_settlements = deepcopy(claim["settlements"])
     campaign._checkpoint(claim, ledger)
+    _require(claim["settlements"] == recorded_settlements, "Incomplete durable settlement inventory")
     _require(set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]}
              and set(evidence["receipts"]) == set(claim["captures"]), "Incomplete capture inventory")
     receipts = []
@@ -994,7 +1109,19 @@ def bind_terminal_live_result(
             completed = output.get("status") == "completed"
     rebuilt, identities = campaign._receipt_accounting(ledger, receipts, claim["captures"])
     _require(rebuilt == accounting and identities == claim["receipt_ids"], "Changed terminal receipt accounting")
-    eligible = (completed and rebuilt["reported_tokens"] is not None and not rebuilt["budget_exceeded"])
+    eligible = False
+    if (
+        completed
+        and rebuilt["reported_tokens"] is not None
+        and not rebuilt["budget_exceeded"]
+        and not ledger.get("blocked_reason")
+        and not ledger.get("strict_integrity_error")
+    ):
+        verified_accounting = campaign.read_reconciled_slot(
+            journal, plan, digest, binding["slot_id"], binding["sha256"], ledger, receipts,
+        )
+        _require(verified_accounting == rebuilt, "Changed independently read accounting")
+        eligible = True
     body = {
         "version": "rq-live-terminal-review-input-v1", "slot_id": binding["slot_id"],
         "physical_slot_id": binding["physical_slot_id"], "case_sha256": binding["case_sha256"],
@@ -1008,7 +1135,8 @@ def bind_terminal_live_result(
 
 
 def validate_live_restore_context(
-    marker: Record, restoration_args: tuple[Record | None, str | None],
+    marker: Record,
+    restoration_args: tuple[Record | None, str | None],
 ) -> None:
     state = _active(marker)
     receipt, expected = restoration_args

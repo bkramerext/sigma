@@ -410,7 +410,10 @@ def live_history_controls_digest(record: dict[str, Any]) -> str:
                 )
             },
             "strategy_question_sources": [
-                {"strategy_id": row.get("strategy_id"), "source": row.get("initial_question_source")}
+                {
+                    "strategy_id": row.get("strategy_id"),
+                    "source": row.get("initial_question_source"),
+                }
                 for row in record.get("strategy_runs", [])
             ],
         }
@@ -648,7 +651,10 @@ def validate_wire_reservation(
 
 
 def marker_from_preview(
-    record: dict[str, Any], *, slot_id: str, manifest_digest: str,
+    record: dict[str, Any],
+    *,
+    slot_id: str,
+    manifest_digest: str,
     live_binding_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Freeze a reviewed, provider-free production preview for a distinct slot.
@@ -697,7 +703,8 @@ def marker_from_preview(
                     "live_binding_sha256": live_binding_sha256,
                     "live_history_sha256": live_history_controls_digest(record),
                 }
-                if live_binding_sha256 is not None else {}
+                if live_binding_sha256 is not None
+                else {}
             ),
             "source_digest": record["research_method_sources"]["sha256"],
             "settings_digest": freeze({"settings": record["session_settings"]}),

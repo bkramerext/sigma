@@ -83,8 +83,17 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     session_settings={"turn_limit": 1, "supervisor_mode": "none"},
                     total_output_token_limit=12_000,
                 )
+                live._verify_profile("paired_control", preview, None)
+                with self.assertRaisesRegex(ValueError, "Saved research policy"):
+                    live._verify_profile("iteration", preview, None)
+                with self.assertRaisesRegex(ValueError, "verification dependency"):
+                    live._verify_profile(
+                        "paired_control", {**preview, "verification_dependency_version": "changed"}, None
+                    )
                 marker = bounded.marker_from_preview(
-                    preview, slot_id=slot_id, manifest_digest=freeze({"test": "live-negative"}),
+                    preview,
+                    slot_id=slot_id,
+                    manifest_digest=freeze({"test": "live-negative"}),
                     live_binding_sha256=freeze({"test": "not-authorized"}),
                 )
                 token_digest = bounded.credential_fingerprint("fixture-only-not-a-real-key")
@@ -95,23 +104,31 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     bounded.claim_arm(marker)
                 with self.assertRaisesRegex(ProjectError, "verified operator context"):
                     bounded.validate_saved_arm(
-                        {**preview, bounded.KEY: marker}, str(path),
+                        {**preview, bounded.KEY: marker},
+                        str(path),
                     )
                 self.assertIsNone(bounded.registered_arm(str(path), view.project.id))
                 self.assertEqual(sessions._all(str(path)), [])
                 # Live-only capture must never run through an ordinary start.
                 with self.assertRaisesRegex(ProjectError, "explicit live bounded slot"):
                     await sessions.start_session(
-                        str(path), strategy.id, key, view.project.id, "api_key",
+                        str(path),
+                        strategy.id,
+                        key,
+                        view.project.id,
+                        "api_key",
                         _bounded_queued_capture=lambda _: self.fail("Unexpected capture"),
                     )
                 mock_marker = bounded.marker_from_preview(
-                    preview, slot_id=slot_id, manifest_digest=freeze({"test": "mock"}),
+                    preview,
+                    slot_id=slot_id,
+                    manifest_digest=freeze({"test": "mock"}),
                 )
                 self.assertNotIn("live_binding_sha256", mock_marker)
                 bounded.register_arm(mock_marker, credential_digest=token_digest)
                 self.assertEqual(
-                    bounded.registered_arm(str(path), view.project.id), mock_marker,
+                    bounded.registered_arm(str(path), view.project.id),
+                    mock_marker,
                 )
                 self.assertEqual(sessions._all(str(path)), [])
 
@@ -122,24 +139,55 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             target.mkdir(mode=0o700)
             binding = {"arm": "unaided_single_model"}
             validation = {
-                "protocol": {}, "expected_protocol_sha256": "a" * 64,
-                "cases": {}, "snapshots": {}, "reviewer_seed": 1,
-                "preview": {}, "history_projection": {}, "expected_history_sha256": "b" * 64,
-                "access": {}, "history_inventory": {},
-                "source_bytes": b"", "custody_bytes": b"",
-                "authorization_bytes": b"changed", "expected_authorization_sha256": "c" * 64,
-                "consent": {}, "campaign_plan": {}, "expected_campaign_sha256": "d" * 64,
+                "protocol": {},
+                "expected_protocol_sha256": "a" * 64,
+                "cases": {},
+                "snapshots": {},
+                "reviewer_seed": 1,
+                "preview": {},
+                "history_projection": {},
+                "expected_history_sha256": "b" * 64,
+                "access": {},
+                "history_inventory": {},
+                "source_bytes": b"",
+                "custody_bytes": b"",
+                "authorization_bytes": b"changed",
+                "expected_authorization_sha256": "c" * 64,
+                "consent": {},
+                "campaign_plan": {},
+                "expected_campaign_sha256": "d" * 64,
                 "credential_digest": "e" * 64,
                 "campaign_journal": str(root / "campaign-journal.json"),
-                "restore_receipt": {}, "expected_restore_sha256": "f" * 64,
+                "restore_receipt": {},
+                "expected_restore_sha256": "f" * 64,
             }
             with deny_network(), self.assertRaisesRegex(ValueError, "authorization artifact"):
                 await live.run_unaided_slot(
-                    binding, "0" * 64, journal=root / "campaign-journal.json",
-                    directory=target, validation=validation,
+                    binding,
+                    "0" * 64,
+                    journal=root / "campaign-journal.json",
+                    directory=target,
+                    validation=validation,
                 )
             self.assertFalse(list(target.iterdir()))
             self.assertFalse((root / "campaign-journal.json").exists())
+
+    def test_terminal_evidence_rejects_wrong_independent_result_digest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            live._write_record(root / "result.json", {"version": "not-a-real-terminal-run"})
+            with deny_network(), self.assertRaises(ValueError):
+                live.bind_terminal_live_result(
+                    root,
+                    expected_result_sha256="0" * 64,
+                    expected_authorization_sha256="1" * 64,
+                )
+            self.assertEqual([item.name for item in root.iterdir()], ["result.json"])
+
+    def test_unmetered_auxiliary_live_profiles_are_refused(self):
+        for name in ("combined_auxiliary", "combined_auxiliary_v2", "unregistered"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Unsupported live profile"):
+                live._profile_for(name)
 
     def test_exact_receipt_custody_and_explicit_identity_map(self):
         with TemporaryDirectory() as directory:
