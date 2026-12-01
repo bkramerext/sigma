@@ -2004,12 +2004,20 @@ class BoundedProductionPreviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 def load_tests(loader, tests, pattern):
-    """Preserve the mandatory suite and add both bounded-arm fixture modules."""
+    """Preserve the mandatory suite and add bounded-arm and campaign fixtures."""
     import test_rq_bounded_arm_integration
+    import test_rq_campaign_budget
+    import test_rq_general_case_protocol
+    import test_rq_historical_input
+    import test_rq_live_integration
     import test_rq_public_pilot_registry
 
     tests.addTests(loader.loadTestsFromModule(test_rq_public_pilot_registry))
     tests.addTests(loader.loadTestsFromModule(test_rq_bounded_arm_integration))
+    tests.addTests(loader.loadTestsFromModule(test_rq_campaign_budget))
+    tests.addTests(loader.loadTestsFromModule(test_rq_general_case_protocol))
+    tests.addTests(loader.loadTestsFromModule(test_rq_historical_input))
+    tests.addTests(loader.loadTestsFromModule(test_rq_live_integration))
     return tests
 
 
