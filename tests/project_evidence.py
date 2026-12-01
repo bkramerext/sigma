@@ -272,9 +272,12 @@ def test_denied_link_retains_failure_cause_without_caching() -> None:
             research_source_quality.record_source_failure(stage, failed, recorded_at="recorded")
             assert stage["failure_history"][0]["cause"] == "http_403"
             assert stage["failure_history"][0]["retrieval_status"] == "unavailable"
-            assert project_evidence._read(
-                str(path), f"artifacts/source_material/snapshots/{session_id}/{link['id']}.json"
-            ) is None
+            assert (
+                project_evidence._read(
+                    str(path), f"artifacts/source_material/snapshots/{session_id}/{link['id']}.json"
+                )
+                is None
+            )
             recovered = research_supplied_evidence.compile_entry(str(path), entry, session_id)
             assert recovered["status"] == "retrieved"
             assert fetch.call_count == 2

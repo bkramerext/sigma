@@ -495,6 +495,8 @@ def check_robust_link_retrieval() -> None:
     url = "http://example.org/reconstruction.pdf"
     pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
 
+    fetch_once = research_supplied_evidence._fetch_url_once
+
     class FakeSocket:
         def __enter__(self):
             return self
@@ -527,6 +529,7 @@ def check_robust_link_retrieval() -> None:
             }.get(name, default)
 
         def read1(self, limit):
+            assert self.status == 200, "Denial response body must not be read"
             chunk, self.payload = self.payload[:limit], self.payload[limit:]
             return chunk
 
@@ -557,7 +560,7 @@ def check_robust_link_retrieval() -> None:
                 return_value=FakeResponse(content_type, payload, status),
             ),
         ):
-            return research_supplied_evidence._fetch_url_once(url)
+            return fetch_once(url)
 
     binary, media_type, resolved = fake_http("application/octet-stream", pdf)
     assert binary == pdf and media_type == "application/pdf" and resolved == url
@@ -579,7 +582,7 @@ def check_robust_link_retrieval() -> None:
             patch.object(
                 research_supplied_evidence,
                 "_fetch_url_once",
-                side_effect=lambda _url: fake_http("text/html", b"Denied", status),
+                side_effect=lambda _url, status=status: fake_http("text/html", b"Denied", status),
             ) as fetch,
             patch.object(research_supplied_evidence.time, "sleep") as sleep,
         ):
