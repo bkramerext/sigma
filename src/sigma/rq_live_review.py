@@ -64,9 +64,7 @@ def validate_review_allocations(protocol: Record, review_plan: Record) -> Record
         if "secondary" in rows:
             _require(rows["primary"]["reviewer_id"] != rows["secondary"]["reviewer_id"])
         key = (slot["case_key"], slot["block"], slot.get("contrast"))
-        positions = tuple(
-            (position, rows[position]["reviewer_id"]) for position in sorted(rows)
-        )
+        positions = tuple((position, rows[position]["reviewer_id"]) for position in sorted(rows))
         _require(blocks.setdefault(key, positions) == positions)
     _require(any("secondary" in row for row in assigned.values()))
     return assigned
@@ -75,49 +73,158 @@ def validate_review_allocations(protocol: Record, review_plan: Record) -> Record
 # Operational fields are never visible. Unknown nested scientific structures
 # fail closed rather than quietly losing content needed for adjudication.
 _ID_FIELDS = {
-    "id", "obligation_id", "attempt_id", "strategy_id", "source_artifact_id",
-    "artifact_id", "finding_id", "passage_id", "step_id", "basis_artifact_ids",
-    "basis_passage_ids", "retracted_by_artifact_ids",
-    "retracted_cross_strategy_source_artifact_ids", "dependency_ids", "sha256",
-    "session_id", "source_session_id", "source_artifact_ids", "selection_key",
-    "source_obligation_id", "source_strategy_id", "source_attempt_id", "source_step_id",
-    "source_session_ids", "source_step_ids", "source_attempt_ids",
-    "legacy_obligation_id", "equivalence_key", "alias_ids", "depends_on",
-    "basis_step_ids", "disposition_source_artifact_id", "prior_session_failure_attempt_ids",
+    "id",
+    "obligation_id",
+    "attempt_id",
+    "strategy_id",
+    "source_artifact_id",
+    "artifact_id",
+    "finding_id",
+    "passage_id",
+    "step_id",
+    "basis_artifact_ids",
+    "basis_passage_ids",
+    "retracted_by_artifact_ids",
+    "retracted_cross_strategy_source_artifact_ids",
+    "dependency_ids",
+    "sha256",
+    "session_id",
+    "source_session_id",
+    "source_artifact_ids",
+    "selection_key",
+    "source_obligation_id",
+    "source_strategy_id",
+    "source_attempt_id",
+    "source_step_id",
+    "source_session_ids",
+    "source_step_ids",
+    "source_attempt_ids",
+    "legacy_obligation_id",
+    "equivalence_key",
+    "alias_ids",
+    "depends_on",
+    "basis_step_ids",
+    "disposition_source_artifact_id",
+    "prior_session_failure_attempt_ids",
 }
 _SCI_FIELDS = (
     packets._ARTIFACT_FIELDS
     | packets._ROLE_FIELDS
     | _ID_FIELDS
     | {
-        "objective", "desired_outcomes", "prior_findings", "prior_obligations",
-        "prior_failures", "strategies", "title", "approach", "initial_question",
-        "research_method_sources", "uploaded_project_evidence", "sources",
-        "approved_continuations", "initial_question_provenance", "primary", "source",
-        "proof_obligations", "remaining_obligations", "unresolved_objections",
-        "assumptions_reviewed", "solution_claim", "objective_retracted",
-        "text", "question", "answer", "status", "state", "reason", "description",
-        "statement", "summary", "content", "result", "kind", "relation",
-        "source_readiness", "claim_status", "verification", "verdict", "rationale",
-        "extract_truncated_fields", "text_complete", "sha256",
-        "version", "mode", "branch", "retrieval_summary", "retrieved", "unavailable",
-        "advisory", "selection_reason", "attempted_at", "session_number", "strategy_title",
-        "cycle", "role", "failure_kind", "attempt_status", "provider_status", "error_code",
-        "source_kind", "question_source", "source_session_number", "source_cycle",
-        "source_artifact_ids", "source_session_ids", "source_step_ids", "source_attempt_ids",
-        "sequence", "coordinator_decision", "next_question", "number", "epistemic_status",
-        "argument", "review", "disposition", "objection", "step_number", "source_field",
-        "original_in_context", "independently_verified", "scope_assumptions",
-        "first_observed_at", "last_observed_at", "kind_reason", "importance", "level",
-        "dependency_rationale", "reported_status", "justification_status",
-        "source_refs", "source_artifact_count", "source_artifact_ids_omitted_count",
-        "source_refs_omitted_count", "source_step_ids_omitted_count",
-        "basis_artifact_ids_omitted_count", "basis_step_ids_omitted_count",
-        "claim_is_conditional", "objective_status", "supporting_cycles",
-        "strategy_contribution", "contribution_rationale", "cross_strategy_relations",
-        "peer_handoff_reviews", "human_guidance_reviews", "computational_citations",
-        "assessment", "stop_reason", "model_assessment", "model_stop_reason",
-        "model_remaining_obligations", "python_code", "sage_code",
+        "objective",
+        "desired_outcomes",
+        "prior_findings",
+        "prior_obligations",
+        "prior_failures",
+        "strategies",
+        "title",
+        "approach",
+        "initial_question",
+        "research_method_sources",
+        "uploaded_project_evidence",
+        "sources",
+        "approved_continuations",
+        "initial_question_provenance",
+        "primary",
+        "source",
+        "proof_obligations",
+        "remaining_obligations",
+        "unresolved_objections",
+        "assumptions_reviewed",
+        "solution_claim",
+        "objective_retracted",
+        "text",
+        "question",
+        "answer",
+        "status",
+        "state",
+        "reason",
+        "description",
+        "statement",
+        "summary",
+        "content",
+        "result",
+        "kind",
+        "relation",
+        "source_readiness",
+        "claim_status",
+        "verification",
+        "verdict",
+        "rationale",
+        "extract_truncated_fields",
+        "text_complete",
+        "sha256",
+        "version",
+        "mode",
+        "branch",
+        "retrieval_summary",
+        "retrieved",
+        "unavailable",
+        "advisory",
+        "selection_reason",
+        "attempted_at",
+        "session_number",
+        "strategy_title",
+        "cycle",
+        "role",
+        "failure_kind",
+        "attempt_status",
+        "provider_status",
+        "error_code",
+        "source_kind",
+        "question_source",
+        "source_session_number",
+        "source_cycle",
+        "source_artifact_ids",
+        "source_session_ids",
+        "source_step_ids",
+        "source_attempt_ids",
+        "sequence",
+        "coordinator_decision",
+        "next_question",
+        "number",
+        "epistemic_status",
+        "argument",
+        "review",
+        "disposition",
+        "objection",
+        "step_number",
+        "source_field",
+        "original_in_context",
+        "independently_verified",
+        "scope_assumptions",
+        "first_observed_at",
+        "last_observed_at",
+        "kind_reason",
+        "importance",
+        "level",
+        "dependency_rationale",
+        "reported_status",
+        "justification_status",
+        "source_refs",
+        "source_artifact_count",
+        "source_artifact_ids_omitted_count",
+        "source_refs_omitted_count",
+        "source_step_ids_omitted_count",
+        "basis_artifact_ids_omitted_count",
+        "basis_step_ids_omitted_count",
+        "claim_is_conditional",
+        "objective_status",
+        "supporting_cycles",
+        "strategy_contribution",
+        "contribution_rationale",
+        "cross_strategy_relations",
+        "peer_handoff_reviews",
+        "human_guidance_reviews",
+        "computational_citations",
+        "assessment",
+        "stop_reason",
+        "model_assessment",
+        "model_stop_reason",
+        "model_remaining_obligations",
+        "python_code",
+        "sage_code",
     }
 )
 # Deliberately reject path-like or UUID-like scientific prose for manual
@@ -153,12 +260,22 @@ def _scientific(value: Any, blind: str, field: str = "") -> Any:
 # Actual role output includes the fields below in addition to legacy review fields.
 # Retain scientific obligations, caveats and retractions rather than dropping them.
 _ROLE_SCIENCE = packets._ROLE_FIELDS | {
-    "claim_is_conditional", "objective_status", "supporting_cycles",
-    "strategy_contribution", "contribution_rationale", "cross_strategy_relations",
-    "retracted_cross_strategy_source_artifact_ids", "proof_obligations",
-    "remaining_obligations", "unresolved_objections", "assumptions_reviewed",
-    "solution_claim", "objective_retracted", "next_question",
-    "prior_session_failure_attempt_ids", "computational_citations",
+    "claim_is_conditional",
+    "objective_status",
+    "supporting_cycles",
+    "strategy_contribution",
+    "contribution_rationale",
+    "cross_strategy_relations",
+    "retracted_cross_strategy_source_artifact_ids",
+    "proof_obligations",
+    "remaining_obligations",
+    "unresolved_objections",
+    "assumptions_reviewed",
+    "solution_claim",
+    "objective_retracted",
+    "next_question",
+    "prior_session_failure_attempt_ids",
+    "computational_citations",
 }
 
 
@@ -183,9 +300,7 @@ def _comparator_text(output: Record) -> list[str]:
     return texts
 
 
-def _build_packet(
-    terminal: Record, starting: Record, case: Record, reviewer_seed: int
-) -> Record:
+def _build_packet(terminal: Record, starting: Record, case: Record, reviewer_seed: int) -> Record:
     """Project an already validated terminal binder result, not a public entrypoint."""
     binding, output = terminal["binding"], terminal["private_output"]
     _require(
@@ -222,7 +337,11 @@ def _build_packet(
                 science = {key: item for key, item in source.items() if key in fields}
                 _require(bool(science))
                 evidence.append(
-                    {"id": identity, "scientific": _scientific(science, blind), "withdrawn": withdrawn}
+                    {
+                        "id": identity,
+                        "scientific": _scientific(science, blind),
+                        "withdrawn": withdrawn,
+                    }
                 )
             pairs[ids[0]] = {
                 "ids": ids,
@@ -295,10 +414,13 @@ def rebuild_live_packet(
         == case["starting_state_sha256"]
     )
     _require(
-        rq.freeze({
-            "methodology": starting["research_method_sources"],
-            "uploaded": starting["uploaded_project_evidence"],
-        }) == case["source_snapshot_sha256"]
+        rq.freeze(
+            {
+                "methodology": starting["research_method_sources"],
+                "uploaded": starting["uploaded_project_evidence"],
+            }
+        )
+        == case["source_snapshot_sha256"]
     )
     return _build_packet(terminal, starting, case, protocol["reviewer_seed"])
 
@@ -337,8 +459,10 @@ def _evaluate_review(
     for row in review["assessments"]:
         identifier = row["finding_id"]
         _require(
-            identifier in criteria and identifier not in rows
-            and row["reviewer_id"] == reviewer_id and row["reviewer_kind"] == "human"
+            identifier in criteria
+            and identifier not in rows
+            and row["reviewer_id"] == reviewer_id
+            and row["reviewer_kind"] == "human"
             and row["reviewed_packet_sha256"] == private["packet_sha256"]
             and rq._assessment(row, evidence)
             and row.get("advance_verdict") in {"supported", "unsupported", "unknown"}
@@ -355,8 +479,10 @@ def _evaluate_review(
         if verdict == "supported":
             references = set(row["evidence_ids"])
             available = {
-                item for group in private["evidence_groups"].values()
-                if not group["withdrawn"] for item in group["ids"]
+                item
+                for group in private["evidence_groups"].values()
+                if not group["withdrawn"]
+                for item in group["ids"]
             }
             _require(
                 references <= available
@@ -378,13 +504,16 @@ def _evaluate_review(
         "case_sha256": private["case_sha256"],
         "evaluation": evaluation,
         "verdicts": verdicts,
-        "full_success": all(value == "supported" for value in verdicts.values()) if complete else None,
+        "full_success": all(value == "supported" for value in verdicts.values())
+        if complete
+        else None,
         "validity_regression": None,  # Cannot infer validity from advance count.
-        "advance_count": sum(value == "supported" for value in verdicts.values()) if complete else None,
+        "advance_count": sum(value == "supported" for value in verdicts.values())
+        if complete
+        else None,
         "reviewer_identity_authenticated": False,
         "scientific_result_accepted": False,
     }
-
 
 
 def _validity(review: Record, evidence: set[str]) -> bool | None:
@@ -445,8 +574,11 @@ def evaluate_bound_science(
             "verified_review": None,  # There is no paired finding/step inventory.
             "validity_regression": validity,
             "full_success": (
-                evaluated["full_success"] if validity is False else
-                False if validity is True else None
+                evaluated["full_success"]
+                if validity is False
+                else False
+                if validity is True
+                else None
             ),
         }
 
@@ -461,20 +593,24 @@ def evaluate_bound_science(
         identifier = row["finding_id"]
         advance = row.get("advance_id")
         _require(
-            identifier in groups and identifier not in seen
-            and row["reviewer_id"] == reviewer_id and row["reviewer_kind"] == "human"
+            identifier in groups
+            and identifier not in seen
+            and row["reviewer_id"] == reviewer_id
+            and row["reviewer_kind"] == "human"
             and row["reviewed_packet_sha256"] == private["packet_sha256"]
             and rq._assessment(row, visible)
             and (advance is None or advance in criteria)
         )
         seen.add(identifier)
-        rows.append({
-            **row,
-            "finding_id": raw[identifier],
-            "advance_id": criteria[advance] if advance is not None else None,
-            "reviewed_case_sha256": case["sha256"],
-            "evidence_ids": [raw[item] for item in row["evidence_ids"]],
-        })
+        rows.append(
+            {
+                **row,
+                "finding_id": raw[identifier],
+                "advance_id": criteria[advance] if advance is not None else None,
+                "reviewed_case_sha256": case["sha256"],
+                "evidence_ids": [raw[item] for item in row["evidence_ids"]],
+            }
+        )
     verified_review = {
         "evaluation": rq.evaluate(
             rows,
@@ -492,7 +628,11 @@ def evaluate_bound_science(
     }
     verdicts = {
         blind: (
-            "supported" if original in supported else "unsupported" if count is not None else "unknown"
+            "supported"
+            if original in supported
+            else "unsupported"
+            if count is not None
+            else "unknown"
         )
         for blind, original in criteria.items()
     }
@@ -506,8 +646,11 @@ def evaluate_bound_science(
         "verdicts": verdicts,
         "advance_count": count,
         "full_success": (
-            count == len(criteria) if count is not None and validity is False else
-            False if validity is True else None
+            count == len(criteria)
+            if count is not None and validity is False
+            else False
+            if validity is True
+            else None
         ),
         "validity_regression": validity,
         "reviewer_identity_authenticated": False,
@@ -544,7 +687,8 @@ def review_agreement(primary: Record, secondary: Record) -> Record:
             else None
         ),
         "adjudication_required": bool(
-            disagreed or missing
+            disagreed
+            or missing
             or primary["validity_regression"] is None
             or secondary["validity_regression"] is None
             or primary["validity_regression"] != secondary["validity_regression"]
@@ -593,8 +737,11 @@ def claim_live_review(
     from sigma.research_budget import new_ledger
 
     envelope, manifest, plan, assignment = _review_context(
-        directory, expected_result_sha256, expected_authorization_sha256,
-        independently_approved_packet_sha256, position,
+        directory,
+        expected_result_sha256,
+        expected_authorization_sha256,
+        independently_approved_packet_sha256,
+        position,
     )
     ledger = new_ledger(**assignment["limits"], strict_output_cap=True)
     campaign.claim_slot(
@@ -645,7 +792,8 @@ def _read_or_import_live_review(
     _require(review_name != attestation_name)
     review, proof = local._json(raw), local._json(attestation)
     _require(
-        proof == {
+        proof
+        == {
             "version": "rq-human-review-zero-provider-v1",
             "slot_id": assignment["review_slot_id"],
             "binding_sha256": assignment["binding_sha256"],
@@ -662,8 +810,10 @@ def _read_or_import_live_review(
         all(
             type(proof[key]) is int
             for key in (
-                "provider_calls", "provider_input_tokens",
-                "provider_output_tokens", "provider_cost_nanos",
+                "provider_calls",
+                "provider_input_tokens",
+                "provider_output_tokens",
+                "provider_cost_nanos",
             )
         )
     )
@@ -672,9 +822,7 @@ def _read_or_import_live_review(
         expected_result_sha256=expected_result_sha256,
         expected_authorization_sha256=expected_authorization_sha256,
     )
-    _require(
-        terminal["binding"]["sha256"] == envelope["private_binding"]["terminal_sha256"]
-    )
+    _require(terminal["binding"]["sha256"] == envelope["private_binding"]["terminal_sha256"])
     manifest_again, artifacts = local.load_authorization(
         directory.parent,
         Path(__file__).resolve().parents[2],
@@ -686,8 +834,12 @@ def _read_or_import_live_review(
     case = artifacts["cases"][slot["case_key"]]
     tokens = terminal["binding"]["accounting"]["reported_tokens"]
     evaluated = evaluate_bound_science(
-        envelope, review, assignment["reviewer_id"], tokens,
-        case=case, actual_output=terminal["private_output"],
+        envelope,
+        review,
+        assignment["reviewer_id"],
+        tokens,
+        case=case,
+        actual_output=terminal["private_output"],
     )
     ledger = new_ledger(**assignment["limits"], strict_output_cap=True)
     # GREEN enforces exact active preclaim, frozen ordering and one settlement.

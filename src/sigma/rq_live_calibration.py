@@ -842,8 +842,11 @@ async def run_unaided_slot(
     consent or patch a positive gate. No fallback, retry, tool or synthesis.
     """
     state = await _prepare_context(
-        binding, expected_binding_sha256, journal=journal,
-        directory=directory, validation=validation,
+        binding,
+        expected_binding_sha256,
+        journal=journal,
+        directory=directory,
+        validation=validation,
     )
     _require(binding["arm"] == "unaided_single_model", "Not an unaided slot")
     ledger = new_ledger(**binding["limits"], strict_output_cap=True)
@@ -852,10 +855,13 @@ async def run_unaided_slot(
     with _activate(state):
         try:
             input_data = _logical_starting(
-                validation["history_projection"]["starting_input"], state["restore_receipt"],
+                validation["history_projection"]["starting_input"],
+                state["restore_receipt"],
             )
-            _require(freeze(input_data) == binding["starting_state_sha256"],
-                     "Comparator logical scientific input changed")
+            _require(
+                freeze(input_data) == binding["starting_state_sha256"],
+                "Comparator logical scientific input changed",
+            )
             payload = {
                 "model": binding["model"],
                 "reasoning": {"effort": binding["reasoning_effort"]},
@@ -948,10 +954,13 @@ async def run_unaided_slot(
                 "response_received_at": received_at.isoformat(),
                 "ledger": ledger,
                 "accounting": accounting,
-                "evidence": _terminal_evidence(state, {
-                    "request.json": hashlib.sha256(wire).hexdigest(),
-                    "terminal-ledger.json": _record_digest(ledger),
-                }),
+                "evidence": _terminal_evidence(
+                    state,
+                    {
+                        "request.json": hashlib.sha256(wire).hexdigest(),
+                        "terminal-ledger.json": _record_digest(ledger),
+                    },
+                ),
                 "scientific_result_accepted": False,
             }
             _write_record(directory / "result.json", result)
@@ -1048,8 +1057,11 @@ async def run_paired_slot(
         "Not a supported paired treatment slot",
     )
     state = await _prepare_context(
-        binding, expected_binding_sha256, journal=journal,
-        directory=directory, validation=validation,
+        binding,
+        expected_binding_sha256,
+        journal=journal,
+        directory=directory,
+        validation=validation,
     )
     preview = validation["preview"]
     _require(
@@ -1180,7 +1192,13 @@ def _terminal_review_eligible(
     ):
         return False
     verified = campaign.read_reconciled_slot(
-        journal, plan, digest, slot_id, binding_sha256, ledger, receipts,
+        journal,
+        plan,
+        digest,
+        slot_id,
+        binding_sha256,
+        ledger,
+        receipts,
     )
     _require(verified == accounting, "Changed independently read accounting")
     return True
@@ -1233,12 +1251,14 @@ def bind_terminal_live_result(
     projection = local._json(raw_file("history.json"))
     inventory = local._json(raw_file("history-inventory.json"))
     _require(
-        restore["sha256"] == binding["restore_sha256"]
+        restore["sha256"]
+        == binding["restore_sha256"]
         == freeze({key: value for key, value in restore.items() if key != "sha256"})
         and restore["bundle_sha256"] == binding["snapshot_sha256"]
         and restore["project_id"] == binding["project_id"]
         and restore["project_path"] == binding["project_path"]
-        and projection["sha256"] == binding["history_projection_sha256"]
+        and projection["sha256"]
+        == binding["history_projection_sha256"]
         == freeze({key: value for key, value in projection.items() if key != "sha256"})
         and freeze(inventory) == projection["history_inventory_sha256"]
         and freeze(projection["access"]) == binding["access_sha256"]
@@ -1250,13 +1270,19 @@ def bind_terminal_live_result(
     common_files = {"binding.json", "restore.json", "history.json", "history-inventory.json"}
     paired = binding["arm"] != "unaided_single_model"
     if paired:
-        _require(set(files) == common_files | {"queued.json", "terminal.json"}
-                 and result["version"] == "rq-live-paired-v1", "Invalid paired evidence files")
+        _require(
+            set(files) == common_files | {"queued.json", "terminal.json"}
+            and result["version"] == "rq-live-paired-v1",
+            "Invalid paired evidence files",
+        )
         queued = local._json(raw_file("queued.json"))
         terminal = local._json(raw_file("terminal.json"))
         actual_starting = history.validate_history_projection(
-            queued, projection, binding["history_projection_sha256"],
-            access=projection["access"], history_inventory=inventory,
+            queued,
+            projection,
+            binding["history_projection_sha256"],
+            access=projection["access"],
+            history_inventory=inventory,
         )
         _require(
             _logical_starting(actual_starting, restore) == starting,
@@ -1279,7 +1305,8 @@ def bind_terminal_live_result(
         output = terminal
         accounting = result["campaign_accounting"]
         _require(
-            _matched_controls(queued, restore) == binding["controls_sha256"]
+            _matched_controls(queued, restore)
+            == binding["controls_sha256"]
             == _matched_controls(terminal, restore),
             "Changed matched non-treatment controls",
         )
@@ -1290,8 +1317,11 @@ def bind_terminal_live_result(
             and registered["durable_reservation_inventory_complete"] is True
         )
     else:
-        _require(set(files) == common_files | {"request.json", "terminal-ledger.json"}
-                 and result["version"] == "rq-live-unaided-v1", "Invalid comparator evidence files")
+        _require(
+            set(files) == common_files | {"request.json", "terminal-ledger.json"}
+            and result["version"] == "rq-live-unaided-v1",
+            "Invalid comparator evidence files",
+        )
         ledger = local._json(raw_file("terminal-ledger.json"))
         _require(
             ledger == result["ledger"] and len(ledger["calls"]) == 1,
@@ -1386,17 +1416,30 @@ def bind_terminal_live_result(
         "Changed terminal receipt accounting",
     )
     eligible = _terminal_review_eligible(
-        journal, plan, digest, binding["slot_id"], binding["sha256"],
-        ledger, receipts, rebuilt, completed=completed,
+        journal,
+        plan,
+        digest,
+        binding["slot_id"],
+        binding["sha256"],
+        ledger,
+        receipts,
+        rebuilt,
+        completed=completed,
     )
     body = {
-        "version": "rq-live-terminal-review-input-v1", "slot_id": binding["slot_id"],
-        "physical_slot_id": binding["physical_slot_id"], "case_sha256": binding["case_sha256"],
-        "binding_sha256": binding["sha256"], "result_sha256": expected_result_sha256,
-        "authorization_sha256": expected_authorization_sha256, "campaign_sha256": digest,
-        "output_sha256": freeze({"output": output}), "accounting": rebuilt,
+        "version": "rq-live-terminal-review-input-v1",
+        "slot_id": binding["slot_id"],
+        "physical_slot_id": binding["physical_slot_id"],
+        "case_sha256": binding["case_sha256"],
+        "binding_sha256": binding["sha256"],
+        "result_sha256": expected_result_sha256,
+        "authorization_sha256": expected_authorization_sha256,
+        "campaign_sha256": digest,
+        "output_sha256": freeze({"output": output}),
+        "accounting": rebuilt,
         "starting_state_sha256": binding["starting_state_sha256"],
-        "review_eligible": eligible, "scientific_result_accepted": False,
+        "review_eligible": eligible,
+        "scientific_result_accepted": False,
         "receipt_custody_authenticated": False,
     }
     return {

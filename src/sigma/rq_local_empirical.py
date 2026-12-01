@@ -269,8 +269,7 @@ def validate_manifest_roster(
             and binding["mode"] == "bounded_live"
             and binding["slot_id"] == identifier
             and binding["sha256"] == allocation["binding_sha256"]
-            and freeze({k: v for k, v in binding.items() if k != "sha256"})
-            == binding["sha256"]
+            and freeze({k: v for k, v in binding.items() if k != "sha256"}) == binding["sha256"]
             and binding["limits"] == allocation["limits"]
             and binding["credential_digest"] == credential_digest
             and binding["campaign_journal"] == str(root / "campaign-journal.json")

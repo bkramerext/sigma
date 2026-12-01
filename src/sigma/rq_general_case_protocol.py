@@ -930,7 +930,9 @@ def read_live_scientific_report(
                 "agreement": agreement,
                 "complete_review_positions": complete_positions,
                 "advance_count": primary["advance_count"] if usable and primary else None,
-                "validity_regression": primary["validity_regression"] if usable and primary else None,
+                "validity_regression": primary["validity_regression"]
+                if usable and primary
+                else None,
                 "time_to_first_supported_advance_seconds": time_to_advance,
                 "reviewer_identity_authenticated_here": False,
                 "human_review_fees_verified": False,
