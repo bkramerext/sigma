@@ -37,6 +37,7 @@ from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as bounded
 from sigma import rq_campaign_budget as campaign
 from sigma import rq_live_calibration as live
+from sigma import rq_live_review as review_port
 from sigma import rq_local_empirical as local
 from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
 from sigma.research_budget import BudgetExceeded
@@ -44,6 +45,7 @@ from sigma.rq_architecture_profiles import profiles
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
     freeze_case_protocol,
+    read_live_scientific_report,
     validate_case_consent,
     validate_case_slot,
 )
@@ -621,6 +623,12 @@ async def restore_stage_preview(
 
 class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_eight_slots_bind_distinct_physical_restores_and_exact_raw_sources(self):
+        await self._exercise_roster(fault=True)
+
+    async def test_complete_historical_transport_and_preassigned_review_roundtrip(self):
+        await self._exercise_roster(fault=False)
+
+    async def _exercise_roster(self, *, fault: bool):
         """Actual historical I/S fixtures and complete case/physical allocation roster.
 
         This is offline admission evidence, not an ONP export or authenticated custody.
@@ -755,11 +763,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 for stage in stages.values():
                     self.assertEqual(project_bundle.encode(stage["path"]), stage["raw"])
                 await self._exercise_actual_transport(
-                    root, protocol, cases, snapshots, bindings, contexts
+                    root, protocol, cases, snapshots, bindings, contexts, fault=fault
                 )
 
 
-    async def _exercise_actual_transport(self, root, protocol, cases, snapshots, bindings, contexts):
+    async def _exercise_actual_transport(
+        self, root, protocol, cases, snapshots, bindings, contexts, *, fault
+    ):
         """Use real local authorization, registry, HTTP seam, raw custody and journal."""
         journal = root / "campaign-journal.json"
         allocations = [
@@ -899,7 +909,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
         results = []
         observed_wires = []
-        for position, binding in enumerate(bindings[:3]):
+        result_digests = {}
+        for position, binding in enumerate(bindings[:3] if fault else bindings):
             identifier = binding["slot_id"]
             directory = root / identifier
             directory.mkdir(mode=0o700)
@@ -973,6 +984,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     response = provider_response(output)
                 response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
+                for item in response.get("output", []):
+                    if item.get("type") == "message":
+                        item["role"] = "assistant"
                 raw = canonical_bytes(response) + b"\n"
                 calls.append(
                     {
@@ -982,7 +996,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "wire_sha256": hashlib.sha256(request.content).hexdigest(),
                     }
                 )
-                if position == 2:
+                if fault and position == 2:
                     # Actual transport reached after durable reservation. Fail the exclusive
                     # response file write without patching admission or the capture function.
                     collision = directory / (
@@ -1034,9 +1048,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(original, journal.read_bytes())
                     self.assertEqual(calls, [])
                     self.assertFalse(list(directory.iterdir()))
-                if position < 2:
+                if not fault or position < 2:
                     result = await invoke(journal, directory, validation)
                     results.append(result)
+                    result_digests[identifier] = hashlib.sha256(
+                        (directory / "result.json").read_bytes()
+                    ).hexdigest()
                     self.assertFalse(result["scientific_result_accepted"])
                     expected_count = 1 if binding["arm"] == "unaided_single_model" else 3
                     self.assertEqual(len(calls), expected_count)
@@ -1078,11 +1095,207 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             {row["version"] for row in results}, {"rq-live-paired-v1", "rq-live-unaided-v1"}
         )
-        self.assertEqual(len(observed_wires), 4)
         report = campaign.campaign_report(journal, plan, plan["sha256"])
-        self.assertTrue(report["stopped"])
-        self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
-        self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+        if fault:
+            self.assertEqual(len(observed_wires), 4)
+            self.assertTrue(report["stopped"])
+            self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
+            self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+        else:
+            self.assertEqual(len(observed_wires), 16)
+            self.assertFalse(report["stopped"])
+            self.assertEqual(report["groups"]["treatment"]["closed_slots"], 8)
+            self.assertGreater(report["groups"]["treatment"]["reported_tokens"], 0)
+            self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+            self._exercise_independent_review(
+                root, protocol, plan, artifacts["review_plan"], auth_sha, result_digests
+            )
+
+    def _exercise_independent_review(
+        self, root, protocol, plan, review_plan, auth_sha, result_digests
+    ):
+        """Exercise actual local review allocation, export, import and read.
+
+        Review records are explicitly synthetic test declarations. They are not
+        scientific findings, authenticated human identities, or empirical evidence.
+        """
+        journal = root / "campaign-journal.json"
+        assignments = review_port.validate_review_allocations(protocol, review_plan)
+        by_review_slot = {
+            row["review_slot_id"]: (treatment, position, row)
+            for treatment, positions in assignments.items()
+            for position, row in positions.items()
+        }
+        refs = {}
+        missing = read_live_scientific_report(
+            root,
+            expected_authorization_sha256=auth_sha,
+            expected_result_sha256_by_slot=result_digests,
+            review_inputs_by_slot={},
+        )
+        self.assertEqual(len(missing["review_slots"]), 8)
+        self.assertTrue(all(row["bound_review_count"] == 0 for row in missing["review_slots"]))
+        self.assertFalse(missing["primary_rates_verified"])
+        for allocation in plan["slots"]:
+            if allocation["kind"] != "review":
+                continue
+            slot_id, position, assigned = by_review_slot[allocation["slot_id"]]
+            directory = root / slot_id
+            common = {
+                "expected_result_sha256": result_digests[slot_id],
+                "expected_authorization_sha256": auth_sha,
+            }
+            envelope = review_port.rebuild_live_packet(directory, **common)
+            digest = envelope["private_binding"]["packet_sha256"]
+            packet = envelope["packet"]
+            before = journal.read_bytes()
+            with self.assertRaises(ValueError):
+                review_port.export_live_packet(
+                    directory, **common, independently_approved_packet_sha256="0" * 64
+                )
+            self.assertEqual(before, journal.read_bytes())
+            self.assertEqual(
+                review_port.export_live_packet(
+                    directory, **common, independently_approved_packet_sha256=digest
+                ),
+                packet,
+            )
+            self.assertNotIn("private_binding", packet)
+            self.assertNotIn(slot_id, str(packet))
+            self.assertEqual(
+                review_port.claim_live_review(
+                    directory,
+                    **common,
+                    independently_approved_packet_sha256=digest,
+                    position=position,
+                ),
+                packet,
+            )
+            claimed = journal.read_bytes()
+            with self.assertRaises(ValueError):
+                review_port.claim_live_review(
+                    directory,
+                    **common,
+                    independently_approved_packet_sha256=digest,
+                    position=position,
+                )
+            self.assertEqual(claimed, journal.read_bytes())
+            arm = next(row["arm"] for row in protocol["slots"] if row["slot_id"] == slot_id)
+            rows = []
+            for group in packet["evidence_groups"]:
+                # Synthetic reviews explicitly withhold scientific support.
+                evidence = group["ids"]
+                row = {
+                    "finding_id": (
+                        packet["criteria"][0]["id"]
+                        if arm == "unaided_single_model"
+                        else evidence[0]
+                    ),
+                    "reviewer_id": assigned["reviewer_id"],
+                    "reviewer_kind": "human",
+                    "reviewed_packet_sha256": digest,
+                    "kind": "new",
+                    "rigor": "unsupported",
+                    "importance": "material",
+                    "alignment": "objective",
+                    "rationale": "Synthetic review: evidence does not establish the criterion.",
+                    "evidence_ids": evidence,
+                    "advance_verdict": "unsupported",
+                }
+                if arm != "unaided_single_model":
+                    row["advance_id"] = packet["criteria"][0]["id"]
+                rows.append(row)
+            validity = {
+                "verdict": "unknown" if position == "secondary" else "valid",
+                "rationale": "Synthetic validity fixture; no claim of scientific validation.",
+                "evidence_ids": [packet["evidence"][0]["id"]] if position == "primary" else [],
+            }
+            review = {
+                "version": review_port.VERSION,
+                "reviewer_id": assigned["reviewer_id"],
+                "packet_sha256": digest,
+                "assessments": rows,
+                "validity": validity,
+            }
+
+            def write_review(name, value):
+                review_name = name + ".review.json"
+                attestation_name = name + ".attestation.json"
+                local.write_new(directory, review_name, value)
+                review_sha = hashlib.sha256((directory / review_name).read_bytes()).hexdigest()
+                local.write_new(
+                    directory,
+                    attestation_name,
+                    {
+                        "version": "rq-human-review-zero-provider-v1",
+                        "slot_id": assigned["review_slot_id"],
+                        "binding_sha256": assigned["binding_sha256"],
+                        "reviewer_id": assigned["reviewer_id"],
+                        "review_sha256": review_sha,
+                        "provider_calls": 0,
+                        "provider_input_tokens": 0,
+                        "provider_output_tokens": 0,
+                        "provider_cost_nanos": 0,
+                    },
+                )
+                return {
+                    "independently_approved_packet_sha256": digest,
+                    "review_name": review_name,
+                    "expected_review_sha256": review_sha,
+                    "attestation_name": attestation_name,
+                    "expected_attestation_sha256": hashlib.sha256(
+                        (directory / attestation_name).read_bytes()
+                    ).hexdigest(),
+                }
+
+            invalid = write_review(position + "-wrong", {**review, "reviewer_id": "unassigned"})
+            with self.assertRaises(ValueError):
+                review_port.import_live_review(directory, **common, position=position, **invalid)
+            self.assertEqual(claimed, journal.read_bytes())
+            reference = write_review(position, review)
+            imported = review_port.import_live_review(
+                directory, **common, position=position, **reference
+            )
+            self.assertEqual(imported["advance_count"], 0)
+            self.assertFalse(imported["scientific_result_accepted"])
+            self.assertEqual(imported["review_accounting"]["reported_tokens"], 0)
+            self.assertIs(imported["validity_regression"], None if position == "secondary" else False)
+            settled = journal.read_bytes()
+            self.assertEqual(
+                review_port.read_live_review(directory, **common, position=position, **reference),
+                imported,
+            )
+            self.assertEqual(settled, journal.read_bytes())
+            with self.assertRaises(ValueError):
+                review_port.import_live_review(directory, **common, position=position, **reference)
+            self.assertEqual(settled, journal.read_bytes())
+            refs.setdefault(slot_id, {})[position] = reference
+        report = read_live_scientific_report(
+            root,
+            expected_authorization_sha256=auth_sha,
+            expected_result_sha256_by_slot=result_digests,
+            review_inputs_by_slot=refs,
+        )
+        self.assertEqual(sum(row["bound_review_count"] for row in report["review_slots"]), 10)
+        self.assertFalse(report["primary_rates_verified"])
+        self.assertFalse(report["confirmatory_eligible"])
+        self.assertFalse(report["independent_custody_authenticated_here"])
+        self.assertTrue(all(row["complete_review_positions"] for row in report["review_slots"]))
+        wrong_refs = deepcopy(refs)
+        first, second = list(refs)[:2]
+        wrong_refs[first]["primary"] = refs[second]["primary"]
+        before = journal.read_bytes()
+        with self.assertRaises((ValueError, OSError)):
+            read_live_scientific_report(
+                root,
+                expected_authorization_sha256=auth_sha,
+                expected_result_sha256_by_slot=result_digests,
+                review_inputs_by_slot=wrong_refs,
+            )
+        self.assertEqual(before, journal.read_bytes())
+        final = campaign.campaign_report(journal, plan, plan["sha256"])
+        self.assertEqual(final["groups"]["review"]["closed_slots"], 10)
+        self.assertEqual(final["groups"]["review"]["reported_tokens"], 0)
 
 
 if __name__ == "__main__":
