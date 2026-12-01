@@ -250,6 +250,53 @@ def test_unreadable_link_is_retried_without_caching_failure() -> None:
         assert fetch.call_count == 2
 
 
+def test_denied_link_retains_failure_cause_without_caching() -> None:
+    from sigma import research_source_quality
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "denied.sigma"
+        initialize_project(path, "Denied", "Inspect the source")
+        link = project_evidence.add_link(str(path), "https://example.org/denied.txt")
+        entry = {"id": "uploaded-link:" + link["id"], "url": link["url"]}
+        session_id = "11111111-1111-4111-8111-111111111111"
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            side_effect=[ValueError("http_403"), (b"Recovered text", "text/plain", link["url"])],
+        ) as fetch:
+            failed = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            assert failed["status"] == failed["retrieval_status"] == "unavailable"
+            assert failed["reason"] == "http_403"
+            assert failed["extraction_quality"]["state"] == "unknown"
+            stage: dict = {}
+            research_source_quality.record_source_failure(stage, failed, recorded_at="recorded")
+            assert stage["failure_history"][0]["cause"] == "http_403"
+            assert stage["failure_history"][0]["retrieval_status"] == "unavailable"
+            assert project_evidence._read(
+                str(path), f"artifacts/source_material/snapshots/{session_id}/{link['id']}.json"
+            ) is None
+            recovered = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            assert recovered["status"] == "retrieved"
+            assert fetch.call_count == 2
+
+    for reason, expected in (
+        ("http_401", "http_401"),
+        ("http_404", "http_404"),
+        ("http_410", "http_410"),
+        ("http_429", "http_429"),
+        ("http_503", "http_503"),
+        ("timed out", "evidence_fetch_deadline"),
+        ("unsupported_media_type", "unsupported_media_type"),
+        ("imported_source_integrity_failed", "imported_source_integrity_failed"),
+        ("http_403 arbitrary private detail", "retrieval_unavailable"),
+    ):
+        stage = {}
+        research_source_quality.record_source_failure(
+            stage, {"status": "unavailable", "reason": reason}, recorded_at="recorded"
+        )
+        assert stage["failure_history"][0]["cause"] == expected
+
+
 def test_link_rejects_invalid_utf8() -> None:
     result = research_supplied_evidence.read_link(
         "https://example.org/binary.txt",
@@ -1437,6 +1484,7 @@ if __name__ == "__main__":
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
     test_unreadable_link_is_retried_without_caching_failure()
+    test_denied_link_retains_failure_cause_without_caching()
     test_link_rejects_invalid_utf8()
     test_link_policy_allows_http_and_rejects_unsafe_targets()
     test_enable_disable_and_edit_applies_to_future_session_inputs()

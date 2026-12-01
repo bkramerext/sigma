@@ -767,6 +767,41 @@ _FAILURE_CAUSES = {
 }
 
 
+# Only stable, bounded transport reason codes enter failure history. Arbitrary
+# exception messages may contain URLs or other sensitive details.
+_ACQUISITION_FAILURE_CAUSES = {
+    "binary_response_is_not_pdf",
+    "dns_failed",
+    "document_too_large",
+    "evidence_fetch_deadline",
+    "external_authority_revoked",
+    "https_redirect_downgrade",
+    "imported_source_integrity_failed",
+    "incomplete_http_document",
+    "invalid_host",
+    "invalid_port",
+    "invalid_url",
+    "non_https_or_credential_url",
+    "nonstandard_port",
+    "private_or_unroutable_address",
+    "redirect_unresolved",
+    "too_many_redirects",
+    "unapproved_external_destination",
+    "unsupported_compression",
+    "unsupported_media_type",
+}
+
+
+def _acquisition_failure_cause(reason: Any) -> str | None:
+    if not isinstance(reason, str):
+        return None
+    if reason in _ACQUISITION_FAILURE_CAUSES or re.fullmatch(r"http_[1-5][0-9]{2}", reason):
+        return reason
+    if reason in {"timed out", "timed_out"}:
+        return "evidence_fetch_deadline"
+    return None
+
+
 def record_source_failure(
     stage: dict[str, Any], source: Mapping[str, Any], *, recorded_at: str
 ) -> None:
@@ -782,8 +817,11 @@ def record_source_failure(
     reason = quality.get("reason")
     retrieval = source.get("retrieval_status")
     state = quality.get("state")
+    acquisition_cause = _acquisition_failure_cause(source.get("reason"))
     cause = (
-        reason
+        acquisition_cause
+        if acquisition_cause is not None and retrieval != "retrieved"
+        else reason
         if isinstance(reason, str) and reason in _FAILURE_CAUSES
         else "incomplete_extract"
         if source.get("incomplete_extract") is True
