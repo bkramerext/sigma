@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import test_validation_recovery_interruptions
 from research_sessions_part1 import (
     REAL_CLIENT,
     investigation,
@@ -20,9 +21,6 @@ from research_sessions_part1 import (
     setup,
     skeptic,
     wait_for,
-)
-from test_validation_recovery_interruptions import (
-    ValidationRecoveryInterruptionTests as ValidationRecoveryInterruptionTests,
 )
 
 from sigma import chat, project_transfer, projects, research_sessions, session_supervisor
@@ -427,9 +425,21 @@ class IterationContractTests(unittest.TestCase):
             visit(module, set())
 
 
+class ValidationRecoveryInterruptionTests(
+    test_validation_recovery_interruptions.ValidationRecoveryInterruptionTests
+):
+    """Run the interruption fixtures in the registered paired-contract CI suite."""
+
+
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
-        with TemporaryDirectory() as directory:
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+        ):
             input_cap = 600_000
             for scenario in (
                 "corrected",
@@ -463,12 +473,13 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         save(project_path, record)
                         if (
-                            any(step.get("validation_recovery_scheduled") for step in record["steps"])
+                            any(
+                                step.get("validation_recovery_scheduled")
+                                for step in record["steps"]
+                            )
                             and len(record["steps"]) == 2
                         ):
-                            snapshots.append(
-                                (record["tokens_used"], list(record["current_steps"]))
-                            )
+                            snapshots.append((record["tokens_used"], list(record["current_steps"])))
 
                     async def handler(request, seen=seen, scenario=scenario, bounds=wire_bounds):
                         bounds.append(len(request.content) + 8192)
@@ -537,7 +548,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                             },
                         ),
                         patch.object(
-                            research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                            research_sessions,
+                            "auth_context",
+                            new=AsyncMock(return_value=credential),
                         ),
                         patch.object(
                             research_sessions, "configuration", new=AsyncMock(return_value=config)
@@ -577,7 +590,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     first = attempts[1]
                     self.assertEqual(first["status"], "failed")
                     self.assertEqual(first["failure_kind"], "response_invalid")
-                    self.assertEqual(first["response_validation_kind"], "research_validation_failure")
+                    self.assertEqual(
+                        first["response_validation_kind"], "research_validation_failure"
+                    )
                     self.assertNotIn("output", first)
                     self.assertEqual(
                         first["provider_input_audit"]["status"], "provider_response_invalid"
@@ -585,7 +600,8 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(saved["call_limit"], started["call_limit"])
                     self.assertLessEqual(saved["calls_used"], saved["call_limit"])
                     self.assertEqual(
-                        bool(first.get("validation_recovery_scheduled")), scenario != "unknown_usage"
+                        bool(first.get("validation_recovery_scheduled")),
+                        scenario != "unknown_usage",
                     )
                     if scenario != "unknown_usage":
                         self.assertEqual(first["token_usage_status"], "reported")
@@ -640,7 +656,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                         )
                     else:
                         self.assertFalse(saved["artifacts"])
-                        self.assertFalse(any(step["status"] == "completed" for step in attempts[1:]))
+                        self.assertFalse(
+                            any(step["status"] == "completed" for step in attempts[1:])
+                        )
 
     async def test_supervisor_invalid_then_valid_pair_preserves_usage_and_research(self):
         with TemporaryDirectory() as directory:

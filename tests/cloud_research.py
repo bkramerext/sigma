@@ -3594,6 +3594,202 @@ def main() -> None:
                 ):
                     asyncio.run(run_invalid_response())
 
+                async def run_sponsored_obligation_recovery() -> None:
+                    """Known-invalid sponsored ChatGPT evidence is charged before a retry."""
+                    import httpx
+                    from research_sessions_part1 import (
+                        REAL_CLIENT,
+                        investigation,
+                        provider_response,
+                        skeptic,
+                    )
+
+                    from sigma import chat
+
+                    sponsor = {
+                        "mode": "chatgpt",
+                        "identity": "cloud_sponsor:" + a.subject_hash,
+                        "token": "synthetic-sponsor-token",
+                        "status": "connected",
+                    }
+                    seen: list[str] = []
+                    checkpoints: list[tuple[dict, list[tuple]]] = []
+                    original_role = research_sessions._portfolio_role_call
+                    before = cloud_research.snapshot()
+
+                    async def role_boundary(session_id, *args, **kwargs):
+                        result = await original_role(session_id, *args, **kwargs)
+                        if result == "retry":
+                            saved = research_sessions._read(live_view.path, session_id)
+                            with cloud_research._connect() as db:
+                                rows = db.execute(
+                                    "SELECT call_id,status,input_tokens,output_tokens,"
+                                    "token_reservation FROM calls WHERE session_id=?",
+                                    (session_id,),
+                                ).fetchall()
+                            checkpoints.append((saved, [tuple(row) for row in rows]))
+                        return result
+
+                    async def handler(request):
+                        payload = json.loads(request.content)
+                        context = json.loads(payload["input"])
+                        role = payload["text"]["format"]["name"]
+                        seen.append(role)
+                        assert request.headers["accept"] == "text/event-stream"
+                        if role == "research_investigator":
+                            output = investigation(1)
+                            output["reasoning_steps"] = []
+                        else:
+                            current = context["evidence_catalog"]["current_investigator"]
+                            assert current["closure_argument"] is False
+                            retry = len(seen) == 3
+                            assert bool(context.get("retry_after_obligation_validation")) == retry
+                            assert "closure_argument=true" in payload["instructions"]
+                            output = skeptic(1)
+                            output["reasoning_assessments"] = []
+                            output["obligation_reviews"] = [
+                                {
+                                    "obligation_id": context["obligation_ledger"][0][
+                                        "obligation_id"
+                                    ],
+                                    "status": "unresolved" if retry else "addressed",
+                                    "basis_artifact_ids": [],
+                                    "basis_step_ids": [] if retry else [current["step_id"]],
+                                    "rationale": "Synthetic evidence does not settle the obligation.",
+                                }
+                            ]
+                        properties = payload["text"]["format"]["schema"]["properties"]
+                        output = {
+                            key: value
+                            for key, value in output.items()
+                            if key in properties or value != []
+                        }
+                        response = provider_response(output)
+                        response["id"] = f"sponsored-fixture-{len(seen)}"
+                        event = {
+                            "type": "response.completed",
+                            "sequence_number": 0,
+                            "response": response,
+                        }
+                        return httpx.Response(
+                            200,
+                            headers={"content-type": "text/event-stream"},
+                            content=f"data: {json.dumps(event)}\n\n",
+                        )
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt",
+                                "SIGMA_CLOUD_USER_TOKEN_BUDGET": "1000000",
+                                "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD": "10.00",
+                                "SIGMA_CLOUD_USER_SPEND_CEILING_USD": "10.00",
+                                "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                                "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                                "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                            },
+                        ),
+                        patch("sigma.cloud_auth.effective_spending_allowance", return_value=10.0),
+                        patch.object(
+                            research_sessions, "auth_context", new=AsyncMock(return_value=sponsor)
+                        ),
+                        patch.object(
+                            research_sessions,
+                            "configuration",
+                            new=AsyncMock(return_value=model_config),
+                        ),
+                        patch.object(research_sessions, "execution_capabilities", return_value=[]),
+                        patch.object(
+                            research_sessions, "_portfolio_role_call", new=role_boundary
+                        ),
+                        patch.object(chat, "respond", new=AsyncMock()) as supervisor,
+                        patch(
+                            "sigma.research_sessions.httpx.AsyncClient",
+                            side_effect=lambda **kwargs: REAL_CLIENT(
+                                transport=httpx.MockTransport(handler), **kwargs
+                            ),
+                        ),
+                    ):
+                        assert openai_connection.cloud_credential(sponsor)
+                        started = await research_sessions.start_session(
+                            live_view.path,
+                            live_strategy.id,
+                            str(uuid4()),
+                            live_view.project.id,
+                            sponsor["identity"],
+                            session_limits,
+                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                        )
+                        for _ in range(500):
+                            final = research_sessions.get_session(live_view.path, started["id"])
+                            if final["status"] in {"ended", "failed", "paused"}:
+                                break
+                            await asyncio.sleep(0.01)
+                        else:
+                            raise AssertionError("Sponsored correction did not reach terminal state")
+                        assert final["cloud_sponsored"] is True
+                        assert final["funding_source"] == "sponsored_chatgpt"
+                        assert final["mode"] == "chatgpt"
+                        assert seen == [
+                            "research_investigator",
+                            "research_skeptic",
+                            "research_skeptic",
+                        ]
+                        assert len(checkpoints) == 1
+                        marker, rows = checkpoints[0]
+                        accepted, rejected = marker["steps"]
+                        assert accepted["status"] == "completed"
+                        assert rejected["failure_kind"] == "response_invalid"
+                        assert rejected["response_validation_kind"] == "research_validation_failure"
+                        assert rejected["validation_recovery_scheduled"] is True
+                        assert rejected["attempt_status"] == "usage_estimated"
+                        assert rejected["token_usage_status"] == "reported"
+                        assert "output" not in rejected
+                        assert marker["tokens_used"] == 400
+                        assert marker["tokens_reserved"] == 0
+                        assert marker["current_steps"] == [] and marker["current_step"] is None
+                        assert sorted(rows) == sorted(
+                            (step["id"], "usage_estimated", 120, 80, 0)
+                            for step in (accepted, rejected)
+                        )
+                        correction = final["steps"][2]
+                        assert correction["status"] == "completed", final["message"]
+                        assert correction["automatic_retry_of"] == rejected["id"]
+                        assert correction["id"] != rejected["id"]
+                        assert correction["cycle"] == rejected["cycle"]
+                        assert final["calls_used"] == 3
+                        assert final["call_limit"] == started["call_limit"]
+                        assert final["tokens_used"] == 600
+                        assert final["tokens_reserved"] == 0
+                        assert len(final["artifacts"]) == 1
+                        assert all(
+                            row["status"] == "settled"
+                            for row in final["hard_budget_ledger"]["calls"]
+                        )
+                        with cloud_research._connect() as db:
+                            final_rows = db.execute(
+                                "SELECT call_id,status,input_tokens,output_tokens,"
+                                "token_reservation FROM calls WHERE session_id=?",
+                                (started["id"],),
+                            ).fetchall()
+                        assert sorted(tuple(row) for row in final_rows) == sorted(
+                            (step["id"], "usage_estimated", 120, 80, 0)
+                            for step in final["steps"]
+                        )
+                        after = cloud_research.snapshot()
+                        assert after["held_usd"] == before["held_usd"]
+                        assert (
+                            after["unknown_provider_attempts"] == before["unknown_provider_attempts"]
+                        )
+                        for _ in range(3):
+                            research_sessions.get_session(live_view.path, started["id"])
+                            await asyncio.sleep(0)
+                        assert len(seen) == 3
+                        supervisor.assert_not_awaited()
+
+                asyncio.run(run_sponsored_obligation_recovery())
+
                 async def run_rejected_call() -> None:
                     """Explicit HTTP 429 cannot retain durable or session-local token holds."""
                     before = cloud_research.snapshot()

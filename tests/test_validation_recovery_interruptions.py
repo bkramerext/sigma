@@ -11,6 +11,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -39,7 +40,13 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                 await self.exercise(boundary, "pause", restart=True)
 
     async def exercise(self, boundary, action, *, restart):
-        with TemporaryDirectory() as directory:
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+        ):
             path = Path(directory) / "interruption.sigma"
             view, strategy, credential, config = await setup(path)
             limits = research_sessions.save_limits(
@@ -53,20 +60,18 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
             reached = asyncio.Event()
             never_release = asyncio.Event()
             seen = []
-            snapshot = None
+            checkpoints: dict[str, dict[str, Any]] = {}
             original_role = research_sessions._portfolio_role_call
 
             async def role_boundary(session_id, *args, **kwargs):
-                nonlocal snapshot
                 result = await original_role(session_id, *args, **kwargs)
                 if result == "retry" and boundary == "marker":
-                    snapshot = research_sessions._read(str(path), session_id)
+                    checkpoints["record"] = research_sessions._read(str(path), session_id)
                     reached.set()
                     await never_release.wait()
                 return result
 
             async def handler(request):
-                nonlocal snapshot
                 payload = json.loads(request.content)
                 context = json.loads(payload["input"])
                 role = payload["text"]["format"]["name"]
@@ -85,7 +90,7 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("was rejected", payload["instructions"])
                         # Read the actual saved reservation after reaching HTTP.
                         identifier = started["id"]
-                        snapshot = research_sessions._read(str(path), identifier)
+                        checkpoints["record"] = research_sessions._read(str(path), identifier)
                         reached.set()
                         await never_release.wait()
                         self.fail("Interrupted correction unexpectedly resumed")
@@ -103,9 +108,7 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                     ]
                 properties = payload["text"]["format"]["schema"]["properties"]
                 output = {
-                    key: value
-                    for key, value in output.items()
-                    if key in properties or value != []
+                    key: value for key, value in output.items() if key in properties or value != []
                 }
                 response = provider_response(output)
                 response["id"] = f"fixture-{len(seen)}"
@@ -153,7 +156,7 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                 identifier = started["id"]
                 try:
                     await asyncio.wait_for(reached.wait(), timeout=30)
-                    assert snapshot is not None
+                    snapshot = checkpoints["record"]
                     self.assertEqual(snapshot["status"], "running")
                     attempts = snapshot["steps"]
                     self.assertEqual(len(attempts), 2 if boundary == "marker" else 3)
@@ -172,9 +175,7 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                         rejected["provider_input_audit"]["status"], "provider_response_invalid"
                     )
                     self.assertNotIn("output", rejected)
-                    self.assertIsNotNone(
-                        snapshot["strategy_runs"][0]["pending_investigation"]
-                    )
+                    self.assertIsNotNone(snapshot["strategy_runs"][0]["pending_investigation"])
                     self.assertFalse(snapshot["artifacts"])
                     ledger = snapshot["hard_budget_ledger"]
                     original_rows = deepcopy(ledger["calls"][:2])
@@ -227,6 +228,7 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rows[:2], original_rows)
                 self.assertEqual(len(rows), len(attempts))
                 if boundary == "wire":
+                    correction = attempts[2]
                     interrupted = final["steps"][2]
                     self.assertEqual(interrupted["id"], correction["id"])
                     self.assertEqual(interrupted["automatic_retry_of"], rejected["id"])
