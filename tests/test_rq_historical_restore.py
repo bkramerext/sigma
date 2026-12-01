@@ -31,6 +31,7 @@ from sigma.rq_benchmarks import freeze
 from sigma.rq_historical_input import freeze_history_projection
 from sigma.rq_historical_restore import (
     _rebind,
+    original_obligation_aliases,
     restore_historical_project,
     verify_historical_restore,
 )
@@ -334,6 +335,39 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                             expected_restore_sha256=receipt["sha256"],
                         )
                     mapping = receipt["identity_mapping"]
+                    generated = receipt["generated_obligation_aliases"]
+                    self.assertTrue(generated)
+                    original_aliases = {
+                        alias for row in obligations[0] for alias in row.get("alias_ids", [])
+                    }
+                    self.assertFalse(original_aliases.intersection(generated))
+                    physical = project_bundle._decode(project_bundle.read_bundle(target))
+                    identity = json.loads(physical["research-sessions/obligation-ids.json"])
+                    for alias, entry in generated.items():
+                        self.assertIn(alias, identity["digest_aliases"])
+                        self.assertIn(entry["original_digest"], original_aliases)
+                        row = next(
+                            row
+                            for row in queued["prior_session_obligations"]
+                            if row["obligation_id"] == entry["obligation_id"]
+                        )
+                        self.assertNotIn(alias, row["alias_ids"])
+                        probe = {**row, "alias_ids": [*row["alias_ids"], alias]}
+                        self.assertEqual(original_obligation_aliases(probe, receipt), row["alias_ids"])
+                        foreign = "f" * 64
+                        probe["alias_ids"].append(foreign)
+                        self.assertEqual(
+                            original_obligation_aliases(probe, receipt),
+                            [*row["alias_ids"], foreign],
+                        )
+                        with self.assertRaises(ValueError):
+                            original_obligation_aliases(
+                                {**probe, "obligation_id": "o999999"}, receipt
+                            )
+                        with self.assertRaises(ValueError):
+                            original_obligation_aliases(
+                                {**probe, "alias_ids": [alias]}, receipt
+                            )
                     expected = {
                         "prior_session_findings": _rebind(findings[0], mapping),
                         "prior_session_obligations": _rebind(obligations[0], mapping),
@@ -373,6 +407,13 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                     records, unavailable = sessions.read_session_snapshot(str(target))
                     self.assertEqual(unavailable, 0)
                     verify_historical_restore(target, receipt, receipt["sha256"], records)
+                    tampered = deepcopy(receipt)
+                    tampered["generated_obligation_aliases"] = {}
+                    tampered["sha256"] = freeze(
+                        {key: value for key, value in tampered.items() if key != "sha256"}
+                    )
+                    with self.assertRaises(ValueError):
+                        verify_historical_restore(target, tampered, receipt["sha256"], records)
                     logical_inputs.append(logical)
                 self.assertNotEqual(receipts[0]["project_id"], receipts[1]["project_id"])
                 self.assertEqual(freeze(logical_inputs[0]), freeze(logical_inputs[1]))

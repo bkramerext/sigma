@@ -666,8 +666,7 @@ class CampaignTests(unittest.TestCase):
         campaign.observe_slot_ledger(*self.args(1, ledger))
         held = ledger["calls"][1]["cost_bound_usd"]
         held_tokens = (
-            ledger["calls"][1]["input_token_bound"]
-            + ledger["calls"][1]["output_token_reservation"]
+            ledger["calls"][1]["input_token_bound"] + ledger["calls"][1]["output_token_reservation"]
         )
         mark_unknown(ledger, call_id="unknown")
         campaign.observe_slot_ledger(*self.args(1, ledger))
@@ -703,6 +702,7 @@ class CampaignTests(unittest.TestCase):
         result = campaign.reconcile_slot(*self.args(1, ledger), [])
         self.assertEqual(result["known_tokens"], 0)
         self.assertEqual(result["held_tokens"], inp + out)
+        self.assertTrue(result["budget_exceeded"])
         self.assertEqual(
             result["held_equivalent_cost_usd"], round((inp + 2 * out) / 1_000_000, 9)
         )

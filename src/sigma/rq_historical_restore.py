@@ -161,6 +161,72 @@ def _rebind(value: Any, mapping: dict[str, str]) -> Any:
     return value
 
 
+def _generated_obligation_aliases(
+    original: bytes,
+    copied: bytes,
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> dict[str, dict[str, str]]:
+    """Identify only aliases introduced by the already verified copy operation."""
+    from sigma.project_obligation_ids import _record_fingerprints, _state
+
+    before, after = _state(original), _state(copied)
+    old_lookup = {**before["by_digest"], **before.get("digest_aliases", {})}
+    new_lookup = {**after["by_digest"], **after.get("digest_aliases", {})}
+    added = new_lookup.keys() - old_lookup.keys()
+    result: dict[str, dict[str, str]] = {}
+    for source, restored in pairs:
+        old = _record_fingerprints(source)
+        new = _record_fingerprints(restored)
+        for (old_digest, old_group), (new_digest, new_group) in zip(old, new, strict=True):
+            if new_digest not in added:
+                continue
+            if (
+                old_digest not in old_lookup
+                or old_lookup[old_digest] != new_lookup[new_digest]
+                or old_group != new_group
+            ):
+                raise ValueError("Unsupported historical obligation alias correspondence")
+            entry = {
+                "original_digest": old_digest,
+                "equivalence_key": new_group,
+                "obligation_id": after.get("groups", {}).get(new_group, new_lookup[new_digest]),
+            }
+            if new_digest in result and result[new_digest] != entry:
+                raise ValueError("Ambiguous generated historical obligation alias")
+            result[new_digest] = entry
+    if result.keys() != added:
+        raise ValueError("Unaccounted generated historical obligation alias")
+    return result
+
+
+def original_obligation_aliases(
+    row: dict[str, Any], receipt: dict[str, Any]
+) -> list[str]:
+    """Project original aliases after full receipt verification at admission.
+
+    Only a copy-created alias with the same canonical obligation and an
+    actually retained original alias may be excluded. All other evidence
+    remains in the projected row for the independent exact comparison.
+    """
+    generated = receipt["generated_obligation_aliases"]
+    aliases = row.get("alias_ids", [])
+    if not isinstance(aliases, list) or any(not isinstance(alias, str) for alias in aliases):
+        raise ValueError("Invalid historical obligation aliases")
+    retained = []
+    for alias in aliases:
+        entry = generated.get(alias)
+        if entry is None:
+            retained.append(alias)
+        elif (
+            entry["obligation_id"] != row.get("obligation_id")
+            or entry["equivalence_key"] != row.get("equivalence_key")
+            or entry["original_digest"] not in aliases
+            or entry["original_digest"] in generated
+        ):
+            raise ValueError("Generated alias does not match original obligation")
+    return retained
+
+
 def restore_historical_project(
     bundle_bytes: bytes, expected_bundle_sha256: str, destination: str | Path
 ) -> dict[str, Any]:
@@ -223,17 +289,19 @@ def restore_historical_project(
     # Obligation namespace changes must be exactly the product's own audited
     # rebase operation. Compare every full saved record, not just its summary.
     expected_rows = {identifier: _rebind(row, mapping) for identifier, row in old_rows.items()}
+    generated_aliases: dict[str, dict[str, str]] = {}
     if _OBLIGATIONS in members:
         from sigma.project_obligation_ids import rebase_obligation_ids
 
-        expected_obligations = rebase_obligation_ids(
-            members[_OBLIGATIONS],
-            [(row, expected_rows[identifier]) for identifier, row in old_rows.items()],
-        )
+        pairs = [(row, expected_rows[identifier]) for identifier, row in old_rows.items()]
+        expected_obligations = rebase_obligation_ids(members[_OBLIGATIONS], pairs)
         if _member_digest(_OBLIGATIONS, expected_obligations) != _member_digest(
             _OBLIGATIONS, copied[_OBLIGATIONS]
         ):
             raise ValueError("Historical obligation namespace changed unexpectedly")
+        generated_aliases = _generated_obligation_aliases(
+            members[_OBLIGATIONS], copied[_OBLIGATIONS], pairs
+        )
     for name, data in members.items():
         target = mapping.get(name, name)
         if name == _OBLIGATIONS:
@@ -256,6 +324,7 @@ def restore_historical_project(
         "project_id": new_project_id,
         "project_path": str(path),
         "identity_mapping": mapping,
+        "generated_obligation_aliases": generated_aliases,
         "original_members": _inventory(members),
         "restored_members": _inventory(copied),
         "history_record_sha256": {

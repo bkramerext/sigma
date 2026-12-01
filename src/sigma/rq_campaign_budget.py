@@ -767,6 +767,7 @@ def _receipt_accounting(
     known_cost = sum(row["cost_bound_usd"] for row in settled)
     held_tokens = 0
     held_cost = 0.0
+    captured_overrun = False
     for row in held:
         inp, out = row["input_token_bound"], row["output_token_reservation"]
         capture = captures.get(row["call_id"])
@@ -774,6 +775,9 @@ def _receipt_accounting(
         if isinstance(usage, dict):
             # A response can report an overrun before authoritative settlement
             # fails. Do not charge it twice or release the original reservation.
+            captured_overrun = captured_overrun or (
+                usage["input_tokens"] > inp or usage["output_tokens"] > out
+            )
             inp = max(inp, usage["input_tokens"])
             out = max(out, usage["output_tokens"])
         minimum = _cost_bound(ledger, inp, out)
@@ -795,7 +799,7 @@ def _receipt_accounting(
         "reported_tokens": known if complete else None,
         "equivalent_cost_usd": round(known_cost, 9) if complete else None,
         "receipt_custody_authenticated": False,
-        "budget_exceeded": _exceeded(ledger),
+        "budget_exceeded": _exceeded(ledger) or captured_overrun,
     }, sorted(identities)
 
 

@@ -627,15 +627,14 @@ async def restore_stage_preview(
         "prior_session_findings": _rebind(stage["findings"], mapping),
         "prior_session_obligations": _rebind(stage["obligations"], mapping),
         "prior_session_failures": _rebind(stage["failures"], mapping),
-        "approved_continuations": deepcopy(queued.get("approved_continuations")),
+        "approved_continuations": None,
         "initial_question_provenance": {
-            "primary": deepcopy(queued.get("initial_question_source")),
+            "primary": _rebind(stage["followup"], mapping),
             "strategies": [
                 {
-                    "strategy_id": row["strategy_id"],
-                    "source": deepcopy(row.get("initial_question_source")),
+                    "strategy_id": stage["strategy_id"],
+                    "source": _rebind(stage["followup"], mapping),
                 }
-                for row in queued["strategy_runs"]
             ],
         },
     }
@@ -839,7 +838,6 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 await self._exercise_actual_transport(
                     root, protocol, cases, snapshots, bindings, contexts, fault=fault
                 )
-
 
     async def _exercise_actual_transport(
         self, root, protocol, cases, snapshots, bindings, contexts, *, fault
