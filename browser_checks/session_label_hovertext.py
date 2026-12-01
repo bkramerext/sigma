@@ -50,6 +50,25 @@ def check_hint(page, target, visible_text, explanation):
     assert bounds is not None
     width = page.viewport_size["width"]
     assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1, bounds
+    if target.evaluate("element => element.matches('summary')"):
+        # The label's direct text is narrow even when its disclosure fills
+        # the entire row. Keep the wide hover target but anchor to the label.
+        label = target.evaluate(
+            """element => {
+                const range = document.createRange();
+                const text = [...element.childNodes].find(
+                    node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()
+                );
+                range.selectNodeContents(text);
+                const rect = range.getBoundingClientRect();
+                return {x: rect.x, width: rect.width};
+            }"""
+        )
+        expected_x = max(
+            8,
+            min(width - bounds["width"] - 8, label["x"] + (label["width"] - bounds["width"]) / 2),
+        )
+        assert abs(bounds["x"] - expected_x) <= 2, (bounds, label, expected_x)
     page.mouse.move(0, 0)
     target.evaluate("element => element.blur()")
     expect(tooltip).to_have_count(0)
@@ -235,6 +254,8 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             advanced = outcome.locator(".outcome-advanced")
             expect(advanced).to_be_visible()
             expect(advanced.locator(".outcome-other-details")).to_have_count(0)
+            conclusion = advanced.locator(".outcome-conclusion > summary")
+            check_hint(page, conclusion, "Conclusion", "saved session conclusion")
             provenance = advanced.locator(":scope > details > summary").filter(
                 has_text=re.compile(r"^Provenance$")
             )
