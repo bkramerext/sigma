@@ -6,6 +6,7 @@ The fixture cannot assert historical ONP custody or authorize a live request.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -867,9 +868,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         manifest = {
             "version": local.VERSION,
             "mode": "bounded_live",
-            "checkout_sha": subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
-            ).strip(),
+            "checkout_sha": (await asyncio.to_thread(
+                subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+            )).strip(),
             "lock_sha256": hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest(),
             "operator": "synthetic-operator-fixture",
             "custodian": custodian,
@@ -929,9 +930,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             }
             preview = validation["preview"]
             calls = []
-            collision = None
+            collision: list[Path] = []
 
-            async def invoke(journal_path, slot_directory, inputs):
+            async def invoke(journal_path, slot_directory, inputs, *, binding=binding, preview=preview):
                 args = {
                     "journal": journal_path,
                     "directory": slot_directory,
@@ -953,8 +954,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            def handler(request):
-                nonlocal collision
+            def handler(
+                request, *, binding=binding, identifier=identifier, calls=calls,
+                position=position, directory=directory, collision=collision,
+            ):
                 payload = json.loads(request.content)
                 self.assertEqual(payload["model"], MODEL)
                 self.assertEqual(payload["reasoning"]["effort"], EFFORT)
@@ -999,11 +1002,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 if fault and position == 2:
                     # Actual transport reached after durable reservation. Fail the exclusive
                     # response file write without patching admission or the capture function.
-                    collision = directory / (
+                    target = directory / (
                         hashlib.sha256(call_id.encode()).hexdigest() + ".response"
                     )
-                    collision.write_bytes(b"existing-private-capture")
-                    collision.chmod(0o600)
+                    target.write_bytes(b"existing-private-capture")
+                    target.chmod(0o600)
+                    collision.append(target)
                 return httpx.Response(
                     200, content=raw, headers={"Content-Type": "application/json"}
                 )
@@ -1079,9 +1083,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertFalse(result["scientific_result_accepted"])
                     self.assertEqual(len(calls), 1)
-                    self.assertIsNotNone(collision)
-                    assert collision is not None
-                    self.assertEqual(collision.read_bytes(), b"existing-private-capture")
+                    self.assertEqual(len(collision), 1)
+                    self.assertEqual(collision[0].read_bytes(), b"existing-private-capture")
                     state = json.loads(journal.read_bytes())
                     self.assertTrue(state["stopped"])
                     claim = state["claims"][identifier]
@@ -1218,7 +1221,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 "validity": validity,
             }
 
-            def write_review(name, value):
+            def write_review(name, value, *, directory=directory, assigned=assigned, digest=digest):
                 review_name = name + ".review.json"
                 attestation_name = name + ".attestation.json"
                 local.write_new(directory, review_name, value)
