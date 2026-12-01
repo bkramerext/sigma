@@ -460,7 +460,7 @@ def main():
                     expect(header).to_have_attribute("aria-expanded", "true")
                     expect(outcome.locator("details[open]")).to_have_count(0)
                     expect(knowledge).not_to_have_attribute("open", "")
-                    open_disclosure(knowledge, ready=knowledge.locator(".knowledge-content"))
+                    open_disclosure(knowledge, ready=obligations_group.locator(":scope > summary"))
                     expect(knowledge.get_by_text("Obligations", exact=True).first).to_be_visible()
                     # On the final integrated layout all new groups must be
                     # independently reset. On the pre-peer layout this same
