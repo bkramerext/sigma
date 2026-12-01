@@ -383,11 +383,35 @@ with sync_playwright() as playwright:
         field.press("Tab")
         expect(field).to_have_value(previous)
         expect(dialog.get_by_role("alert")).to_have_count(0)
-    if not duration.get_attribute("readonly"):
+    if duration.get_attribute("readonly") is None:
         previous_duration = duration.input_value()
         duration.fill("")
         duration.press("Tab")
         expect(duration).to_have_value(previous_duration)
+
+    # Explicit Unlimited is still meaningful for nullable safety ceilings.
+    previous_input = input_ceiling.input_value()
+    finite_input = "8192" if previous_input != "8192" else "16384"
+    with page.expect_response(settings_put, timeout=15000):
+        input_ceiling.fill(finite_input)
+        input_ceiling.press("Tab")
+    assert (
+        page.request.get(settings_url).json()["limits"]["maximum_input_tokens_per_session"]
+        == int(finite_input)
+    )
+    expect(input_ceiling).to_be_enabled()
+    with page.expect_response(settings_put, timeout=15000):
+        input_ceiling.fill("")
+        input_ceiling.press("Tab")
+    assert (
+        page.request.get(settings_url).json()["limits"]["maximum_input_tokens_per_session"] is None
+    )
+    expect(input_ceiling).to_be_enabled()
+    if previous_input:
+        with page.expect_response(settings_put, timeout=15000):
+            input_ceiling.fill(previous_input)
+            input_ceiling.press("Tab")
+        expect(input_ceiling).to_be_enabled()
 
     # Waiting past the autosave debounce must not save an empty required field.
     turns.fill("")
@@ -454,7 +478,10 @@ with sync_playwright() as playwright:
     dialog.get_by_role("tab", name="Preferences").click()
     dialog.get_by_role("button", name="Close Settings").click()
     expect(dialog).not_to_be_visible()
-    assert page.request.get(f"{FIXTURE_URL}/api/project-types").json()["revision"] == original["revision"]
+    assert (
+        page.request.get(f"{FIXTURE_URL}/api/project-types").json()["revision"]
+        == original["revision"]
+    )
     settings.click()
     dialog = page.get_by_role("dialog", name="User Settings")
     dialog.get_by_role("tab", name="Project Types").click()
