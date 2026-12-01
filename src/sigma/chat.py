@@ -492,6 +492,10 @@ async def respond(
                         data.extend(chunk)
                         if len(data) > MAX_RESPONSE_BYTES:
                             raise ProjectError("The AI response exceeded the size limit.")
+                    if reserved_wire is not None:
+                        from sigma.rq_live_calibration import capture_live_receipt
+
+                        capture_live_receipt(conversation_id, bytes(data), response.status_code)
                     try:
                         raw = json.loads(data)
                     except (ValueError, UnicodeDecodeError):

@@ -38,10 +38,10 @@ def private_root(path: Path, checkout: Path) -> Path:
 def read_artifact(root: Path, name: str, expected_sha256: str) -> bytes:
     _require(isinstance(name, str) and Path(name).name == name and name not in ("", ".", ".."))
     _require(_digest(expected_sha256))
-    with os.fdopen(os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+    with os.fdopen(os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid())
-        _require(not info.st_mode & 0o077 and info.st_size <= MAX_BYTES)
+        _require(not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= MAX_BYTES)
         raw = stream.read(MAX_BYTES + 1)
     _require(len(raw) <= MAX_BYTES and hashlib.sha256(raw).hexdigest() == expected_sha256)
     return raw
@@ -132,8 +132,26 @@ def validate_protocol(manifest: dict[str, Any], artifacts: dict[str, Any]) -> No
     _require(expected == protocol and expected["sha256"] == manifest["protocol_sha256"])
     # The actual consent must be independently retained and checked by the live
     # entrypoint; preflight does not fabricate one from manifest values.
-    _require(isinstance(artifacts["campaign"], dict))
-    _require(artifacts["campaign"].get("sha256") == manifest["campaign_sha256"])
+    from sigma.rq_campaign_budget import freeze_campaign
+
+    campaign = artifacts["campaign"]
+    rebuilt = freeze_campaign(
+        campaign["slots"],
+        total_cost_nanos=campaign["total_cost_nanos"],
+        total_calls=campaign["total_calls"],
+        total_input=campaign["total_input"],
+        total_output=campaign["total_output"],
+    )
+    _require(rebuilt == campaign and rebuilt["sha256"] == manifest["campaign_sha256"])
+    expected_kinds = {
+        row["slot_id"]: "comparator" if row["arm"] == "unaided_single_model" else "paired"
+        for row in protocol["slots"]
+    }
+    observed_kinds = {
+        row["slot_id"]: row["kind"] for row in campaign["slots"] if row["kind"] != "review"
+    }
+    _require(expected_kinds == observed_kinds)
+    _require(any(row["kind"] == "review" for row in campaign["slots"]))
 
 
 async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[str, Any]:
@@ -153,6 +171,7 @@ async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[
         "provider_calls": 0,
         "launch_authorized": False,
         "custody_authenticated": False,
+        "campaign_plan_rebuilt": True,
         "campaign_enforcement_verified": False,
         "status": "NO_GO_PENDING_LIVE_ADMISSION_AND_CAMPAIGN_VALIDATION",
     }
@@ -160,6 +179,10 @@ async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--action", choices=("preflight", "fixture-export", "fixture-agreement"),
+        default="preflight",
+    )
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--expected-sha256", required=True)
@@ -167,11 +190,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         checkout = Path(__file__).resolve().parents[2]
-        report = asyncio.run(preflight(args.root, checkout, args.manifest, args.expected_sha256))
+        if args.action == "preflight":
+            report = asyncio.run(preflight(args.root, checkout, args.manifest, args.expected_sha256))
+        else:
+            from sigma.rq_matched_review import fixture_agreement, registered_fixture_export
+
+            root = private_root(args.root, checkout)
+            spec = _json(read_artifact(root, args.manifest, args.expected_sha256))
+            if args.action == "fixture-export":
+                report = registered_fixture_export(spec["trials"], reviewer_seed=spec["reviewer_seed"])
+            else:
+                report = fixture_agreement(**spec)
         write_new(args.root, args.out, report)
     except Exception:
         parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
-    return 2
+    return 2 if args.action == "preflight" else 0
 
 
 if __name__ == "__main__":

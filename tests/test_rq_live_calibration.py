@@ -1,0 +1,162 @@
+"""Focused negative controls for live admission and exclusive receipt custody.
+
+The integrated live runner tests belong to the actual #1054 transport suite.
+These tests deliberately never fabricate a valid live context or patch a
+positive validator, and never call a real provider.
+"""
+
+from __future__ import annotations
+
+import os
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from provider_replay import deny_network
+from research_sessions_part1 import setup
+
+from sigma import global_research_settings, project_types
+from sigma import research_sessions as sessions
+from sigma import rq_bounded_admission as bounded
+from sigma import rq_live_calibration as live
+from sigma.projects import ProjectError
+from sigma.rq_architecture_profiles import profiles
+from sigma.rq_benchmarks import freeze
+
+
+class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_marker_cannot_register_or_execute_outside_verified_context(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "negative.sigma"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                deny_network(),
+            ):
+                common = project_types.common_references()["research_standards_references"]
+                mathematical = next(
+                    item for item in project_types.builtin_types() if item.id == "mathematical"
+                )
+                project_types.replace_custom_types(
+                    [],
+                    reference_preferences_update={
+                        "common": {"research_standards_references": [row["url"] for row in common]},
+                        mathematical.id: {
+                            "research_standards_references": [
+                                row["url"] for row in mathematical.research_standards_references
+                            ],
+                        },
+                    },
+                )
+                view, strategy, _, config = await setup(path)
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "session_duration_minutes": 10,
+                        "maximum_estimated_cost_usd": 4.0,
+                        "maximum_input_tokens_per_session": 200_000,
+                        "output_tokens_per_call": 4000,
+                    },
+                )
+                session_id, key, slot_id = (str(uuid4()) for _ in range(3))
+                preview = await sessions.preview_bounded_arm(
+                    str(path), strategy.id, key, view.project.id,
+                    session_id=session_id, model=config["model"],
+                    reasoning_effort=config["reasoning_effort"],
+                    deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                    session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+                    total_output_token_limit=12_000,
+                )
+                marker = bounded.marker_from_preview(
+                    preview, slot_id=slot_id, manifest_digest=freeze({"test": "live-negative"}),
+                    live_binding_sha256=freeze({"test": "not-authorized"}),
+                )
+                token_digest = bounded.credential_fingerprint("fixture-only-not-a-real-key")
+                self.assertIn("live_history_sha256", marker)
+                with self.assertRaisesRegex(ProjectError, "verified operator context"):
+                    bounded.register_arm(marker, credential_digest=token_digest)
+                with self.assertRaisesRegex(ProjectError, "verified operator context"):
+                    bounded.claim_arm(marker)
+                with self.assertRaisesRegex(ProjectError, "verified operator context"):
+                    bounded.validate_saved_arm(
+                        {**preview, bounded.KEY: marker}, str(path),
+                    )
+                self.assertIsNone(bounded.registered_arm(str(path), view.project.id))
+                self.assertEqual(sessions._all(str(path)), [])
+                # Live-only capture must never run through an ordinary start.
+                with self.assertRaisesRegex(ProjectError, "explicit live bounded slot"):
+                    await sessions.start_session(
+                        str(path), strategy.id, key, view.project.id, "api_key",
+                        _bounded_queued_capture=lambda _: self.fail("Unexpected capture"),
+                    )
+                mock_marker = bounded.marker_from_preview(
+                    preview, slot_id=slot_id, manifest_digest=freeze({"test": "mock"}),
+                )
+                self.assertNotIn("live_binding_sha256", mock_marker)
+                bounded.register_arm(mock_marker, credential_digest=token_digest)
+                self.assertEqual(
+                    bounded.registered_arm(str(path), view.project.id), mock_marker,
+                )
+                self.assertEqual(sessions._all(str(path)), [])
+
+    async def test_mismatched_authorization_refused_before_slot_directory_or_claim(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            target = root / "slot"
+            target.mkdir(mode=0o700)
+            binding = {"arm": "unaided_single_model"}
+            validation = {
+                "protocol": {}, "expected_protocol_sha256": "a" * 64,
+                "cases": {}, "snapshots": {}, "reviewer_seed": 1,
+                "preview": {}, "history_projection": {}, "expected_history_sha256": "b" * 64,
+                "access": {}, "history_inventory": {},
+                "source_bytes": b"", "custody_bytes": b"",
+                "authorization_bytes": b"changed", "expected_authorization_sha256": "c" * 64,
+                "consent": {}, "campaign_plan": {}, "expected_campaign_sha256": "d" * 64,
+                "credential_digest": "e" * 64,
+                "campaign_journal": str(root / "campaign-journal.json"),
+                "restore_receipt": {}, "expected_restore_sha256": "f" * 64,
+            }
+            with deny_network(), self.assertRaisesRegex(ValueError, "authorization artifact"):
+                await live.run_unaided_slot(
+                    binding, "0" * 64, journal=root / "campaign-journal.json",
+                    directory=target, validation=validation,
+                )
+            self.assertFalse(list(target.iterdir()))
+            self.assertFalse((root / "campaign-journal.json").exists())
+
+    def test_exact_receipt_custody_and_explicit_identity_map(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "response.bin"
+            exact = b'{ "id": "actual", "usage": {"input_tokens":1,"output_tokens":2}}\n'
+            live._write_once(path, exact)
+            self.assertEqual(path.read_bytes(), exact)
+            self.assertFalse(path.stat().st_mode & 0o077)
+            with self.assertRaises(FileExistsError):
+                live._write_once(path, b"replacement")
+            self.assertEqual(path.read_bytes(), exact)
+        value = {"session_id": "physical", "statement": "Keep physical intact in prose."}
+        logical = live._logical_starting(value, {"identity_mapping": {"original": "physical"}})
+        self.assertEqual(logical["session_id"], "original")
+        self.assertEqual(logical["statement"], value["statement"])
+        with self.assertRaisesRegex(ValueError, "Ambiguous restored identities"):
+            live._logical_starting(value, {"identity_mapping": {"a": "physical", "b": "physical"}})
+
+
+if __name__ == "__main__":
+    unittest.main()
