@@ -1,6 +1,11 @@
 # Initial historical-calibration runner
 
-This is a local-only engineering interface, not permission to run a study.
+For SIGMA developers and local research operators: use this runner to
+execute the initial historical calibration only after independent approval
+of the frozen inputs. Start with the companion provider-free
+[historical preparation utility](rq_historical_prepare.md), which checks
+original exports and assembles unsigned inputs. This runner is a local-only
+engineering interface, not permission to run a study.
 The existing preflight still returns NO_GO (exit 2); no command below is
 authorization, proof of authentic custody, or evidence of scientific benefit.
 Do not use the synthetic tests as live data.
