@@ -3632,10 +3632,15 @@ def main() -> None:
 
                     async def handler(request):
                         payload = json.loads(request.content)
-                        context = json.loads(payload["input"])
                         role = payload["text"]["format"]["name"]
                         seen.append(role)
+                        assert request.url.path == "/v1/responses"
                         assert request.headers["accept"] == "text/event-stream"
+                        assert payload["stream"] is True and "max_output_tokens" not in payload
+                        messages = payload["input"]
+                        assert isinstance(messages, list) and len(messages) == 1
+                        assert messages[0]["role"] == "user"
+                        context = json.loads(messages[0]["content"])
                         if role == "research_investigator":
                             output = investigation(1)
                             output["reasoning_steps"] = []
@@ -3666,15 +3671,24 @@ def main() -> None:
                         }
                         response = provider_response(output)
                         response["id"] = f"sponsored-fixture-{len(seen)}"
+                        created = {
+                            "type": "response.created",
+                            "sequence_number": 0,
+                            "response": {"id": response["id"]},
+                        }
                         event = {
                             "type": "response.completed",
-                            "sequence_number": 0,
+                            "sequence_number": 1,
                             "response": response,
                         }
                         return httpx.Response(
                             200,
                             headers={"content-type": "text/event-stream"},
-                            content=f"data: {json.dumps(event)}\n\n",
+                            content="data: "
+                            + json.dumps(created)
+                            + "\n\ndata: "
+                            + json.dumps(event)
+                            + "\n\n",
                         )
 
                     with (
@@ -3700,9 +3714,7 @@ def main() -> None:
                             new=AsyncMock(return_value=model_config),
                         ),
                         patch.object(research_sessions, "execution_capabilities", return_value=[]),
-                        patch.object(
-                            research_sessions, "_portfolio_role_call", new=role_boundary
-                        ),
+                        patch.object(research_sessions, "_portfolio_role_call", new=role_boundary),
                         patch.object(chat, "respond", new=AsyncMock()) as supervisor,
                         patch(
                             "sigma.research_sessions.httpx.AsyncClient",
@@ -3727,7 +3739,9 @@ def main() -> None:
                                 break
                             await asyncio.sleep(0.01)
                         else:
-                            raise AssertionError("Sponsored correction did not reach terminal state")
+                            raise AssertionError(
+                                "Sponsored correction did not reach terminal state"
+                            )
                         assert final["cloud_sponsored"] is True
                         assert final["funding_source"] == "sponsored_chatgpt"
                         assert final["mode"] == "chatgpt"
@@ -3735,7 +3749,14 @@ def main() -> None:
                             "research_investigator",
                             "research_skeptic",
                             "research_skeptic",
-                        ]
+                        ], (
+                            seen,
+                            final["status"],
+                            [
+                                (step["role"], step["status"], step.get("failure_kind"))
+                                for step in final["steps"]
+                            ],
+                        )
                         assert len(checkpoints) == 1
                         marker, rows = checkpoints[0]
                         accepted, rejected = marker["steps"]
@@ -3750,7 +3771,7 @@ def main() -> None:
                         assert marker["tokens_reserved"] == 0
                         assert marker["current_steps"] == [] and marker["current_step"] is None
                         assert sorted(rows) == sorted(
-                            (step["id"], "usage_estimated", 120, 80, 0)
+                            (step["id"], "usage_estimated", 120, 80, 200)
                             for step in (accepted, rejected)
                         )
                         correction = final["steps"][2]
@@ -3774,13 +3795,17 @@ def main() -> None:
                                 (started["id"],),
                             ).fetchall()
                         assert sorted(tuple(row) for row in final_rows) == sorted(
-                            (step["id"], "usage_estimated", 120, 80, 0)
-                            for step in final["steps"]
+                            (step["id"], "usage_estimated", 120, 80, 200) for step in final["steps"]
                         )
                         after = cloud_research.snapshot()
                         assert after["held_usd"] == before["held_usd"]
                         assert (
-                            after["unknown_provider_attempts"] == before["unknown_provider_attempts"]
+                            after["user_reserved_or_observed_tokens"]
+                            == before["user_reserved_or_observed_tokens"] + 600
+                        )
+                        assert (
+                            after["unknown_provider_attempts"]
+                            == before["unknown_provider_attempts"]
                         )
                         for _ in range(3):
                             research_sessions.get_session(live_view.path, started["id"])
