@@ -49,9 +49,7 @@ def _positive(value: Any) -> bool:
 
 def _digest(value: Any) -> bool:
     return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(c in "0123456789abcdef" for c in value)
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
     )
 
 
@@ -85,8 +83,7 @@ def freeze_campaign(
     clean = []
     for slot in slots:
         _require(
-            isinstance(slot, dict)
-            and set(slot) == {"slot_id", "kind", "binding_sha256", "limits"},
+            isinstance(slot, dict) and set(slot) == {"slot_id", "kind", "binding_sha256", "limits"},
             "Invalid campaign slot",
         )
         identifier, binding, limits = slot["slot_id"], slot["binding_sha256"], slot["limits"]
@@ -117,7 +114,12 @@ def freeze_campaign(
         identifiers.add(identifier)
         bindings.add(binding)
         for i, value in enumerate(
-            (cost, limits["call_limit"], limits["input_token_limit"], limits["total_output_token_limit"])
+            (
+                cost,
+                limits["call_limit"],
+                limits["input_token_limit"],
+                limits["total_output_token_limit"],
+            )
         ):
             allocated[i] += value
         clean.append({**slot, "limits": dict(limits)})
@@ -213,9 +215,14 @@ def _read(path: Path, digest: str, plan: Record) -> Record:
         _require(
             identifier in slots
             and isinstance(claim, dict)
-            and set(claim) == {"binding_sha256", "terminal", "receipt_ids", "accounting"}
+            and set(claim)
+            == {"binding_sha256", "terminal", "receipt_ids", "accounting", "dispatched_call_ids"}
             and claim["binding_sha256"] == slots[identifier]["binding_sha256"]
             and type(claim["terminal"]) is bool
+            and isinstance(claim["dispatched_call_ids"], list)
+            and all(isinstance(x, str) and 0 < len(x) <= 256 for x in claim["dispatched_call_ids"])
+            and len(set(claim["dispatched_call_ids"])) == len(claim["dispatched_call_ids"])
+            and len(claim["dispatched_call_ids"]) <= slots[identifier]["limits"]["call_limit"]
             and isinstance(claim["receipt_ids"], list)
             and all(_digest(x) for x in claim["receipt_ids"])
             and len(set(claim["receipt_ids"])) == len(claim["receipt_ids"])
@@ -295,6 +302,7 @@ def claim_slot(
         state["claims"][slot_id] = {
             "binding_sha256": binding_sha256,
             "terminal": False,
+            "dispatched_call_ids": [],
             "receipt_ids": [],
             "accounting": None,
         }
@@ -329,11 +337,14 @@ def check_slot_dispatch(
     slot_id: str,
     binding_sha256: str,
     ledger: Record,
+    *,
+    call_id: str,
 ) -> None:
-    """Recheck the non-reusable claim and global fence at each real dispatch.
+    """Consume an exact call ID once, immediately before the real transport.
 
     The existing session ledger must independently reserve and validate the
-    exact request. In-flight requests cannot be recalled after an overrun.
+    exact request. A consumed ID is never reusable, including after a crash.
+    In-flight requests cannot be recalled after an overrun.
     """
     _verify_plan(plan, expected_sha256)
     _slot(plan, slot_id, binding_sha256, ledger)
@@ -341,18 +352,54 @@ def check_slot_dispatch(
         state = _read(path, expected_sha256, plan)
         claim = state["claims"].get(slot_id)
         _require(claim is not None and not claim["terminal"], "Campaign slot is not active")
+        _require(not state["stopped"], "Campaign dispatch fenced")
         try:
             _require(not _exceeded(ledger) and not ledger.get("blocked_reason"), "Ledger fenced")
             _validate_strict_calls(ledger)
+            dispatched = set(claim["dispatched_call_ids"])
+            rows = {row["call_id"]: row for row in ledger["calls"]}
             _require(
-                any(row["status"] == "reserved" for row in ledger["calls"]),
-                "Dispatch requires an existing strict reservation",
+                isinstance(call_id, str)
+                and 0 < len(call_id) <= 256
+                and call_id not in dispatched
+                and call_id in rows
+                and rows[call_id]["status"] == "reserved"
+                and dispatched <= rows.keys()
+                and all(
+                    row["status"] == "reserved" or identifier in dispatched
+                    for identifier, row in rows.items()
+                )
+                and len(dispatched) < ledger["call_limit"],
+                "Dispatch requires a new exact reservation and intact prior history",
             )
         except Exception:
             state["stopped"] = True
             _write(path, state)
             raise
-        _require(not state["stopped"], "Campaign dispatch fenced")
+        claim["dispatched_call_ids"].append(call_id)
+        _write(path, state)
+
+
+def stop_campaign(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+) -> None:
+    """Permanently fence later claims/dispatches after a transport uncertainty.
+
+    This is a stop-only operation, not a read-only dispatch check. The original
+    authoritative ledger must still be retained and reconciled.
+    """
+    _verify_plan(plan, expected_sha256)
+    _slot(plan, slot_id, binding_sha256, ledger)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        _require(slot_id in state["claims"], "Campaign slot has not been claimed")
+        state["stopped"] = True
+        _write(path, state)
 
 
 def _receipt_accounting(ledger: Record, receipts: list[Record]) -> tuple[Record, list[str]]:
@@ -434,11 +481,13 @@ def reconcile_slot(
         try:
             if not _exceeded(ledger):
                 _validate_strict_calls(ledger)
+            _require(
+                set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]},
+                "Terminal ledger does not match consumed campaign dispatch IDs",
+            )
             accounting, identities = _receipt_accounting(ledger, receipts)
             previous = {
-                identity
-                for other in state["claims"].values()
-                for identity in other["receipt_ids"]
+                identity for other in state["claims"].values() for identity in other["receipt_ids"]
             }
             _require(not previous.intersection(identities), "Receipt reused across campaign slots")
         except Exception:
@@ -482,10 +531,20 @@ def campaign_report(path: Path, plan: Record, expected_sha256: str) -> Record:
             ),
             "known_tokens": sum(result["known_tokens"] for result in results),
             "held_tokens": sum(result["held_tokens"] for result in results),
-            "known_equivalent_cost_usd": round(sum(result["known_equivalent_cost_usd"] for result in results), 9),
-            "held_equivalent_cost_usd": round(sum(result["held_equivalent_cost_usd"] for result in results), 9),
-            "reported_tokens": sum(result["reported_tokens"] for result in results) if complete else None,
-            "equivalent_cost_usd": round(sum(result["equivalent_cost_usd"] for result in results), 9) if complete else None,
+            "known_equivalent_cost_usd": round(
+                sum(result["known_equivalent_cost_usd"] for result in results), 9
+            ),
+            "held_equivalent_cost_usd": round(
+                sum(result["held_equivalent_cost_usd"] for result in results), 9
+            ),
+            "reported_tokens": sum(result["reported_tokens"] for result in results)
+            if complete
+            else None,
+            "equivalent_cost_usd": round(
+                sum(result["equivalent_cost_usd"] for result in results), 9
+            )
+            if complete
+            else None,
         }
     return {
         "plan_sha256": expected_sha256,

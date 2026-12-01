@@ -133,9 +133,7 @@ def validate_case_slot(
     observed_commitments: dict[str, str],
 ) -> dict[str, Any]:
     """Rebuild the whole case/phase roster and bind a single exact slot."""
-    rebuilt = freeze_case_protocol(
-        phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed
-    )
+    rebuilt = freeze_case_protocol(phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed)
     if rebuilt != protocol or rebuilt["sha256"] != expected_protocol_sha256:
         raise ValueError("Changed or unregistered case protocol")
     selected = [slot for slot in rebuilt["slots"] if slot["slot_id"] == slot_id]

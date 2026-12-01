@@ -156,7 +156,9 @@ class HistoricalInputTests(unittest.TestCase):
             self.build(altered, inventory, access)
         changed = deepcopy(frozen)
         changed["starting_input"]["objective"] = "Different objective"
-        changed["sha256"] = freeze({key: value for key, value in changed.items() if key != "sha256"})
+        changed["sha256"] = freeze(
+            {key: value for key, value in changed.items() if key != "sha256"}
+        )
         with self.assertRaises(ValueError):
             validate_history_projection(
                 record, changed, frozen["sha256"], access=access, history_inventory=inventory

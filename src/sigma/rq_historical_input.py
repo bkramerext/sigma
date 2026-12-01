@@ -50,9 +50,7 @@ def _digest(value: Any) -> bool:
 
 def _rows(value: Any, id_field: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or any(
-        not isinstance(row, dict)
-        or not isinstance(row.get(id_field), str)
-        or not row[id_field]
+        not isinstance(row, dict) or not isinstance(row.get(id_field), str) or not row[id_field]
         for row in value
     ):
         raise ValueError("Missing or malformed historical row inventory")
@@ -82,7 +80,8 @@ def freeze_history_projection(
     """
     if (
         not isinstance(access, dict)
-        or set(access) not in (
+        or set(access)
+        not in (
             {"source_sha256", *_ACCESS_FLAGS},
             {"mode", "source_sha256", *_ACCESS_FLAGS},
         )
@@ -120,7 +119,8 @@ def freeze_history_projection(
         if (
             finding.get("extract_truncated_fields") != []
             or not isinstance(readiness, dict)
-            or readiness.get("state") not in {
+            or readiness.get("state")
+            not in {
                 "withdrawn",
                 "model_reviewed_steps",
                 "unresolved_steps",

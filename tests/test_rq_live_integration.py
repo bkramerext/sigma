@@ -42,9 +42,7 @@ STAGES = ("pre_stagnation", "blocked")
 def configure_method_sources(root: Path) -> None:
     """Use actual project-type settings, with no remote methodology acquisition."""
     common = project_types.common_references()["research_standards_references"]
-    mathematical = next(
-        item for item in project_types.builtin_types() if item.id == "mathematical"
-    )
+    mathematical = next(item for item in project_types.builtin_types() if item.id == "mathematical")
     project_types.replace_custom_types(
         [],
         reference_preferences_update={
@@ -177,9 +175,7 @@ def frozen_case_from_preview(stage: str, queued: dict) -> dict:
             "starting_state_sha256": rq_benchmarks.freeze(projection["starting_input"]),
             "access_sha256": rq_benchmarks.freeze(access),
             "source_snapshot_sha256": access["source_sha256"],
-            "custody_commitment_sha256": rq_benchmarks.freeze(
-                {"synthetic_fixture_only": stage}
-            ),
+            "custody_commitment_sha256": rq_benchmarks.freeze({"synthetic_fixture_only": stage}),
         }
     )
 
@@ -227,9 +223,7 @@ class LiveIntegrationPreviewTests(unittest.IsolatedAsyncioTestCase):
                 allocations: list[dict[str, Any]] = []
                 for slot in protocol["slots"]:
                     queued = previews[slot["case_key"]]
-                    limits = {
-                        key: queued["hard_budget_ledger"][key] for key in campaign.LIMITS
-                    }
+                    limits = {key: queued["hard_budget_ledger"][key] for key in campaign.LIMITS}
                     kind = "paired" if slot["arm"] == "paired_control" else "comparator"
                     if kind == "comparator":
                         limits["call_limit"] = 1
@@ -278,9 +272,7 @@ class LiveIntegrationPreviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     report["groups"]["treatment"]["allocated_cost_nanos"], 32_000_000_000
                 )
-                self.assertEqual(
-                    report["groups"]["review"]["allocated_cost_nanos"], 8_000_000_000
-                )
+                self.assertEqual(report["groups"]["review"]["allocated_cost_nanos"], 8_000_000_000)
                 self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
                 with self.assertRaises(BudgetExceeded):
                     campaign.freeze_campaign(

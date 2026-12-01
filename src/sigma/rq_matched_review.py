@@ -20,6 +20,7 @@ from sigma import rq_case_oracles as oracles
 from sigma import rq_experiment_packets as packets
 from sigma.rq_matched_runs import (
     account_experiment_usage,
+    bind_registered_run,
     bind_saved_run,
     saved_response_identities,
 )
@@ -69,9 +70,32 @@ def make_packet(
         admission=admission,
         result=result,
     )
+    return _project_packet(run, protocol["reviewer_seed"], admission, result)
+
+
+def make_registered_fixture_packet(
+    *,
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    binding_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Rebuild the actual V4 mock binding; never upgrade it to live eligibility."""
+    if type(reviewer_seed) is not int:
+        raise ValueError("Expected independently frozen reviewer seed")
+    run = bind_registered_run(admission=admission, result=result, **binding_inputs)
+    return _project_packet(run, reviewer_seed, admission, result)
+
+
+def _project_packet(
+    run: dict[str, Any],
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
     # Opaque identifier and randomized packet order use a separate private
     # reviewer seed. This is blinding, not an authenticated identity.
-    blind_id = hashlib.sha256(f"{protocol['reviewer_seed']}:{run['sha256']}".encode()).hexdigest()
+    blind_id = hashlib.sha256(f"{reviewer_seed}:{run['sha256']}".encode()).hexdigest()
     rq.replay_output(result)  # Reject ambiguous evidence identities.
     findings = [
         {
@@ -140,6 +164,40 @@ def bind_review(
         admission=admission,
         result=result,
     )
+    return _evaluate_bound_review(
+        expected, envelope, assessments, reviewer_packet_sha256, reviewer_id
+    )
+
+
+def bind_registered_fixture_review(
+    envelope: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    *,
+    reviewer_packet_sha256: str,
+    reviewer_id: str,
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    binding_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    expected = make_registered_fixture_packet(
+        reviewer_seed=reviewer_seed,
+        admission=admission,
+        result=result,
+        binding_inputs=binding_inputs,
+    )
+    return _evaluate_bound_review(
+        expected, envelope, assessments, reviewer_packet_sha256, reviewer_id
+    )
+
+
+def _evaluate_bound_review(
+    expected: dict[str, Any],
+    envelope: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    reviewer_packet_sha256: str,
+    reviewer_id: str,
+) -> dict[str, Any]:
     if (
         expected != envelope
         or reviewer_packet_sha256 != expected["private_binding"]["packet_sha256"]
@@ -147,6 +205,8 @@ def bind_review(
         raise ValueError("Changed packet or saved output")
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         raise ValueError("An independent human reviewer identity is required")
+    run = expected["private_binding"]["run"]
+    usage = run["registered_accounting"]["usage"] if "registered_accounting" in run else run["usage"]
     packet = expected["packet"]
     findings = {row["id"] for row in packet["findings"]}
     evidence = findings | {row["id"] for row in packet["accepted_role_evidence"]}
@@ -165,7 +225,7 @@ def bind_review(
         assessments,
         finding_ids=findings,
         evidence_ids=evidence,
-        total_tokens=run["usage"]["reported_total_tokens"],
+        total_tokens=usage["reported_total_tokens"],
     )
     body = {
         "version": VERSION,
