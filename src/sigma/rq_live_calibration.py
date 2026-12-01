@@ -231,6 +231,7 @@ def validate_live_binding(
     )
     observed = {
         "case_sha256": binding["case_sha256"],
+        "snapshot_sha256": restore_receipt["bundle_sha256"],
         "starting_state_sha256": freeze(_logical_starting(
             history_projection["starting_input"], restore_receipt,
         )),

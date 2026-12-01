@@ -18,7 +18,7 @@ from research_sessions_part1 import investigation, provider_response, setup, ske
 
 from sigma import global_research_settings, project_bundle, project_types, session_log
 from sigma import research_sessions as sessions
-from sigma.projects import initialize_project, inspect_project
+from sigma.projects import ProjectError, initialize_project, inspect_project
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_benchmarks import freeze
 from sigma.rq_historical_input import freeze_history_projection
@@ -45,7 +45,7 @@ class HistoricalRestoreTests(unittest.TestCase):
             "steps": [{"id": "failed", "status": "failed", "failure_kind": "timeout"}],
             "strategy_runs": [],
         }
-        members = project_bundle._decode(project_bundle.snapshot(source))
+        members = project_bundle._decode(json.loads(project_bundle.encode(source)))
         members[f"research-sessions/{identifier}.json"] = json.dumps(record).encode()
         members["evidence/retained.txt"] = b"Original source facts.\n"
         return record, members
@@ -117,7 +117,6 @@ class HistoricalRestoreTests(unittest.TestCase):
                 self.assertEqual(sha256(raw).hexdigest(), digest)
 
 
-
 class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_two_restored_previews_preserve_original_logical_history(self):
         """Real ordinary paired execution, two private imports, no preview dispatch."""
@@ -165,7 +164,39 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                         "output_tokens_per_call": 4000,
                     },
                 )
-                responses = iter((investigation(1), skeptic(1)))
+                # A real completed response with invalid research output retains
+                # its actual usage. Unlike a transport timeout, this can be
+                # restored without erasing an unresolved provider liability.
+                failed_responses = []
+
+                def invalid_response(_request):
+                    failed_responses.append(1)
+                    return httpx.Response(200, json=provider_response({"invalid": "fixture"}))
+
+                with synthetic_transport(credential, config, invalid_response):
+                    failed_start = await sessions.start_session(
+                        str(path), strategy.id, str(uuid4()), view.project.id,
+                        credential["identity"], session_settings=settings,
+                    )
+                    await wait_for(path, failed_start["id"])
+                    session_log.flush()
+                failed = sessions._read(str(path), failed_start["id"])
+                self.assertTrue(failed_responses)
+                self.assertEqual(failed["status"], "failed")
+                self.assertTrue(any(step["status"] == "failed" for step in failed["steps"]))
+                self.assertTrue(
+                    all(
+                        row["status"] in {"settled", "rejected"}
+                        for row in (failed.get("hard_budget_ledger") or {}).get("calls", [])
+                    ),
+                    "Fixture must not disguise an unresolved provider liability",
+                )
+                failed_attempt = next(
+                    step["id"] for step in failed["steps"] if step["status"] == "failed"
+                )
+                response = investigation(1)
+                response["prior_session_failure_attempt_ids"] = [failed_attempt]
+                responses = iter((response, skeptic(1)))
 
                 def handler(_request):
                     return httpx.Response(200, json=provider_response(next(responses)))
@@ -203,8 +234,15 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(findings[0])
                 self.assertTrue(obligations[0])
                 self.assertEqual((findings[1], obligations[1], failures[1]), (0, 0, 0))
-                snapshot = project_bundle.snapshot(path)
-                raw = json.dumps(snapshot, sort_keys=True).encode()
+                self.assertTrue(failures[0])
+                self.assertIn(failed_attempt, {row["attempt_id"] for row in failures[0]})
+                source_records, unavailable = sessions.read_session_snapshot(str(path))
+                self.assertEqual(unavailable, 0)
+                followup = sessions._saved_followup_questions(
+                    source_records, [strategy.id], findings[0]
+                ).get(strategy.id)
+                self.assertIsNotNone(followup)
+                raw = project_bundle.encode(path)
                 digest = sha256(raw).hexdigest()
                 access = {
                     "mode": "bounded_live",
@@ -244,13 +282,13 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                         "prior_session_findings": _rebind(findings[0], mapping),
                         "prior_session_obligations": _rebind(obligations[0], mapping),
                         "prior_session_failures": _rebind(failures[0], mapping),
-                        "approved_continuations": queued.get("approved_continuations"),
+                        "approved_continuations": None,
                         "initial_question_provenance": {
-                            "primary": queued.get("initial_question_source"),
+                            "primary": _rebind(followup, mapping),
                             "strategies": [
                                 {
                                     "strategy_id": row["strategy_id"],
-                                    "source": row.get("initial_question_source"),
+                                    "source": _rebind(followup, mapping),
                                 }
                                 for row in queued["strategy_runs"]
                             ],
@@ -269,6 +307,12 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(logical["prior_obligations"], obligations[0])
                     self.assertEqual(logical["prior_failures"], failures[0])
                     self.assertEqual(logical["objective"], original["problem"])
+                    self.assertEqual(logical["initial_question_provenance"]["primary"], followup)
+                    self.assertEqual(projection["access"], access)
+                    self.assertEqual(receipt["bundle_sha256"], digest)
+                    self.assertEqual(
+                        projection["starting_input"]["research_method_sources"]["sources"], []
+                    )
                     self.assertEqual(queued["hard_budget_ledger"]["calls"], [])
                     records, unavailable = sessions.read_session_snapshot(str(target))
                     self.assertEqual(unavailable, 0)
@@ -277,6 +321,61 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(receipts[0]["project_id"], receipts[1]["project_id"])
                 self.assertEqual(freeze(logical_inputs[0]), freeze(logical_inputs[1]))
                 self.assertEqual(sha256(raw).hexdigest(), digest)
+                self.assertEqual(project_bundle.encode(path), raw)
+
+                # Actual preview boundary denies a swapped receipt before any
+                # worker, auth, or network action. Then corrupt a retained
+                # member between preflight and the locked second observation.
+                target = root / "restore-1.json"
+                receipt = receipts[1]
+                args = {
+                    "session_id": str(uuid4()),
+                    "model": config["model"],
+                    "reasoning_effort": config["reasoning_effort"],
+                    "deadline_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                    "session_settings": settings,
+                    "total_output_token_limit": 8000,
+                }
+                restored = inspect_project(target)
+                with (
+                    patch.object(sessions, "_worker", side_effect=AssertionError("dispatch")),
+                    patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
+                    patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                ):
+                    for bad_receipt, bad_sha in (
+                        (receipts[0], receipts[0]["sha256"]),
+                        (receipt, "0" * 64),
+                    ):
+                        with self.assertRaises((ValueError, ProjectError)):
+                            await sessions.preview_bounded_arm(
+                                str(target), strategy.id, str(uuid4()), restored.project.id,
+                                historical_restore_receipt=bad_receipt,
+                                expected_restore_sha256=bad_sha, **args,
+                            )
+                    original_select = sessions.select_method_sources
+
+                    def change_between_reads(*positional, **keywords):
+                        result = original_select(*positional, **keywords)
+                        project_bundle.write_file(
+                            target, "evidence/race.txt", b"Unexpected added source"
+                        )
+                        return result
+
+                    with (
+                        patch.object(
+                            sessions, "select_method_sources", side_effect=change_between_reads
+                        ),
+                        self.assertRaises((ValueError, ProjectError)),
+                    ):
+                        await sessions.preview_bounded_arm(
+                            str(target), strategy.id, str(uuid4()), restored.project.id,
+                            historical_restore_receipt=receipt,
+                            expected_restore_sha256=receipt["sha256"], **args,
+                        )
+                rows, unavailable = sessions.read_session_snapshot(str(target))
+                self.assertEqual(unavailable, 0)
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(project_bundle.encode(path), raw)
 
 
 if __name__ == "__main__":

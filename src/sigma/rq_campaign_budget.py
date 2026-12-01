@@ -16,11 +16,19 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sigma.research_budget import BudgetExceeded, _validate_strict_calls, new_ledger, totals
+from sigma.research_budget import (
+    BudgetExceeded,
+    _cost_bound,
+    _finite_amount,
+    _validate_strict_calls,
+    new_ledger,
+    totals,
+)
 from sigma.rq_benchmarks import freeze
 
 Record = dict[str, Any]
@@ -234,7 +242,14 @@ def _read(path: Path, digest: str, plan: Record) -> Record:
             and len(claim["dispatched_call_ids"]) <= slots[identifier]["limits"]["call_limit"]
             and isinstance(claim["reservations"], dict)
             and set(claim["reservations"]) == set(claim["dispatched_call_ids"])
-            and all(_digest(value) for value in claim["reservations"].values())
+            and all(
+                isinstance(value, dict)
+                and set(value) == {"sha256", "input_token_bound", "output_token_reservation"}
+                and _digest(value["sha256"])
+                and _positive(value["input_token_bound"])
+                and _positive(value["output_token_reservation"])
+                for value in claim["reservations"].values()
+            )
             and isinstance(claim["settlements"], dict)
             and set(claim["settlements"]) <= set(claim["reservations"])
             and all(_digest(value) for value in claim["settlements"].values())
@@ -414,9 +429,47 @@ def _checkpoint(claim: Record, ledger: Record) -> None:
     rows = {row["call_id"]: row for row in ledger["calls"]}
     _require(len(rows) == len(ledger["calls"]), "Duplicate authoritative ledger row")
     _require(set(claim["reservations"]) <= rows.keys(), "Consumed reservation disappeared")
-    for identifier, digest in claim["reservations"].items():
+    for identifier, reservation in claim["reservations"].items():
         row = rows[identifier]
-        _require(_reservation_identity(row) == digest, "Consumed reservation changed")
+        _require(
+            _reservation_identity(row) == reservation["sha256"]
+            and row["input_token_bound"] == reservation["input_token_bound"]
+            and row["output_token_reservation"] == reservation["output_token_reservation"],
+            "Consumed reservation changed",
+        )
+        status = row["status"]
+        capture = claim["captures"].get(identifier)
+        if status in {"settled", "rejected"}:
+            _require(
+                all(type(row.get(key)) is int and row[key] >= 0
+                    for key in ("input_tokens", "output_tokens")),
+                "Invalid settled usage",
+            )
+            inp, out = row["input_tokens"], row["output_tokens"]
+            if status == "rejected":
+                _require(
+                    not inp and not out
+                    and not (isinstance(capture, dict) and capture["http_status"] == 200),
+                    "Rejected call contradicts captured response or usage",
+                )
+        else:
+            _require(
+                status in {
+                    "reserved", "unknown", "unknown_supervisor_abandoned",
+                    "unknown_compiler_abandoned", "unknown_curation_abandoned",
+                },
+                "Invalid liability status",
+            )
+            inp, out = row["input_token_bound"], row["output_token_reservation"]
+        # Even on a real overrun, every liability must retain the minimum
+        # frozen-rate charge. Higher known charges are never reduced.
+        minimum = _cost_bound(ledger, inp, out)
+        _require(
+            _finite_amount(minimum)
+            and _finite_amount(row.get("cost_bound_usd"))
+            and row["cost_bound_usd"] >= minimum,
+            "Underheld campaign liability",
+        )
         previous = claim["settlements"].get(identifier)
         if previous is not None:
             _require(
@@ -524,6 +577,15 @@ def capture_slot_receipt(
                 capture["usage"] = {
                     key: usage[key] for key in ("input_tokens", "output_tokens")
                 }
+                reservation = claim["reservations"][call_id]
+                if (
+                    usage["input_tokens"] > reservation["input_token_bound"]
+                    or usage["output_tokens"] > reservation["output_token_reservation"]
+                ):
+                    # Fence under the capture lock, before later settlement or
+                    # a sibling transport can consume another reservation.
+                    # Keep the raw capture so the actual charge can settle.
+                    state["stopped"] = True
             else:
                 state["stopped"] = True
         except Exception:
@@ -611,7 +673,12 @@ def check_slot_dispatch(
             _write(path, state)
             raise
         claim["dispatched_call_ids"].append(call_id)
-        claim["reservations"][call_id] = _reservation_identity(rows[call_id])
+        row = rows[call_id]
+        claim["reservations"][call_id] = {
+            "sha256": _reservation_identity(row),
+            "input_token_bound": row["input_token_bound"],
+            "output_token_reservation": row["output_token_reservation"],
+        }
         _write(path, state)
 
 
@@ -753,6 +820,62 @@ def reconcile_slot(
         return accounting
 
 
+def read_reconciled_slot(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+    receipts: list[Record],
+) -> Record:
+    """Read complete treatment accounting without mutating the journal.
+
+    No active, missing, unknown, rejected, overrun or changed receipt is
+    eligible for a normalized denominator. Diagnostic liabilities remain
+    in the original campaign journal and campaign_report.
+    """
+    _verify_plan(plan, expected_sha256)
+    slot = _slot(plan, slot_id, binding_sha256, ledger)
+    _require(slot["kind"] != "review", "Not a treatment slot")
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = state["claims"].get(slot_id)
+        _require(
+            isinstance(claim, dict)
+            and claim["binding_sha256"] == binding_sha256
+            and claim["terminal"] is True
+            and set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]},
+            "No matching terminal campaign slot",
+        )
+        if not isinstance(claim, dict):
+            raise BudgetExceeded("No matching terminal campaign slot")
+        checkpoint = deepcopy(claim)
+        _checkpoint(checkpoint, ledger)
+        _require(checkpoint == claim, "Terminal ledger changed")
+        _require(
+            not _exceeded(ledger) and not ledger.get("blocked_reason"),
+            "Terminal ledger is fenced",
+        )
+        _validate_strict_calls(ledger)
+        accounting, identities = _receipt_accounting(ledger, receipts, claim["captures"])
+        previous = {
+            identity
+            for key, other in state["claims"].items()
+            if key != slot_id
+            for identity in other["receipt_ids"]
+        }
+        _require(
+            accounting == claim["accounting"]
+            and identities == claim["receipt_ids"]
+            and not previous.intersection(identities)
+            and accounting["reported_tokens"] is not None
+            and accounting["equivalent_cost_usd"] is not None,
+            "Incomplete or changed terminal receipt accounting",
+        )
+        return deepcopy(accounting)
+
+
 def reconcile_human_review(
     path: Path,
     plan: Record,
@@ -763,6 +886,9 @@ def reconcile_human_review(
     *,
     attestation_bytes: bytes,
     expected_attestation_sha256: str,
+    review_bytes: bytes,
+    expected_review_sha256: str,
+    expected_reviewer_id: str,
 ) -> Record:
     """Record only explicitly attested human review with zero provider usage.
 
@@ -783,7 +909,12 @@ def reconcile_human_review(
                 and not claim["dispatched_call_ids"]
                 and type(attestation_bytes) is bytes
                 and len(attestation_bytes) <= MAX_FILE
-                and hashlib.sha256(attestation_bytes).hexdigest() == expected_attestation_sha256,
+                and hashlib.sha256(attestation_bytes).hexdigest() == expected_attestation_sha256
+                and type(review_bytes) is bytes
+                and 0 < len(review_bytes) <= MAX_FILE
+                and hashlib.sha256(review_bytes).hexdigest() == expected_review_sha256
+                and isinstance(expected_reviewer_id, str)
+                and bool(expected_reviewer_id),
                 "Human review requires an unused allocated review slot and exact attestation",
             )
             proof = json.loads(attestation_bytes, object_pairs_hook=_unique)
@@ -799,8 +930,8 @@ def reconcile_human_review(
                 and proof["slot_id"] == slot_id
                 and proof["binding_sha256"] == binding_sha256
                 and isinstance(proof["reviewer_id"], str)
-                and bool(proof["reviewer_id"])
-                and _digest(proof["review_sha256"])
+                and proof["reviewer_id"] == expected_reviewer_id
+                and proof["review_sha256"] == expected_review_sha256
                 and all(
                     type(proof[key]) is int and proof[key] == 0
                     for key in (
@@ -824,6 +955,7 @@ def reconcile_human_review(
             "equivalent_cost_usd": 0.0,
             "human_review_attestation_sha256": expected_attestation_sha256,
             "human_review_output_sha256": proof["review_sha256"],
+            "human_review_reviewer_id": expected_reviewer_id,
             "human_review_identity_authenticated": False,
             "human_labor_cost_accounted": False,
             "receipt_custody_authenticated": False,

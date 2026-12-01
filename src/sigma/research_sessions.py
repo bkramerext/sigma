@@ -8239,6 +8239,7 @@ async def start_session(
     if view.project.id != expected_project_id:
         raise ProjectError("Project changed; reopen it before starting research")
     selected_ids = list(dict.fromkeys(strategy_ids or [strategy_id]))
+
     # Reuse the admission snapshot for idempotency and frozen methodology
     # discovery. The later locked read still checks the authoritative records.
     def historical_records() -> list[dict[str, Any]]:
@@ -8266,14 +8267,20 @@ async def start_session(
         initial_records = await asyncio.to_thread(historical_records)
     else:
         initial_records = await asyncio.to_thread(_all, view.path)
-    if (arm_marker is not None and initial_records and preview_only
-            and _bounded_historical_restore is None):
+    if (
+        arm_marker is not None
+        and initial_records
+        and preview_only
+        and _bounded_historical_restore is None
+    ):
         raise ProjectError("Bounded preview requires an isolated single-session project")
     existing = next(
         (record for record in initial_records if record.get("idempotency_key") == idempotency_key),
         None,
     )
     if existing is not None:
+        if preview_only or _bounded_historical_restore is not None:
+            raise ProjectError("Historical or preview idempotency key must be unused")
         if (
             existing.get("project_id") != expected_project_id
             or existing.get("strategy_id") != strategy_id
@@ -8410,7 +8417,11 @@ async def start_session(
                     "model_calls": 2 * turn_limit,
                 }
             runtime_limits = _effective_limits(limits)
-            records = historical_records() if _bounded_historical_restore is not None else _all(view.path)
+            records = (
+                historical_records()
+                if _bounded_historical_restore is not None
+                else _all(view.path)
+            )
             existing = next(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
             )
@@ -8426,8 +8437,8 @@ async def start_session(
                     raise ProjectError(
                         "Idempotency key is already bound to a different research request"
                     )
-                if preview_only:
-                    raise ProjectError("Bounded preview requires an unused project")
+                if preview_only or _bounded_historical_restore is not None:
+                    raise ProjectError("Historical or preview idempotency key must be unused")
                 if arm_marker is not None:
                     rq_bounded_admission.validate_saved_arm(
                         existing, view.path, check_deadline=False
@@ -8435,7 +8446,11 @@ async def start_session(
                 return _public(_recover(existing))
             if arm_marker is not None and records and _bounded_historical_restore is None:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
-            if arm_marker is not None and "live_binding_sha256" in arm_marker and _bounded_historical_restore is None:
+            if (
+                arm_marker is not None
+                and "live_binding_sha256" in arm_marker
+                and _bounded_historical_restore is None
+            ):
                 raise ProjectError("Live historical calibration requires a verified restore receipt")
             # Restored histories were independently checked as terminal and
             # complete; do not recover or mutate them during preview/admission.
@@ -8702,6 +8717,7 @@ async def start_session(
                 record["id"],
                 record["strategy_ids"],
                 diagnostics=cloud_research.billing_enabled(),
+                historical_records=records if _bounded_historical_restore is not None else None,
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
                 attention_snapshot=(
                     attention_version in ATTENTION_VERSIONS
@@ -8872,6 +8888,7 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
+                historical_records=records if _bounded_historical_restore is not None else None,
                 query=(
                     str(record.get("problem", ""))
                     if record.get("research_context_version") == 3
@@ -8893,7 +8910,11 @@ async def start_session(
                 record["prior_session_failures"],
                 record["prior_session_failures_omitted"],
                 record["prior_session_failure_omitted_attempt_ids"],
-            ) = _prior_session_failures_index(view.path, record["id"])
+            ) = _prior_session_failures_index(
+                view.path,
+                record["id"],
+                historical_records=records if _bounded_historical_restore is not None else None,
+            )
             if arm_marker is not None:
                 record["deadline_at"] = arm_marker["deadline_at"]
                 record["matched_arm_initial_questions"] = [
@@ -20277,6 +20298,7 @@ def _prior_session_findings_index(
     strategy_ids: list[str] | None = None,
     obligation_source_ids: set[str] | None = None,
     query: str = "",
+    historical_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -20286,7 +20308,7 @@ def _prior_session_findings_index(
     # artifacts remain available in their original session records.
     previous = [
         item
-        for item in _all(project_path)
+        for item in (historical_records if historical_records is not None else _all(project_path))
         if item.get("id") != current_session_id
         and item.get("status") not in {"queued", "running"}
         and isinstance(item.get("artifacts"), list)
@@ -20451,6 +20473,7 @@ def _prior_session_obligations_index(
     diagnostics: bool = False,
     legacy_wire: bool = False,
     attention_snapshot: bool = False,
+    historical_records: list[dict[str, Any]] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -20460,6 +20483,8 @@ def _prior_session_obligations_index(
     dict[str, list[dict[str, str]]],
 ]:
     """Freeze scoped unresolved obligations from completed history for this session."""
+    if historical_records is not None and legacy_wire:
+        raise ProjectError("Historical restore requires read-only lifecycle identity")
     attention_snapshot = attention_snapshot and not legacy_wire
     count_limit = (
         MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY
@@ -20485,7 +20510,7 @@ def _prior_session_obligations_index(
     max_reference_bytes = 0
     sessions = [
         item
-        for item in _all(project_path)
+        for item in (historical_records if historical_records is not None else _all(project_path))
         if item.get("id") != current_session_id
         and item.get("status") not in {"queued", "running"}
         and isinstance(item.get("artifacts"), list)
@@ -20509,6 +20534,7 @@ def _prior_session_obligations_index(
             strategy_id=strategy_id,
             unbounded_for_admission=True,
             identity_path=project_path,
+            read_only_identity=historical_records is not None,
             legacy_wire=legacy_wire,
             accepted_steps=None if legacy_wire else _session_obligation_steps(sessions),
         )
@@ -20736,14 +20762,17 @@ def _prior_session_failures(
 
 
 def _prior_session_failures_index(
-    project_path: Any, current_session_id: Any
+    project_path: Any,
+    current_session_id: Any,
+    *,
+    historical_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """Return a bounded, metadata-only index of earlier failed model attempts."""
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
     failures: list[dict[str, Any]] = []
     all_failures: list[dict[str, Any]] = []
-    for session in _all(project_path):
+    for session in (historical_records if historical_records is not None else _all(project_path)):
         if session.get("id") == current_session_id or session.get("status") in {
             "queued",
             "running",

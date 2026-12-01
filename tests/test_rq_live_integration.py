@@ -452,8 +452,12 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     fresh = await actual_preview(root, stage)
     path = Path(fresh["project_path"])
     strategy_id = fresh["strategy_runs"][0]["strategy_id"]
-    credential = {"mode": "api_key", "identity": "api_key", "token": "fixture-only-key",
-                  "status": "connected"}
+    credential = {
+        "mode": "api_key",
+        "identity": "api_key",
+        "token": "fixture-only-key",
+        "status": "connected",
+    }
     config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
     responses = iter((investigation(1), skeptic(1)))
 

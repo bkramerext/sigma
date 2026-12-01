@@ -119,8 +119,7 @@ def _sessions(members: dict[str, bytes]) -> dict[str, dict[str, Any]]:
                 for branch in row.get("strategy_runs", [])
             )
             or any(
-                row.get(field) is not None
-                for field in ("pending_investigation", "pending_skeptic")
+                row.get(field) is not None for field in ("pending_investigation", "pending_skeptic")
             )
         ):
             raise ValueError("Historical session is active, incomplete, foreign or ambiguous")
@@ -299,11 +298,9 @@ def verify_historical_restore(
     members = project_bundle._decode(project_bundle.read_bundle(path))
     actual = _inventory(members)
     expected = receipt["restored_members"]
-    if (
-        {key: value for key, value in actual.items() if key not in _CONFIGURATION}
-        != {key: value for key, value in expected.items() if key not in _CONFIGURATION}
-        or _json(members["project.json"])["id"] != receipt["project_id"]
-    ):
+    if {key: value for key, value in actual.items() if key not in _CONFIGURATION} != {
+        key: value for key, value in expected.items() if key not in _CONFIGURATION
+    } or _json(members["project.json"])["id"] != receipt["project_id"]:
         raise ValueError("Historical project or source members changed after restoration")
     stored_rows = _sessions(members)
     actual_rows = {row["id"]: _canonical(row) for row in records}

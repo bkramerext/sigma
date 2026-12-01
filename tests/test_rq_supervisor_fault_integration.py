@@ -44,8 +44,7 @@ async def assert_changed_supervisor_wire_denied(
     def mutate():
         record = sessions._read(path, identifier)
         own = [
-            row for row in record["hard_budget_ledger"]["calls"]
-            if row["call_id"] not in prior_ids
+            row for row in record["hard_budget_ledger"]["calls"] if row["call_id"] not in prior_ids
         ]
         assert len(own) == 1
         row = own[0]
@@ -121,8 +120,12 @@ async def assert_changed_supervisor_wire_denied(
 class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_registered_supervisor_faults_with_sibling_hold(self):
         for scenario in (
-            "purpose", "pre_digest", "post_purpose", "post_digest",
-            "duplicate", "unrepresentable",
+            "purpose",
+            "pre_digest",
+            "post_purpose",
+            "post_digest",
+            "duplicate",
+            "unrepresentable",
         ):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
                 await self.exercise(Path(directory).resolve(), scenario)
@@ -165,7 +168,9 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 )
                 view, strategy, _, config = await setup(path)
                 credential = {
-                    "mode": "api_key", "identity": "api_key", "token": token,
+                    "mode": "api_key",
+                    "identity": "api_key",
+                    "token": token,
                     "status": "connected",
                 }
                 await chatgpt_auth.select("api_key")
@@ -201,7 +206,7 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 def validate(record):
                     return admission.validate_saved_arm(record, str(path))
 
-                async def defer_worker(*_args):
+                async def defer_worker(*_args, **_kwargs):
                     return None
 
                 wire = BoundedWireFixture(read, validate)
@@ -263,9 +268,14 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                     )
                 after = read()
                 self.assertEqual(after["steps"], accepted)
+                self.assertEqual(after[admission.KEY], marker)
+                self.assertFalse(after["supervisor_reviews"][-1].get("assessment"))
+                self.assertFalse(after["supervisor_reviews"][-1].get("original_process_proposal"))
                 self.assertEqual(
-                    next(row for row in after["hard_budget_ledger"]["calls"]
-                         if row["call_id"] == sibling_id),
+                    next(
+                        row for row in after["hard_budget_ledger"]["calls"]
+                        if row["call_id"] == sibling_id
+                    ),
                     held,
                 )
                 self.assertTrue(
@@ -274,8 +284,7 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 )
                 # No repair, replay, or extra dispatch after the fault.
                 with synthetic_transport(
-                    credential, config,
-                    lambda _: self.fail("Unexpected Resume provider dispatch"),
+                    credential, config, lambda _: self.fail("Unexpected Resume provider dispatch")
                 ):
                     with self.assertRaises(ProjectError):
                         await sessions.control_session(str(path), identifier, "resume")
