@@ -59,15 +59,38 @@ class CampaignTests(unittest.TestCase):
     def args(self, number, ledger):
         return self.path, self.plan, self.digest, str(number), str(number) * 64, ledger
 
+    def reserve(self, ledger, call_id, *, concurrent=False):
+        row = reserve_before_dispatch(
+            ledger, call_id=call_id, request_body=b"{}", allow_concurrent=concurrent
+        )
+        row["request_body_sha256"] = hashlib.sha256(b"{}").hexdigest()
+        row["purpose"] = "role"
+        return row
+
+    def capture(self, number, call_id, raw, *, status=200):
+        campaign.capture_slot_receipt(
+            self.path,
+            self.plan,
+            self.digest,
+            str(number),
+            str(number) * 64,
+            call_id=call_id,
+            raw=raw,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            http_status=status,
+        )
+
     def settled(self, number, response_id):
         ledger = self.ledger(number)
         campaign.claim_slot(*self.args(number, ledger))
-        reserve_before_dispatch(ledger, call_id="call", request_body=b"{}")
+        self.reserve(ledger, "call")
         campaign.check_slot_dispatch(*self.args(number, ledger), call_id="call")
-        settle_after_response(ledger, call_id="call", input_tokens=10, output_tokens=20)
         raw = json.dumps(
             {"id": response_id, "usage": {"input_tokens": 10, "output_tokens": 20}}
         ).encode()
+        self.capture(number, "call", raw)
+        settle_after_response(ledger, call_id="call", input_tokens=10, output_tokens=20)
+        campaign.observe_slot_ledger(*self.args(number, ledger))
         evidence = {"call_id": "call", "raw": raw, "sha256": hashlib.sha256(raw).hexdigest()}
         return ledger, [evidence]
 
@@ -100,11 +123,9 @@ class CampaignTests(unittest.TestCase):
     def test_unknown_retains_hold_and_fences_sibling(self):
         ledger = self.ledger()
         campaign.claim_slot(*self.args(1, ledger))
-        reserve_before_dispatch(ledger, call_id="unknown", request_body=b"{}")
+        self.reserve(ledger, "unknown")
         campaign.check_slot_dispatch(*self.args(1, ledger), call_id="unknown")
-        reserve_before_dispatch(
-            ledger, call_id="sibling", request_body=b"{}", allow_concurrent=True
-        )
+        self.reserve(ledger, "sibling", concurrent=True)
         campaign.check_slot_dispatch(*self.args(1, ledger), call_id="sibling")
         mark_unknown(ledger, call_id="unknown")
         campaign.stop_campaign(*self.args(1, ledger))
@@ -121,12 +142,14 @@ class CampaignTests(unittest.TestCase):
     def test_charged_overrun_fences_concurrent_sibling(self):
         ledger = self.ledger()
         campaign.claim_slot(*self.args(1, ledger))
-        reserve_before_dispatch(ledger, call_id="overrun", request_body=b"{}")
+        self.reserve(ledger, "overrun")
         campaign.check_slot_dispatch(*self.args(1, ledger), call_id="overrun")
-        reserve_before_dispatch(
-            ledger, call_id="sibling", request_body=b"{}", allow_concurrent=True
-        )
+        self.reserve(ledger, "sibling", concurrent=True)
         campaign.check_slot_dispatch(*self.args(1, ledger), call_id="sibling")
+        raw = json.dumps(
+            {"id": "overrun", "usage": {"input_tokens": 10, "output_tokens": 33}}
+        ).encode()
+        self.capture(1, "overrun", raw)
         with self.assertRaises(BudgetExceeded):
             settle_after_response(ledger, call_id="overrun", input_tokens=10, output_tokens=33)
         campaign.stop_campaign(*self.args(1, ledger))
@@ -164,21 +187,28 @@ class CampaignTests(unittest.TestCase):
             campaign.initialize(self.path, self.plan, self.digest)
 
     def test_distinct_receipts_and_separate_review(self):
-        for i in (1, 2, 3):
+        for i in (1, 2):
             ledger, receipts = self.settled(i, f"response-{i}")
             result = campaign.reconcile_slot(*self.args(i, ledger), receipts)
             self.assertEqual(result["reported_tokens"], 30)
+        ledger = self.ledger(3)
+        campaign.claim_slot(*self.args(3, ledger))
+        proof = self.human_attestation()
+        campaign.reconcile_human_review(
+            *self.args(3, ledger),
+            attestation_bytes=proof,
+            expected_attestation_sha256=hashlib.sha256(proof).hexdigest(),
+        )
         report = campaign.campaign_report(self.path, self.plan, self.digest)
         self.assertEqual(report["groups"]["treatment"]["reported_tokens"], 60)
-        self.assertEqual(report["groups"]["review"]["reported_tokens"], 30)
+        self.assertEqual(report["groups"]["review"]["reported_tokens"], 0)
         self.assertFalse(report["provider_invoice_verified"])
 
     def test_duplicate_receipt_across_slots_stops_campaign(self):
         a, proof = self.settled(1, "same")
         campaign.reconcile_slot(*self.args(1, a), proof)
-        b, proof = self.settled(2, "same")
         with self.assertRaises(BudgetExceeded):
-            campaign.reconcile_slot(*self.args(2, b), proof)
+            self.settled(2, "same")
         self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
 
     def test_missing_receipt_suppresses_denominator(self):
@@ -192,7 +222,7 @@ class CampaignTests(unittest.TestCase):
     def test_exact_call_gate_one_use_under_concurrency(self):
         ledger = self.ledger()
         campaign.claim_slot(*self.args(1, ledger))
-        reserve_before_dispatch(ledger, call_id="call", request_body=b"{}")
+        self.reserve(ledger, "call")
 
         def dispatch():
             try:
@@ -209,7 +239,7 @@ class CampaignTests(unittest.TestCase):
     def test_terminal_history_cannot_drop_consumed_call(self):
         ledger = self.ledger()
         campaign.claim_slot(*self.args(1, ledger))
-        reserve_before_dispatch(ledger, call_id="call", request_body=b"{}")
+        self.reserve(ledger, "call")
         campaign.check_slot_dispatch(*self.args(1, ledger), call_id="call")
         ledger["calls"].clear()
         with self.assertRaises(BudgetExceeded):
@@ -221,10 +251,108 @@ class CampaignTests(unittest.TestCase):
     def test_wrong_reservation_cannot_gate(self):
         ledger = self.ledger()
         campaign.claim_slot(*self.args(1, ledger))
-        reserve_before_dispatch(ledger, call_id="actual", request_body=b"{}")
+        self.reserve(ledger, "actual")
         with self.assertRaises(BudgetExceeded):
             campaign.check_slot_dispatch(*self.args(1, ledger), call_id="different")
         self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def human_attestation(self, **updates):
+        return json.dumps(
+            {
+                "version": "rq-human-review-zero-provider-v1",
+                "slot_id": "3",
+                "binding_sha256": "3" * 64,
+                "reviewer_id": "independent-human",
+                "review_sha256": "a" * 64,
+                "provider_calls": 0,
+                "provider_input_tokens": 0,
+                "provider_output_tokens": 0,
+                "provider_cost_nanos": 0,
+                **updates,
+            }
+        ).encode()
+
+    def ready_review(self):
+        for i in (1, 2):
+            ledger, receipts = self.settled(i, f"response-{i}")
+            campaign.reconcile_slot(*self.args(i, ledger), receipts)
+        ledger = self.ledger(3)
+        campaign.claim_slot(*self.args(3, ledger))
+        return ledger
+
+    def test_model_review_transport_denied(self):
+        ledger = self.ready_review()
+        self.reserve(ledger, "review")
+        with self.assertRaises(BudgetExceeded):
+            campaign.check_slot_dispatch(*self.args(3, ledger), call_id="review")
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def test_unknown_review_cannot_be_counted_zero(self):
+        ledger = self.ready_review()
+        proof = self.human_attestation(provider_calls=1)
+        with self.assertRaises(BudgetExceeded):
+            campaign.reconcile_human_review(
+                *self.args(3, ledger),
+                attestation_bytes=proof,
+                expected_attestation_sha256=hashlib.sha256(proof).hexdigest(),
+            )
+        report = campaign.campaign_report(self.path, self.plan, self.digest)
+        self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+        self.assertTrue(report["stopped"])
+
+    def test_first_observed_settlement_must_match_captured_usage(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        self.reserve(ledger, "first")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="first")
+        raw = json.dumps(
+            {"id": "response", "usage": {"input_tokens": 10, "output_tokens": 20}}
+        ).encode()
+        self.capture(1, "first", raw)
+        settle_after_response(ledger, call_id="first", input_tokens=1, output_tokens=1)
+        with self.assertRaises(BudgetExceeded):
+            campaign.observe_slot_ledger(*self.args(1, ledger))
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def test_prior_settled_row_cannot_be_reduced(self):
+        ledger, _ = self.settled(1, "original")
+        row = ledger["calls"][0]
+        row.update(input_tokens=1, output_tokens=1, cost_bound_usd=0.000003)
+        self.reserve(ledger, "new")
+        with self.assertRaises(BudgetExceeded):
+            campaign.check_slot_dispatch(*self.args(1, ledger), call_id="new")
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def test_reservation_hash_mutation_denied(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        row = self.reserve(ledger, "first")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="first")
+        row["request_body_sha256"] = "a" * 64
+        self.reserve(ledger, "second", concurrent=True)
+        with self.assertRaises(BudgetExceeded):
+            campaign.check_slot_dispatch(*self.args(1, ledger), call_id="second")
+
+    def test_receipt_replacement_denied(self):
+        ledger, receipts = self.settled(1, "original")
+        raw = json.dumps(
+            {"id": "replacement", "usage": {"input_tokens": 10, "output_tokens": 20}}
+        ).encode()
+        receipts[0].update(raw=raw, sha256=hashlib.sha256(raw).hexdigest())
+        with self.assertRaises(BudgetExceeded):
+            campaign.reconcile_slot(*self.args(1, ledger), receipts)
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def test_capture_failure_stop_without_ledger(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        self.reserve(ledger, "first")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="first")
+        campaign.stop_claim(self.path, self.plan, self.digest, "1", "1" * 64)
+        self.reserve(ledger, "sibling", concurrent=True)
+        with self.assertRaises(BudgetExceeded):
+            campaign.check_slot_dispatch(*self.args(1, ledger), call_id="sibling")
+        self.assertEqual(ledger["calls"][0]["status"], "reserved")
 
     def test_binding_and_ledger_drift(self):
         ledger = self.ledger()

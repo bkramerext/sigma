@@ -8,6 +8,8 @@ The live registry owner must separately enforce actual consent and resources.
 from __future__ import annotations
 
 from copy import deepcopy
+from math import isfinite, sqrt
+from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
 
@@ -50,6 +52,7 @@ def freeze_case_protocol(
         "sealed_pilot",
         "sealed_calibration",
         "sealed_ablation",
+        "sealed_replication",
     ):
         raise ValueError("Unsupported general-case phase")
     historical = phase.startswith("historical_")
@@ -152,6 +155,8 @@ def validate_case_slot(
         raise ValueError("Unknown or duplicate case slot")
     slot = selected[0]
     keys = ("case_sha256", *_COMMITMENTS)
+    if phase.startswith("historical_"):
+        keys = (*keys, "snapshot_sha256")
     if observed_commitments != {key: slot[key] for key in keys}:
         raise ValueError("Observed case commitments differ from registered slot")
     return deepcopy(slot)
@@ -346,3 +351,209 @@ def summarize_case_observations(
         "custody_authenticated": False,
         "confirmatory_eligible": False,
     }
+
+
+def summarize_reconciled_rates(
+    protocol: dict[str, Any],
+    expected_protocol_sha256: str,
+    *,
+    phase: str,
+    cases: dict[str, dict[str, Any]],
+    snapshots: dict[str, str] | None,
+    reviewer_seed: int,
+    observations: list[dict[str, Any]],
+    accounting_by_slot: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Numerical consumer of adjudicated counts and reconciled resource totals.
+
+    The actual live review/terminal/receipt validators must supply inputs.
+    This function alone cannot authenticate their origin and deliberately never
+    declares primary rates verified or a treatment retained. It reports
+    conditional descriptive rates only, suppressing all incomplete pairs.
+    """
+    report = summarize_case_observations(
+        protocol,
+        expected_protocol_sha256,
+        phase=phase,
+        cases=cases,
+        snapshots=snapshots,
+        reviewer_seed=reviewer_seed,
+        observations=observations,
+    )
+    slots = {slot["slot_id"]: slot for slot in protocol["slots"]}
+    observed = {row["slot_id"]: row for row in observations}
+    if not set(accounting_by_slot) <= set(slots):
+        raise ValueError("Unknown accounting slot")
+    pairs: dict[tuple[str, str, int], dict[str, dict[str, Any]]] = {}
+    missing_rates = []
+    rate_rows = []
+    for slot_id, slot in slots.items():
+        row = observed.get(slot_id, {})
+        count = row.get("advance_count")
+        accounting = accounting_by_slot.get(slot_id)
+        tokens = accounting.get("reported_tokens") if accounting is not None else None
+        cost = accounting.get("equivalent_cost_usd") if accounting is not None else None
+        if tokens is not None and (type(tokens) is not int or tokens < 0):
+            raise ValueError("Invalid reconciled token denominator")
+        if cost is not None and (
+            type(cost) not in (int, float) or not isfinite(cost) or cost < 0
+        ):
+            raise ValueError("Invalid reconciled cost denominator")
+        complete = (
+            accounting is not None
+            and accounting.get("budget_exceeded") is False
+            and accounting.get("missing_settled_receipts") == 0
+            and accounting.get("unknown_or_reserved_calls") == 0
+            and accounting.get("rejected_calls") == 0
+            and count is not None
+            and row.get("validity_regression") is not None
+            and tokens is not None
+            and tokens > 0
+            and cost is not None
+            and cost > 0
+        )
+        rates = {
+            "slot_id": slot_id,
+            "advance_count": count if complete else None,
+            "per_million_tokens": count * 1_000_000 / tokens if complete else None,
+            "per_equivalent_dollar": count / cost if complete else None,
+        }
+        if not complete:
+            missing_rates.append(slot_id)
+        rate_rows.append(rates)
+        key = (slot.get("contrast", phase), slot["case_key"], slot["block"])
+        pairs.setdefault(key, {})[slot["arm"]] = rates
+    comparisons = []
+    for contrast in sorted({key[0] for key in pairs}):
+        rows = [(key[1], pair) for key, pair in pairs.items() if key[0] == contrast]
+        control = "iteration" if contrast == "scheduler" else "paired_control"
+        metrics = {}
+        for metric in ("advance_count", "per_million_tokens", "per_equivalent_dollar"):
+            case_deltas: dict[str, list[float]] = {}
+            case_relative: dict[str, list[float]] = {}
+            complete_count = 0
+            for case_key, pair in rows:
+                left = pair[control][metric]
+                right = next(value[metric] for arm, value in pair.items() if arm != control)
+                if left is None or right is None:
+                    continue
+                complete_count += 1
+                case_deltas.setdefault(case_key, []).append(right - left)
+                if left > 0:
+                    case_relative.setdefault(case_key, []).append((right - left) / left)
+            values = {key: mean(deltas) for key, deltas in case_deltas.items()}
+            cluster_values = list(values.values())
+            all_pairs = complete_count == len(rows)
+            relative_values = {
+                key: mean(deltas)
+                for key, deltas in case_relative.items()
+                if len(deltas) == len(case_deltas[key])
+            }
+            # Small-cluster t interval is descriptive, not evidence of
+            # confirmatory eligibility or independent case sampling.
+            n = len(cluster_values)
+            estimate = mean(cluster_values) if n else None
+            deviation = stdev(cluster_values) if n > 1 else None
+            critical = {2: 12.706, 3: 4.303, 4: 3.182}.get(n)
+            half_width = (
+                critical * deviation / sqrt(n)
+                if all_pairs and critical is not None and deviation is not None
+                else None
+            )
+            metrics[metric] = {
+                "planned_pairs": len(rows),
+                "complete_pairs": complete_count,
+                "case_mean_deltas": values,
+                "mean_delta": estimate,
+                "sample_stddev": deviation,
+                "descriptive_t_interval_95": (
+                    [estimate - half_width, estimate + half_width]
+                    if estimate is not None and half_width is not None
+                    else None
+                ),
+                "mean_relative_delta": (
+                    mean(relative_values.values())
+                    if all_pairs and len(relative_values) == len(cases)
+                    else None
+                ),
+                "leave_one_case_out": {
+                    key: mean(value for name, value in values.items() if name != key)
+                    for key in values
+                    if len(values) > 1
+                },
+            }
+        comparisons.append(
+            {
+                "contrast": contrast,
+                "metrics": metrics,
+                "all_pairs_complete": all(
+                    metric["complete_pairs"] == metric["planned_pairs"]
+                    for metric in metrics.values()
+                ),
+            }
+        )
+    report["conditional_rate_rows"] = rate_rows
+    report["conditional_rate_comparisons"] = comparisons
+    report["missing_rate_slots"] = missing_rates
+    report["primary_rates_verified"] = False
+    report["qualification"] = (
+        "Conditional descriptive analysis; actual independent scientific review, "
+        "receipt custody and live terminal verification are separate gates."
+    )
+    return report
+
+
+def read_reconciled_case_accounting(
+    path: Path,
+    plan: dict[str, Any],
+    expected_campaign_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: dict[str, Any],
+    receipts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Read-only revalidation of the existing GREEN durable receipt authority.
+
+    Reuse its exact lock, frozen allocation, immutable history checkpoint and
+    receipt accounting. No claim, settlement, replay, or journal mutation.
+    Independent custody and authentic live review remain separate gates.
+    """
+    from sigma import rq_campaign_budget as campaign
+
+    campaign._verify_plan(plan, expected_campaign_sha256)
+    slot = campaign._slot(plan, slot_id, binding_sha256, ledger)
+    if slot["kind"] == "review":
+        raise ValueError("Treatment rates cannot include a reviewer allocation")
+    with campaign._locked(path):
+        state = campaign._read(path, expected_campaign_sha256, plan)
+        claim = state["claims"].get(slot_id)
+        if (
+            not isinstance(claim, dict)
+            or claim["binding_sha256"] != binding_sha256
+            or claim["terminal"] is not True
+            or not isinstance(claim["accounting"], dict)
+            or set(claim["dispatched_call_ids"]) != {row["call_id"] for row in ledger["calls"]}
+        ):
+            raise ValueError("No matching closed campaign slot")
+        checkpoint = deepcopy(claim)
+        campaign._checkpoint(checkpoint, ledger)
+        if checkpoint != claim:
+            raise ValueError("Terminal ledger differs from durable settlement checkpoint")
+        if not campaign._exceeded(ledger):
+            campaign._validate_strict_calls(ledger)
+        accounting, identities = campaign._receipt_accounting(
+            ledger, receipts, claim["captures"]
+        )
+        previous = {
+            identity
+            for key, other in state["claims"].items()
+            if key != slot_id
+            for identity in other["receipt_ids"]
+        }
+        if (
+            accounting != claim["accounting"]
+            or identities != claim["receipt_ids"]
+            or previous.intersection(identities)
+        ):
+            raise ValueError("Terminal receipt reconciliation changed or was reused")
+        return deepcopy(accounting)

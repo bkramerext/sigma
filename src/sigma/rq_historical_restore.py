@@ -103,6 +103,7 @@ def _sessions(members: dict[str, bytes]) -> dict[str, dict[str, Any]]:
                 not isinstance(step, dict) or step.get("status") == "running"
                 for step in row["steps"]
             )
+            or row.get("project_path") != str(Path(row["project_path"]))
             or not isinstance(row.get("strategy_runs", []), list)
             or any(
                 not isinstance(branch, dict)
@@ -149,7 +150,7 @@ def _rebind(value: Any, mapping: dict[str, str]) -> Any:
     if isinstance(value, list):
         return [_rebind(item, mapping) for item in value]
     if isinstance(value, dict):
-        result = {}
+        result: dict[str, Any] = {}
         for key, item in value.items():
             mapped = mapping.get(key, key)
             if mapped in result:
@@ -216,13 +217,11 @@ def restore_historical_project(
     if len(mapping) != 2 + 3 * len(old_rows) or len(set(mapping.values())) != len(mapping):
         raise ValueError("Ambiguous historical identity correspondence")
     expected_names = {mapping.get(name, name) for name in members}
-    if expected_names != set(copied):
+    if len(expected_names) != len(members) or expected_names != set(copied):
         raise ValueError("Historical copy changed member inventory")
     # Obligation namespace changes must be exactly the product's own audited
     # rebase operation. Compare every full saved record, not just its summary.
-    expected_rows = {
-        identifier: _rebind(row, mapping) for identifier, row in old_rows.items()
-    }
+    expected_rows = {identifier: _rebind(row, mapping) for identifier, row in old_rows.items()}
     if _OBLIGATIONS in members:
         from sigma.project_obligation_ids import rebase_obligation_ids
 

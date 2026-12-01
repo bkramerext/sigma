@@ -809,6 +809,11 @@ def account_experiment_usage(
         treatment["calls_including_unknown"] > budget["call_limit"]
         or treatment["known_input_tokens"] + treatment["held_input_tokens"]
         > budget["input_token_limit"]
+        or (
+            "total_output_token_limit" in budget
+            and treatment["known_output_tokens"] + treatment["held_output_tokens"]
+            > budget["total_output_token_limit"]
+        )
         or treatment["known_equivalent_cost_usd"] + treatment["held_cost_usd"]
         > budget["cost_limit_usd"] + 1e-9
         or any(

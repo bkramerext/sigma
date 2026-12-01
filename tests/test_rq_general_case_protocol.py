@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sigma import rq_benchmarks as rq
+from sigma import rq_campaign_budget as campaign
+from sigma.research_budget import (
+    BudgetExceeded,
+    new_ledger,
+    reserve_before_dispatch,
+    settle_after_response,
+)
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
     freeze_case_protocol,
+    read_reconciled_case_accounting,
     summarize_case_observations,
+    summarize_reconciled_rates,
     validate_case_consent,
     validate_case_slot,
 )
@@ -54,7 +67,10 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         }
         self.plan = freeze_case_protocol(**self.args)
         self.slot = self.plan["slots"][0]
-        self.observed = self.plan["bindings"][self.slot["case_key"]]
+        self.observed = {
+            **self.plan["bindings"][self.slot["case_key"]],
+            "snapshot_sha256": self.snapshots[self.slot["case_key"]],
+        }
         self.consent = {
             "mode": "bounded_live",
             "case_protocol_sha256": self.plan["sha256"],
@@ -105,6 +121,10 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         ):
             self.assertIs(self.plan[key], False)
 
+    def test_invalid_case_type_is_rejected(self):
+        with self.assertRaises(TypeError):
+            self.validate(cases={**self.cases, "blocked": None})
+
     def test_slot_rejects_each_changed_commitment(self):
         for key in self.observed:
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -117,6 +137,22 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             self.validate(reviewer_seed=18)
         with self.assertRaises(ValueError):
             self.validate(snapshots={**self.snapshots, "blocked": "c" * 64})
+
+    def test_observed_historical_snapshot_cannot_be_swapped_or_omitted(self):
+        other = next(key for key in self.snapshots if key != self.slot["case_key"])
+        with self.assertRaises(ValueError):
+            self.validate(
+                observed_commitments={
+                    **self.observed,
+                    "snapshot_sha256": self.snapshots[other],
+                }
+            )
+        with self.assertRaises(ValueError):
+            self.validate(
+                observed_commitments={
+                    key: value for key, value in self.observed.items() if key != "snapshot_sha256"
+                }
+            )
 
     def test_rehashed_roster_is_not_an_independent_protocol(self):
         changed = deepcopy(self.plan)
@@ -178,17 +214,15 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         }
         plans = {
             phase: freeze_case_protocol(phase, cases, reviewer_seed=17)
-            for phase in ("sealed_calibration", "sealed_pilot", "sealed_ablation")
+            for phase in ("sealed_calibration", "sealed_pilot", "sealed_ablation", "sealed_replication")
         }
-        self.assertEqual([len(plan["slots"]) for plan in plans.values()], [16, 32, 64])
+        self.assertEqual([len(plan["slots"]) for plan in plans.values()], [16, 32, 64, 32])
         all_slots = [row["slot_id"] for plan in plans.values() for row in plan["slots"]]
-        self.assertEqual(len(set(all_slots)), 112)
+        self.assertEqual(len(set(all_slots)), 144)
         for phase in ("sealed_calibration", "sealed_ablation"):
             plan = plans[phase]
             for key in cases:
-                rows = [
-                    row for row in plan["order"]["blocks"] if row["case_category"] == key
-                ]
+                rows = [row for row in plan["order"]["blocks"] if row["case_category"] == key]
                 for contrast in {row["contrast"] for row in rows}:
                     pair = [row for row in rows if row["contrast"] == contrast]
                     self.assertEqual(len(pair), 2)
@@ -213,6 +247,12 @@ class GeneralCaseProtocolTests(unittest.TestCase):
                 ),
                 slot,
             )
+        replication = plans["sealed_replication"]
+        self.assertEqual(len(replication["order"]["blocks"]), 16)
+        for key in cases:
+            rows = [row for row in replication["slots"] if row["case_key"] == key]
+            self.assertEqual(sum(row["arm"] == "paired_control" for row in rows), 4)
+            self.assertEqual(sum(row["arm"] == "combined_deterministic" for row in rows), 4)
         with self.assertRaises(ValueError):
             validate_case_slot(
                 plans["sealed_ablation"],
@@ -224,8 +264,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
                 slot_id=plans["sealed_calibration"]["slots"][0]["slot_id"],
                 observed_commitments=plans["sealed_calibration"]["bindings"]["onp"],
             )
-
-
 
     def test_descriptive_analysis_missingness_and_calibration(self):
         def summarize(rows):
@@ -258,9 +296,12 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         )
         altered = deepcopy(rows)
         for row in altered:
-            if next(
-                slot for slot in self.plan["slots"] if slot["slot_id"] == row["slot_id"]
-            )["arm"] == "unaided_single_model":
+            if (
+                next(slot for slot in self.plan["slots"] if slot["slot_id"] == row["slot_id"])[
+                    "arm"
+                ]
+                == "unaided_single_model"
+            ):
                 row["validity_regression"] = True
         self.assertEqual(
             summarize(altered)["comparisons"][0]["disposition"],
@@ -270,6 +311,123 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             summarize(rows + [rows[0]])
         with self.assertRaises(ValueError):
             summarize([{**rows[0], "advance_count": 2}])
+
+
+    def test_conditional_rates_require_complete_positive_denominators(self):
+        observations = [
+            {
+                "slot_id": slot["slot_id"],
+                "report_sha256": rq.freeze({"report": slot["slot_id"]}),
+                "advance_count": 1 if slot["arm"] == "unaided_single_model" else 0,
+                "full_success": False,
+                "validity_regression": False,
+            }
+            for slot in self.plan["slots"]
+        ]
+        accounting = {
+            slot["slot_id"]: {
+                "reported_tokens": 1000,
+                "equivalent_cost_usd": 1.0,
+                "budget_exceeded": False,
+                "missing_settled_receipts": 0,
+                "unknown_or_reserved_calls": 0,
+                "rejected_calls": 0,
+            }
+            for slot in self.plan["slots"]
+        }
+
+        def report(data):
+            return summarize_reconciled_rates(
+                self.plan,
+                self.plan["sha256"],
+                **self.args,
+                observations=observations,
+                accounting_by_slot=data,
+            )
+
+        complete = report(accounting)
+        self.assertFalse(complete["primary_rates_verified"])
+        metrics = complete["conditional_rate_comparisons"][0]["metrics"]
+        self.assertEqual(metrics["per_million_tokens"]["mean_delta"], 1000.0)
+        self.assertIsNone(metrics["per_million_tokens"]["mean_relative_delta"])
+        self.assertEqual(metrics["advance_count"]["complete_pairs"], 4)
+        self.assertEqual(metrics["advance_count"]["descriptive_t_interval_95"], [1.0, 1.0])
+        identifier = self.plan["slots"][0]["slot_id"]
+        for change in (
+            {"reported_tokens": None},
+            {"equivalent_cost_usd": 0},
+            {"missing_settled_receipts": 1},
+            {"unknown_or_reserved_calls": 1},
+            {"budget_exceeded": True},
+        ):
+            incomplete = report({**accounting, identifier: {**accounting[identifier], **change}})
+            self.assertEqual(incomplete["missing_rate_slots"], [identifier])
+            metric = incomplete["conditional_rate_comparisons"][0]["metrics"]["advance_count"]
+            self.assertEqual(metric["complete_pairs"], 3)
+            self.assertIsNone(metric["descriptive_t_interval_95"])
+        with self.assertRaises(ValueError):
+            report({**accounting, identifier: {**accounting[identifier], "reported_tokens": -1}})
+
+
+
+    def test_rate_denominator_revalidated_from_actual_campaign_receipts(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "campaign.json"
+            limits = {
+                "call_limit": 1,
+                "input_token_limit": 20_000,
+                "output_tokens_per_call": 32,
+                "total_output_token_limit": 32,
+                "cost_limit_usd": 1.0,
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 2.0,
+            }
+            identifier = self.slot["slot_id"]
+            binding = "a" * 64
+            plan = campaign.freeze_campaign(
+                [
+                    {"slot_id": identifier, "binding_sha256": binding,
+                     "kind": "paired", "limits": limits},
+                    {"slot_id": "review", "binding_sha256": "b" * 64,
+                     "kind": "review", "limits": limits},
+                ],
+                total_cost_nanos=2_000_000_000,
+                total_calls=2,
+                total_input=40_000,
+                total_output=64,
+            )
+            digest = plan["sha256"]
+            campaign.initialize(path, plan, digest)
+            ledger = new_ledger(**limits, strict_output_cap=True)
+            args = (path, plan, digest, identifier, binding, ledger)
+            campaign.claim_slot(*args)
+            row = reserve_before_dispatch(ledger, call_id="fixture", request_body=b"{}")
+            row["request_body_sha256"] = hashlib.sha256(b"{}").hexdigest()
+            row["purpose"] = "role"
+            campaign.check_slot_dispatch(*args, call_id="fixture")
+            raw = json.dumps(
+                {"id": "fixture-only", "usage": {"input_tokens": 10, "output_tokens": 20}}
+            ).encode()
+            raw_sha = hashlib.sha256(raw).hexdigest()
+            campaign.capture_slot_receipt(
+                *args[:-1], call_id="fixture", raw=raw, sha256=raw_sha, http_status=200
+            )
+            settle_after_response(ledger, call_id="fixture", input_tokens=10, output_tokens=20)
+            campaign.observe_slot_ledger(*args)
+            receipts = [{"call_id": "fixture", "raw": raw, "sha256": raw_sha}]
+            expected = campaign.reconcile_slot(*args, receipts)
+            journal = path.read_bytes()
+            actual = read_reconciled_case_accounting(*args, receipts)
+            self.assertEqual(actual, expected)
+            self.assertEqual(actual["reported_tokens"], 30)
+            self.assertEqual(path.read_bytes(), journal)
+            with self.assertRaises((ValueError, BudgetExceeded)):
+                read_reconciled_case_accounting(*args, [])
+            changed = deepcopy(ledger)
+            changed["calls"][0]["cost_bound_usd"] = 0
+            with self.assertRaises((ValueError, BudgetExceeded)):
+                read_reconciled_case_accounting(*args[:-1], changed, receipts)
+            self.assertEqual(path.read_bytes(), journal)
 
 
 if __name__ == "__main__":

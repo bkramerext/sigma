@@ -726,9 +726,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(envelope["private_binding"]["run"], bound)
                     packet = envelope["packet"]
                     packet_digest = rq_benchmarks.freeze(packet)
-                    self.assertEqual(
-                        envelope["private_binding"]["packet_sha256"], packet_digest
-                    )
+                    self.assertEqual(envelope["private_binding"]["packet_sha256"], packet_digest)
                     self.assertEqual(packet["objective"], accepted["problem"])
                     self.assertNotIn("private_binding", packet)
                     self.assertFalse(
@@ -789,9 +787,7 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         bind_registered_fixture_review(
                             changed_packet,
                             [],
-                            reviewer_packet_sha256=rq_benchmarks.freeze(
-                                changed_packet["packet"]
-                            ),
+                            reviewer_packet_sha256=rq_benchmarks.freeze(changed_packet["packet"]),
                             reviewer_id="synthetic-review-fixture",
                             **review_inputs,
                         )

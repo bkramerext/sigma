@@ -216,13 +216,46 @@ def _read(path: Path, digest: str, plan: Record) -> Record:
             identifier in slots
             and isinstance(claim, dict)
             and set(claim)
-            == {"binding_sha256", "terminal", "receipt_ids", "accounting", "dispatched_call_ids"}
+            == {
+                "binding_sha256",
+                "terminal",
+                "receipt_ids",
+                "accounting",
+                "dispatched_call_ids",
+                "reservations",
+                "settlements",
+                "captures",
+            }
             and claim["binding_sha256"] == slots[identifier]["binding_sha256"]
             and type(claim["terminal"]) is bool
             and isinstance(claim["dispatched_call_ids"], list)
             and all(isinstance(x, str) and 0 < len(x) <= 256 for x in claim["dispatched_call_ids"])
             and len(set(claim["dispatched_call_ids"])) == len(claim["dispatched_call_ids"])
             and len(claim["dispatched_call_ids"]) <= slots[identifier]["limits"]["call_limit"]
+            and isinstance(claim["reservations"], dict)
+            and set(claim["reservations"]) == set(claim["dispatched_call_ids"])
+            and all(_digest(value) for value in claim["reservations"].values())
+            and isinstance(claim["settlements"], dict)
+            and set(claim["settlements"]) <= set(claim["reservations"])
+            and all(_digest(value) for value in claim["settlements"].values())
+            and isinstance(claim["captures"], dict)
+            and set(claim["captures"]) <= set(claim["reservations"])
+            and all(
+                isinstance(value, dict)
+                and set(value)
+                == {"sha256", "http_status", "identity_sha256", "usage"}
+                and _digest(value["sha256"])
+                and type(value["http_status"]) is int
+                and 100 <= value["http_status"] <= 599
+                and (
+                    value["identity_sha256"] is None and value["usage"] is None
+                    or _digest(value["identity_sha256"])
+                    and isinstance(value["usage"], dict)
+                    and set(value["usage"]) == {"input_tokens", "output_tokens"}
+                    and all(type(x) is int and x >= 0 for x in value["usage"].values())
+                )
+                for value in claim["captures"].values()
+            )
             and isinstance(claim["receipt_ids"], list)
             and all(_digest(x) for x in claim["receipt_ids"])
             and len(set(claim["receipt_ids"])) == len(claim["receipt_ids"])
@@ -320,6 +353,9 @@ def claim_slot(
             "binding_sha256": binding_sha256,
             "terminal": False,
             "dispatched_call_ids": [],
+            "reservations": {},
+            "settlements": {},
+            "captures": {},
             "receipt_ids": [],
             "accounting": None,
         }
@@ -347,6 +383,185 @@ def _exceeded(ledger: Record) -> bool:
     )
 
 
+def _active_claim(state: Record, slot_id: str, binding_sha256: str) -> Record:
+    claim = state["claims"].get(slot_id)
+    if (
+        not isinstance(claim, dict)
+        or claim["terminal"]
+        or claim["binding_sha256"] != binding_sha256
+    ):
+        raise BudgetExceeded("Campaign slot is not active")
+    return claim
+
+
+def _reservation_identity(row: Record) -> str:
+    return freeze(
+        {
+            key: row.get(key)
+            for key in (
+                "call_id",
+                "purpose",
+                "request_body_sha256",
+                "request_body_bytes",
+                "input_token_bound",
+                "output_token_reservation",
+            )
+        }
+    )
+
+
+def _checkpoint(claim: Record, ledger: Record) -> None:
+    rows = {row["call_id"]: row for row in ledger["calls"]}
+    _require(len(rows) == len(ledger["calls"]), "Duplicate authoritative ledger row")
+    _require(set(claim["reservations"]) <= rows.keys(), "Consumed reservation disappeared")
+    for identifier, digest in claim["reservations"].items():
+        row = rows[identifier]
+        _require(_reservation_identity(row) == digest, "Consumed reservation changed")
+        previous = claim["settlements"].get(identifier)
+        if previous is not None:
+            _require(
+                row["status"] != "reserved" and freeze(row) == previous,
+                "Previously observed settlement changed or reopened",
+            )
+        elif row["status"] != "reserved":
+            # The provider transport must capture an exact response before any
+            # settled usage can reduce held liability. Unknown remains held.
+            if row["status"] == "settled":
+                capture = claim["captures"].get(identifier)
+                _require(
+                    isinstance(capture, dict)
+                    and capture["http_status"] == 200
+                    and capture["usage"]
+                    == {
+                        "input_tokens": row["input_tokens"],
+                        "output_tokens": row["output_tokens"],
+                    },
+                    "Settled call has no matching capture-time response usage",
+                )
+            claim["settlements"][identifier] = freeze(row)
+
+
+def stop_claim(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+) -> None:
+    """Fence the campaign even when receipt capture cannot read a saved ledger."""
+    _verify_plan(plan, expected_sha256)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = state["claims"].get(slot_id)
+        _require(
+            isinstance(claim, dict) and claim["binding_sha256"] == binding_sha256,
+            "Unknown campaign claim",
+        )
+        state["stopped"] = True
+        _write(path, state)
+
+
+def capture_slot_receipt(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    *,
+    call_id: str,
+    raw: bytes,
+    sha256: str,
+    http_status: int,
+) -> None:
+    """Bind exact transport response bytes once to a consumed reservation."""
+    _verify_plan(plan, expected_sha256)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = _active_claim(state, slot_id, binding_sha256)
+        try:
+            _require(
+                call_id in claim["reservations"]
+                and call_id not in claim["captures"]
+                and type(raw) is bytes
+                and len(raw) <= MAX_FILE
+                and hashlib.sha256(raw).hexdigest() == sha256
+                and type(http_status) is int
+                and 100 <= http_status <= 599,
+                "Invalid or repeated response capture",
+            )
+        except Exception:
+            state["stopped"] = True
+            _write(path, state)
+            raise
+        capture: Record = {
+            "sha256": sha256,
+            "http_status": http_status,
+            "identity_sha256": None,
+            "usage": None,
+        }
+        try:
+            if http_status == 200:
+                response = json.loads(raw, object_pairs_hook=_unique)
+                identity = response["id"]
+                usage = response["usage"]
+                _require(
+                    isinstance(identity, str)
+                    and bool(identity)
+                    and all(
+                        type(usage[key]) is int and usage[key] >= 0
+                        for key in ("input_tokens", "output_tokens")
+                    ),
+                    "Missing exact provider response usage or identity",
+                )
+                identity_sha256 = freeze({"provider_receipt_id": identity})
+                previous = {
+                    item["identity_sha256"]
+                    for other in state["claims"].values()
+                    for item in other["captures"].values()
+                }
+                _require(identity_sha256 not in previous, "Duplicate captured provider response")
+                capture["identity_sha256"] = identity_sha256
+                capture["usage"] = {
+                    key: usage[key] for key in ("input_tokens", "output_tokens")
+                }
+            else:
+                state["stopped"] = True
+        except Exception:
+            state["stopped"] = True
+            claim["captures"][call_id] = capture
+            _write(path, state)
+            raise
+        claim["captures"][call_id] = capture
+        _write(path, state)
+
+
+def observe_slot_ledger(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+) -> None:
+    """Checkpoint actual saved liability transitions, never authorize dispatch."""
+    _verify_plan(plan, expected_sha256)
+    _slot(plan, slot_id, binding_sha256, ledger)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = _active_claim(state, slot_id, binding_sha256)
+        try:
+            _checkpoint(claim, ledger)
+            if _exceeded(ledger) or ledger.get("blocked_reason"):
+                state["stopped"] = True
+            else:
+                _validate_strict_calls(ledger)
+        except Exception:
+            state["stopped"] = True
+            _write(path, state)
+            raise
+        _write(path, state)
+
+
 def check_slot_dispatch(
     path: Path,
     plan: Record,
@@ -364,16 +579,16 @@ def check_slot_dispatch(
     In-flight requests cannot be recalled after an overrun.
     """
     _verify_plan(plan, expected_sha256)
-    _slot(plan, slot_id, binding_sha256, ledger)
+    slot = _slot(plan, slot_id, binding_sha256, ledger)
     with _locked(path):
         state = _read(path, expected_sha256, plan)
-        claim = state["claims"].get(slot_id)
-        if claim is None or claim["terminal"]:
-            raise BudgetExceeded("Campaign slot is not active")
+        claim = _active_claim(state, slot_id, binding_sha256)
         _require(not state["stopped"], "Campaign dispatch fenced")
         try:
             _require(not _exceeded(ledger) and not ledger.get("blocked_reason"), "Ledger fenced")
             _validate_strict_calls(ledger)
+            _require(slot["kind"] != "review", "Model reviewer transport is not supported")
+            _checkpoint(claim, ledger)
             dispatched = set(claim["dispatched_call_ids"])
             rows = {row["call_id"]: row for row in ledger["calls"]}
             _require(
@@ -382,6 +597,7 @@ def check_slot_dispatch(
                 and call_id not in dispatched
                 and call_id in rows
                 and rows[call_id]["status"] == "reserved"
+                and _digest(rows[call_id].get("request_body_sha256"))
                 and dispatched <= rows.keys()
                 and all(
                     row["status"] == "reserved" or identifier in dispatched
@@ -395,6 +611,7 @@ def check_slot_dispatch(
             _write(path, state)
             raise
         claim["dispatched_call_ids"].append(call_id)
+        claim["reservations"][call_id] = _reservation_identity(rows[call_id])
         _write(path, state)
 
 
@@ -420,7 +637,9 @@ def stop_campaign(
         _write(path, state)
 
 
-def _receipt_accounting(ledger: Record, receipts: list[Record]) -> tuple[Record, list[str]]:
+def _receipt_accounting(
+    ledger: Record, receipts: list[Record], captures: Record
+) -> tuple[Record, list[str]]:
     """Reconcile independent raw-response custody; never infer missing usage."""
     rows = {row["call_id"]: row for row in ledger["calls"]}
     _require(len(rows) == len(ledger["calls"]), "Duplicate ledger call")
@@ -439,14 +658,20 @@ def _receipt_accounting(ledger: Record, receipts: list[Record]) -> tuple[Record,
             call_id in rows
             and call_id not in captured
             and rows[call_id]["status"] == "settled"
-            and hashlib.sha256(raw).hexdigest() == evidence["sha256"],
+            and hashlib.sha256(raw).hexdigest() == evidence["sha256"]
+            and isinstance(captures.get(call_id), dict)
+            and captures[call_id]["sha256"] == evidence["sha256"]
+            and captures[call_id]["http_status"] == 200,
             "Receipt does not match a unique settled call",
         )
         response = json.loads(raw, object_pairs_hook=_unique)
         identity = response.get("id")
         _require(isinstance(identity, str) and bool(identity), "Missing provider response identity")
         digest = freeze({"provider_receipt_id": identity})
-        _require(digest not in identities, "Duplicate provider response identity")
+        _require(
+            digest not in identities and digest == captures[call_id]["identity_sha256"],
+            "Duplicate or changed provider response identity",
+        )
         identities.add(digest)
         usage = response["usage"]
         for key in ("input_tokens", "output_tokens"):
@@ -469,6 +694,7 @@ def _receipt_accounting(ledger: Record, receipts: list[Record]) -> tuple[Record,
             row["input_token_bound"] + row["output_token_reservation"] for row in held
         ),
         "held_equivalent_cost_usd": round(held_cost, 9),
+        "captured_http_responses": len(captures),
         "settled_receipts": len(captured),
         "missing_settled_receipts": len(settled) - len(captured),
         "unknown_or_reserved_calls": len(held),
@@ -491,20 +717,20 @@ def reconcile_slot(
 ) -> Record:
     """Close a claimed slot once, retaining full allocation even on crash/unknown."""
     _verify_plan(plan, expected_sha256)
-    _slot(plan, slot_id, binding_sha256, ledger)
+    slot = _slot(plan, slot_id, binding_sha256, ledger)
     with _locked(path):
         state = _read(path, expected_sha256, plan)
-        claim = state["claims"].get(slot_id)
-        if claim is None or claim["terminal"]:
-            raise BudgetExceeded("Campaign slot is not active")
+        claim = _active_claim(state, slot_id, binding_sha256)
         try:
+            _require(slot["kind"] != "review", "Human review requires explicit attestation")
+            _checkpoint(claim, ledger)
             if not _exceeded(ledger):
                 _validate_strict_calls(ledger)
             _require(
                 set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]},
                 "Terminal ledger does not match consumed campaign dispatch IDs",
             )
-            accounting, identities = _receipt_accounting(ledger, receipts)
+            accounting, identities = _receipt_accounting(ledger, receipts, claim["captures"])
             previous = {
                 identity for other in state["claims"].values() for identity in other["receipt_ids"]
             }
@@ -517,10 +743,93 @@ def reconcile_slot(
             accounting["budget_exceeded"]
             or accounting["unknown_or_reserved_calls"]
             or accounting["missing_settled_receipts"]
+            or accounting["rejected_calls"]
+            or not accounting["calls"]
             or ledger.get("blocked_reason")
         ):
             state["stopped"] = True
         claim.update(terminal=True, receipt_ids=identities, accounting=accounting)
+        _write(path, state)
+        return accounting
+
+
+def reconcile_human_review(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+    *,
+    attestation_bytes: bytes,
+    expected_attestation_sha256: str,
+) -> Record:
+    """Record only explicitly attested human review with zero provider usage.
+
+    The caller must independently authenticate reviewer identity, signature
+    and custody. Human time/fees are not represented as provider spend.
+    """
+    _verify_plan(plan, expected_sha256)
+    slot = _slot(plan, slot_id, binding_sha256, ledger)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = _active_claim(state, slot_id, binding_sha256)
+        try:
+            _require(
+                slot["kind"] == "review"
+                and not state["stopped"]
+                and ledger["calls"] == []
+                and not ledger.get("blocked_reason")
+                and not claim["dispatched_call_ids"]
+                and type(attestation_bytes) is bytes
+                and len(attestation_bytes) <= MAX_FILE
+                and hashlib.sha256(attestation_bytes).hexdigest() == expected_attestation_sha256,
+                "Human review requires an unused allocated review slot and exact attestation",
+            )
+            proof = json.loads(attestation_bytes, object_pairs_hook=_unique)
+            _require(
+                isinstance(proof, dict)
+                and set(proof)
+                == {
+                    "version", "slot_id", "binding_sha256", "reviewer_id",
+                    "review_sha256", "provider_calls", "provider_input_tokens",
+                    "provider_output_tokens", "provider_cost_nanos",
+                }
+                and proof["version"] == "rq-human-review-zero-provider-v1"
+                and proof["slot_id"] == slot_id
+                and proof["binding_sha256"] == binding_sha256
+                and isinstance(proof["reviewer_id"], str)
+                and bool(proof["reviewer_id"])
+                and _digest(proof["review_sha256"])
+                and all(
+                    type(proof[key]) is int and proof[key] == 0
+                    for key in (
+                        "provider_calls", "provider_input_tokens",
+                        "provider_output_tokens", "provider_cost_nanos",
+                    )
+                ),
+                "Unknown, unallocated or model-assisted review cannot be recorded as zero",
+            )
+        except Exception:
+            state["stopped"] = True
+            _write(path, state)
+            raise
+        accounting = {
+            "calls": 0,
+            "known_tokens": 0,
+            "known_equivalent_cost_usd": 0.0,
+            "held_tokens": 0,
+            "held_equivalent_cost_usd": 0.0,
+            "reported_tokens": 0,
+            "equivalent_cost_usd": 0.0,
+            "human_review_attestation_sha256": expected_attestation_sha256,
+            "human_review_output_sha256": proof["review_sha256"],
+            "human_review_identity_authenticated": False,
+            "human_labor_cost_accounted": False,
+            "receipt_custody_authenticated": False,
+            "budget_exceeded": False,
+        }
+        claim.update(terminal=True, accounting=accounting)
         _write(path, state)
         return accounting
 

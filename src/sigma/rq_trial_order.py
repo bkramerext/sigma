@@ -131,13 +131,15 @@ def freeze_onp_order(phase: str, snapshots: dict[str, str]) -> dict[str, Any]:
 
 def freeze_sealed_order(phase: str, case_digests: dict[str, str]) -> dict[str, Any]:
     """New separate sealed calibration/ablation orders; preserve v1 orders."""
-    if phase not in ("sealed_calibration", "sealed_ablation"):
+    if phase not in ("sealed_calibration", "sealed_ablation", "sealed_replication"):
         raise ValueError("Unknown sealed phase")
     # Reuse the original sealed-inventory validation, including public exclusion.
     freeze_trial_order("pilot", case_digests)
     contrasts = (
         (("calibration", "paired_control", "unaided_single_model"),)
         if phase == "sealed_calibration"
+        else (("replication", "paired_control", "combined_deterministic"),)
+        if phase == "sealed_replication"
         else (
             ("iteration", "paired_control", "iteration"),
             ("attention", "paired_control", "attention"),
@@ -150,7 +152,7 @@ def freeze_sealed_order(phase: str, case_digests: dict[str, str]) -> dict[str, A
         for contrast, control, treatment in contrasts:
             arms = (control, treatment)
             first = int(_rank(phase, category, digest, contrast, "first"), 16) % 2
-            for block in range(2):
+            for block in range(4 if phase == "sealed_replication" else 2):
                 index = (first + block) % 2
                 blocks.append(
                     {

@@ -4,15 +4,29 @@ import json
 import os
 import unittest
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import project_bundle
-from sigma.projects import initialize_project
-from sigma.rq_historical_restore import restore_historical_project, verify_historical_restore
+import httpx
+
+from provider_replay import deny_network, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+from sigma import global_research_settings, project_bundle, project_types, session_log
+from sigma import research_sessions as sessions
+from sigma.projects import initialize_project, inspect_project
+from sigma.rq_architecture_profiles import profiles
+from sigma.rq_benchmarks import freeze
+from sigma.rq_historical_input import freeze_history_projection
+from sigma.rq_historical_restore import (
+    _rebind,
+    restore_historical_project,
+    verify_historical_restore,
+)
 
 
 class HistoricalRestoreTests(unittest.TestCase):
@@ -60,6 +74,16 @@ class HistoricalRestoreTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_historical_restore(destination, receipt, receipt["sha256"], [])
                 with self.assertRaises(ValueError):
+                    verify_historical_restore(destination, receipt, "0" * 64, [saved])
+                other = restore_historical_project(raw, digest, root / "other.json")
+                with self.assertRaises(ValueError):
+                    verify_historical_restore(destination, other, other["sha256"], [saved])
+                changed_record = {**saved, "id": str(uuid4())}
+                with self.assertRaises(ValueError):
+                    verify_historical_restore(
+                        destination, receipt, receipt["sha256"], [changed_record]
+                    )
+                with self.assertRaises(ValueError):
                     restore_historical_project(raw, digest, destination)
                 project_bundle.write_file(destination, "evidence/retained.txt", b"Changed")
                 with self.assertRaises(ValueError):
@@ -76,6 +100,8 @@ class HistoricalRestoreTests(unittest.TestCase):
                     restore_historical_project(raw, "0" * 64, destination)
                 for changes in (
                     {"status": "running"},
+                    {"hard_budget_ledger": {"calls": [{"status": "unknown"}]}},
+                    {"id": str(uuid4())},
                     {"pending_investigation": {"claim": "Not accepted"}},
                     {"matched_arm_admission": None},
                     {"artifacts": [{"claim_or_question": "Refer to " + original["id"]}]},
@@ -88,6 +114,168 @@ class HistoricalRestoreTests(unittest.TestCase):
                     with self.subTest(changes=changes), self.assertRaises(ValueError):
                         restore_historical_project(bad, bad_digest, destination)
                     self.assertFalse(destination.exists())
+                self.assertEqual(sha256(raw).hexdigest(), digest)
+
+
+
+class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_two_restored_previews_preserve_original_logical_history(self):
+        """Real ordinary paired execution, two private imports, no preview dispatch."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                deny_network(),
+            ):
+                common = project_types.common_references()["research_standards_references"]
+                mathematical = next(
+                    item for item in project_types.builtin_types() if item.id == "mathematical"
+                )
+                project_types.replace_custom_types(
+                    [],
+                    reference_preferences_update={
+                        "common": {"research_standards_references": [row["url"] for row in common]},
+                        mathematical.id: {
+                            "research_standards_references": [
+                                row["url"] for row in mathematical.research_standards_references
+                            ]
+                        },
+                    },
+                )
+                path = root / "original.sigma"
+                view, strategy, credential, config = await setup(path)
+                settings = {"turn_limit": 1, "supervisor_mode": "none"}
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.NEW_DEFAULT_LIMITS,
+                        "session_duration_minutes": 10,
+                        "maximum_estimated_cost_usd": 4.0,
+                        "maximum_input_tokens_per_session": 200_000,
+                        "output_tokens_per_call": 4000,
+                    },
+                )
+                responses = iter((investigation(1), skeptic(1)))
+
+                def handler(_request):
+                    return httpx.Response(200, json=provider_response(next(responses)))
+
+                with synthetic_transport(credential, config, handler):
+                    started = await sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings=settings,
+                    )
+                    await wait_for(path, started["id"])
+                    session_log.flush()
+                original = sessions._read(str(path), started["id"])
+                self.assertEqual(original["status"], "ended")
+                self.assertEqual(len(original["artifacts"]), 1)
+                # Independent source-side indexes, not either derived clone.
+                prior_id = str(uuid4())
+                obligations = sessions._prior_session_obligations_index(
+                    str(path), prior_id, [strategy.id]
+                )
+                findings = sessions._prior_session_findings_index(
+                    str(path),
+                    prior_id,
+                    strategy_ids=[strategy.id],
+                    obligation_source_ids={
+                        artifact_id
+                        for row in obligations[0]
+                        for artifact_id in row.get("source_artifact_ids", [])
+                    },
+                )
+                failures = sessions._prior_session_failures_index(str(path), prior_id)
+                self.assertTrue(findings[0])
+                self.assertTrue(obligations[0])
+                self.assertEqual((findings[1], obligations[1], failures[1]), (0, 0, 0))
+                snapshot = project_bundle.snapshot(path)
+                raw = json.dumps(snapshot, sort_keys=True).encode()
+                digest = sha256(raw).hexdigest()
+                access = {
+                    "mode": "bounded_live",
+                    "source_sha256": sha256(b"original no external source").hexdigest(),
+                    "external_acquisition": False,
+                    "external_tools": False,
+                    "external_synthesis": False,
+                }
+                logical_inputs = []
+                receipts = []
+                for index in range(2):
+                    target = root / f"restore-{index}.json"
+                    receipt = restore_historical_project(raw, digest, target)
+                    receipts.append(receipt)
+                    restored = inspect_project(target)
+                    with (
+                        patch.object(sessions, "_worker", side_effect=AssertionError("dispatch")),
+                        patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                        patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
+                    ):
+                        queued = await sessions.preview_bounded_arm(
+                            str(target),
+                            strategy.id,
+                            str(uuid4()),
+                            restored.project.id,
+                            session_id=str(uuid4()),
+                            model=config["model"],
+                            reasoning_effort=config["reasoning_effort"],
+                            deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                            session_settings=settings,
+                            total_output_token_limit=8000,
+                            historical_restore_receipt=receipt,
+                            expected_restore_sha256=receipt["sha256"],
+                        )
+                    mapping = receipt["identity_mapping"]
+                    expected = {
+                        "prior_session_findings": _rebind(findings[0], mapping),
+                        "prior_session_obligations": _rebind(obligations[0], mapping),
+                        "prior_session_failures": _rebind(failures[0], mapping),
+                        "approved_continuations": queued.get("approved_continuations"),
+                        "initial_question_provenance": {
+                            "primary": queued.get("initial_question_source"),
+                            "strategies": [
+                                {
+                                    "strategy_id": row["strategy_id"],
+                                    "source": row.get("initial_question_source"),
+                                }
+                                for row in queued["strategy_runs"]
+                            ],
+                        },
+                    }
+                    projection = freeze_history_projection(
+                        queued,
+                        access=access,
+                        expected_source_sha256=access["source_sha256"],
+                        history_inventory=expected,
+                    )
+                    logical = _rebind(
+                        projection["starting_input"], {v: k for k, v in mapping.items()}
+                    )
+                    self.assertEqual(logical["prior_findings"], findings[0])
+                    self.assertEqual(logical["prior_obligations"], obligations[0])
+                    self.assertEqual(logical["prior_failures"], failures[0])
+                    self.assertEqual(logical["objective"], original["problem"])
+                    self.assertEqual(queued["hard_budget_ledger"]["calls"], [])
+                    records, unavailable = sessions.read_session_snapshot(str(target))
+                    self.assertEqual(unavailable, 0)
+                    verify_historical_restore(target, receipt, receipt["sha256"], records)
+                    logical_inputs.append(logical)
+                self.assertNotEqual(receipts[0]["project_id"], receipts[1]["project_id"])
+                self.assertEqual(freeze(logical_inputs[0]), freeze(logical_inputs[1]))
                 self.assertEqual(sha256(raw).hexdigest(), digest)
 
 
