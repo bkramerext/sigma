@@ -43,8 +43,8 @@ def restore_gate(reason: str) -> Iterator[None]:
     except HistoricalRestoreError:
         raise
     # The private transfer/restore boundary must not expose backend details.
-    except Exception as exc:  # noqa: BLE001
-        raise HistoricalRestoreError(reason) from exc
+    except Exception:  # noqa: BLE001
+        raise HistoricalRestoreError(reason) from None
 
 
 def decode_historical_export(raw: bytes) -> dict[str, bytes]:

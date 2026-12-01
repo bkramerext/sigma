@@ -33,15 +33,42 @@ env -u OPENAI_API_KEY -u SIGMA_RQ_BOUNDED_ARMS_ENABLED \
   --blocked "$BLOCK_FILE" --blocked-sha256 "$BLOCK_SHA"
 ```
 
-The structural check uses actual lossless product restore into two fresh
-private projects, reads the full restored Session roster and verifies the
-receipt. It returns only sanitized stage codes and missing prerequisites.
+The structural check accepts ordinary v4 product interchange exports (the
+actual product decoder validates the zstd/TAR artifact archive and its
+checksum, member paths, sizes and inventory) and the previously supported
+v1–3 exports. It uses actual lossless product restore into two fresh private
+projects, reads the full restored Session roster and verifies the receipt.
+Raw export digests remain tied to the exact unmodified input bytes. The
+receipt retains original decoded member names/digests; only the product's
+existing canonical-to-transitional storage name mapping is permitted for
+v4, with the same strict member/content and identity comparisons. Unsupported
+content transformations or private diagnostic sections are rejected rather
+than discarded. It returns only sanitized stage codes and missing prerequisites.
+A failure in one original does not prevent checking the other when the
+shared prerequisites are valid.
 STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED does not establish the actual
 scientific stage, a complete projection, permitted sources, or launch
 eligibility. Exit 2 is deliberate even when structure is verified.
-Return only status codes, never the private artifacts. On rejection inspect
-locally; keep partial outputs for diagnosis and use a new private root for a
-new attempt. Do not edit, trim or reconstruct the originals. A later saved
+Return only status codes, never the private artifacts. Shared failures use
+a global category; individual exports use their own stage codes.
+
+| Code | Meaning |
+|---|---|
+| PRIVATE_ROOT_REJECTED / CHECKOUT_REJECTED | Canonical owner-only root or pinned clean checkout failed |
+| LOCAL_TRANSPORT_OR_OPT_IN_REJECTED / ORIGINAL_ROSTER_REJECTED | Offline mode or distinct two-export roster failed |
+| ORIGINAL_INTEGRITY_OR_PATH_REJECTED | File permissions/path/size or independently retained digest failed |
+| EXPORT_DECODER_REJECTED | Product envelope, archive integrity, bounds, or member paths failed |
+| PRIVATE_DIAGNOSTICS_UNSUPPORTED | Diagnostic export unsupported; do not strip it |
+| HISTORICAL_PROJECT_OR_SESSION_REJECTED | Saved project/session identity, history, active work or liability validation failed |
+| RESTORE_DESTINATION_OR_DIGEST_REJECTED | Restore target or exact original digest failed |
+| HISTORICAL_REBIND_REJECTED | Copy altered inventory or content beyond permitted identity/storage mapping |
+| HISTORICAL_IMPORT_REJECTED / HISTORICAL_RECEIPT_REJECTED | Atomic import or post-copy verification failed |
+| EXISTING_CAMPAIGN_OR_OUTPUT_REJECTED / PRIVATE_RESTORE_ROOT_REJECTED | Fresh private preparation destination unavailable |
+| BOUNDARY_OR_INDEPENDENT_INPUT_REJECTED / RESTORE_OR_BOUNDED_INPUT_REJECTED / PHYSICAL_PREVIEW_REJECTED | Supplied independent inputs or bounded preview failed |
+
+NO_GO_REJECTED remains the overall result if either original fails, even if
+the other structurally verifies. On rejection inspect locally; keep partial
+outputs for diagnosis and use a new private root for a new attempt. Do not edit, trim or reconstruct the originals. A later saved
 snapshot cannot be truncated to impersonate an earlier stage.
 
 ## 2. Supply independent preparation inputs
@@ -74,7 +101,7 @@ A stage input is exactly:
 | Key | Value |
 |---|---|
 | stage, original_sha256 | exact stage name and independently pinned raw original export digest |
-| project_id, boundary_session_id, boundary_session_sha256 | independently confirmed original project, latest saved Session ID, exact raw original Session member digest |
+| project_id, boundary_session_id, boundary_session_sha256 | independently confirmed original project, latest saved Session ID, exact decoded original Session member byte digest (using the historical export decoder; the raw export digest separately binds the original envelope) |
 | strategy_id | selected original primary strategy, first in independent logical starting roster |
 | inventory | ref: complete independently audited original-space inventory of the five HISTORY_FIELDS |
 | starting | ref: full original-identity logical scientific starting input |

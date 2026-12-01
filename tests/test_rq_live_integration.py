@@ -7,6 +7,7 @@ The fixture cannot assert historical ONP custody or authorize a live request.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import inspect
 import io
@@ -14,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 import unittest
 from collections import Counter
 from contextlib import redirect_stdout
@@ -36,6 +38,7 @@ from sigma import (
     chatgpt_auth,
     global_research_settings,
     project_bundle,
+    project_transfer,
     project_types,
     rq_benchmarks,
     session_log,
@@ -60,7 +63,9 @@ from sigma.rq_general_case_protocol import (
 )
 from sigma.rq_historical_input import freeze_history_projection, validate_history_projection
 from sigma.rq_historical_restore import (
+    HistoricalRestoreError,
     _rebind,
+    decode_historical_export,
     restore_historical_project,
     verify_historical_restore,
 )
@@ -468,7 +473,9 @@ def canonical_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
+async def create_historical_stage(
+    root: Path, stage: str, *, v4: bool = False
+) -> dict[str, Any]:
     """Run one ordinary synthetic pair, retain its complete export and independent indexes."""
     fresh = await actual_preview(root, stage)
     path = Path(fresh["project_path"])
@@ -591,7 +598,20 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     followup = sessions._saved_followup_questions(original_records, [strategy_id], findings[0])[
         strategy_id
     ]
-    raw = project_bundle.encode(path)
+    if v4:
+        # The real product exporter archives binary and JSON artifacts. These
+        # are neutral fixture artifacts, not new scientific inputs.
+        archive = path / "artifacts" / "fixture-preservation"
+        archive.mkdir(parents=True)
+        (archive / "binary.dat").write_bytes(bytes(range(256)) * 16)
+        (archive / "metadata.json").write_bytes(
+            canonical_bytes({"description": "synthetic archive", "rows": [1, 2, 3]})
+        )
+        (archive / "notes.txt").write_bytes(b"synthetic UTF-8 artifact\n")
+        raw = project_transfer.export_project(path)
+        assert json.loads(raw)["version"] == 4
+    else:
+        raw = project_bundle.encode(path)
     return {
         "followup": followup,
         "path": path,
@@ -714,6 +734,171 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_historical_bridge_rejects_interrupted_active_claim(self):
         await self._exercise_roster(fault=False, ambiguous=True)
 
+    async def test_v4_archive_preservation_legacy_and_rejection(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
+                deny_network(),
+            ):
+                configure_method_sources(root)
+                stage = await create_historical_stage(root, "archive-compatibility", v4=True)
+                payload = json.loads(stage["raw"])
+                members = project_transfer.decode_bundle(payload)
+                self.assertEqual(members, decode_historical_export(stage["raw"]))
+                rows = prepare.restore._sessions(members)
+                self.assertGreaterEqual(len(rows), 2)
+                # A structurally valid old saved record can contain source or
+                # omission metadata that is NOT eligible for bounded preview.
+                # Preserve it without inventing scientific completeness.
+                record = max(rows.values(), key=lambda row: row["session_number"])
+                name = f"research-sessions/{record['id']}.json"
+                old = deepcopy(record)
+                old["prior_session_findings_omitted"] = 3
+                old["prior_session_findings_omitted_source_ids"] = ["synthetic-omitted-source"]
+                old["research_method_sources"] = {
+                    **old.get("research_method_sources", {}),
+                    "sources": [{"url": "https://example.invalid/retained"}],
+                }
+                # Older saves may omit later optional fields. Do not fill them.
+                old.pop("prior_session_failure_omitted_attempt_ids", None)
+                legacy_members = {**members, name: canonical_bytes(old)}
+                archive_text = b"retained legacy paper attachment\n"
+                legacy_members["artifacts/generated_papers/fixture-note.txt"] = archive_text
+                older_v4 = canonical_bytes(project_transfer.make_bundle(legacy_members))
+                destination = root / "older-v4.json"
+                receipt = restore_historical_project(
+                    older_v4, hashlib.sha256(older_v4).hexdigest(), destination
+                )
+                restored, unavailable = sessions.read_session_snapshot(str(destination))
+                self.assertEqual(unavailable, 0)
+                self.assertEqual(len(restored), len(rows))
+                copied = next(
+                    row for row in restored if row["id"] == receipt["identity_mapping"][old["id"]]
+                )
+                self.assertEqual(copied, _rebind(old, receipt["identity_mapping"]))
+                self.assertEqual(
+                    project_bundle.read_file(destination, "artifacts/papers/fixture-note.txt"),
+                    archive_text,
+                )
+                self.assertIn(
+                    "artifacts/generated_papers/fixture-note.txt", receipt["original_members"]
+                )
+                self.assertIn(
+                    "artifacts/papers/fixture-note.txt", receipt["restored_members"]
+                )
+                self.assertFalse(receipt["dispatch_authorized"])
+                verify_historical_restore(destination, receipt, receipt["sha256"], restored)
+                # Exact legacy v1/v2/v3 formats remain supported, not migrated
+                # through v4's canonical interchange naming path.
+                for version in (1, 2, 3):
+                    if version == 1:
+                        files = {
+                            key: base64.b64encode(value).decode("ascii")
+                            for key, value in members.items()
+                        }
+                        raw = canonical_bytes(
+                            {"format": project_bundle.FORMAT, "version": version, "files": files}
+                        )
+                    elif version == 2:
+                        files = {
+                            key: {
+                                "$sigma_bundle_encoding": "base64",
+                                "data": base64.b64encode(value).decode("ascii"),
+                            }
+                            for key, value in members.items()
+                        }
+                        raw = canonical_bytes(
+                            {"format": project_bundle.FORMAT, "version": version, "files": files}
+                        )
+                    else:
+                        raw = canonical_bytes(project_bundle.portable_bundle(members))
+                    target = root / f"legacy-{version}.json"
+                    legacy_receipt = restore_historical_project(
+                        raw, hashlib.sha256(raw).hexdigest(), target
+                    )
+                    self.assertEqual(len(legacy_receipt["history_record_sha256"]), len(rows))
+                    self.assertEqual(
+                        project_bundle.read_file(
+                            target, "artifacts/fixture-preservation/binary.dat"
+                        ),
+                        bytes(range(256)) * 16,
+                    )
+                # Exercise the real v4 archive reader, not a mocked decoder.
+                def archive_entry(names):
+                    stream = io.BytesIO()
+                    with tarfile.open(fileobj=stream, mode="w") as tar:
+                        for member_name, kind in names:
+                            info = tarfile.TarInfo(member_name)
+                            info.type = kind
+                            if kind == tarfile.REGTYPE:
+                                info.size = 1
+                                tar.addfile(info, io.BytesIO(b"x"))
+                            else:
+                                info.linkname = "/private/fixture"
+                                tar.addfile(info)
+                    data = stream.getvalue()
+                    packed = project_transfer.compress_archive(
+                        data, project_transfer.MAX_ARCHIVE_FRAME_BYTES
+                    )
+                    return {
+                        "encoding": project_transfer.ARCHIVE_ENCODING,
+                        "uncompressed_size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "data": base64.b64encode(packed).decode("ascii"),
+                    }
+
+                archive = payload["artifacts"]
+                malformed = [
+                    {**payload, "artifacts": {**archive, "sha256": "0" * 64}},
+                    {**payload, "artifacts": {**archive, "uncompressed_size": -1}},
+                    {
+                        **payload,
+                        "artifacts": {
+                            **archive,
+                            "uncompressed_size": archive["uncompressed_size"] + 1,
+                        },
+                    },
+                    {**payload, "artifacts": {**archive, "data": "not base64"}},
+                ]
+                for entries in (
+                    [("artifacts/../escape", tarfile.REGTYPE)],
+                    [("artifacts/link", tarfile.SYMTYPE)],
+                    [("artifacts/a", tarfile.REGTYPE), ("artifacts/a", tarfile.REGTYPE)],
+                    [("artifacts/a", tarfile.REGTYPE), ("artifacts/a/b", tarfile.REGTYPE)],
+                    [("outside", tarfile.REGTYPE)],
+                ):
+                    malformed.append({**payload, "artifacts": archive_entry(entries)})
+                for index, invalid in enumerate(malformed):
+                    raw = canonical_bytes(invalid)
+                    target = root / f"rejected-{index}.json"
+                    with self.assertRaises(HistoricalRestoreError) as rejected:
+                        restore_historical_project(raw, hashlib.sha256(raw).hexdigest(), target)
+                    self.assertEqual(rejected.exception.reason, "EXPORT_DECODER_REJECTED")
+                    self.assertFalse(target.exists())
+                diagnostics = canonical_bytes({**payload, "diagnostics": {}})
+                with self.assertRaises(HistoricalRestoreError) as rejected:
+                    restore_historical_project(
+                        diagnostics,
+                        hashlib.sha256(diagnostics).hexdigest(),
+                        root / "diagnostics-rejected.json",
+                    )
+                self.assertEqual(rejected.exception.reason, "PRIVATE_DIAGNOSTICS_UNSUPPORTED")
+                # Original source export is still generated from unmodified
+                # ordinary research and exactly retained bytes.
+                self.assertEqual(project_transfer.export_project(stage["path"]), stage["raw"])
+
     async def test_provider_free_preparation_of_actual_historical_originals(self):
         """Exercise the public utility with original ordinary-session exports."""
         with TemporaryDirectory() as directory:
@@ -735,7 +920,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 deny_network(),
             ):
                 configure_method_sources(root)
-                stages = {key: await create_historical_stage(root, key) for key in STAGES}
+                stages = {
+                    key: await create_historical_stage(root, key, v4=True) for key in STAGES
+                }
                 deadline = (datetime.now(UTC) + timedelta(minutes=9)).isoformat()
                 originals: dict[str, Any] = {}
                 stage_inputs: dict[str, Any] = {}
@@ -778,7 +965,11 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     if expected_limits:
                         self.assertEqual(expected_limits, limits)
                     expected_limits = limits
-                    members = project_bundle._decode(local._json(stage["raw"]))
+                    members = decode_historical_export(stage["raw"])
+                    self.assertEqual(
+                        members["artifacts/fixture-preservation/binary.dat"],
+                        bytes(range(256)) * 16,
+                    )
                     records = prepare.restore._sessions(members)
                     boundary = max(records.values(), key=lambda row: row["session_number"])
                     boundary_file = f"research-sessions/{boundary['id']}.json"
@@ -998,6 +1189,37 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         set(check["stages"].values()),
                         {"STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"},
                     )
+                    # A malformed earlier export must not prevent checking
+                    # the other independently pinned original.
+                    invalid_root = root / "independent-check"
+                    invalid_root.mkdir(mode=0o700)
+                    invalid = json.loads(stages[STAGES[0]]["raw"])
+                    invalid["artifacts"]["sha256"] = "0" * 64
+                    invalid_raw = canonical_bytes(invalid)
+                    invalid_path = invalid_root / "invalid.json"
+                    live._write_once(invalid_path, invalid_raw)
+                    independent = {
+                        **originals,
+                        STAGES[0]: {
+                            "path": str(invalid_path),
+                            "sha256": hashlib.sha256(invalid_raw).hexdigest(),
+                        },
+                    }
+                    mixed = await invoke(
+                        None, action="check", run_root=invalid_root, files=independent
+                    )
+                    self.assertEqual(mixed["status"], "NO_GO_REJECTED")
+                    self.assertEqual(
+                        mixed["stages"],
+                        {
+                            STAGES[0]: "EXPORT_DECODER_REJECTED",
+                            STAGES[1]: "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED",
+                        },
+                    )
+                    self.assertFalse(mixed["launch_authorized"])
+                    self.assertFalse((invalid_root / "unsigned-preparation.json").exists())
+                    self.assertFalse((invalid_root / "campaign-journal.json").exists())
+                    self.assertEqual(invalid_path.read_bytes(), invalid_raw)
                     key = STAGES[0]
                     wrong = deepcopy(originals)
                     wrong[key]["sha256"] = "0" * 64

@@ -67,6 +67,8 @@ def _stage_gate(stage: str, reason: str) -> Iterator[None]:
     try:
         yield
     # Any private decoder/backend failure must be sanitized at this boundary.
+    except PreparationError:
+        raise
     except restore.HistoricalRestoreError as exc:
         raise PreparationError(stage, exc.reason) from None
     except Exception:  # noqa: BLE001
@@ -578,15 +580,16 @@ async def prepare_historical(
             if action != "check":
                 raise
             status[key] = exc.reason
-    for name in (
-        "authorization.json",
-        "run-spec.json",
-        "campaign-journal.json",
-        "campaign-journal.json.lock",
-        "historical-run.lock",
-        "unsigned-preparation.json",
-    ):
-        _require(not os.path.lexists(root / name))
+    with _stage_gate("global", "EXISTING_CAMPAIGN_OR_OUTPUT_REJECTED"):
+        for name in (
+            "authorization.json",
+            "run-spec.json",
+            "campaign-journal.json",
+            "campaign-journal.json.lock",
+            "historical-run.lock",
+            "unsigned-preparation.json",
+        ):
+            _require(not os.path.lexists(root / name))
     spec = _json_ref(root, specification) if specification is not None else None
     stages: Record = {}
     runtime = None
@@ -644,7 +647,10 @@ async def prepare_historical(
         _check_evaluator_independence(stages, spec["review"])
     if action == "check" or missing:
         name = "check-projects" if action == "check" else "draft-projects"
-        with _isolated_projects(root, name) as projects:
+        with (
+            _stage_gate("global", "PRIVATE_RESTORE_ROOT_REJECTED"),
+            _isolated_projects(root, name) as projects,
+        ):
             for key in STAGES:
                 if key in status:
                     continue
@@ -668,7 +674,8 @@ async def prepare_historical(
                         raise
                     status[key] = exc.reason
         if action == "check" and any(
-            value.endswith(("_REJECTED", "_UNSUPPORTED")) for value in status.values()
+            value not in {"BOUNDED_INPUT_VERIFIED", "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"}
+            for value in status.values()
         ):
             return _summary("NO_GO_REJECTED", status, missing + ["inspect_private_inputs_locally"])
         if (
