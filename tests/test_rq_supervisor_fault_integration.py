@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 import unittest
 from copy import deepcopy
@@ -68,8 +67,7 @@ async def assert_changed_supervisor_wire_denied(
     def transport(request):
         record = sessions._read(path, identifier)
         own = [
-            row for row in record["hard_budget_ledger"]["calls"]
-            if row["call_id"] not in prior_ids
+            row for row in record["hard_budget_ledger"]["calls"] if row["call_id"] not in prior_ids
         ]
         assert len(own) == 1
         row = own[0]
@@ -187,11 +185,16 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 settings = {"turn_limit": 2, "supervisor_mode": "none"}
                 identifier, key, slot = (str(uuid4()) for _ in range(3))
                 preview = await sessions.preview_bounded_arm(
-                    str(path), strategy.id, key, view.project.id,
-                    session_id=identifier, model=config["model"],
+                    str(path),
+                    strategy.id,
+                    key,
+                    view.project.id,
+                    session_id=identifier,
+                    model=config["model"],
                     reasoning_effort=config["reasoning_effort"],
                     deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
-                    session_settings=settings, total_output_token_limit=24_000,
+                    session_settings=settings,
+                    total_output_token_limit=24_000,
                 )
                 marker = admission.marker_from_preview(
                     preview, slot_id=slot, manifest_digest=freeze(preview)
@@ -215,8 +218,13 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(sessions, "_worker", new=defer_worker),
                 ):
                     started = await sessions.start_session(
-                        str(path), strategy.id, key, view.project.id, "api_key",
-                        session_settings=settings, matched_arm_slot=slot,
+                        str(path),
+                        strategy.id,
+                        key,
+                        view.project.id,
+                        "api_key",
+                        session_settings=settings,
+                        matched_arm_slot=slot,
                     )
                     self.assertEqual(started["id"], identifier)
                     await asyncio.sleep(0)
@@ -228,8 +236,13 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                     for role in ("investigator", "skeptic"):
                         self.assertTrue(
                             await sessions._portfolio_role_call(
-                                identifier, str(path), strategy.id, role, 1,
-                                asyncio.Semaphore(1), state_lock,
+                                identifier,
+                                str(path),
+                                strategy.id,
+                                role,
+                                1,
+                                asyncio.Semaphore(1),
+                                state_lock,
                             )
                         )
                 wire.assert_accounted({"investigator", "skeptic"})
@@ -241,12 +254,13 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 sibling_id = str(uuid4())
                 body = b"independent synthetic sibling reservation"
                 sibling = reserve_before_dispatch(
-                    record["hard_budget_ledger"], call_id=sibling_id, request_body=body,
-                    output_token_reservation=32, allow_concurrent=True,
+                    record["hard_budget_ledger"],
+                    call_id=sibling_id,
+                    request_body=body,
+                    output_token_reservation=32,
+                    allow_concurrent=True,
                 )
-                sibling.update(
-                    purpose="role", request_body_sha256=hashlib.sha256(body).hexdigest()
-                )
+                sibling.update(purpose="role", request_body_sha256=hashlib.sha256(body).hexdigest())
                 record["calls_used"] += 1
                 record["tokens_reserved"] = (
                     int(record.get("tokens_reserved") or 0)
@@ -285,9 +299,8 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 # No repair, replay, or extra dispatch after the fault.
                 with synthetic_transport(
                     credential, config, lambda _: self.fail("Unexpected Resume provider dispatch")
-                ):
-                    with self.assertRaises(ProjectError):
-                        await sessions.control_session(str(path), identifier, "resume")
+                ), self.assertRaises(ProjectError):
+                    await sessions.control_session(str(path), identifier, "resume")
             finally:
                 session_log.flush()
 

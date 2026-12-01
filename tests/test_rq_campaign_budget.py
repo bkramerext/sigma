@@ -478,6 +478,7 @@ class CampaignTests(unittest.TestCase):
             "authorization_sha256": "a" * 64,
             "directory": directory,
             "receipts": [],
+            "receipt_status": {},
             "capture_failed": False,
         }
         record = {

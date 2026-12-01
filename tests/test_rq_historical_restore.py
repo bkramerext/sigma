@@ -12,9 +12,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
-
 from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import global_research_settings, project_bundle, project_types, session_log
 from sigma import research_sessions as sessions
@@ -133,7 +133,9 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]
@@ -175,8 +177,12 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
 
                 with synthetic_transport(credential, config, invalid_response):
                     failed_start = await sessions.start_session(
-                        str(path), strategy.id, str(uuid4()), view.project.id,
-                        credential["identity"], session_settings=settings,
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings=settings,
                     )
                     await wait_for(path, failed_start["id"])
                     session_log.flush()
@@ -196,9 +202,11 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 )
                 response = investigation(1)
                 response["prior_session_failure_attempt_ids"] = [failed_attempt]
-                responses = iter((response, skeptic(1)))
+                responses = iter((response, skeptic(1), json.loads(SUPERVISOR_RESPONSE)))
+                seen = []
 
                 def handler(_request):
+                    seen.append(1)
                     return httpx.Response(200, json=provider_response(next(responses)))
 
                 with synthetic_transport(credential, config, handler):
@@ -215,6 +223,12 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 original = sessions._read(str(path), started["id"])
                 self.assertEqual(original["status"], "ended")
                 self.assertEqual(len(original["artifacts"]), 1)
+                self.assertEqual(len(seen), 3)
+                self.assertEqual(
+                    [row["status"] for row in original["hard_budget_ledger"]["calls"]],
+                    ["settled", "settled", "settled"],
+                    "All historical liabilities must be known; do not weaken restoration",
+                )
                 # Independent source-side indexes, not either derived clone.
                 prior_id = str(uuid4())
                 obligations = sessions._prior_session_obligations_index(
@@ -260,7 +274,9 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                     restored = inspect_project(target)
                     with (
                         patch.object(sessions, "_worker", side_effect=AssertionError("dispatch")),
-                        patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                        patch.object(
+                            sessions, "configuration", side_effect=AssertionError("discovery")
+                        ),
                         patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
                     ):
                         queued = await sessions.preview_bounded_arm(
@@ -340,7 +356,9 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(sessions, "_worker", side_effect=AssertionError("dispatch")),
                     patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
-                    patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+                    patch.object(
+                        sessions, "configuration", side_effect=AssertionError("discovery")
+                    ),
                 ):
                     for bad_receipt, bad_sha in (
                         (receipts[0], receipts[0]["sha256"]),
@@ -348,9 +366,13 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         with self.assertRaises((ValueError, ProjectError)):
                             await sessions.preview_bounded_arm(
-                                str(target), strategy.id, str(uuid4()), restored.project.id,
+                                str(target),
+                                strategy.id,
+                                str(uuid4()),
+                                restored.project.id,
                                 historical_restore_receipt=bad_receipt,
-                                expected_restore_sha256=bad_sha, **args,
+                                expected_restore_sha256=bad_sha,
+                                **args,
                             )
                     original_select = sessions.select_method_sources
 
@@ -368,9 +390,13 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                         self.assertRaises((ValueError, ProjectError)),
                     ):
                         await sessions.preview_bounded_arm(
-                            str(target), strategy.id, str(uuid4()), restored.project.id,
+                            str(target),
+                            strategy.id,
+                            str(uuid4()),
+                            restored.project.id,
                             historical_restore_receipt=receipt,
-                            expected_restore_sha256=receipt["sha256"], **args,
+                            expected_restore_sha256=receipt["sha256"],
+                            **args,
                         )
                 rows, unavailable = sessions.read_session_snapshot(str(target))
                 self.assertEqual(unavailable, 0)

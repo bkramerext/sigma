@@ -283,7 +283,7 @@ def summarize_case_observations(
             known = all(row.get("advance_count") is not None for row in all_rows)
             regression = regression or any(row.get("validity_regression") is True for row in right)
             unknown_validity = unknown_validity or any(
-                row.get("validity_regression") is None for row in right
+                row.get("validity_regression") is None for row in all_rows
             )
             if calibration:
                 complete = known and all(
@@ -395,9 +395,7 @@ def summarize_reconciled_rates(
         cost = accounting.get("equivalent_cost_usd") if accounting is not None else None
         if tokens is not None and (type(tokens) is not int or tokens < 0):
             raise ValueError("Invalid reconciled token denominator")
-        if cost is not None and (
-            type(cost) not in (int, float) or not isfinite(cost) or cost < 0
-        ):
+        if cost is not None and (type(cost) not in (int, float) or not isfinite(cost) or cost < 0):
             raise ValueError("Invalid reconciled cost denominator")
         complete = (
             accounting is not None
@@ -412,12 +410,18 @@ def summarize_reconciled_rates(
             and cost is not None
             and cost > 0
         )
-        rates = {
+        rates: dict[str, Any] = {
             "slot_id": slot_id,
-            "advance_count": count if complete else None,
-            "per_million_tokens": count * 1_000_000 / tokens if complete else None,
-            "per_equivalent_dollar": count / cost if complete else None,
+            "advance_count": None,
+            "per_million_tokens": None,
+            "per_equivalent_dollar": None,
         }
+        if complete and count is not None and tokens is not None and cost is not None:
+            rates.update(
+                advance_count=count,
+                per_million_tokens=count * 1_000_000 / tokens,
+                per_equivalent_dollar=count / cost,
+            )
         if not complete:
             missing_rates.append(slot_id)
         rate_rows.append(rates)
@@ -482,14 +486,20 @@ def summarize_reconciled_rates(
                     if len(values) > 1
                 },
             }
+        complete_pairs = all(
+            metric["complete_pairs"] == metric["planned_pairs"]
+            for metric in metrics.values()
+        )
+        scientific = next(row for row in report["comparisons"] if row["contrast"] == contrast)
+        screen = _conditional_effect_screen(
+            phase, metrics, complete_pairs=complete_pairs, scientific=scientific
+        )
         comparisons.append(
             {
                 "contrast": contrast,
                 "metrics": metrics,
-                "all_pairs_complete": all(
-                    metric["complete_pairs"] == metric["planned_pairs"]
-                    for metric in metrics.values()
-                ),
+                "all_pairs_complete": complete_pairs,
+                "conditional_effect_screen": screen,
             }
         )
     report["conditional_rate_rows"] = rate_rows
@@ -503,6 +513,43 @@ def summarize_reconciled_rates(
     return report
 
 
+
+def _conditional_effect_screen(
+    phase: str,
+    metrics: dict[str, Any],
+    *,
+    complete_pairs: bool,
+    scientific: dict[str, Any],
+) -> str:
+    """Apply preregistered falsification rules without granting eligibility."""
+    if phase.endswith("calibration"):
+        return "calibration_only_not_treatment_effect"
+    if scientific["consequential_validity_regression_reported"]:
+        return "adverse_validity_tune_or_disable_pending_review"
+    if not complete_pairs or not scientific["all_validity_observations_present"]:
+        return "inconclusive_missing_evidence"
+    absolute = metrics["advance_count"]
+    efficiency = (metrics["per_million_tokens"], metrics["per_equivalent_dollar"])
+    # Zero baseline is not a relative gain. Report the absolute delta but
+    # do not assert that the joint relative-efficiency gate was met.
+    if any(metric["mean_relative_delta"] is None for metric in efficiency):
+        return "inconclusive_relative_baseline_unavailable"
+    intervals = [metric["descriptive_t_interval_95"] for metric in metrics.values()]
+    if any(interval is None for interval in intervals):
+        return "inconclusive_uncertainty_unavailable"
+    if any(interval[1] <= 0 for interval in intervals):
+        return "no_positive_effect_in_conditional_interval"
+    if any(interval[0] <= 0 for interval in intervals):
+        return "inconclusive_uncertainty_includes_no_benefit"
+    if absolute["mean_delta"] < 0.25 or any(
+        metric["mean_relative_delta"] < 0.10 for metric in efficiency
+    ):
+        return "conditional_practical_threshold_not_met"
+    # The screen is descriptive; neither custody nor reviewer independence,
+    # eligibility, nor provider receipt provenance follows from arithmetic.
+    return "conditional_threshold_met_not_acceptance"
+
+
 def read_reconciled_case_accounting(
     path: Path,
     plan: dict[str, Any],
@@ -512,48 +559,9 @@ def read_reconciled_case_accounting(
     ledger: dict[str, Any],
     receipts: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Read-only revalidation of the existing GREEN durable receipt authority.
+    """Delegate to the public GREEN receipt validator; never mutate a journal."""
+    from sigma.rq_campaign_budget import read_reconciled_slot
 
-    Reuse its exact lock, frozen allocation, immutable history checkpoint and
-    receipt accounting. No claim, settlement, replay, or journal mutation.
-    Independent custody and authentic live review remain separate gates.
-    """
-    from sigma import rq_campaign_budget as campaign
-
-    campaign._verify_plan(plan, expected_campaign_sha256)
-    slot = campaign._slot(plan, slot_id, binding_sha256, ledger)
-    if slot["kind"] == "review":
-        raise ValueError("Treatment rates cannot include a reviewer allocation")
-    with campaign._locked(path):
-        state = campaign._read(path, expected_campaign_sha256, plan)
-        claim = state["claims"].get(slot_id)
-        if (
-            not isinstance(claim, dict)
-            or claim["binding_sha256"] != binding_sha256
-            or claim["terminal"] is not True
-            or not isinstance(claim["accounting"], dict)
-            or set(claim["dispatched_call_ids"]) != {row["call_id"] for row in ledger["calls"]}
-        ):
-            raise ValueError("No matching closed campaign slot")
-        checkpoint = deepcopy(claim)
-        campaign._checkpoint(checkpoint, ledger)
-        if checkpoint != claim:
-            raise ValueError("Terminal ledger differs from durable settlement checkpoint")
-        if not campaign._exceeded(ledger):
-            campaign._validate_strict_calls(ledger)
-        accounting, identities = campaign._receipt_accounting(
-            ledger, receipts, claim["captures"]
-        )
-        previous = {
-            identity
-            for key, other in state["claims"].items()
-            if key != slot_id
-            for identity in other["receipt_ids"]
-        }
-        if (
-            accounting != claim["accounting"]
-            or identities != claim["receipt_ids"]
-            or previous.intersection(identities)
-        ):
-            raise ValueError("Terminal receipt reconciliation changed or was reused")
-        return deepcopy(accounting)
+    return read_reconciled_slot(
+        path, plan, expected_campaign_sha256, slot_id, binding_sha256, ledger, receipts
+    )

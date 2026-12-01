@@ -214,7 +214,12 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         }
         plans = {
             phase: freeze_case_protocol(phase, cases, reviewer_seed=17)
-            for phase in ("sealed_calibration", "sealed_pilot", "sealed_ablation", "sealed_replication")
+            for phase in (
+                "sealed_calibration",
+                "sealed_pilot",
+                "sealed_ablation",
+                "sealed_replication",
+            )
         }
         self.assertEqual([len(plan["slots"]) for plan in plans.values()], [16, 32, 64, 32])
         all_slots = [row["slot_id"] for plan in plans.values() for row in plan["slots"]]
@@ -294,6 +299,22 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         self.assertEqual(
             incomplete["comparisons"][0]["disposition"], "inconclusive_missing_evidence"
         )
+        control = next(
+            slot["slot_id"] for slot in self.plan["slots"] if slot["arm"] == "paired_control"
+        )
+        missing_validity = deepcopy(rows)
+        for row in missing_validity:
+            if row["slot_id"] == control:
+                row["validity_regression"] = None
+        comparison = summarize(missing_validity)["comparisons"][0]
+        self.assertEqual(comparison["complete_pairs"], 4)
+        self.assertFalse(comparison["all_validity_observations_present"])
+        self.assertFalse(comparison["consequential_validity_regression_reported"])
+        self.assertEqual(comparison["disposition"], "inconclusive_missing_evidence")
+        missing_control = [row for row in rows if row["slot_id"] != control]
+        self.assertFalse(
+            summarize(missing_control)["comparisons"][0]["all_validity_observations_present"]
+        )
         altered = deepcopy(rows)
         for row in altered:
             if (
@@ -311,7 +332,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             summarize(rows + [rows[0]])
         with self.assertRaises(ValueError):
             summarize([{**rows[0], "advance_count": 2}])
-
 
     def test_conditional_rates_require_complete_positive_denominators(self):
         observations = [
@@ -347,6 +367,10 @@ class GeneralCaseProtocolTests(unittest.TestCase):
 
         complete = report(accounting)
         self.assertFalse(complete["primary_rates_verified"])
+        self.assertEqual(
+            complete["conditional_rate_comparisons"][0]["conditional_effect_screen"],
+            "calibration_only_not_treatment_effect",
+        )
         metrics = complete["conditional_rate_comparisons"][0]["metrics"]
         self.assertEqual(metrics["per_million_tokens"]["mean_delta"], 1000.0)
         self.assertIsNone(metrics["per_million_tokens"]["mean_relative_delta"])
@@ -369,7 +393,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             report({**accounting, identifier: {**accounting[identifier], "reported_tokens": -1}})
 
 
-
     def test_rate_denominator_revalidated_from_actual_campaign_receipts(self):
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "campaign.json"
@@ -386,10 +409,18 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             binding = "a" * 64
             plan = campaign.freeze_campaign(
                 [
-                    {"slot_id": identifier, "binding_sha256": binding,
-                     "kind": "paired", "limits": limits},
-                    {"slot_id": "review", "binding_sha256": "b" * 64,
-                     "kind": "review", "limits": limits},
+                    {
+                        "slot_id": identifier,
+                        "binding_sha256": binding,
+                        "kind": "paired",
+                        "limits": limits,
+                    },
+                    {
+                        "slot_id": "review",
+                        "binding_sha256": "b" * 64,
+                        "kind": "review",
+                        "limits": limits,
+                    },
                 ],
                 total_cost_nanos=2_000_000_000,
                 total_calls=2,
@@ -428,6 +459,84 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             with self.assertRaises((ValueError, BudgetExceeded)):
                 read_reconciled_case_accounting(*args[:-1], changed, receipts)
             self.assertEqual(path.read_bytes(), journal)
+
+
+    def test_treatment_screen_requires_joint_practical_effect_and_complete_validity(self):
+        categories = ("onp", "mathematical", "computational", "evidence-limited")
+        cases = {}
+        for category in categories:
+            definition = case_fixture(category, category, "sealed_candidate")
+            definition.pop("sha256")
+            definition["advances"].append(
+                {"id": "second", "criterion": "Independently verify a second finite claim."}
+            )
+            cases[category] = freeze_case(definition)
+        plan = freeze_case_protocol("sealed_pilot", cases, reviewer_seed=17)
+        observations = [
+            {
+                "slot_id": slot["slot_id"],
+                "report_sha256": rq.freeze({"report": slot["slot_id"]}),
+                "advance_count": 1 if slot["arm"] == "paired_control" else 2,
+                "full_success": False,
+                "validity_regression": False,
+            }
+            for slot in plan["slots"]
+        ]
+        accounting = {
+            slot["slot_id"]: {
+                "reported_tokens": 1000,
+                "equivalent_cost_usd": 1.0,
+                "budget_exceeded": False,
+                "missing_settled_receipts": 0,
+                "unknown_or_reserved_calls": 0,
+                "rejected_calls": 0,
+            }
+            for slot in plan["slots"]
+        }
+
+        def screen(rows, resources):
+            result = summarize_reconciled_rates(
+                plan,
+                plan["sha256"],
+                phase="sealed_pilot",
+                cases=cases,
+                snapshots=None,
+                reviewer_seed=17,
+                observations=rows,
+                accounting_by_slot=resources,
+            )
+            self.assertFalse(result["primary_rates_verified"])
+            return result["conditional_rate_comparisons"][0]["conditional_effect_screen"]
+
+        self.assertEqual(
+            screen(observations, accounting), "conditional_threshold_met_not_acceptance"
+        )
+        self.assertEqual(
+            screen(observations[:-1], accounting), "inconclusive_missing_evidence"
+        )
+        treatment = {
+            slot["slot_id"] for slot in plan["slots"] if slot["arm"] != "paired_control"
+        }
+        changed = deepcopy(observations)
+        for row in changed:
+            if row["slot_id"] in treatment:
+                row["validity_regression"] = True
+        self.assertEqual(
+            screen(changed, accounting), "adverse_validity_tune_or_disable_pending_review"
+        )
+        for row in changed:
+            row["validity_regression"] = False
+            if row["slot_id"] not in treatment:
+                row["advance_count"] = 0
+        self.assertEqual(
+            screen(changed, accounting), "inconclusive_relative_baseline_unavailable"
+        )
+        expensive = deepcopy(accounting)
+        for identifier in treatment:
+            expensive[identifier]["equivalent_cost_usd"] = 3.0
+        self.assertEqual(
+            screen(observations, expensive), "no_positive_effect_in_conditional_interval"
+        )
 
 
 if __name__ == "__main__":

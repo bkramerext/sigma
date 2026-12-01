@@ -151,6 +151,8 @@ def _rebind(value: Any, mapping: dict[str, str]) -> Any:
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("Historical identity mapping requires string keys")
             mapped = mapping.get(key, key)
             if mapped in result:
                 raise ValueError("Historical identity mapping collision")

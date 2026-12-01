@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
-from math import isfinite
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
@@ -397,8 +396,16 @@ def _write_once(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
+def _record_bytes(value: Record) -> bytes:
+    return json.dumps(value, sort_keys=True, allow_nan=False).encode()
+
+
+def _record_digest(value: Record) -> str:
+    return hashlib.sha256(_record_bytes(value)).hexdigest()
+
+
 def _write_record(path: Path, value: Record) -> None:
-    _write_once(path, json.dumps(value, sort_keys=True, allow_nan=False).encode())
+    _write_once(path, _record_bytes(value))
 
 
 def _active(marker: Record) -> Record:
@@ -457,91 +464,44 @@ def capture_live_receipt(call_id: str, raw: bytes, status: int) -> None:
             *claim, call_id=call_id, raw=raw, sha256=digest, http_status=status,
         )
         state["receipts"].append({"call_id": call_id, "raw": raw, "sha256": digest})
+        state["receipt_status"][call_id] = status
     except BaseException:
         state["capture_failed"] = True
         campaign.stop_claim(*claim)
         raise
 
 
-_CUSTODY_FIELDS = (
-    "history_projection_sha256", "restore_sha256", "source_snapshot_sha256",
-    "custody_commitment_sha256", "starting_state_sha256", "access_sha256",
-)
-
-
-def _validate_local_manifest(binding: Record, journal: Path, validation: Record) -> None:
-    """Verify the complete independently retained local roster before any claim.
-
-    This is byte/checkout validation, not authentication of human identities.
-    Every physical clone is separately validated against its actual saved inputs
-    again immediately before its own one-use admission.
-    """
-    manifest, artifacts = local.load_authorization(
-        journal.parent, Path(__file__).resolve().parents[2], "authorization.json",
-        validation["expected_authorization_sha256"],
-    )
-    local.validate_protocol(manifest, artifacts)
-    _require(manifest == json.loads(validation["authorization_bytes"])
-             and artifacts["protocol"] == validation["protocol"]
-             and artifacts["cases"] == validation["cases"]
-             and artifacts["snapshots"] == validation["snapshots"]
-             and artifacts["campaign"] == validation["campaign_plan"],
-             "Runner inputs differ from independently retained local manifest")
+def _validate_binding_roster(
+    manifest: Record, artifacts: Record, journal: Path, binding: Record,
+) -> None:
+    """Reuse the canonical manifest verifier and add physical run invariants."""
+    local.validate_manifest_roster(manifest, artifacts, journal.parent, binding["credential_digest"])
     protocol = artifacts["protocol"]
     slots = {row["slot_id"]: row for row in protocol["slots"]}
-    plan = artifacts["campaign"]
-    treatments = {row["slot_id"]: row for row in plan["slots"] if row["kind"] != "review"}
-    reviews = {row["slot_id"]: row for row in plan["slots"] if row["kind"] == "review"}
     bindings = artifacts["bindings"]
-    _require(isinstance(bindings, dict) and set(bindings) == set(slots)
-             and set(treatments) == set(slots) and bindings[binding["slot_id"]] == binding,
-             "Incomplete or changed physical slot roster")
-    custody = artifacts["custody"]
-    _require(isinstance(custody, dict) and set(custody) == {
-        "version", "protocol_sha256", "custodian", "slot_commitments",
-    } and custody["version"] == "rq-live-custody-v1"
-        and custody["protocol_sha256"] == protocol["sha256"]
-        and custody["custodian"] == manifest["custodian"]
-        and isinstance(custody["slot_commitments"], dict)
-        and set(custody["slot_commitments"]) == set(slots), "Invalid custody roster")
-    pricing = artifacts["pricing"]
-    _require(isinstance(pricing, dict) and set(pricing) == {"version", "models", "reviewed_at"}
-             and pricing["version"] == "rq-live-pricing-v1"
-             and isinstance(pricing["models"], dict), "Invalid frozen pricing")
-    reviewed = datetime.fromisoformat(pricing["reviewed_at"])
+    _require(bindings[binding["slot_id"]] == binding, "Selected physical allocation changed")
+    reviewed = datetime.fromisoformat(artifacts["pricing"]["reviewed_at"])
     approved = datetime.fromisoformat(manifest["approved_at"])
-    _require(reviewed.tzinfo is not None and approved.tzinfo is not None
-             and reviewed <= approved <= datetime.now(UTC), "Invalid pricing review chronology")
-    seen: dict[str, set[str]] = {key: set() for key in (
-        "physical_slot_id", "project_id", "project_path", "session_id", "idempotency_key",
-    )}
+    _require(reviewed <= approved <= datetime.now(UTC), "Invalid pricing review chronology")
+    seen: dict[str, set[str]] = {
+        key: set() for key in ("project_id", "project_path", "session_id", "idempotency_key")
+    }
     case_controls: dict[str, str] = {}
-    model_names: set[str] = set()
     for identifier, slot in slots.items():
         row = bindings[identifier]
-        _require(isinstance(row, dict) and set(row) == set(binding)
-                 and row["sha256"] == freeze({k: v for k, v in row.items() if k != "sha256"})
-                 and row["sha256"] == treatments[identifier]["binding_sha256"]
-                 and row["limits"] == treatments[identifier]["limits"]
-                 and row["version"] == VERSION and row["mode"] == "bounded_live"
-                 and row["slot_id"] == identifier and row["phase"] == protocol["phase"]
-                 and row["arm"] == slot["arm"]
-                 and row["physical_slot_id"] == str(uuid5(_SLOT_NAMESPACE, identifier))
-                 and row["campaign_journal"] == str(journal)
-                 and row["credential_digest"] == binding["credential_digest"]
-                 and all(row[key] == slot[key] for key in (
-                     "case_sha256", "starting_state_sha256", "source_snapshot_sha256",
-                     "access_sha256", "custody_commitment_sha256", "profile_environment",
-                     "verification_dependency_version",
-                 )), "Invalid or swapped physical allocation")
+        _require(
+            set(row) == set(binding)
+            and row["version"] == VERSION
+            and row["phase"] == protocol["phase"]
+            and row["physical_slot_id"] == str(uuid5(_SLOT_NAMESPACE, identifier))
+            and row["profile_environment"] == slot["profile_environment"]
+            and row["verification_dependency_version"] == slot["verification_dependency_version"]
+            and all(_digest(row[key]) for key in (
+                "snapshot_sha256", "preview_sha256", "controls_sha256",
+            )),
+            "Changed physical allocation or profile",
+        )
         _profile_for(row["arm"])
-        if protocol["phase"].startswith("historical_"):
-            _require(row["snapshot_sha256"] == slot["snapshot_sha256"], "Swapped historical snapshot")
-        _require(all(_digest(row[key]) for key in (*_CUSTODY_FIELDS, "snapshot_sha256",
-                                                  "preview_sha256", "controls_sha256"))
-                 and custody["slot_commitments"][identifier] == {
-                     key: row[key] for key in _CUSTODY_FIELDS
-                 }, "Invalid physical custody commitment")
         for key, values in seen.items():
             value = row[key]
             _require(isinstance(value, str) and bool(value) and value not in values,
@@ -554,38 +514,34 @@ def _validate_local_manifest(binding: Record, journal: Path, validation: Record)
             expected_limits["total_output_token_limit"] = limits["output_tokens_per_call"]
         _require(set(limits) == set(campaign.LIMITS) and row["limits"] == expected_limits,
                  "Changed comparator or paired allocation")
-        _require(0 < limits["call_limit"] <= 12 and 0 < limits["input_token_limit"] <= 200_000
-                 and 0 < limits["output_tokens_per_call"] <= 4000
-                 and 0 < limits["total_output_token_limit"] <= 48_000
-                 and 0 < limits["cost_limit_usd"] <= 4, "Exceeded frozen per-slot ceilings")
-        price = pricing["models"].get(row["model"])
-        model_names.add(row["model"])
-        _require(isinstance(price, dict) and set(price) == set(campaign.LIMITS[-2:])
-                 and all(type(price[key]) in (int, float) and isfinite(price[key])
-                         and price[key] > 0 and price[key] == limits[key]
-                         for key in campaign.LIMITS[-2:]), "Unknown or mismatched price rates")
+        campaign.freeze_campaign(
+            [{"slot_id": identifier, "kind": "paired", "binding_sha256": row["sha256"],
+              "limits": limits}],
+            total_cost_nanos=4_000_000_000, total_calls=12,
+            total_input=200_000, total_output=48_000,
+        )
+        _require(0 < limits["output_tokens_per_call"] <= 4000, "Exceeded per-call output ceiling")
         controls = freeze({key: row[key] for key in (
             "model", "reasoning_effort", "controls_sha256", "base_limits",
         )})
         _require(case_controls.setdefault(slot["case_key"], controls) == controls,
                  "Unmatched model, effort, settings or resource ceiling across case arms")
-    _require(set(pricing["models"]) == model_names, "Unexpected model pricing inventory")
-    review_plan = artifacts["review_plan"]
-    _require(isinstance(review_plan, dict) and set(review_plan) == {
-        "version", "protocol_sha256", "reviewers", "slots", "provider_mode",
-    } and review_plan["version"] == "rq-live-human-review-v1"
-        and review_plan["protocol_sha256"] == protocol["sha256"]
-        and review_plan["provider_mode"] == "human_only"
-        and isinstance(review_plan["reviewers"], list)
-        and all(isinstance(x, str) and bool(x.strip()) for x in review_plan["reviewers"])
-        and len(set(review_plan["reviewers"])) == len(review_plan["reviewers"]) >= 2
-        and isinstance(review_plan["slots"], dict) and set(review_plan["slots"]) == set(reviews)
-        and bool(reviews), "Invalid independent human review allocation")
-    for identifier, allocation in reviews.items():
-        row = review_plan["slots"][identifier]
-        _require(isinstance(row, dict) and set(row) == {"binding_sha256", "reviewer_id"}
-                 and row["binding_sha256"] == allocation["binding_sha256"]
-                 and row["reviewer_id"] in review_plan["reviewers"], "Changed reviewer allocation")
+
+
+def _validate_local_manifest(binding: Record, journal: Path, validation: Record) -> None:
+    """Verify actual local bytes/checkout and complete roster before any claim."""
+    manifest, artifacts = local.load_authorization(
+        journal.parent, Path(__file__).resolve().parents[2], "authorization.json",
+        validation["expected_authorization_sha256"],
+    )
+    local.validate_protocol(manifest, artifacts)
+    _require(manifest == json.loads(validation["authorization_bytes"])
+             and artifacts["protocol"] == validation["protocol"]
+             and artifacts["cases"] == validation["cases"]
+             and artifacts["snapshots"] == validation["snapshots"]
+             and artifacts["campaign"] == validation["campaign_plan"],
+             "Runner inputs differ from independently retained local manifest")
+    _validate_binding_roster(manifest, artifacts, journal, binding)
 
 
 async def _prepare_context(
@@ -617,7 +573,7 @@ async def _prepare_context(
         "plan": validation["campaign_plan"],
         "plan_sha256": validation["expected_campaign_sha256"],
         "authorization_sha256": validation["expected_authorization_sha256"],
-        "receipts": [], "capture_failed": False,
+        "receipts": [], "receipt_status": {}, "capture_failed": False,
         "preview": validation["preview"], "history_projection": validation["history_projection"],
         "history_sha256": validation["expected_history_sha256"],
         "access": validation["access"], "history_inventory": validation["history_inventory"],
@@ -647,6 +603,21 @@ def _reconcile(state: Record, ledger: Record) -> Record:
     if state["capture_failed"]:
         campaign.stop_campaign(*_campaign_args(state, ledger))
     return campaign.reconcile_slot(*_campaign_args(state, ledger), receipts)
+
+
+def _terminal_evidence(state: Record, files: Record) -> Record:
+    binding = state["binding"]
+    return {
+        "slot_id": binding["slot_id"], "physical_slot_id": binding["physical_slot_id"],
+        "binding_sha256": binding["sha256"], "authorization_sha256": state["authorization_sha256"],
+        "campaign_sha256": state["plan_sha256"], "case_sha256": binding["case_sha256"],
+        "files": {"binding.json": _record_digest(binding), **files},
+        "receipts": {
+            row["call_id"]: {"sha256": row["sha256"],
+                             "http_status": state["receipt_status"][row["call_id"]]}
+            for row in state["receipts"]
+        },
+    }
 
 
 def _stop(state: Record, ledger: Record) -> None:
@@ -745,6 +716,10 @@ async def run_unaided_slot(
                 "version": "rq-live-unaided-v1", "binding_sha256": binding["sha256"],
                 "receipt_sha256": hashlib.sha256(raw).hexdigest(),
                 "status": receipt.get("status"), "ledger": ledger, "accounting": accounting,
+                "evidence": _terminal_evidence(state, {
+                    "request.json": hashlib.sha256(wire).hexdigest(),
+                    "terminal-ledger.json": _record_digest(ledger),
+                }),
                 "scientific_result_accepted": False,
             }
             _write_record(directory / "result.json", result)
@@ -894,6 +869,10 @@ async def run_paired_slot(
                 "binding_sha256": binding["sha256"],
                 "registered_accounting": accounting,
                 "campaign_accounting": allocation,
+                "evidence": _terminal_evidence(state, {
+                    "queued.json": _record_digest(queued),
+                    "terminal.json": _record_digest(terminal),
+                }),
                 "scientific_result_accepted": False,
             }
             _write_record(directory / "result.json", result)
@@ -910,6 +889,122 @@ async def run_paired_slot(
                 pass
             _stop(state, ledger)
             raise
+
+
+def bind_terminal_live_result(
+    directory: Path, *, expected_result_sha256: str, expected_authorization_sha256: str,
+) -> Record:
+    """Read a real terminal slot for local independent scientific review.
+
+    The expected result and authorization hashes must be independently retained.
+    No dispatch, new claim, settlement, scientific adjudication or public export.
+    Missing/uncertain evidence is not a valid completed scientific observation.
+    """
+    from sigma.rq_matched_runs import account_registered_arm
+
+    _private_directory(directory)
+    journal = directory.parent / "campaign-journal.json"
+    result = local._json(local.read_artifact(directory, "result.json", expected_result_sha256))
+    evidence = result["evidence"]
+    manifest, artifacts = local.load_authorization(
+        directory.parent, Path(__file__).resolve().parents[2], "authorization.json",
+        expected_authorization_sha256,
+    )
+    local.validate_protocol(manifest, artifacts)
+    binding = artifacts["bindings"][directory.name]
+    _validate_binding_roster(manifest, artifacts, journal, binding)
+    _require(
+        evidence["slot_id"] == directory.name == binding["slot_id"]
+        and evidence["physical_slot_id"] == binding["physical_slot_id"]
+        and evidence["binding_sha256"] == result["binding_sha256"] == binding["sha256"]
+        and evidence["authorization_sha256"] == expected_authorization_sha256
+        and evidence["campaign_sha256"] == manifest["campaign_sha256"]
+        and evidence["case_sha256"] == binding["case_sha256"]
+        and result["scientific_result_accepted"] is False,
+        "Result identity differs from frozen allocation",
+    )
+    files = evidence["files"]
+    def raw_file(name: str) -> bytes:
+        return local.read_artifact(directory, name, files[name])
+
+    _require(local._json(raw_file("binding.json")) == binding, "Changed saved binding")
+    paired = binding["arm"] != "unaided_single_model"
+    if paired:
+        _require(set(files) == {"binding.json", "queued.json", "terminal.json"}
+                 and result["version"] == "rq-live-paired-v1", "Invalid paired evidence files")
+        queued = local._json(raw_file("queued.json"))
+        terminal = local._json(raw_file("terminal.json"))
+        marker = bounded.validate_saved_arm(terminal, binding["project_path"], check_deadline=False)
+        _require(marker["slot_id"] == binding["physical_slot_id"]
+                 and marker["live_binding_sha256"] == binding["sha256"]
+                 and marker["manifest_digest"] == expected_authorization_sha256,
+                 "Changed actual registered live run")
+        _verify_profile(binding["arm"], queued, binding["verification_dependency_version"])
+        _verify_profile(binding["arm"], terminal, binding["verification_dependency_version"])
+        registered = account_registered_arm(queued, terminal, expected_marker_digest=marker["admission_digest"])
+        _require(registered == result["registered_accounting"], "Changed registered accounting")
+        ledger = terminal["hard_budget_ledger"]
+        output = terminal
+        accounting = result["campaign_accounting"]
+        completed = terminal["status"] in {"ended", "completed"} and bool(terminal["artifacts"])
+    else:
+        _require(set(files) == {"binding.json", "request.json", "terminal-ledger.json"}
+                 and result["version"] == "rq-live-unaided-v1", "Invalid comparator evidence files")
+        ledger = local._json(raw_file("terminal-ledger.json"))
+        _require(ledger == result["ledger"] and len(ledger["calls"]) == 1,
+                 "Changed comparator terminal ledger")
+        call = ledger["calls"][0]
+        _require(call["call_id"] == binding["slot_id"] + ":unaided"
+                 and call["purpose"] == "unaided_single_model"
+                 and hashlib.sha256(raw_file("request.json")).hexdigest() == call["request_body_sha256"],
+                 "Changed exact comparator request")
+        accounting = result["accounting"]
+        output = None
+        completed = False
+    plan = artifacts["campaign"]
+    digest = manifest["campaign_sha256"]
+    # The existing campaign owner is the authoritative ledger/receipt validator;
+    # read the exact claim under its lock, then reuse its canonical accounting.
+    campaign._slot(plan, binding["slot_id"], binding["sha256"], ledger)
+    with campaign._locked(journal):
+        claim = deepcopy(campaign._read(journal, digest, plan)["claims"][binding["slot_id"]])
+    _require(claim["terminal"] is True and claim["accounting"] == accounting
+             and claim["binding_sha256"] == binding["sha256"], "Unclosed or changed campaign claim")
+    campaign._checkpoint(claim, ledger)
+    _require(set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]}
+             and set(evidence["receipts"]) == set(claim["captures"]), "Incomplete capture inventory")
+    receipts = []
+    for call_id, info in evidence["receipts"].items():
+        captured = claim["captures"][call_id]
+        _require(info == {key: captured[key] for key in ("sha256", "http_status")},
+                 "Changed capture-time identity")
+        name = hashlib.sha256(call_id.encode()).hexdigest()
+        raw = local.read_artifact(directory, name + ".response", info["sha256"])
+        meta = {"call_id": call_id, **info}
+        _require(local._json(local.read_artifact(directory, name + ".receipt.json", _record_digest(meta))) == meta,
+                 "Changed captured receipt metadata")
+        if any(row["call_id"] == call_id and row["status"] == "settled" for row in ledger["calls"]):
+            receipts.append({"call_id": call_id, "raw": raw, "sha256": info["sha256"]})
+        if not paired:
+            _require(call_id == ledger["calls"][0]["call_id"] and info["sha256"] == result["receipt_sha256"],
+                     "Comparator receipt differs from its actual call")
+            output = local._json(raw)
+            _require(output.get("model") == binding["model"] and output.get("status") == result["status"],
+                     "Comparator result differs from provider receipt")
+            completed = output.get("status") == "completed"
+    rebuilt, identities = campaign._receipt_accounting(ledger, receipts, claim["captures"])
+    _require(rebuilt == accounting and identities == claim["receipt_ids"], "Changed terminal receipt accounting")
+    eligible = (completed and rebuilt["reported_tokens"] is not None and not rebuilt["budget_exceeded"])
+    body = {
+        "version": "rq-live-terminal-review-input-v1", "slot_id": binding["slot_id"],
+        "physical_slot_id": binding["physical_slot_id"], "case_sha256": binding["case_sha256"],
+        "binding_sha256": binding["sha256"], "result_sha256": expected_result_sha256,
+        "authorization_sha256": expected_authorization_sha256, "campaign_sha256": digest,
+        "output_sha256": freeze({"output": output}), "accounting": rebuilt,
+        "review_eligible": eligible, "scientific_result_accepted": False,
+        "receipt_custody_authenticated": False,
+    }
+    return {"binding": {**body, "sha256": freeze(body)}, "private_output": output}
 
 
 def validate_live_restore_context(

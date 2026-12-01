@@ -257,13 +257,13 @@ def _read(path: Path, digest: str, plan: Record) -> Record:
             and set(claim["captures"]) <= set(claim["reservations"])
             and all(
                 isinstance(value, dict)
-                and set(value)
-                == {"sha256", "http_status", "identity_sha256", "usage"}
+                and set(value) == {"sha256", "http_status", "identity_sha256", "usage"}
                 and _digest(value["sha256"])
                 and type(value["http_status"]) is int
                 and 100 <= value["http_status"] <= 599
                 and (
-                    value["identity_sha256"] is None and value["usage"] is None
+                    value["identity_sha256"] is None
+                    and value["usage"] is None
                     or _digest(value["identity_sha256"])
                     and isinstance(value["usage"], dict)
                     and set(value["usage"]) == {"input_tokens", "output_tokens"}
@@ -441,22 +441,29 @@ def _checkpoint(claim: Record, ledger: Record) -> None:
         capture = claim["captures"].get(identifier)
         if status in {"settled", "rejected"}:
             _require(
-                all(type(row.get(key)) is int and row[key] >= 0
-                    for key in ("input_tokens", "output_tokens")),
+                all(
+                    type(row.get(key)) is int and row[key] >= 0
+                    for key in ("input_tokens", "output_tokens")
+                ),
                 "Invalid settled usage",
             )
             inp, out = row["input_tokens"], row["output_tokens"]
             if status == "rejected":
                 _require(
-                    not inp and not out
+                    not inp
+                    and not out
                     and not (isinstance(capture, dict) and capture["http_status"] == 200),
                     "Rejected call contradicts captured response or usage",
                 )
         else:
             _require(
-                status in {
-                    "reserved", "unknown", "unknown_supervisor_abandoned",
-                    "unknown_compiler_abandoned", "unknown_curation_abandoned",
+                status
+                in {
+                    "reserved",
+                    "unknown",
+                    "unknown_supervisor_abandoned",
+                    "unknown_compiler_abandoned",
+                    "unknown_curation_abandoned",
                 },
                 "Invalid liability status",
             )
@@ -574,9 +581,7 @@ def capture_slot_receipt(
                 }
                 _require(identity_sha256 not in previous, "Duplicate captured provider response")
                 capture["identity_sha256"] = identity_sha256
-                capture["usage"] = {
-                    key: usage[key] for key in ("input_tokens", "output_tokens")
-                }
+                capture["usage"] = {key: usage[key] for key in ("input_tokens", "output_tokens")}
                 reservation = claim["reservations"][call_id]
                 if (
                     usage["input_tokens"] > reservation["input_token_bound"]
@@ -922,9 +927,15 @@ def reconcile_human_review(
                 isinstance(proof, dict)
                 and set(proof)
                 == {
-                    "version", "slot_id", "binding_sha256", "reviewer_id",
-                    "review_sha256", "provider_calls", "provider_input_tokens",
-                    "provider_output_tokens", "provider_cost_nanos",
+                    "version",
+                    "slot_id",
+                    "binding_sha256",
+                    "reviewer_id",
+                    "review_sha256",
+                    "provider_calls",
+                    "provider_input_tokens",
+                    "provider_output_tokens",
+                    "provider_cost_nanos",
                 }
                 and proof["version"] == "rq-human-review-zero-provider-v1"
                 and proof["slot_id"] == slot_id
@@ -935,8 +946,10 @@ def reconcile_human_review(
                 and all(
                     type(proof[key]) is int and proof[key] == 0
                     for key in (
-                        "provider_calls", "provider_input_tokens",
-                        "provider_output_tokens", "provider_cost_nanos",
+                        "provider_calls",
+                        "provider_input_tokens",
+                        "provider_output_tokens",
+                        "provider_cost_nanos",
                     )
                 ),
                 "Unknown, unallocated or model-assisted review cannot be recorded as zero",

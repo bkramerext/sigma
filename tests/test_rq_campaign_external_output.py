@@ -26,9 +26,15 @@ class CumulativeExternalOutputTests(unittest.TestCase):
         result = {
             "hard_budget_ledger": ledger,
             "calls_used": 1,
-            "steps": [{"id": "role", "role": "investigator", "provider_response_id": "role-receipt"}],
+            "steps": [
+                {"id": "role", "role": "investigator", "provider_response_id": "role-receipt"}
+            ],
         }
-        run = {"sha256": "a" * 64, "usage": {"reported_total_tokens": None}, "budget_exceeded": False}
+        run = {
+            "sha256": "a" * 64,
+            "usage": {"reported_total_tokens": None},
+            "budget_exceeded": False,
+        }
         for held, exceeded in ((12, False), (16, True)):
             with self.subTest(held=held):
                 overhead: dict[str, Any] = {
