@@ -68,6 +68,7 @@
 }
 .session-log-page .session-transcript-entry {
   box-sizing: border-box;
+  display: block;
   min-width: 0;
   max-width: 100%;
   margin: 0;
@@ -89,10 +90,13 @@
 .session-log-page .session-transcript-entry .chat-disclosure-button {
   box-sizing: border-box;
   display: inline-flex;
-  /* The role column contains only the role, not provenance metadata. */
-  flex: 0 0 116px;
-  width: 116px;
-  white-space: nowrap;
+  /* Keep the usual column, but allow the actual role glyphs to determine
+     its minimum content width when fonts or browser zoom differ. */
+  flex: 0 1 auto;
+  width: max-content;
+  min-width: min(116px, 100%);
+  max-width: 100%;
+  white-space: normal;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
@@ -111,10 +115,11 @@
 /* A per-turn shared column sized to the Co-investigator label, without
    adding extra space before Markdown compared with the normal Investigator row. */
 .session-log-page .session-transcript-turn.is-brainstorm-turn .chat-disclosure-button {
-  flex-basis: 140px;
-  width: 140px;
+  min-width: min(140px, 100%);
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: inherit;
   font-size: .86rem;
 }
@@ -129,8 +134,10 @@
   overflow-wrap: anywhere;
 }
 .session-log-page .session-transcript-entry-metadata {
+  box-sizing: border-box;
   display: block;
   min-width: 0;
+  max-width: calc(100% - 24px);
   margin: 1px 0 5px 24px;
   color: #a69d92;
   font: 12px/1.45 Inter, ui-sans-serif, system-ui, sans-serif;

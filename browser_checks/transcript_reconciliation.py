@@ -220,7 +220,9 @@ def main():
             }"""
         )
         expect(page).to_have_title("Presentation, Session 3")
-        raw = page.locator('[data-transcript-entry="raw-response-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-89"]')
+        raw = page.locator(
+            '[data-transcript-entry="raw-response-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-89"]'
+        )
         saved = page.locator('[data-transcript-entry="saved-12345678-1234-1234-1234-123456789abc"]')
         pending = page.locator('[data-transcript-entry="pending-pending-request"]')
         review = page.locator('[data-transcript-entry="raw-event-91"]')
@@ -256,7 +258,7 @@ def main():
             expect(metadata).to_be_visible()
             # The metadata starts below the disclosure/actions, never inside
             # the fixed-width role column or overlapping an action.
-            assert raw.evaluate(
+            geometry = raw.evaluate(
                 """node => {
                     const heading = node.querySelector('.session-transcript-entry-heading');
                     const button = heading.querySelector('.chat-disclosure-button');
@@ -266,10 +268,25 @@ def main():
                     const [b, m, c, t, h] = [button, markdown, copy, meta, heading]
                         .map(element => element.getBoundingClientRect());
                     const label = button.querySelector('strong').getBoundingClientRect();
-                    return label.right <= b.right && b.right <= m.left && m.right <= c.left
-                        && t.top >= h.bottom && t.right <= node.getBoundingClientRect().right + 1;
+                    const row = node.getBoundingClientRect();
+                    // Wrapping is permitted only when the available width
+                    // cannot fit the three controls. In either layout, no
+                    // control or label can intersect another or escape the row.
+                    const intersects = (a, z) =>
+                        a.left < z.right && z.left < a.right
+                        && a.top < z.bottom && z.top < a.bottom;
+                    const fits = b.width + m.width + c.width + 12 <= h.width;
+                    const inside = r => r.left >= row.left - 1 && r.right <= row.right + 1;
+                    const valid = label.right <= b.right + 1 && label.left >= b.left - 1
+                        && !intersects(b, m) && !intersects(b, c) && !intersects(m, c)
+                        && !intersects(label, m) && !intersects(label, c)
+                        && (!fits || (b.right <= m.left && m.right <= c.left))
+                        && t.top >= h.bottom - 1
+                        && [b, m, c, t].every(inside);
+                    return {valid, viewport: innerWidth, b, m, c, t, h, label, row};
                 }"""
             )
+            assert geometry["valid"], geometry
         disclosure.focus()
         disclosure.press("Enter")
         expect(disclosure).to_have_attribute("aria-expanded", "true")
@@ -290,7 +307,9 @@ def main():
         expect(metadata).to_be_visible()
         assert page.evaluate("window.transcriptFixture.conversions") == 1
         browser.close()
-    print("PASS provider-free transcript navigation, stale async guards, Markdown and metadata layout")
+    print(
+        "PASS provider-free transcript navigation, stale async guards, Markdown and metadata layout"
+    )
 
 
 if __name__ == "__main__":
