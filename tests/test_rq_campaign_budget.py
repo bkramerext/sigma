@@ -569,6 +569,35 @@ class CampaignTests(unittest.TestCase):
                 live.gate_live_dispatch(record, "sibling")
         self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
 
+    def test_public_human_review_reader_revalidates_exact_accounting(self):
+        ledger = self.ready_review()
+        proof = self.human_attestation()
+        args = self.args(3, ledger)
+        kwargs = {
+            "attestation_bytes": proof,
+            "expected_attestation_sha256": hashlib.sha256(proof).hexdigest(),
+            "review_bytes": b"independent review",
+            "expected_review_sha256": hashlib.sha256(b"independent review").hexdigest(),
+            "expected_reviewer_id": "independent-human",
+        }
+        with self.assertRaises(BudgetExceeded):
+            campaign.read_reconciled_human_review(*args, **kwargs)
+        expected = campaign.reconcile_human_review(*args, **kwargs)
+        before = self.path.read_bytes()
+        self.assertEqual(campaign.read_reconciled_human_review(*args, **kwargs), expected)
+        with self.assertRaises(BudgetExceeded):
+            campaign.read_reconciled_human_review(
+                *args, **{**kwargs, "expected_reviewer_id": "other"}
+            )
+        self.assertEqual(self.path.read_bytes(), before)
+        state = json.loads(before)
+        state["claims"]["3"]["accounting"]["held_tokens"] = 10
+        self.path.write_text(json.dumps(state))
+        changed = self.path.read_bytes()
+        with self.assertRaises(BudgetExceeded):
+            campaign.read_reconciled_human_review(*args, **kwargs)
+        self.assertEqual(self.path.read_bytes(), changed)
+
     def test_binding_and_ledger_drift(self):
         ledger = self.ledger()
         ledger["total_output_token_limit"] = 33

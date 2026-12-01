@@ -8,6 +8,7 @@ The live registry owner must separately enforce actual consent and resources.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 from math import isfinite, sqrt
 from pathlib import Path
 from statistics import mean, stdev
@@ -565,3 +566,370 @@ def read_reconciled_case_accounting(
     return read_reconciled_slot(
         path, plan, expected_campaign_sha256, slot_id, binding_sha256, ledger, receipts
     )
+
+
+def _elapsed_to_supported_finding(
+    record: dict[str, Any], statuses: dict[str, str]
+) -> float | None:
+    """Use only actual saved timestamps of independently adjudicated advances."""
+    try:
+        start = datetime.fromisoformat(record["started_at"])
+        end = datetime.fromisoformat(record["updated_at"])
+        if start.tzinfo is None or end.tzinfo is None or end < start:
+            return None
+        supported = {key for key, status in statuses.items() if status == "supported"}
+        if not supported:
+            return None
+        times: dict[str, float] = {}
+        for finding in record["artifacts"]:
+            identifier = finding["id"]
+            if identifier not in supported:
+                continue
+            committed = datetime.fromisoformat(finding["created_at"])
+            if (
+                identifier in times
+                or committed.tzinfo is None
+                or not start <= committed <= end
+            ):
+                return None
+            times[identifier] = (committed - start).total_seconds()
+        return min(times.values()) if set(times) == supported else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def paired_adjudication_diagnostics(
+    case: dict[str, Any], record: dict[str, Any], bound_review: dict[str, Any]
+) -> dict[str, Any]:
+    """Reuse case adjudication, not a second evaluator.
+
+    This helper consumes the independently validated review from the live
+    packet binder. It does not authenticate the reviewer or packet itself.
+    """
+    from sigma.rq_case_adjudication import adjudicate
+
+    adjudication = adjudicate(case, record, bound_review)
+    return {
+        "adjudication": adjudication,
+        "time_to_first_supported_advance_seconds": (
+            _elapsed_to_supported_finding(record, adjudication["status_by_finding"])
+            if adjudication["adjudication_complete"]
+            else None
+        ),
+        "review_identity_authenticated_here": False,
+    }
+
+
+def read_live_slot_diagnostics(
+    directory: Path,
+    *,
+    expected_result_sha256: str,
+    expected_authorization_sha256: str,
+    expected_campaign_sha256: str,
+    protocol: dict[str, Any],
+    expected_protocol_sha256: str,
+    phase: str,
+    cases: dict[str, dict[str, Any]],
+    snapshots: dict[str, str] | None,
+    reviewer_seed: int,
+) -> dict[str, Any]:
+    """Join actual terminal/receipt verification to a preregistered slot.
+
+    No review is inferred from successful completion. A failed/unknown or
+    unreviewed run never produces a scientific advance count. This private
+    diagnostic returns no actual scientific text, identity, path or receipt.
+    """
+    from sigma.rq_live_calibration import bind_terminal_live_result
+    from sigma.rq_matched_runs import _process_diagnostics, _wire_diagnostics
+
+    rebuilt = freeze_case_protocol(phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed)
+    if rebuilt != protocol or rebuilt["sha256"] != expected_protocol_sha256:
+        raise ValueError("Changed diagnostic protocol")
+    slots = [row for row in rebuilt["slots"] if row["slot_id"] == directory.name]
+    if len(slots) != 1:
+        raise ValueError("Unknown diagnostic slot")
+    slot = slots[0]
+    bound = bind_terminal_live_result(
+        directory,
+        expected_result_sha256=expected_result_sha256,
+        expected_authorization_sha256=expected_authorization_sha256,
+    )
+    terminal = bound["binding"]
+    if (
+        terminal["version"] != "rq-live-terminal-review-input-v1"
+        or terminal["slot_id"] != slot["slot_id"]
+        or terminal["case_sha256"] != slot["case_sha256"]
+        or terminal["campaign_sha256"] != expected_campaign_sha256
+        or terminal["authorization_sha256"] != expected_authorization_sha256
+        or terminal["result_sha256"] != expected_result_sha256
+        or terminal["scientific_result_accepted"] is not False
+    ):
+        raise ValueError("Terminal evidence differs from frozen diagnostic slot")
+    record = bound["private_output"]
+    process: dict[str, Any] | None = None
+    wire: dict[str, Any] | None = None
+    overhead: dict[str, Any] | None = None
+    if slot["arm"] != "unaided_single_model" and isinstance(record, dict):
+        process_full = _process_diagnostics(record)
+        process = {
+            "repeated_reported_blocked_or_stalled": process_full[
+                "repeated_reported_blocked_or_stalled"
+            ],
+            "distinct_exact_method_texts": process_full["distinct_exact_method_texts"],
+            "coordinator_decision_count": sum(process_full["coordinator_decisions"].values()),
+            "scheduler_state_count": sum(process_full["saved_scheduler_states"].values()),
+            "reported_opportunity_count": sum(process_full["selected_opportunity_modes"].values()),
+        }
+        ledger = record["hard_budget_ledger"]
+        wire_full = _wire_diagnostics(record, ledger["output_tokens_per_call"])
+        # Drop raw per-call identities and text; preserve numerical/aggregate
+        # diagnostic evidence without exposing the private output.
+        wire = {
+            "all_dispatch_caps_observed": wire_full["all_dispatch_caps_observed"],
+            "role_context_bytes": wire_full["role_context_bytes"],
+            "role_context_attempts_observed": wire_full["role_context_attempts_observed"],
+            "retrieval_outcome_count": sum(wire_full["retrieval_outcome_occurrences"].values()),
+            "unverified_dispatch_count": len(wire_full["unverified_dispatch_output_cap_ids"]),
+            "dispatch_overrun_count": len(wire_full["dispatch_caps_above_reservation"]),
+        }
+        overhead = {}
+        for row in ledger["calls"]:
+            purpose = row.get("purpose")
+            if purpose not in {"role", "supervisor", "obligation_curation"}:
+                purpose = "unknown"
+            group = overhead.setdefault(purpose, {"calls": 0, "known_tokens": 0})
+            group["calls"] += 1
+            if row["status"] == "settled":
+                group["known_tokens"] += row["input_tokens"] + row["output_tokens"]
+    # No trustworthy comparator wall clock is supplied by the current
+    # terminal binder. A provider creation time is not dispatch-to-result time.
+    return {
+        "slot_id": slot["slot_id"],
+        "terminal_review_eligible": terminal["review_eligible"],
+        "reported_tokens": terminal["accounting"]["reported_tokens"],
+        "equivalent_cost_usd": terminal["accounting"]["equivalent_cost_usd"],
+        "process_diagnostics": process,
+        "wire_diagnostics": wire,
+        "internal_overhead_by_purpose": overhead,
+        "time_to_first_supported_advance_seconds": None,
+        "independent_review_overhead_verified": False,
+        "scientific_advance_count": None,
+        "primary_rates_verified": False,
+    }
+
+
+def read_live_campaign_diagnostics(
+    root: Path,
+    *,
+    expected_result_sha256_by_slot: dict[str, str],
+    expected_authorization_sha256: str,
+    expected_campaign_sha256: str,
+    protocol: dict[str, Any],
+    expected_protocol_sha256: str,
+    phase: str,
+    cases: dict[str, dict[str, Any]],
+    snapshots: dict[str, str] | None,
+    reviewer_seed: int,
+) -> dict[str, Any]:
+    """Read every planned slot; absence is explicit, changed evidence is rejected."""
+    rebuilt = freeze_case_protocol(phase, cases, snapshots=snapshots, reviewer_seed=reviewer_seed)
+    if rebuilt != protocol or rebuilt["sha256"] != expected_protocol_sha256:
+        raise ValueError("Changed campaign diagnostic protocol")
+    if (
+        not root.is_absolute()
+        or root.resolve() != root
+        or not root.is_dir()
+        or not _digest(expected_authorization_sha256)
+        or not _digest(expected_campaign_sha256)
+    ):
+        raise ValueError("Invalid private campaign diagnostic root or commitment")
+    slots = {row["slot_id"] for row in rebuilt["slots"]}
+    if (
+        not set(expected_result_sha256_by_slot) <= slots
+        or any(not _digest(value) for value in expected_result_sha256_by_slot.values())
+        or len(set(expected_result_sha256_by_slot.values())) != len(expected_result_sha256_by_slot)
+    ):
+        raise ValueError("Unknown or reused terminal result commitment")
+    rows = []
+    for slot in rebuilt["slots"]:
+        identifier = slot["slot_id"]
+        expected = expected_result_sha256_by_slot.get(identifier)
+        diagnostic = (
+            read_live_slot_diagnostics(
+                root / identifier,
+                expected_result_sha256=expected,
+                expected_authorization_sha256=expected_authorization_sha256,
+                expected_campaign_sha256=expected_campaign_sha256,
+                protocol=protocol,
+                expected_protocol_sha256=expected_protocol_sha256,
+                phase=phase,
+                cases=cases,
+                snapshots=snapshots,
+                reviewer_seed=reviewer_seed,
+            )
+            if expected is not None
+            else None
+        )
+        rows.append(
+            {
+                "slot_id": identifier,
+                "case_key": slot["case_key"],
+                "block": slot["block"],
+                "arm": slot["arm"],
+                "contrast": slot.get("contrast", phase),
+                "diagnostic": diagnostic,
+                "status": "terminal_bound" if diagnostic is not None else "missing_or_unbound",
+            }
+        )
+    return {
+        "protocol_sha256": expected_protocol_sha256,
+        "planned_slots": len(rows),
+        "bound_slots": len(expected_result_sha256_by_slot),
+        "missing_or_unbound_slots": len(rows) - len(expected_result_sha256_by_slot),
+        "slots": rows,
+        "independent_review_overhead_verified": False,
+        "primary_rates_verified": False,
+        "confirmatory_eligible": False,
+    }
+
+
+def read_live_scientific_report(
+    root: Path,
+    *,
+    expected_authorization_sha256: str,
+    expected_result_sha256_by_slot: dict[str, str],
+    review_inputs_by_slot: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, Any]:
+    """Rebuild actual local terminal and settled review evidence, never dispatch.
+
+    Each review reference contains only independently retained packet/review/
+    attestation commitments and local filenames. Missing review, disagreement,
+    or unresolved validity remains explicit. No caller-supplied scientific scores.
+    """
+    from sigma import rq_local_empirical as local
+    from sigma.rq_live_review import read_live_review, review_agreement, validate_review_allocations
+
+    manifest, artifacts = local.load_authorization(
+        root, Path(__file__).resolve().parents[2], "authorization.json",
+        expected_authorization_sha256,
+    )
+    local.validate_protocol(manifest, artifacts)
+    protocol = artifacts["protocol"]
+    assignments = validate_review_allocations(protocol, artifacts["review_plan"])
+    if not set(review_inputs_by_slot) <= set(expected_result_sha256_by_slot):
+        raise ValueError("Review without an independently retained terminal result")
+    diagnostic = read_live_campaign_diagnostics(
+        root,
+        expected_result_sha256_by_slot=expected_result_sha256_by_slot,
+        expected_authorization_sha256=expected_authorization_sha256,
+        expected_campaign_sha256=manifest["campaign_sha256"],
+        protocol=protocol,
+        expected_protocol_sha256=manifest["protocol_sha256"],
+        phase=protocol["phase"],
+        cases=artifacts["cases"],
+        snapshots=artifacts["snapshots"],
+        reviewer_seed=protocol["reviewer_seed"],
+    )
+    observations = []
+    accounts = {}
+    review_hashes: set[str] = set()
+    rows = []
+    for slot in protocol["slots"]:
+        identifier = slot["slot_id"]
+        positions = review_inputs_by_slot.get(identifier, {})
+        assigned = assignments[identifier]
+        if not set(positions) <= set(assigned):
+            raise ValueError("Unassigned reviewer position")
+        reviews = {}
+        for position, reference in positions.items():
+            if set(reference) != {
+                "independently_approved_packet_sha256",
+                "review_name",
+                "expected_review_sha256",
+                "attestation_name",
+                "expected_attestation_sha256",
+            }:
+                raise ValueError("Expected only private review artifact references")
+            review = read_live_review(
+                root / identifier,
+                expected_result_sha256=expected_result_sha256_by_slot[identifier],
+                expected_authorization_sha256=expected_authorization_sha256,
+                position=position,
+                **reference,
+            )
+            terminal = review["terminal_binding"]
+            if (
+                terminal["slot_id"] != identifier
+                or terminal["case_sha256"] != slot["case_sha256"]
+                or terminal["campaign_sha256"] != manifest["campaign_sha256"]
+                or terminal["authorization_sha256"] != expected_authorization_sha256
+                or terminal["result_sha256"] != expected_result_sha256_by_slot[identifier]
+                or terminal["review_eligible"] is not True
+                or review["case_sha256"] != slot["case_sha256"]
+                or review["review_sha256"] in review_hashes
+                or review["review_position"] != position
+                or review["review_allocation_sha256"] != assigned[position]["binding_sha256"]
+            ):
+                raise ValueError("Review not bound to exact eligible terminal slot")
+            review_hashes.add(review["review_sha256"])
+            reviews[position] = review
+        agreement = (
+            review_agreement(reviews["primary"], reviews["secondary"])
+            if set(reviews) == {"primary", "secondary"}
+            else None
+        )
+        complete_positions = set(reviews) == set(assigned)
+        primary = reviews.get("primary")
+        usable = (
+            primary is not None
+            and complete_positions
+            and (agreement is None or agreement["adjudication_required"] is False)
+        )
+        if usable and primary is not None:
+            # RED/INDIGO bind actual saved output and independently retained
+            # review artifacts. Current INDIGO reports unresolved validity as
+            # None; the metric layer therefore suppresses normalized rates.
+            observations.append(
+                {
+                    "slot_id": identifier,
+                    "report_sha256": primary["review_sha256"],
+                    "advance_count": primary["advance_count"],
+                    "full_success": primary["full_success"],
+                    "validity_regression": primary["validity_regression"],
+                }
+            )
+            accounts[identifier] = primary["terminal_binding"]["accounting"]
+        rows.append(
+            {
+                "slot_id": identifier,
+                "expected_review_count": len(assigned),
+                "bound_review_count": len(reviews),
+                "agreement": agreement,
+                "complete_review_positions": complete_positions,
+                "advance_count": primary["advance_count"] if usable and primary else None,
+                "validity_regression": primary["validity_regression"] if usable and primary else None,
+                "time_to_first_supported_advance_seconds": None,
+                "reviewer_identity_authenticated_here": False,
+                "human_review_fees_verified": False,
+            }
+        )
+    comparison = summarize_reconciled_rates(
+        protocol,
+        manifest["protocol_sha256"],
+        phase=protocol["phase"],
+        cases=artifacts["cases"],
+        snapshots=artifacts["snapshots"],
+        reviewer_seed=protocol["reviewer_seed"],
+        observations=observations,
+        accounting_by_slot=accounts,
+    )
+    return {
+        "version": "rq-live-scientific-report-v1",
+        "protocol_sha256": manifest["protocol_sha256"],
+        "terminal_diagnostics": diagnostic,
+        "review_slots": rows,
+        "conditional_comparison": comparison,
+        "primary_rates_verified": False,
+        "independent_custody_authenticated_here": False,
+        "confirmatory_eligible": False,
+    }

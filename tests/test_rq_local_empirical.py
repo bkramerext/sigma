@@ -234,5 +234,253 @@ def check_registered_fixture_review(trial, reviewer_seed):
         fixture_agreement(**kwargs)
 
 
+class LiveReviewProjectionTests(unittest.TestCase):
+    """Exercise pure private projection separately from actual transport tests."""
+
+    def test_actual_response_shape_projection_and_review_negative_controls(self):
+        from sigma.rq_benchmarks import freeze
+        from sigma.rq_live_review import VERSION, _build_packet, _evaluate_review, review_agreement
+
+        output = {
+            "id": "private-response-id",
+            "model": "private-model-name",
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "The bound is one."}],
+                }
+            ],
+        }
+        case = {
+            "sha256": "a" * 64,
+            "objective": "Determine the bound.",
+            "advances": [{"id": "private-advance", "criterion": "Derive the bound."}],
+        }
+        terminal = {
+            "binding": {
+                "version": "rq-live-terminal-review-input-v1",
+                "review_eligible": True,
+                "scientific_result_accepted": False,
+                "case_sha256": case["sha256"],
+                "output_sha256": freeze({"output": output}),
+                "sha256": "b" * 64,
+            },
+            "private_output": output,
+        }
+        starting = {"objective": case["objective"], "prior_findings": []}
+        envelope = _build_packet(terminal, starting, case, 17)
+        packet = envelope["packet"]
+        visible = str(packet)
+        for hidden in ("private-response-id", "private-model-name", "private-advance"):
+            self.assertNotIn(hidden, visible)
+        self.assertIn("The bound is one.", visible)
+        digest = envelope["private_binding"]["packet_sha256"]
+        criterion = packet["criteria"][0]["id"]
+        evidence = packet["evidence"][0]["id"]
+        row = {
+            "finding_id": criterion,
+            "reviewer_id": "first",
+            "reviewer_kind": "human",
+            "reviewed_packet_sha256": digest,
+            "kind": "new",
+            "rigor": "supported",
+            "importance": "material",
+            "alignment": "objective",
+            "rationale": "The answer supplies the stated bound.",
+            "evidence_ids": [evidence],
+            "advance_verdict": "supported",
+        }
+        review = {
+            "version": VERSION,
+            "reviewer_id": "first",
+            "packet_sha256": digest,
+            "assessments": [row],
+        }
+        first = _evaluate_review(envelope, review, "first", 10)
+        self.assertEqual(first["advance_count"], 1)
+        self.assertIsNone(first["validity_regression"])
+        self.assertFalse(first["scientific_result_accepted"])
+        missing = _evaluate_review(
+            envelope, {**review, "reviewer_id": "second", "assessments": []}, "second", 10
+        )
+        self.assertIsNone(missing["advance_count"])
+        self.assertEqual(review_agreement(first, missing)["missing_or_unknown"], 1)
+        with self.assertRaises(ValueError):
+            review_agreement(first, first)
+        for changed in (
+            {**review, "packet_sha256": "0" * 64},
+            {**review, "reviewer_id": "foreign"},
+            {**review, "assessments": [row, row]},
+            {**review, "assessments": [{**row, "evidence_ids": ["foreign"]}]},
+            {**review, "assessments": [{**row, "reviewer_kind": "independent_evaluator"}]},
+        ):
+            with self.assertRaises(ValueError):
+                _evaluate_review(envelope, changed, "first", 10)
+        changed_terminal = deepcopy(terminal)
+        changed_terminal["private_output"]["output"][0]["content"][0]["text"] = "Changed."
+        with self.assertRaises(ValueError):
+            _build_packet(changed_terminal, starting, case, 17)
+        for bad in (
+            {"objective": case["objective"], "project_path": "/tmp/private"},
+            {"objective": case["objective"], "prior_findings": [{"text": "/home/private/file"}]},
+            {"objective": case["objective"], "prior_findings": [{"text": "api_key=secret"}]},
+        ):
+            with self.assertRaises(ValueError):
+                _build_packet(terminal, bad, case, 17)
+        with self.assertRaises(ValueError):
+            _build_packet(terminal, starting, {**case, "sha256": "0" * 64}, 17)
+
+    def test_committed_pair_science_reuses_case_adjudication(self):
+        from sigma.research_iteration import CONTRACT_VERSION
+        from sigma.rq_benchmarks import freeze
+        from sigma.rq_live_review import VERSION, _build_packet, evaluate_bound_science
+
+        investigation = {"claim": "The bound is one.", "reasoning_steps": ["Derive it."]}
+        skepticism = {"response": "The derivation supports the claim."}
+        output = {
+            "id": "private-session",
+            "project_id": "private-project",
+            "strategy_ids": ["private-strategy"],
+            "artifacts": [
+                {
+                    "id": "private-finding",
+                    "project_id": "private-project",
+                    "session_id": "private-session",
+                    "strategy_id": "private-strategy",
+                    "strategy_cycle": 1,
+                    "claim_or_question": investigation["claim"],
+                    "investigator_output": investigation,
+                    "skeptic_output": skepticism,
+                    "iteration_checkpoint": {
+                        "contract_version": CONTRACT_VERSION,
+                        "investigator_step_id": "private-investigation",
+                        "skeptic_step_id": "private-skepticism",
+                    },
+                }
+            ],
+            "steps": [
+                {
+                    "id": identifier,
+                    "strategy_id": "private-strategy",
+                    "cycle": 1,
+                    "role": role,
+                    "status": "completed",
+                    "output": value,
+                }
+                for identifier, role, value in (
+                    ("private-investigation", "investigator", investigation),
+                    ("private-skepticism", "skeptic", skepticism),
+                )
+            ],
+        }
+        case = {
+            "sha256": "a" * 64,
+            "objective": "Determine the bound.",
+            "advances": [{"id": "private-advance", "criterion": "Derive the bound."}],
+        }
+        terminal = {
+            "binding": {
+                "version": "rq-live-terminal-review-input-v1",
+                "review_eligible": True,
+                "scientific_result_accepted": False,
+                "case_sha256": case["sha256"],
+                "output_sha256": freeze({"output": output}),
+                "sha256": "b" * 64,
+            },
+            "private_output": output,
+        }
+        envelope = _build_packet(terminal, {"objective": case["objective"]}, case, 17)
+        packet = envelope["packet"]
+        self.assertNotIn("private-session", str(packet))
+        self.assertNotIn("private-finding", str(packet))
+        private = envelope["private_binding"]
+        digest = private["packet_sha256"]
+        group = packet["evidence_groups"][0]["ids"]
+        row = {
+            "finding_id": group[0],
+            "advance_id": packet["criteria"][0]["id"],
+            "advance_verdict": "supported",
+            "reviewer_id": "reviewer",
+            "reviewer_kind": "human",
+            "reviewed_packet_sha256": digest,
+            "kind": "new",
+            "rigor": "supported",
+            "importance": "material",
+            "alignment": "objective",
+            "rationale": "Both accepted steps establish the bound.",
+            "evidence_ids": group,
+        }
+        review = {
+            "version": VERSION,
+            "reviewer_id": "reviewer",
+            "packet_sha256": digest,
+            "assessments": [row],
+            "validity": {
+                "verdict": "valid",
+                "rationale": "The accepted pair supports the derivation.",
+                "evidence_ids": group,
+            },
+        }
+
+        def evaluate(value):
+            return evaluate_bound_science(
+                envelope, value, "reviewer", 12, case=case, actual_output=output
+            )
+
+        result = evaluate(review)
+        self.assertEqual(result["advance_count"], 1)
+        self.assertTrue(result["full_success"])
+        self.assertFalse(result["validity_regression"])
+        self.assertEqual(
+            result["verified_review"]["evaluation"]["evidence"][0]["finding_id"],
+            "private-finding",
+        )
+        incomplete = evaluate({**review, "assessments": []})
+        self.assertIsNone(incomplete["advance_count"])
+        self.assertIsNone(incomplete["full_success"])
+        unknown = evaluate({
+            **review,
+            "validity": {"verdict": "unknown", "rationale": "Uncertain.", "evidence_ids": []},
+        })
+        self.assertIsNone(unknown["validity_regression"])
+        self.assertIsNone(unknown["full_success"])
+        with self.assertRaises(ValueError):
+            evaluate({**review, "assessments": [{**row, "evidence_ids": group[:1]}]})
+        with self.assertRaises(ValueError):
+            evaluate({**review, "assessments": [row, row]})
+
+    def test_secondary_allocation_is_preregistered_for_entire_matched_block(self):
+        from sigma.rq_live_review import review_allocation_digest, validate_review_allocations
+
+        protocol = {
+            "sha256": "a" * 64,
+            "slots": [
+                {"slot_id": slot, "case_key": "case", "block": 1}
+                for slot in ("left", "right")
+            ],
+        }
+        review_plan = {"reviewers": ["primary", "secondary"], "slots": {}}
+        for slot in ("left", "right"):
+            for position in ("primary", "secondary"):
+                review_plan["slots"][f"{slot}-{position}"] = {
+                    "reviewer_id": position,
+                    "binding_sha256": review_allocation_digest(
+                        protocol["sha256"], slot, position, position
+                    ),
+                }
+        allocated = validate_review_allocations(protocol, review_plan)
+        self.assertEqual(set(allocated["left"]), {"primary", "secondary"})
+        missing = deepcopy(review_plan)
+        del missing["slots"]["right-secondary"]
+        with self.assertRaises(ValueError):
+            validate_review_allocations(protocol, missing)
+        swapped = deepcopy(review_plan)
+        swapped["slots"]["right-secondary"]["reviewer_id"] = "primary"
+        with self.assertRaises(ValueError):
+            validate_review_allocations(protocol, swapped)
+
+
 if __name__ == "__main__":
     unittest.main()

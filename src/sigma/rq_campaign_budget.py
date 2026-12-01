@@ -881,6 +881,84 @@ def read_reconciled_slot(
         return deepcopy(accounting)
 
 
+def _human_review_accounting(
+    slot: Record,
+    claim: Record,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+    *,
+    attestation_bytes: bytes,
+    expected_attestation_sha256: str,
+    review_bytes: bytes,
+    expected_review_sha256: str,
+    expected_reviewer_id: str,
+) -> Record:
+    _require(
+        slot["kind"] == "review"
+        and ledger["calls"] == []
+        and not ledger.get("blocked_reason")
+        and not claim["dispatched_call_ids"]
+        and type(attestation_bytes) is bytes
+        and len(attestation_bytes) <= MAX_FILE
+        and hashlib.sha256(attestation_bytes).hexdigest() == expected_attestation_sha256
+        and type(review_bytes) is bytes
+        and 0 < len(review_bytes) <= MAX_FILE
+        and hashlib.sha256(review_bytes).hexdigest() == expected_review_sha256
+        and isinstance(expected_reviewer_id, str)
+        and bool(expected_reviewer_id),
+        "Human review requires an unused allocated review slot and exact attestation",
+    )
+    proof = json.loads(attestation_bytes, object_pairs_hook=_unique)
+    _require(
+        isinstance(proof, dict)
+        and set(proof)
+        == {
+            "version",
+            "slot_id",
+            "binding_sha256",
+            "reviewer_id",
+            "review_sha256",
+            "provider_calls",
+            "provider_input_tokens",
+            "provider_output_tokens",
+            "provider_cost_nanos",
+        }
+        and proof["version"] == "rq-human-review-zero-provider-v1"
+        and proof["slot_id"] == slot_id
+        and proof["binding_sha256"] == binding_sha256
+        and isinstance(proof["reviewer_id"], str)
+        and proof["reviewer_id"] == expected_reviewer_id
+        and proof["review_sha256"] == expected_review_sha256
+        and all(
+            type(proof[key]) is int and proof[key] == 0
+            for key in (
+                "provider_calls",
+                "provider_input_tokens",
+                "provider_output_tokens",
+                "provider_cost_nanos",
+            )
+        ),
+        "Unknown, unallocated or model-assisted review cannot be recorded as zero",
+    )
+    return {
+        "calls": 0,
+        "known_tokens": 0,
+        "known_equivalent_cost_usd": 0.0,
+        "held_tokens": 0,
+        "held_equivalent_cost_usd": 0.0,
+        "reported_tokens": 0,
+        "equivalent_cost_usd": 0.0,
+        "human_review_attestation_sha256": expected_attestation_sha256,
+        "human_review_output_sha256": proof["review_sha256"],
+        "human_review_reviewer_id": expected_reviewer_id,
+        "human_review_identity_authenticated": False,
+        "human_labor_cost_accounted": False,
+        "receipt_custody_authenticated": False,
+        "budget_exceeded": False,
+    }
+
+
 def reconcile_human_review(
     path: Path,
     plan: Record,
@@ -895,10 +973,9 @@ def reconcile_human_review(
     expected_review_sha256: str,
     expected_reviewer_id: str,
 ) -> Record:
-    """Record only explicitly attested human review with zero provider usage.
+    """Record explicitly attested human review with zero provider usage.
 
-    The caller must independently authenticate reviewer identity, signature
-    and custody. Human time/fees are not represented as provider spend.
+    Identity, signature and custody authentication remain external.
     """
     _verify_plan(plan, expected_sha256)
     slot = _slot(plan, slot_id, binding_sha256, ledger)
@@ -906,76 +983,74 @@ def reconcile_human_review(
         state = _read(path, expected_sha256, plan)
         claim = _active_claim(state, slot_id, binding_sha256)
         try:
-            _require(
-                slot["kind"] == "review"
-                and not state["stopped"]
-                and ledger["calls"] == []
-                and not ledger.get("blocked_reason")
-                and not claim["dispatched_call_ids"]
-                and type(attestation_bytes) is bytes
-                and len(attestation_bytes) <= MAX_FILE
-                and hashlib.sha256(attestation_bytes).hexdigest() == expected_attestation_sha256
-                and type(review_bytes) is bytes
-                and 0 < len(review_bytes) <= MAX_FILE
-                and hashlib.sha256(review_bytes).hexdigest() == expected_review_sha256
-                and isinstance(expected_reviewer_id, str)
-                and bool(expected_reviewer_id),
-                "Human review requires an unused allocated review slot and exact attestation",
-            )
-            proof = json.loads(attestation_bytes, object_pairs_hook=_unique)
-            _require(
-                isinstance(proof, dict)
-                and set(proof)
-                == {
-                    "version",
-                    "slot_id",
-                    "binding_sha256",
-                    "reviewer_id",
-                    "review_sha256",
-                    "provider_calls",
-                    "provider_input_tokens",
-                    "provider_output_tokens",
-                    "provider_cost_nanos",
-                }
-                and proof["version"] == "rq-human-review-zero-provider-v1"
-                and proof["slot_id"] == slot_id
-                and proof["binding_sha256"] == binding_sha256
-                and isinstance(proof["reviewer_id"], str)
-                and proof["reviewer_id"] == expected_reviewer_id
-                and proof["review_sha256"] == expected_review_sha256
-                and all(
-                    type(proof[key]) is int and proof[key] == 0
-                    for key in (
-                        "provider_calls",
-                        "provider_input_tokens",
-                        "provider_output_tokens",
-                        "provider_cost_nanos",
-                    )
-                ),
-                "Unknown, unallocated or model-assisted review cannot be recorded as zero",
+            _require(not state["stopped"], "Campaign review fenced")
+            accounting = _human_review_accounting(
+                slot,
+                claim,
+                slot_id,
+                binding_sha256,
+                ledger,
+                attestation_bytes=attestation_bytes,
+                expected_attestation_sha256=expected_attestation_sha256,
+                review_bytes=review_bytes,
+                expected_review_sha256=expected_review_sha256,
+                expected_reviewer_id=expected_reviewer_id,
             )
         except Exception:
             state["stopped"] = True
             _write(path, state)
             raise
-        accounting = {
-            "calls": 0,
-            "known_tokens": 0,
-            "known_equivalent_cost_usd": 0.0,
-            "held_tokens": 0,
-            "held_equivalent_cost_usd": 0.0,
-            "reported_tokens": 0,
-            "equivalent_cost_usd": 0.0,
-            "human_review_attestation_sha256": expected_attestation_sha256,
-            "human_review_output_sha256": proof["review_sha256"],
-            "human_review_reviewer_id": expected_reviewer_id,
-            "human_review_identity_authenticated": False,
-            "human_labor_cost_accounted": False,
-            "receipt_custody_authenticated": False,
-            "budget_exceeded": False,
-        }
         claim.update(terminal=True, accounting=accounting)
         _write(path, state)
+        return accounting
+
+
+def read_reconciled_human_review(
+    path: Path,
+    plan: Record,
+    expected_sha256: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+    *,
+    attestation_bytes: bytes,
+    expected_attestation_sha256: str,
+    review_bytes: bytes,
+    expected_review_sha256: str,
+    expected_reviewer_id: str,
+) -> Record:
+    """Rebuild exact settled human-review accounting without journal mutation."""
+    _verify_plan(plan, expected_sha256)
+    slot = _slot(plan, slot_id, binding_sha256, ledger)
+    with _locked(path):
+        state = _read(path, expected_sha256, plan)
+        claim = state["claims"].get(slot_id)
+        if (
+            not isinstance(claim, dict)
+            or claim["terminal"] is not True
+            or claim["binding_sha256"] != binding_sha256
+        ):
+            raise BudgetExceeded("No matching terminal review allocation")
+        accounting = _human_review_accounting(
+            slot,
+            claim,
+            slot_id,
+            binding_sha256,
+            ledger,
+            attestation_bytes=attestation_bytes,
+            expected_attestation_sha256=expected_attestation_sha256,
+            review_bytes=review_bytes,
+            expected_review_sha256=expected_review_sha256,
+            expected_reviewer_id=expected_reviewer_id,
+        )
+        _require(
+            accounting == claim["accounting"]
+            and not claim["reservations"]
+            and not claim["settlements"]
+            and not claim["captures"]
+            and not claim["receipt_ids"],
+            "Changed terminal human review accounting",
+        )
         return accounting
 
 

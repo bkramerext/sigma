@@ -19,7 +19,9 @@ from sigma.research_budget import (
 )
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
+    _elapsed_to_supported_finding,
     freeze_case_protocol,
+    read_live_campaign_diagnostics,
     read_reconciled_case_accounting,
     summarize_case_observations,
     summarize_reconciled_rates,
@@ -392,7 +394,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report({**accounting, identifier: {**accounting[identifier], "reported_tokens": -1}})
 
-
     def test_rate_denominator_revalidated_from_actual_campaign_receipts(self):
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "campaign.json"
@@ -459,7 +460,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             with self.assertRaises((ValueError, BudgetExceeded)):
                 read_reconciled_case_accounting(*args[:-1], changed, receipts)
             self.assertEqual(path.read_bytes(), journal)
-
 
     def test_treatment_screen_requires_joint_practical_effect_and_complete_validity(self):
         categories = ("onp", "mathematical", "computational", "evidence-limited")
@@ -537,6 +537,51 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         self.assertEqual(
             screen(observations, expensive), "no_positive_effect_in_conditional_interval"
         )
+
+    def test_meaningful_timestamp_requires_supported_evidence_and_valid_actual_clock(self):
+        record = {
+            "started_at": "2026-11-30T00:00:00+00:00",
+            "updated_at": "2026-11-30T00:01:00+00:00",
+            "artifacts": [
+                {"id": "administrative", "created_at": "2026-11-30T00:00:01+00:00"},
+                {"id": "advance", "created_at": "2026-11-30T00:00:40+00:00"},
+            ],
+        }
+        statuses = {"administrative": "unsupported", "advance": "supported"}
+        self.assertEqual(_elapsed_to_supported_finding(record, statuses), 40)
+        self.assertIsNone(_elapsed_to_supported_finding(record, {"advance": "retracted"}))
+        self.assertIsNone(
+            _elapsed_to_supported_finding(record, {**statuses, "absent": "supported"})
+        )
+        for timestamp in ("2026-11-30T00:00:40", "2026-11-30T00:02:00+00:00"):
+            changed = deepcopy(record)
+            changed["artifacts"][1]["created_at"] = timestamp
+            self.assertIsNone(_elapsed_to_supported_finding(changed, statuses))
+
+
+    def test_missing_terminal_roster_is_not_a_zero_scientific_result(self):
+        with TemporaryDirectory() as directory:
+            def read(digests):
+                return read_live_campaign_diagnostics(
+                    Path(directory).resolve(),
+                    expected_result_sha256_by_slot=digests,
+                    expected_authorization_sha256="a" * 64,
+                    expected_campaign_sha256="b" * 64,
+                    protocol=self.plan,
+                    expected_protocol_sha256=self.plan["sha256"],
+                    **self.args,
+                )
+
+            report = read({})
+            self.assertEqual(report["planned_slots"], 8)
+            self.assertEqual(report["bound_slots"], 0)
+            self.assertEqual(report["missing_or_unbound_slots"], 8)
+            self.assertTrue(all(row["diagnostic"] is None for row in report["slots"]))
+            self.assertFalse(report["primary_rates_verified"])
+            with self.assertRaises(ValueError):
+                read({"unknown": "c" * 64})
+            with self.assertRaises(ValueError):
+                read({slot["slot_id"]: "c" * 64 for slot in self.plan["slots"]})
 
 
 if __name__ == "__main__":

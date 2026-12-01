@@ -582,14 +582,18 @@ async def restore_stage_preview(
             ],
         },
     }
-    source_bytes = canonical_bytes(
+    logical_source = live._logical_starting(
         {
             "methodology": queued["research_method_sources"],
             "uploaded": queued.get("uploaded_project_evidence", []),
-        }
+        },
+        receipt,
     )
-    access = source_access(queued)
-    assert hashlib.sha256(source_bytes).hexdigest() == access["source_sha256"]
+    source_bytes = canonical_bytes(logical_source)
+    access = {
+        **source_access(queued),
+        "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
+    }
     projection = freeze_history_projection(
         queued,
         access=access,
@@ -749,18 +753,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len({b["preview_sha256"] for b in bindings}), 8)
                 self.assertFalse((root / "campaign-journal.json").exists())
                 for stage in stages.values():
-                    self.assertEqual(
-                        project_bundle.encode(stage["path"]), stage["raw"]
-                    )
+                    self.assertEqual(project_bundle.encode(stage["path"]), stage["raw"])
                 await self._exercise_actual_transport(
                     root, protocol, cases, snapshots, bindings, contexts
                 )
 
 
-
-    async def _exercise_actual_transport(
-        self, root, protocol, cases, snapshots, bindings, contexts
-    ):
+    async def _exercise_actual_transport(self, root, protocol, cases, snapshots, bindings, contexts):
         """Use real local authorization, registry, HTTP seam, raw custody and journal."""
         journal = root / "campaign-journal.json"
         allocations = [
@@ -774,9 +773,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         ]
         reviewers = ["synthetic-reviewer-one", "synthetic-reviewer-two"]
         review_slots = {}
-        assignments = [
-            (binding["slot_id"], reviewers[0], "primary") for binding in bindings
-        ] + [
+        assignments = [(binding["slot_id"], reviewers[0], "primary") for binding in bindings] + [
             (binding["slot_id"], reviewers[1], "secondary") for binding in bindings[:2]
         ]
         for treatment_slot_id, reviewer, position in assignments:
@@ -811,8 +808,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         )
         custodian = "synthetic-independent-custodian"
         custody_keys = (
-            "history_projection_sha256", "restore_sha256", "source_snapshot_sha256",
-            "custody_commitment_sha256", "starting_state_sha256", "access_sha256",
+            "history_projection_sha256",
+            "restore_sha256",
+            "source_snapshot_sha256",
+            "custody_commitment_sha256",
+            "starting_state_sha256",
+            "access_sha256",
         )
         artifacts = {
             "protocol": protocol,
@@ -890,7 +891,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             "campaign_sha256": plan["sha256"],
         }
         credential = {
-            "mode": "api_key", "identity": "api_key", "token": "fixture-only-key",
+            "mode": "api_key",
+            "identity": "api_key",
+            "token": "fixture-only-key",
             "status": "connected",
         }
         config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
@@ -919,12 +922,16 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
 
             async def invoke(journal_path, slot_directory, inputs):
                 args = {
-                    "journal": journal_path, "directory": slot_directory, "validation": inputs,
+                    "journal": journal_path,
+                    "directory": slot_directory,
+                    "validation": inputs,
                 }
                 if binding["arm"] == "unaided_single_model":
                     return await live.run_unaided_slot(binding, binding["sha256"], **args)
                 return await live.run_paired_slot(
-                    binding, binding["sha256"], **args,
+                    binding,
+                    binding["sha256"],
+                    **args,
                     start_args={
                         "path": preview["project_path"],
                         "strategy_id": preview["strategy_ids"][0],
@@ -967,10 +974,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     response = provider_response(output)
                 response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
                 raw = canonical_bytes(response) + b"\n"
-                calls.append({
-                    "call_id": call_id, "name": name, "raw": raw,
-                    "wire_sha256": hashlib.sha256(request.content).hexdigest(),
-                })
+                calls.append(
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "raw": raw,
+                        "wire_sha256": hashlib.sha256(request.content).hexdigest(),
+                    }
+                )
                 if position == 2:
                     # Actual transport reached after durable reservation. Fail the exclusive
                     # response file write without patching admission or the capture function.
@@ -985,11 +996,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 TemporaryDirectory() as auth_home,
-                patch.dict(os.environ, {
-                    "OPENAI_API_KEY": "fixture-only-key",
-                    "SIGMA_AUTH_HOME": auth_home,
-                    "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
-                }),
+                patch.dict(
+                    os.environ,
+                    {
+                        "OPENAI_API_KEY": "fixture-only-key",
+                        "SIGMA_AUTH_HOME": auth_home,
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
+                    },
+                ),
                 synthetic_transport(credential, config, handler),
             ):
                 await chatgpt_auth.select("api_key")
@@ -1061,9 +1075,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         self.assertGreater(claim["accounting"]["held_tokens"], 0)
                     else:
                         self.assertIsNone(claim["accounting"])
-        self.assertEqual({row["version"] for row in results}, {
-            "rq-live-paired-v1", "rq-live-unaided-v1",
-        })
+        self.assertEqual(
+            {row["version"] for row in results}, {"rq-live-paired-v1", "rq-live-unaided-v1"}
+        )
         self.assertEqual(len(observed_wires), 4)
         report = campaign.campaign_report(journal, plan, plan["sha256"])
         self.assertTrue(report["stopped"])
