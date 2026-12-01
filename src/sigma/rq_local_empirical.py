@@ -386,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
             _require(args.manifest == "authorization.json")
             _require(Path(args.out).name == args.out and args.out not in ("", ".", ".."))
             _require(not os.path.lexists(root / args.out))
+            _require(
+                args.out
+                not in ("campaign-journal.json", "campaign-journal.json.lock", "historical-run.lock")
+                and not args.out.startswith("checkpoint-")
+            )
             if args.action == "historical-status":
                 report = historical_status(root, checkout, args.expected_sha256)
             else:
@@ -418,10 +423,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 report = fixture_agreement(**spec)
         write_new(args.root, args.out, report)
-    except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError):
+    except (Exception, KeyboardInterrupt) as exc:
         if args.action == "run-historical":
             parser.exit(2, "Historical runner stopped; retain journal and artifacts, do not retry.\n")
-        parser.exit(2, "Private offline operation rejected; no provider request.\n")
+        if isinstance(
+            exc, (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError)
+        ):
+            parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
+        raise
     return 2 if args.action == "preflight" else 0
 
 

@@ -252,7 +252,8 @@ async def run_historical_calibration(
         state = _state(journal, plan)
         claims = state["claims"] if state is not None else {}
         _require(
-            state is None or not state["stopped"] and all(row["terminal"] for row in claims.values())
+            state is None
+            or (not state["stopped"] and all(row["terminal"] for row in claims.values()))
         )
         completed = order[: len(claims)]
         # A treatment driver must never consume or jump over review allocations.
@@ -264,7 +265,13 @@ async def run_historical_calibration(
         for identifier in remaining:
             binding = artifacts["bindings"][identifier]
             context = _context(
-                root, spec["slots"][identifier], binding, artifacts, auth_raw, auth_sha, spec["consent"]
+                root,
+                spec["slots"][identifier],
+                binding,
+                artifacts,
+                auth_raw,
+                auth_sha,
+                spec["consent"],
             )
             live.validate_live_binding(binding, binding["sha256"], **context)
             live._validate_binding_roster(manifest, artifacts, journal, binding)
@@ -276,6 +283,9 @@ async def run_historical_calibration(
         if not remaining:
             # Completed campaign can be inspected, not rerun.
             raise ValueError("Historical treatment roster already consumed")
+        # Refuse known checkpoint collisions before any provider work.
+        for count in range(len(completed) + 1, len(order) + 1):
+            _require(not os.path.lexists(root / f"checkpoint-{count}.json"))
         if state is None:
             campaign.initialize(journal, plan, plan["sha256"])
         last_checkpoint: Record | None = None
