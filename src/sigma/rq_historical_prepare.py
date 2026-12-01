@@ -41,8 +41,32 @@ VERSION = "rq-historical-prepare-v1"
 STAGES = ("pre_stagnation", "blocked")
 MAX_ORIGINAL_BYTES = 32 * 1024 * 1024
 _ARTIFACTS = (
-    "protocol", "cases", "snapshots", "campaign", "bindings", "custody", "review_plan", "pricing"
+    "protocol",
+    "cases",
+    "snapshots",
+    "campaign",
+    "bindings",
+    "custody",
+    "review_plan",
+    "pricing",
 )
+
+
+class PreparationError(ValueError):
+    """Finite diagnostic only; private exception details never reach CLI output."""
+
+    def __init__(self, stage: str, reason: str):
+        super().__init__("Private historical preparation rejected")
+        self.stage = stage
+        self.reason = reason
+
+
+@contextmanager
+def _stage_gate(stage: str, reason: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception:
+        raise PreparationError(stage, reason) from None
 
 
 def _require(ok: bool) -> None:
@@ -96,9 +120,7 @@ def _original(reference: Record) -> bytes:
 
 def _checkout(checkout: Path, expected: str) -> str:
     _require(isinstance(expected, str) and len(expected) == 40)
-    head = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
-    ).strip()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
     _require(head == expected)
     _require(not subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout).strip())
     return hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest()
@@ -108,8 +130,10 @@ def _checkout(checkout: Path, expected: str) -> str:
 def _isolated_projects(root: Path, name: str) -> Iterator[Path]:
     target = root / name
     target.mkdir(mode=0o700)
-    changes = {**profiles()["paired_control"].experiment_environment(),
-               "SIGMA_PROJECTS_ROOT": str(target)}
+    changes = {
+        **profiles()["paired_control"].experiment_environment(),
+        "SIGMA_PROJECTS_ROOT": str(target),
+    }
     old = {key: os.environ.get(key) for key in changes}
     try:
         os.environ.update(changes)
@@ -122,9 +146,7 @@ def _isolated_projects(root: Path, name: str) -> Iterator[Path]:
                 os.environ[key] = value
 
 
-def _stage(
-    root: Path, key: str, reference: Record, raw: bytes, expected: str
-) -> Record:
+def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -> Record:
     data = _json_ref(root, reference)
     _keys(
         data,
@@ -352,7 +374,7 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
     for reviewer in reviewers:
         consent = _json_ref(root, spec["consents"][reviewer])
         _require(
-            consent == {
+            freeze(consent) == freeze({
                 "version": "rq-historical-review-consent-v1",
                 "reviewer_id": reviewer,
                 "phase": "historical_calibration",
@@ -360,12 +382,12 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
                 "independent": True,
                 "prior_answer_exposure": False,
                 "consents": True,
-            }
+            })
         )
     _keys(spec["limits"], set(campaign.LIMITS))
     new_ledger(**spec["limits"], strict_output_cap=True)
     _require(spec["limits"]["call_limit"] == 1)
-    plan = {
+    plan: Record = {
         "version": "rq-live-human-review-v1",
         "protocol_sha256": protocol["sha256"],
         "reviewers": reviewers,
@@ -445,7 +467,11 @@ async def prepare_historical(
     _keys(originals, set(STAGES))
     _require(all(local._digest(ref["sha256"]) for ref in originals.values()))
     _require(len({ref["sha256"] for ref in originals.values()}) == 2)
-    raw = {key: _original(originals[key]) for key in STAGES}
+    raw: dict[str, bytes] = {}
+    for key in STAGES:
+        with _stage_gate(key, "ORIGINAL_INTEGRITY_OR_PATH_REJECTED"):
+            _require(not Path(originals[key]["path"]).is_relative_to(checkout.resolve()))
+            raw[key] = _original(originals[key])
     for name in (
         "authorization.json", "run-spec.json", "campaign-journal.json",
         "campaign-journal.json.lock", "historical-run.lock", "unsigned-preparation.json",
@@ -470,9 +496,10 @@ async def prepare_historical(
             _runtime(runtime)
         for key in STAGES:
             if spec["stages"][key] is not None:
-                stages[key] = _stage(
-                    root, key, spec["stages"][key], raw[key], originals[key]["sha256"]
-                )
+                with _stage_gate(key, "BOUNDARY_OR_INDEPENDENT_INPUT_REJECTED"):
+                    stages[key] = _stage(
+                        root, key, spec["stages"][key], raw[key], originals[key]["sha256"]
+                    )
     for key in STAGES:
         if key not in stages:
             missing.append(key + "_independent_boundary_history_source_access_custody")
@@ -498,15 +525,19 @@ async def prepare_historical(
         with _isolated_projects(root, name) as projects:
             for key in STAGES:
                 destination = projects / (key + ".json")
-                if runtime is not None and key in stages:
-                    context = await _preview(stages[key], runtime, destination)
-                    local.write_new(root, name + "-" + key + "-receipt.json",
-                                    context["restore_receipt"])
-                    status[key] = "BOUNDED_INPUT_VERIFIED"
-                else:
-                    receipt = _restore(raw[key], originals[key]["sha256"], destination)
-                    local.write_new(root, name + "-" + key + "-receipt.json", receipt)
-                    status[key] = "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"
+                with _stage_gate(key, "RESTORE_OR_BOUNDED_INPUT_REJECTED"):
+                    if runtime is not None and key in stages:
+                        context = await _preview(stages[key], runtime, destination)
+                        local.write_new(
+                            root, name + "-" + key + "-receipt.json", context["restore_receipt"]
+                        )
+                        if action == "prepare":
+                            local.write_new(root, name + "-" + key + "-context.json", context)
+                        status[key] = "BOUNDED_INPUT_VERIFIED"
+                    else:
+                        receipt = _restore(raw[key], originals[key]["sha256"], destination)
+                        local.write_new(root, name + "-" + key + "-receipt.json", receipt)
+                        status[key] = "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"
         if (
             action == "prepare" and len(stages) == 2 and runtime is not None
             and all(stages[key]["case"] is not None for key in STAGES)
@@ -531,7 +562,9 @@ async def prepare_historical(
     review_plan, review_allocations = _review_plan(root, protocol, spec["review"])
     caps = spec["campaign"]
     _keys(caps, {"total_cost_nanos", "total_calls", "total_input", "total_output"})
-    _require(type(caps["total_cost_nanos"]) is int and 0 < caps["total_cost_nanos"] <= 40_000_000_000)
+    _require(
+        type(caps["total_cost_nanos"]) is int and 0 < caps["total_cost_nanos"] <= 40_000_000_000
+    )
     _require(sum(campaign._nanos(row["limits"]["cost_limit_usd"])
                  for row in review_allocations) <= 8_000_000_000)
     for name in _ARTIFACTS:
@@ -552,7 +585,8 @@ async def prepare_historical(
         for slot in protocol["slots"]:
             identifier = slot["slot_id"]
             stage = stages[slot["case_key"]]
-            context = await _preview(stage, runtime, projects / (identifier + ".json"))
+            with _stage_gate(slot["case_key"], "PHYSICAL_PREVIEW_REJECTED"):
+                context = await _preview(stage, runtime, projects / (identifier + ".json"))
             projection = context["history_projection"]
             receipt = context["restore_receipt"]
             binding = live.freeze_live_binding(
@@ -605,7 +639,7 @@ async def prepare_historical(
         "history_projection_sha256", "restore_sha256", "source_snapshot_sha256",
         "custody_commitment_sha256", "starting_state_sha256", "access_sha256",
     )
-    artifacts = {
+    artifacts: Record = {
         "protocol": protocol,
         "cases": cases,
         "snapshots": snapshots,
@@ -624,18 +658,21 @@ async def prepare_historical(
         "pricing": {
             "version": "rq-live-pricing-v1",
             "models": {
-                runtime["model"]: {key: runtime["expected_limits"][key] for key in campaign.LIMITS[-2:]}
+                runtime["model"]: {
+                    key: runtime["expected_limits"][key] for key in campaign.LIMITS[-2:]
+                }
             },
             "reviewed_at": runtime["pricing_reviewed_at"],
         },
     }
-    # This is a structural cross-check only, not a synthetic authorization.
-    local.validate_manifest_roster(
-        {"protocol_sha256": protocol["sha256"], "custodian": spec["custodian"]},
-        artifacts,
-        root,
-        spec["credential_digest"],
-    )
+    # These are structural cross-checks, not a synthetic authorization.
+    commitments = {
+        "protocol_sha256": protocol["sha256"],
+        "campaign_sha256": plan["sha256"],
+        "custodian": spec["custodian"],
+    }
+    local.validate_protocol(commitments, artifacts)
+    local.validate_manifest_roster(commitments, artifacts, root, spec["credential_digest"])
     _schedule(runtime, datetime.now(UTC))
     refs = {key: _write_ref(root, key + ".json", value) for key, value in artifacts.items()}
     sidecars = {
@@ -692,8 +729,14 @@ def main(argv: list[str] | None = None) -> int:
                     "blocked": {"path": args.blocked, "sha256": args.blocked_sha256},
                 },
                 action=args.action,
-                specification={"file": args.spec, "sha256": args.spec_sha256} if args.spec else None,
+                specification=(
+                    {"file": args.spec, "sha256": args.spec_sha256} if args.spec else None
+                ),
             )
+        )
+    except PreparationError as exc:
+        report = _summary(
+            "NO_GO_REJECTED", {exc.stage: exc.reason}, ["inspect_private_inputs_locally"]
         )
     except (Exception, KeyboardInterrupt):
         report = _summary("NO_GO_REJECTED", {}, ["inspect_private_inputs_locally"])
