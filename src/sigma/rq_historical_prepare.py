@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from uuid import uuid4
 
 from sigma import chat, project_bundle
@@ -66,7 +66,8 @@ class PreparationError(ValueError):
 def _stage_gate(stage: str, reason: str) -> Iterator[None]:
     try:
         yield
-    except Exception:
+    # Any private decoder/backend failure must be sanitized at this boundary.
+    except Exception:  # noqa: BLE001
         raise PreparationError(stage, reason) from None
 
 
@@ -208,7 +209,11 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
     )
     case = None
     if data["evaluator"] is not None or data["scientific_sidecar"] is not None:
-        evaluator = _json_ref(root, data["evaluator"])
+        evaluator_ref = data["evaluator"]
+        sidecar_ref = data["scientific_sidecar"]
+        if not isinstance(evaluator_ref, dict) or not isinstance(sidecar_ref, dict):
+            raise ValueError("Incomplete evaluator references")
+        evaluator = _json_ref(root, evaluator_ref)
         _keys(
             evaluator,
             {
@@ -221,11 +226,13 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
                 "scientific_sidecar_sha256",
             },
         )
-        sidecar = _ref(root, data["scientific_sidecar"])
+        sidecar = _ref(root, sidecar_ref)
         _require(
             bool(sidecar)
             and evaluator["version"] == "rq-historical-evaluator-input-v1"
             and evaluator["stage"] == key
+            and isinstance(evaluator["evaluator_id"], str)
+            and evaluator["evaluator_id"] == evaluator["evaluator_id"].strip()
             and evaluator["objective"] == starting["objective"]
             and evaluator["scientific_sidecar_sha256"] == hashlib.sha256(sidecar).hexdigest()
         )
@@ -369,27 +376,42 @@ async def _preview(stage: Record, runtime: Record, destination: Path) -> Record:
         history_inventory=inventory,
     )
     logical = live._logical_starting(projection["starting_input"], receipt)
-    _require(freeze(logical) == freeze(stage["starting"]))
+    if freeze(logical) != freeze(stage["starting"]):
+        raise ValueError("Original logical input differs from restored preview")
     if stage["case"] is not None:
         live._verify_case_input(stage["case"], logical)
     live._verify_profile("paired_control", preview, None)
     ledger = preview["hard_budget_ledger"]
-    _require(
-        preview["strategy_ids"] == selected
-        and preview["model"] == runtime["model"]
-        and preview["reasoning_effort"] == runtime["reasoning_effort"]
-        and preview["mode"] == preview["funding_source"] == "api_key"
-        and preview["cloud_sponsored"] is False
-        and ledger["strict_output_cap"] is True
-        and ledger["calls"] == []
-        and not ledger.get("blocked_reason")
-        and freeze({key: ledger[key] for key in campaign.LIMITS})
-        == freeze(runtime["expected_limits"])
-        and preview["deadline_at"] == runtime["deadline_at"]
-        and 0 < preview["duration_limit_minutes"] <= 60
-        and 0 < (datetime.fromisoformat(preview["deadline_at"]) - datetime.now(UTC)).total_seconds()
-        <= 60 * preview["duration_limit_minutes"]
-    )
+    if preview["strategy_ids"] != selected:
+        raise ValueError("Preview strategy roster differs")
+    if (
+        preview["model"] != runtime["model"]
+        or preview["reasoning_effort"] != runtime["reasoning_effort"]
+        or preview["mode"] != "api_key"
+        or preview["funding_source"] != "api_key"
+        or preview["cloud_sponsored"] is not False
+    ):
+        raise ValueError("Preview model or funding differs")
+    if (
+        ledger["strict_output_cap"] is not True
+        or ledger["calls"] != []
+        or ledger.get("blocked_reason")
+        or freeze({key: ledger[key] for key in campaign.LIMITS})
+        != freeze(runtime["expected_limits"])
+    ):
+        raise ValueError("Preview ledger differs")
+    # The native preview has a configured ceiling and an effective whole-minute
+    # duration. Compare the absolute deadline to the configured ceiling, not a
+    # potentially rounded effective duration. Both limits remain enforced by
+    # the actual paired runner, and no frozen deadline is changed.
+    configured = preview["configured_duration_limit_minutes"]
+    remaining = (datetime.fromisoformat(preview["deadline_at"]) - datetime.now(UTC)).total_seconds()
+    if (
+        preview["deadline_at"] != runtime["deadline_at"]
+        or not 0 < preview["duration_limit_minutes"] <= configured <= 60
+        or not 0 < remaining <= configured * 60
+    ):
+        raise ValueError("Preview absolute deadline or duration differs")
     return {
         "preview": preview,
         "history_projection": projection,
@@ -401,6 +423,36 @@ async def _preview(stage: Record, runtime: Record, destination: Path) -> Record:
     }
 
 
+def _declared_producers(spec: Record) -> set[str]:
+    producers = spec["producers"]
+    _require(
+        isinstance(producers, list)
+        and bool(producers)
+        and all(isinstance(x, str) and x and x == x.strip() for x in producers)
+        and len(set(producers)) == len(producers)
+    )
+    return set(producers)
+
+
+def _check_evaluator_independence(stages: Record, spec: Record) -> None:
+    producers = _declared_producers(spec)
+    for stage in stages.values():
+        case = stage["case"]
+        if case is not None:
+            _require(case["evaluator_id"] not in producers)
+
+
+def _review_rank(protocol: Record, row: Record) -> str:
+    return freeze(
+        {
+            "purpose": "rq-review-presentation-v1",
+            "seed": protocol["reviewer_seed"],
+            "protocol_sha256": protocol["sha256"],
+            "review_slot_id": row["slot_id"],
+        }
+    )
+
+
 def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, list[Record]]:
     _keys(spec, {"reviewers", "consents", "producers", "blocks", "limits"})
     reviewers = spec["reviewers"]
@@ -409,10 +461,7 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
         and len(reviewers) >= 2
         and all(isinstance(x, str) and x and x == x.strip() for x in reviewers)
         and len(set(reviewers)) == len(reviewers)
-        and isinstance(spec["producers"], list)
-        and all(isinstance(x, str) and x and x == x.strip() for x in spec["producers"])
-        and bool(spec["producers"])
-        and not set(reviewers).intersection(spec["producers"])
+        and not set(reviewers).intersection(_declared_producers(spec))
         and isinstance(spec["consents"], dict)
         and set(spec["consents"]) == set(reviewers)
     )
@@ -422,6 +471,7 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
             "version": "rq-historical-review-consent-v1",
             "reviewer_id": reviewer,
             "phase": "historical_calibration",
+            "protocol_sha256": protocol["sha256"],
             "qualified": True,
             "independent": True,
             "prior_answer_exposure": False,
@@ -447,9 +497,7 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
         key = (block["case_key"], block["block"])
         _require(key not in seen and type(block["block"]) is int)
         seen.add(key)
-        treatments = [
-            row for row in protocol["slots"] if (row["case_key"], row["block"]) == key
-        ]
+        treatments = [row for row in protocol["slots"] if (row["case_key"], row["block"]) == key]
         _require(len(treatments) == 2 and block["primary"] in reviewers)
         for position in ("primary", "secondary"):
             reviewer = block[position]
@@ -472,6 +520,7 @@ def _review_plan(root: Path, protocol: Record, spec: Record) -> tuple[Record, li
                 )
     _require(len(allocations) == 10)
     review.validate_review_allocations(protocol, plan)
+    allocations.sort(key=lambda row: _review_rank(protocol, row))
     return plan, allocations
 
 
@@ -573,6 +622,8 @@ async def prepare_historical(
             _require(isinstance(spec["custodian"], str) and bool(spec["custodian"].strip()))
         if spec["reviewer_seed"] is not None:
             _require(type(spec["reviewer_seed"]) is int)
+    if spec is not None and isinstance(spec["review"], dict) and "producers" in spec["review"]:
+        _check_evaluator_independence(stages, spec["review"])
     status: Record = {}
     if action == "check" or missing:
         name = "check-projects" if action == "check" else "draft-projects"
@@ -600,23 +651,34 @@ async def prepare_historical(
             and spec is not None
             and type(spec["reviewer_seed"]) is int
         ):
+            seed = spec["reviewer_seed"]
+            assert isinstance(seed, int)
             cases = {key: stages[key]["case"] for key in STAGES}
             snapshots = {key: originals[key]["sha256"] for key in STAGES}
             protocol = freeze_case_protocol(
                 "historical_calibration",
                 cases,
                 snapshots=snapshots,
-                reviewer_seed=spec["reviewer_seed"],
+                reviewer_seed=seed,
             )
             for key, value in (("protocol", protocol), ("cases", cases), ("snapshots", snapshots)):
                 local.write_new(root, "draft-" + key + ".json", value)
-        return _summary("NO_GO_INPUTS_OR_APPROVAL_PENDING", status, missing + ["operator_approval"])
+        pending = ["full_unsigned_native_assembly", "operator_approval"]
+        for key in ("review", "campaign"):
+            if spec is not None and spec[key] is not None:
+                pending.append(key + "_supplied_not_validated")
+        return _summary("NO_GO_INPUTS_OR_APPROVAL_PENDING", status, missing + pending)
 
     assert spec is not None and runtime is not None
+    credential_digest = spec["credential_digest"]
+    seed = spec["reviewer_seed"]
+    if not isinstance(credential_digest, str) or type(seed) is not int:
+        raise ValueError("Missing frozen credential or reviewer seed")
+    _check_evaluator_independence(stages, spec["review"])
     cases = {key: stages[key]["case"] for key in STAGES}
     snapshots = {key: originals[key]["sha256"] for key in STAGES}
     protocol = freeze_case_protocol(
-        "historical_calibration", cases, snapshots=snapshots, reviewer_seed=spec["reviewer_seed"]
+        "historical_calibration", cases, snapshots=snapshots, reviewer_seed=seed
     )
     review_plan, review_allocations = _review_plan(root, protocol, spec["review"])
     caps = spec["campaign"]
@@ -631,7 +693,8 @@ async def prepare_historical(
     base_limits = runtime["expected_limits"]
     proposed = {
         "total_cost_nanos": 8 * campaign._nanos(base_limits["cost_limit_usd"]) + review_cost,
-        "total_calls": 4 * base_limits["call_limit"] + 4
+        "total_calls": 4 * base_limits["call_limit"]
+        + 4
         + sum(row["limits"]["call_limit"] for row in review_allocations),
         "total_input": 8 * base_limits["input_token_limit"]
         + sum(row["limits"]["input_token_limit"] for row in review_allocations),
@@ -671,7 +734,7 @@ async def prepare_historical(
                 history_inventory=context["history_inventory"],
                 source_bytes=stage["source"],
                 custody_bytes=stage["custody"],
-                credential_digest=spec["credential_digest"],
+                credential_digest=credential_digest,
                 campaign_journal=str(root / "campaign-journal.json"),
                 restore_receipt=receipt,
                 expected_restore_sha256=receipt["sha256"],
@@ -757,7 +820,7 @@ async def prepare_historical(
         "custodian": spec["custodian"],
     }
     local.validate_protocol(commitments, artifacts)
-    local.validate_manifest_roster(commitments, artifacts, root, spec["credential_digest"])
+    local.validate_manifest_roster(commitments, artifacts, root, credential_digest)
     _schedule(runtime, datetime.now(UTC))
     assert specification is not None
     _require(_json_ref(root, specification) == spec)
@@ -773,6 +836,8 @@ async def prepare_historical(
         identifier: _write_ref(root, identifier + "-context.json", context)
         for identifier, context in contexts.items()
     }
+    # No usable completion marker if final serialization exhausts the deadline.
+    _schedule(runtime, datetime.now(UTC))
     local.write_new(
         root,
         "unsigned-preparation.json",
@@ -806,8 +871,9 @@ async def prepare_historical(
 
 
 class _PrivateParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         self.exit(2, "Private historical preparation arguments rejected.\n")
+        raise SystemExit(2)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -843,7 +909,8 @@ def main(argv: list[str] | None = None) -> int:
         report = _summary(
             "NO_GO_REJECTED", {exc.stage: exc.reason}, ["inspect_private_inputs_locally"]
         )
-    except (Exception, KeyboardInterrupt):
+    # Never print private input, paths, or unexpected backend exception text.
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001
         report = _summary("NO_GO_REJECTED", {}, ["inspect_private_inputs_locally"])
     print(json.dumps(report, sort_keys=True))
     # Even a complete unsigned candidate is not launch-ready.

@@ -133,12 +133,20 @@ secondary; secondary is null except one complete matched block), limits
 (exact seven campaign.LIMITS; one call reserved per human review, not an
 actual provider call). Each consent record has version
 rq-historical-review-consent-v1, reviewer_id, phase historical_calibration,
-qualified true, independent true, prior_answer_exposure false, consents true.
+protocol_sha256 (the exact frozen two-case protocol), qualified true,
+independent true, prior_answer_exposure false, consents true. Obtain the
+unsigned draft protocol before seeking scope-specific consent; old consent
+cannot be reused after a case/criterion change.
 These declarations must be genuinely checked by the custodian, not generated
 by the utility. Metadata cannot authenticate real people, aliases, consent,
 expert qualifications or lack of leakage. The native review validator
 requires primary for each slot and secondary for both members of the same
-matched block, distinct from primary. No reviewer is executed or assigned
+matched block, distinct from primary. Explicit producer/tuner identities may
+not also be evaluator or reviewer identities. Review allocations are ordered
+by a domain-separated deterministic rank from the preregistered reviewer
+seed, protocol digest and review slot ID, independently of treatment or input
+block order. This does not guarantee adjacent counterparts never occur by
+chance or that real reviewers cannot infer treatment. No reviewer is executed or assigned
 invented credentials.
 
 The campaign object has exact positive integer keys total_cost_nanos,
@@ -163,6 +171,10 @@ env -u OPENAI_API_KEY -u SIGMA_RQ_BOUNDED_ARMS_ENABLED \
   --blocked "$BLOCK_FILE" --blocked-sha256 "$BLOCK_SHA" \
   --spec preparation-input.json --spec-sha256 "$SPEC_SHA"
 ```
+
+The check action never validates full assembly, even with a supplied review
+or campaign declaration. Draft status explicitly identifies those supplied
+but unvalidated inputs and the remaining assembly.
 
 If required inputs are missing, the utility can create two verified private
 draft contexts and an unsigned draft protocol trio when feasible, reports

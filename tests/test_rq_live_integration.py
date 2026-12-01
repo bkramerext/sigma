@@ -741,6 +741,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 input_names: set[str] = set()
                 expected_limits: dict[str, Any] = {}
                 starting_by_stage: dict[str, Any] = {}
+                frozen_cases: dict[str, Any] = {}
 
                 def raw_ref(name, raw):
                     live._write_once(root / name, raw)
@@ -810,6 +811,28 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "scientific_sidecar": sidecar,
                     }
                     stage_inputs[key] = stage_input
+                    frozen_cases[key] = freeze_case(
+                        {
+                            "version": "rq-general-case-v1",
+                            "case_id": evaluator["case_id"],
+                            "category": "onp",
+                            "partition": "historical_exploratory",
+                            "objective": evaluator["objective"],
+                            "evaluator_id": evaluator["evaluator_id"],
+                            "rubric": rq_benchmarks.RUBRIC_VERSION,
+                            "advances": evaluator["advances"],
+                            "starting_state_sha256": rq_benchmarks.freeze(logical),
+                            "access_sha256": rq_benchmarks.freeze(clone["access"]),
+                            "source_snapshot_sha256": stage_input["source"]["sha256"],
+                            "custody_commitment_sha256": stage_input["custody"]["sha256"],
+                        }
+                    )
+                expected_protocol = freeze_case_protocol(
+                    "historical_calibration",
+                    frozen_cases,
+                    snapshots={key: row["sha256"] for key, row in originals.items()},
+                    reviewer_seed=17,
+                )
                 reviewers = ["fixture-review-one", "fixture-review-two"]
                 reviewer_consents = {
                     identifier: record_ref(
@@ -818,6 +841,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             "version": "rq-historical-review-consent-v1",
                             "reviewer_id": identifier,
                             "phase": "historical_calibration",
+                            "protocol_sha256": expected_protocol["sha256"],
                             "qualified": True,
                             "independent": True,
                             "prior_answer_exposure": False,
@@ -902,6 +926,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(live, "run_paired_slot", side_effect=forbidden) as paired,
                     patch.object(live, "run_unaided_slot", side_effect=forbidden) as comparator,
                 ):
+
                     async def invoke(ref, *, action="prepare", run_root=root, files=originals):
                         return await prepare.prepare_historical(
                             run_root, checkout, head, files, action=action, specification=ref
@@ -1087,11 +1112,20 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(bad_ref, run_root=bad_root)
                     self.assertFalse((bad_root / "unsigned-preparation.json").exists())
 
-                    draft = await invoke(
-                        record_ref("draft-input.json", {**specification, "credential_digest": None})
-                    )
+                    try:
+                        draft = await invoke(
+                            record_ref(
+                                "draft-input.json", {**specification, "credential_digest": None}
+                            )
+                        )
+                    except prepare.PreparationError as exc:
+                        # These exports are wholly synthetic; show the real cause in CI.
+                        raise AssertionError("Synthetic draft failed") from exc.__context__
                     self.assertEqual(draft["status"], "NO_GO_INPUTS_OR_APPROVAL_PENDING")
                     self.assertIn("credential_digest", draft["missing"])
+                    self.assertIn("full_unsigned_native_assembly", draft["missing"])
+                    self.assertIn("review_supplied_not_validated", draft["missing"])
+                    self.assertIn("campaign_supplied_not_validated", draft["missing"])
                     self.assertTrue((root / "draft-protocol.json").is_file())
                     self.assertFalse((root / "unsigned-preparation.json").exists())
 
@@ -1186,9 +1220,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "authorization_sha256": auth_sha,
                         "campaign_sha256": auth["campaign_sha256"],
                     }
-                    with patch.dict(
-                        os.environ, {"SIGMA_PROJECTS_ROOT": unsigned["projects_root"]}
-                    ):
+                    with patch.dict(os.environ, {"SIGMA_PROJECTS_ROOT": unsigned["projects_root"]}):
                         for identifier, ref in unsigned["slots"].items():
                             binding = retained["bindings"][identifier]
                             context = runner._context(
