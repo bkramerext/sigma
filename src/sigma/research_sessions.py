@@ -8720,6 +8720,11 @@ async def start_session(
                 record["strategy_ids"],
                 diagnostics=cloud_research.billing_enabled(),
                 historical_records=records if _bounded_historical_restore is not None else None,
+                historical_restore_receipt=(
+                    _bounded_historical_restore[0]
+                    if _bounded_historical_restore is not None
+                    else None
+                ),
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
                 attention_snapshot=(
                     attention_version in ATTENTION_VERSIONS
@@ -20476,6 +20481,7 @@ def _prior_session_obligations_index(
     legacy_wire: bool = False,
     attention_snapshot: bool = False,
     historical_records: list[dict[str, Any]] | None = None,
+    historical_restore_receipt: dict[str, Any] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -20487,6 +20493,8 @@ def _prior_session_obligations_index(
     """Freeze scoped unresolved obligations from completed history for this session."""
     if historical_records is not None and legacy_wire:
         raise ProjectError("Historical restore requires read-only lifecycle identity")
+    if historical_restore_receipt is not None and historical_records is None:
+        raise ProjectError("Historical alias projection requires verified read-only records")
     attention_snapshot = attention_snapshot and not legacy_wire
     count_limit = (
         MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY
@@ -20630,6 +20638,12 @@ def _prior_session_obligations_index(
                 "basis_step_ids": obligation.get("basis_step_ids", []),
                 "rationale": obligation.get("rationale", ""),
             }
+            if historical_restore_receipt is not None:
+                from sigma.rq_historical_restore import original_obligation_aliases
+
+                compact["alias_ids"] = original_obligation_aliases(
+                    compact, historical_restore_receipt
+                )
             if legacy_wire:
                 for key in (
                     "equivalence_key",

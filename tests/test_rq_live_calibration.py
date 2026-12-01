@@ -290,10 +290,12 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             )
             digest = plan["sha256"]
             campaign.initialize(journal, plan, digest)
-            terminal = []
+            terminal: list[tuple[tuple[Path, dict, str, str, str, dict], list[dict], dict]] = []
             for slot in slots:
                 ledger = new_ledger(**limits, strict_output_cap=True)
-                args = (journal, plan, digest, slot["slot_id"], slot["binding_sha256"], ledger)
+                args: tuple[Path, dict, str, str, str, dict] = (
+                    journal, plan, digest, slot["slot_id"], slot["binding_sha256"], ledger
+                )
                 campaign.claim_slot(*args)
                 call_id = "call"
                 wire = b"{}"
@@ -325,6 +327,7 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                 accounting = campaign.reconcile_slot(*args, evidence)
                 terminal.append((args, evidence, accounting))
             args, receipts, accounting = terminal[0]
+            prefix = (args[0], args[1], args[2], args[3], args[4])
             saved = journal.read_bytes()
             self.assertTrue(
                 live._terminal_review_eligible(*args, receipts, accounting, completed=True)
@@ -336,7 +339,7 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             blocked["blocked_reason"] = "test fence after settlement"
             self.assertFalse(
                 live._terminal_review_eligible(
-                    *args[:-1],
+                    *prefix,
                     blocked,
                     receipts,
                     accounting,
@@ -347,7 +350,7 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             altered["calls"][0]["request_body_sha256"] = "0" * 64
             with self.assertRaises(BudgetExceeded):
                 live._terminal_review_eligible(
-                    *args[:-1],
+                    *prefix,
                     altered,
                     receipts,
                     accounting,
