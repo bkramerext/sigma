@@ -1007,8 +1007,38 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             "empty-criteria.json", {**evaluator, "advances": []}
                         ),
                     }
+                    evaluator_conflict = {
+                        **stage_inputs[key],
+                        "evaluator": record_ref(
+                            "conflicting-evaluator.json",
+                            {**evaluator, "evaluator_id": "fixture-producer"},
+                        ),
+                    }
+                    duplicate_criteria = {
+                        **stage_inputs[key],
+                        "evaluator": record_ref(
+                            "duplicate-criteria.json",
+                            {
+                                **evaluator,
+                                "advances": [
+                                    {"id": "a", "criterion": "Finite claim"},
+                                    {"id": "b", "criterion": " finite  CLAIM "},
+                                ],
+                            },
+                        ),
+                    }
+                    wrong_sidecar = {
+                        **stage_inputs[key],
+                        "scientific_sidecar": {
+                            **stage_inputs[key]["scientific_sidecar"],
+                            "sha256": "0" * 64,
+                        },
+                    }
                     for index, wrong_input in enumerate(
                         (
+                            evaluator_conflict,
+                            duplicate_criteria,
+                            wrong_sidecar,
                             wrong_stage,
                             wrong_boundary,
                             wrong_source,
@@ -1028,6 +1058,17 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                             await invoke(record_ref(f"wrong-spec-{index}.json", wrong_spec))
                     bad_runtime = (
                         {**runtime, "model": "not-a-real-model"},
+                        {**runtime, "reasoning_effort": "not-a-real-effort"},
+                        {**runtime, "schedule_seconds": [100] * 8},
+                        {
+                            **runtime,
+                            "expected_limits": {
+                                **expected_limits,
+                                "input_price_per_million": (
+                                    expected_limits["input_price_per_million"] + 1
+                                ),
+                            },
+                        },
                         {**runtime, "schedule_seconds": [3600] * 8},
                         {**runtime, "deadline_at": "2000-01-01T00:00:00+00:00"},
                         {
@@ -1079,6 +1120,81 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         with self.assertRaises(ValueError):
                             await invoke(record_ref(f"wrong-phase-{index}.json", bad))
+                    # Exact protocol-specific consent, not just a valid raw hash.
+                    review_spec = specification["review"]
+                    changed_cases = deepcopy(frozen_cases)
+                    changed_case = changed_cases[key]
+                    changed_case["advances"] = [
+                        {"id": "changed", "criterion": "A distinct synthetic criterion."}
+                    ]
+                    changed_cases[key] = freeze_case(
+                        {k: v for k, v in changed_case.items() if k != "sha256"}
+                    )
+                    changed_protocol = freeze_case_protocol(
+                        "historical_calibration",
+                        changed_cases,
+                        snapshots={stage: row["sha256"] for stage, row in originals.items()},
+                        reviewer_seed=17,
+                    )
+                    with self.assertRaises(ValueError):
+                        prepare._review_plan(root, changed_protocol, review_spec)
+                    reviewer = reviewers[0]
+                    old_consent = prepare._json_ref(root, reviewer_consents[reviewer])
+                    bad_consent = record_ref(
+                        "wrong-consent.json", {**old_consent, "protocol_sha256": "0" * 64}
+                    )
+                    conflicting_blocks = deepcopy(review_spec["blocks"])
+                    conflicting_blocks[0]["secondary"] = reviewer
+                    for index, review_input in enumerate(
+                        (
+                            {
+                                **review_spec,
+                                "consents": {**reviewer_consents, reviewer: bad_consent},
+                            },
+                            {**review_spec, "blocks": conflicting_blocks},
+                        )
+                    ):
+                        ref = record_ref(
+                            f"cli-invalid-review-{index}.json",
+                            {**specification, "review": review_input},
+                        )
+                        with redirect_stdout(io.StringIO()) as output:
+                            result = await asyncio.to_thread(
+                                prepare.main,
+                                [
+                                    "--action",
+                                    "prepare",
+                                    *cli_args,
+                                    "--spec",
+                                    ref["file"],
+                                    "--spec-sha256",
+                                    ref["sha256"],
+                                ],
+                            )
+                        self.assertEqual(result, 2)
+                        self.assertEqual(json.loads(output.getvalue())["status"], "NO_GO_REJECTED")
+                        self.assertNotIn(reviewer, output.getvalue())
+                        self.assertFalse((root / "unsigned-preparation.json").exists())
+                    plan, allocations = prepare._review_plan(root, expected_protocol, review_spec)
+                    reversed_plan, reversed_allocations = prepare._review_plan(
+                        root,
+                        expected_protocol,
+                        {**review_spec, "blocks": review_spec["blocks"][::-1]},
+                    )
+                    self.assertEqual(plan, reversed_plan)
+                    self.assertEqual(allocations, reversed_allocations)
+                    ranks = [
+                        rq_benchmarks.freeze(
+                            {
+                                "purpose": "rq-review-presentation-v1",
+                                "seed": 17,
+                                "protocol_sha256": expected_protocol["sha256"],
+                                "review_slot_id": row["slot_id"],
+                            }
+                        )
+                        for row in allocations
+                    ]
+                    self.assertEqual(ranks, sorted(ranks))
                     self.assertFalse((root / "prepare-projects").exists())
                     occupied = root / "protocol.json"
                     live._write_once(occupied, b"fixture-existing-output")
@@ -1112,6 +1228,36 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(bad_ref, run_root=bad_root)
                     self.assertFalse((bad_root / "unsigned-preparation.json").exists())
 
+                    # Check and partial preparation never certify a supplied but
+                    # unvalidated review/campaign. Use separate exclusive roots.
+                    missing_root = root / "missing-evaluator"
+                    missing_root.mkdir(mode=0o700)
+                    absent = {
+                        **stage_inputs[key],
+                        "evaluator": None,
+                        "scientific_sidecar": None,
+                    }
+                    missing_ref = record_ref(
+                        "missing-evaluator-spec.json",
+                        {
+                            **specification,
+                            "stages": {
+                                **specification["stages"],
+                                key: record_ref("missing-evaluator-stage.json", absent),
+                            },
+                        },
+                    )
+                    for name in input_names:
+                        shutil.copy2(root / name, missing_root / name)
+                    try:
+                        pending = await invoke(missing_ref, run_root=missing_root)
+                    except prepare.PreparationError as exc:
+                        raise AssertionError(
+                            "Synthetic evaluator-pending draft failed"
+                        ) from exc.__context__
+                    self.assertIn(key + "_independent_evaluator", pending["missing"])
+                    self.assertFalse((missing_root / "draft-protocol.json").exists())
+                    self.assertFalse((missing_root / "unsigned-preparation.json").exists())
                     try:
                         draft = await invoke(
                             record_ref(
@@ -1176,6 +1322,34 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(len(unsigned["slots"]), 8)
                     self.assertEqual(len(artifacts["review_plan"]["slots"]), 10)
+                    self.assertEqual(protocol, expected_protocol)
+                    self.assertEqual(artifacts["review_plan"], plan)
+                    actual_plan = artifacts["campaign"]
+                    self.assertEqual(actual_plan["sha256"], unsigned["campaign_sha256"])
+                    self.assertEqual(len(actual_plan["slots"]), 18)
+                    self.assertEqual(actual_plan["slots"][8:], allocations)
+                    self.assertEqual(
+                        sum(campaign._nanos(row["limits"]["cost_limit_usd"]) for row in allocations),
+                        8_000_000_000,
+                    )
+                    self.assertLessEqual(
+                        sum(
+                            campaign._nanos(row["limits"]["cost_limit_usd"])
+                            for row in actual_plan["slots"][:8]
+                        ),
+                        32_000_000_000,
+                    )
+                    for field, cap in (
+                        ("call_limit", "total_calls"),
+                        ("input_token_limit", "total_input"),
+                        ("total_output_token_limit", "total_output"),
+                    ):
+                        self.assertLessEqual(
+                            sum(row["limits"][field] for row in actual_plan["slots"]),
+                            actual_plan[cap],
+                        )
+                    self.assertFalse(report["scientific_result_accepted"])
+                    self.assertFalse(report["campaign_enforcement_verified"])
                     self.assertEqual(
                         [row["slot_id"] for row in artifacts["campaign"]["slots"][:8]],
                         [row["slot_id"] for row in protocol["slots"]],
@@ -1183,12 +1357,40 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     for slot in protocol["slots"]:
                         context = prepare._json_ref(root, unsigned["slots"][slot["slot_id"]])
                         self.assertNotIn("fixture-hidden-oracle-sentinel", str(context))
+                        self.assertNotIn("Independently check the finite claim.", str(context))
+                        self.assertNotIn("fixture-evaluator", str(context))
                         self.assertEqual(
                             live._logical_starting(
                                 context["history_projection"]["starting_input"],
                                 context["restore_receipt"],
                             ),
                             starting_by_stage[slot["case_key"]],
+                        )
+                    # Real comparator reservation must reject even one token below
+                    # the exact required input ceiling on an independent copied ledger.
+                    comparator_binding = next(
+                        row
+                        for row in artifacts["bindings"].values()
+                        if row["arm"] == "unaided_single_model"
+                    )
+                    comparator_slot = next(
+                        row
+                        for row in protocol["slots"]
+                        if row["slot_id"] == comparator_binding["slot_id"]
+                    )
+                    wire = live._unaided_wire(
+                        comparator_binding, starting_by_stage[comparator_slot["case_key"]]
+                    )
+                    insufficient = {
+                        **comparator_binding["limits"],
+                        "input_token_limit": len(wire) + 8191,
+                    }
+                    with self.assertRaises(BudgetExceeded):
+                        prepare.reserve_before_dispatch(
+                            new_ledger(**insufficient, strict_output_cap=True),
+                            call_id="fixture-short-reservation",
+                            request_body=wire,
+                            output_token_reservation=insufficient["output_tokens_per_call"],
                         )
                     # Rebuild actual full native validators after a separate SYNTHETIC
                     # test-only authorization. The utility itself cannot issue it.
