@@ -631,12 +631,16 @@ print("PASS fresh-process research, Outcome and report recovery")
                     },
                 )
                 assert paired_strategy.status_code == 201, paired_strategy.text
+                paired_strategies = client.get(
+                    "/api/projects/strategies", params={"path": paired_path}
+                )
+                assert paired_strategies.status_code == 200, paired_strategies.text
                 paired_started = client.post(
                     "/api/projects/research-sessions/start",
                     json={
                         **start_body,
                         "path": paired_path,
-                        "strategy_id": paired_strategy.json()["strategies"][0]["id"],
+                        "strategy_id": paired_strategies.json()["strategies"][0]["id"],
                         "expected_project_id": paired_project.json()["project"]["id"],
                         "idempotency_key": str(uuid4()),
                         "session_settings": {"turn_limit": 1, "supervisor_mode": "none"},
