@@ -97,14 +97,64 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     live._verify_profile("iteration", preview, None)
                 with self.assertRaisesRegex(ValueError, "verification dependency"):
                     live._verify_profile(
-                        "paired_control", {**preview, "verification_dependency_version": "changed"}, None
+                        "paired_control",
+                        {**preview, "verification_dependency_version": "changed"},
+                        None,
                     )
+                contrast_previews = {}
+                for arm in ("iteration", "iteration_schedule"):
+                    with patch.dict(os.environ, profiles()[arm].experiment_environment()):
+                        record = await sessions.preview_bounded_arm(
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            session_id=str(uuid4()),
+                            model=config["model"],
+                            reasoning_effort=config["reasoning_effort"],
+                            deadline_at=preview["deadline_at"],
+                            session_settings=preview["session_settings"],
+                            total_output_token_limit=12_000,
+                        )
+                    live._verify_profile(arm, record, None)
+                    contrast_previews[arm] = record
+                    self.assertEqual(
+                        live._matched_controls(record, {"identity_mapping": {}}),
+                        live._matched_controls(preview, {"identity_mapping": {}}),
+                    )
+                    self.assertEqual(record["hard_budget_ledger"], preview["hard_budget_ledger"])
+                with self.assertRaisesRegex(ValueError, "Saved research policy"):
+                    live._verify_profile("iteration", contrast_previews["iteration_schedule"], None)
+                with self.assertRaisesRegex(ValueError, "Saved research policy"):
+                    live._verify_profile("iteration_schedule", contrast_previews["iteration"], None)
+                changed = deepcopy(contrast_previews["iteration"])
+                changed["iteration_policy_config"]["repeat_limit"] = 2
+                with self.assertRaisesRegex(ValueError, "Changed adaptive thresholds"):
+                    live._verify_profile("iteration", changed, None)
+                self.assertNotEqual(
+                    live._matched_controls(
+                        {**preview, "research_method_version": "changed"}, {"identity_mapping": {}}
+                    ),
+                    live._matched_controls(preview, {"identity_mapping": {}}),
+                )
                 marker = bounded.marker_from_preview(
                     preview,
                     slot_id=slot_id,
                     manifest_digest=freeze({"test": "live-negative"}),
                     live_binding_sha256=freeze({"test": "not-authorized"}),
                 )
+                for field, replacement in (
+                    ("model", "unregistered-model"),
+                    ("reasoning_effort", "changed-effort"),
+                    ("project_id", str(uuid4())),
+                    ("idempotency_key", str(uuid4())),
+                ):
+                    with self.subTest(field=field), self.assertRaises(ProjectError):
+                        bounded.validate_record(marker, {**preview, field: replacement}, str(path))
+                changed_budget = deepcopy(preview)
+                changed_budget["hard_budget_ledger"]["output_tokens_per_call"] += 1
+                with self.assertRaisesRegex(ProjectError, "authoritative hard budget"):
+                    bounded.validate_record(marker, changed_budget, str(path))
                 token_digest = bounded.credential_fingerprint("fixture-only-not-a-real-key")
                 self.assertIn("live_history_sha256", marker)
                 with self.assertRaisesRegex(ProjectError, "verified operator context"):

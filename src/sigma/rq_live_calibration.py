@@ -71,8 +71,10 @@ def _logical_starting(starting: Record, receipt: Record) -> Record:
 
 def _profile_for(arm: str) -> str:
     name = "paired_control" if arm == "unaided_single_model" else arm
-    _require(name in profiles() and not profiles()[name].auxiliary,
-             "Unsupported live profile or unmetered auxiliary treatment")
+    _require(
+        name in profiles() and not profiles()[name].auxiliary,
+        "Unsupported live profile or unmetered auxiliary treatment",
+    )
     return name
 
 
@@ -80,13 +82,53 @@ def _verify_profile(arm: str, record: Record, expected_version: str | None) -> N
     name = _profile_for(arm)
     profile = profiles()[name]
     profile.verify_saved(record)
-    _require(record.get("verification_dependency_version") == expected_version,
-             "Changed verification dependency revision")
+    _require(
+        (
+            "verification_dependency_version" not in record
+            if expected_version is None
+            else record.get("verification_dependency_version") == expected_version
+        ),
+        "Changed verification dependency revision",
+    )
     if profile.iteration:
         config = record.get("iteration_policy_config")
-        _require(isinstance(config, dict) and config.get("candidate_limit") == 6
-                 and config.get("repeat_limit") == 1 and config.get("repeat_matching") == 1,
-                 "Changed adaptive thresholds or repeat matching revision")
+        _require(
+            isinstance(config, dict)
+            and config.get("candidate_limit") == 6
+            and config.get("repeat_limit") == 1
+            and config.get("repeat_matching") == 1,
+            "Changed adaptive thresholds or repeat matching revision",
+        )
+
+
+def _matched_controls(record: Record, restore: Record) -> str:
+    """Freeze non-treatment production controls, not physical clone identities."""
+    fields = (
+        "backend_build_commit",
+        "project_title",
+        "investigation_type",
+        "project_type_snapshot",
+        "strategy_snapshot",
+        "research_method_references",
+        "research_ethos",
+        "research_method_version",
+        "research_context_version",
+        "use_saved_project_type_settings",
+        "session_settings",
+        "scheduler_version",
+        "cycle_limit",
+        "research_round_limit",
+        "turns_per_round",
+        "turns_are_flat",
+        "max_concurrent_sessions",
+        "configured_duration_limit_minutes",
+        "duration_limit_minutes",
+        "iteration_contract_version",
+        "research_instruction_profile",
+        "agent_role_policy_version",
+        "obligation_lifecycle_version",
+    )
+    return freeze(_logical_starting({key: record.get(key) for key in fields}, restore))
 
 
 def freeze_live_binding(
@@ -110,17 +152,28 @@ def freeze_live_binding(
     rewriting, no mock consent, no inferred equivalence of historical exports.
     """
     phase = slot.get("phase")
-    _require(phase in {"historical_calibration", "historical_exploratory", "sealed_calibration",
-                       "sealed_pilot", "sealed_ablation", "sealed_replication"},
-             "Unsupported preregistered phase")
+    _require(
+        phase
+        in {
+            "historical_calibration",
+            "historical_exploratory",
+            "sealed_calibration",
+            "sealed_pilot",
+            "sealed_ablation",
+            "sealed_replication",
+        },
+        "Unsupported preregistered phase",
+    )
     arm = slot["arm"]
     name = _profile_for(arm)
     profile = profiles()[name]
     version = expected_verification_versions([name])[name]
-    _require(slot.get("profile_environment") == (
-        None if arm == "unaided_single_model" else profile.experiment_environment()
-    ) and slot.get("verification_dependency_version") == version,
-        "Changed preregistered architecture profile")
+    _require(
+        slot.get("profile_environment")
+        == (None if arm == "unaided_single_model" else profile.experiment_environment())
+        and slot.get("verification_dependency_version") == version,
+        "Changed preregistered architecture profile",
+    )
     _require(_digest(credential_digest), "Missing private credential commitment")
     journal_path = Path(campaign_journal)
     _require(
@@ -159,10 +212,12 @@ def freeze_live_binding(
         and hashlib.sha256(source_bytes).hexdigest()
         == slot["source_snapshot_sha256"]
         == access.get("source_sha256")
-        == freeze({
-            "methodology": logical_starting["research_method_sources"],
-            "uploaded": logical_starting["uploaded_project_evidence"],
-        })
+        == freeze(
+            {
+                "methodology": logical_starting["research_method_sources"],
+                "uploaded": logical_starting["uploaded_project_evidence"],
+            }
+        )
         and hashlib.sha256(custody_bytes).hexdigest() == slot["custody_commitment_sha256"]
         and freeze(logical_starting) == slot["starting_state_sha256"]
         and freeze(access) == slot["access_sha256"],
@@ -207,10 +262,7 @@ def freeze_live_binding(
         "project_path": preview["project_path"],
         "session_id": preview["id"],
         "idempotency_key": preview["idempotency_key"],
-        "controls_sha256": freeze({
-            "session_settings": preview["session_settings"],
-            "duration_limit_minutes": preview["duration_limit_minutes"],
-        }),
+        "controls_sha256": _matched_controls(preview, restore_receipt),
         "base_limits": base_limits,
         "case_sha256": slot["case_sha256"],
         "starting_state_sha256": slot["starting_state_sha256"],
@@ -323,9 +375,13 @@ def validate_live_binding(
     if phase.startswith("historical_"):
         observed["snapshot_sha256"] = restore_receipt["bundle_sha256"]
     slot = general.validate_case_slot(
-        protocol, expected_protocol_sha256,
-        phase=phase, cases=cases, snapshots=snapshots,
-        reviewer_seed=reviewer_seed, slot_id=binding["slot_id"],
+        protocol,
+        expected_protocol_sha256,
+        phase=phase,
+        cases=cases,
+        snapshots=snapshots,
+        reviewer_seed=reviewer_seed,
+        slot_id=binding["slot_id"],
         observed_commitments=observed,
     )
     rebuilt = freeze_live_binding(
@@ -545,10 +601,15 @@ def capture_live_receipt(call_id: str, raw: bytes, status: int) -> None:
 
 
 def _validate_binding_roster(
-    manifest: Record, artifacts: Record, journal: Path, binding: Record,
+    manifest: Record,
+    artifacts: Record,
+    journal: Path,
+    binding: Record,
 ) -> None:
     """Reuse the canonical manifest verifier and add physical run invariants."""
-    local.validate_manifest_roster(manifest, artifacts, journal.parent, binding["credential_digest"])
+    local.validate_manifest_roster(
+        manifest, artifacts, journal.parent, binding["credential_digest"]
+    )
     from sigma.rq_live_review import validate_review_allocations
 
     protocol = artifacts["protocol"]
@@ -572,51 +633,82 @@ def _validate_binding_roster(
             and row["physical_slot_id"] == str(uuid5(_SLOT_NAMESPACE, identifier))
             and row["profile_environment"] == slot["profile_environment"]
             and row["verification_dependency_version"] == slot["verification_dependency_version"]
-            and all(_digest(row[key]) for key in (
-                "snapshot_sha256", "preview_sha256", "controls_sha256",
-            )),
+            and all(
+                _digest(row[key])
+                for key in (
+                    "snapshot_sha256",
+                    "preview_sha256",
+                    "controls_sha256",
+                )
+            ),
             "Changed physical allocation or profile",
         )
         _profile_for(row["arm"])
         for key, values in seen.items():
             value = row[key]
-            _require(isinstance(value, str) and bool(value) and value not in values,
-                     "Reused physical project or run identity")
+            _require(
+                isinstance(value, str) and bool(value) and value not in values,
+                "Reused physical project or run identity",
+            )
             values.add(value)
         limits = row["base_limits"]
         expected_limits = dict(limits)
         if row["arm"] == "unaided_single_model":
             expected_limits["call_limit"] = 1
             expected_limits["total_output_token_limit"] = limits["output_tokens_per_call"]
-        _require(set(limits) == set(campaign.LIMITS) and row["limits"] == expected_limits,
-                 "Changed comparator or paired allocation")
+        _require(
+            set(limits) == set(campaign.LIMITS) and row["limits"] == expected_limits,
+            "Changed comparator or paired allocation",
+        )
         campaign.freeze_campaign(
-            [{"slot_id": identifier, "kind": "paired", "binding_sha256": row["sha256"],
-              "limits": limits}],
-            total_cost_nanos=4_000_000_000, total_calls=12,
-            total_input=200_000, total_output=48_000,
+            [
+                {
+                    "slot_id": identifier,
+                    "kind": "paired",
+                    "binding_sha256": row["sha256"],
+                    "limits": limits,
+                }
+            ],
+            total_cost_nanos=4_000_000_000,
+            total_calls=12,
+            total_input=200_000,
+            total_output=48_000,
         )
         _require(0 < limits["output_tokens_per_call"] <= 4000, "Exceeded per-call output ceiling")
-        controls = freeze({key: row[key] for key in (
-            "model", "reasoning_effort", "controls_sha256", "base_limits",
-        )})
-        _require(case_controls.setdefault(slot["case_key"], controls) == controls,
-                 "Unmatched model, effort, settings or resource ceiling across case arms")
+        controls = freeze(
+            {
+                key: row[key]
+                for key in (
+                    "model",
+                    "reasoning_effort",
+                    "controls_sha256",
+                    "base_limits",
+                )
+            }
+        )
+        _require(
+            case_controls.setdefault(slot["case_key"], controls) == controls,
+            "Unmatched model, effort, settings or resource ceiling across case arms",
+        )
 
 
 def _validate_local_manifest(binding: Record, journal: Path, validation: Record) -> None:
     """Verify actual local bytes/checkout and complete roster before any claim."""
     manifest, artifacts = local.load_authorization(
-        journal.parent, Path(__file__).resolve().parents[2], "authorization.json",
+        journal.parent,
+        Path(__file__).resolve().parents[2],
+        "authorization.json",
         validation["expected_authorization_sha256"],
     )
     local.validate_protocol(manifest, artifacts)
-    _require(manifest == json.loads(validation["authorization_bytes"])
-             and artifacts["protocol"] == validation["protocol"]
-             and artifacts["cases"] == validation["cases"]
-             and artifacts["snapshots"] == validation["snapshots"]
-             and artifacts["campaign"] == validation["campaign_plan"],
-             "Runner inputs differ from independently retained local manifest")
+    _require(
+        manifest == json.loads(validation["authorization_bytes"])
+        and artifacts["protocol"] == validation["protocol"]
+        and artifacts["cases"] == validation["cases"]
+        and artifacts["snapshots"] == validation["snapshots"]
+        and artifacts["campaign"] == validation["campaign_plan"],
+        "Runner inputs differ from independently retained local manifest",
+    )
     _validate_binding_roster(manifest, artifacts, journal, binding)
 
 
@@ -663,8 +755,11 @@ async def _prepare_context(
         "plan": validation["campaign_plan"],
         "plan_sha256": validation["expected_campaign_sha256"],
         "authorization_sha256": validation["expected_authorization_sha256"],
-        "receipts": [], "receipt_status": {}, "capture_failed": False,
-        "preview": validation["preview"], "history_projection": validation["history_projection"],
+        "receipts": [],
+        "receipt_status": {},
+        "capture_failed": False,
+        "preview": validation["preview"],
+        "history_projection": validation["history_projection"],
         "history_sha256": validation["expected_history_sha256"],
         "access": validation["access"],
         "history_inventory": validation["history_inventory"],
@@ -705,9 +800,12 @@ def _reconcile(state: Record, ledger: Record) -> Record:
 def _terminal_evidence(state: Record, files: Record) -> Record:
     binding = state["binding"]
     return {
-        "slot_id": binding["slot_id"], "physical_slot_id": binding["physical_slot_id"],
-        "binding_sha256": binding["sha256"], "authorization_sha256": state["authorization_sha256"],
-        "campaign_sha256": state["plan_sha256"], "case_sha256": binding["case_sha256"],
+        "slot_id": binding["slot_id"],
+        "physical_slot_id": binding["physical_slot_id"],
+        "binding_sha256": binding["sha256"],
+        "authorization_sha256": state["authorization_sha256"],
+        "campaign_sha256": state["plan_sha256"],
+        "case_sha256": binding["case_sha256"],
         "files": {
             "binding.json": _record_digest(binding),
             "restore.json": _record_digest(state["restore_receipt"]),
@@ -716,8 +814,10 @@ def _terminal_evidence(state: Record, files: Record) -> Record:
             **files,
         },
         "receipts": {
-            row["call_id"]: {"sha256": row["sha256"],
-                             "http_status": state["receipt_status"][row["call_id"]]}
+            row["call_id"]: {
+                "sha256": row["sha256"],
+                "http_status": state["receipt_status"][row["call_id"]],
+            }
             for row in state["receipts"]
         },
     }
@@ -781,8 +881,9 @@ async def run_unaided_slot(
             reservation["request_body_sha256"] = hashlib.sha256(wire).hexdigest()
             _write_once(directory / "request.json", wire)
             _write_record(directory / "reserved-ledger.json", ledger)
+            dispatch_started = datetime.now(UTC)
             timeout = (
-                datetime.fromisoformat(binding["deadline_at"]) - datetime.now(UTC)
+                datetime.fromisoformat(binding["deadline_at"]) - dispatch_started
             ).total_seconds()
             _require(timeout > 0, "Comparator deadline expired")
             token = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -813,6 +914,7 @@ async def run_unaided_slot(
                 raw = bytes(collected)
                 capture_live_receipt(call_id, raw, response.status_code)
                 _require(response.status_code == 200, "Comparator provider response not successful")
+            received_at = datetime.now(UTC)
             receipt = json.loads(raw)
             usage = receipt["usage"]
             _require(
@@ -842,6 +944,8 @@ async def run_unaided_slot(
                 "binding_sha256": binding["sha256"],
                 "receipt_sha256": hashlib.sha256(raw).hexdigest(),
                 "status": receipt.get("status"),
+                "dispatch_started_at": dispatch_started.isoformat(),
+                "response_received_at": received_at.isoformat(),
                 "ledger": ledger,
                 "accounting": accounting,
                 "evidence": _terminal_evidence(state, {
@@ -866,8 +970,9 @@ async def run_unaided_slot(
 def validate_live_queued(marker: Record, record: Record) -> None:
     """Recheck the actual reconstructed scientific input before the registry claim."""
     state = _active(marker)
-    _verify_profile(state["binding"]["arm"], record,
-                    state["binding"]["verification_dependency_version"])
+    _verify_profile(
+        state["binding"]["arm"], record, state["binding"]["verification_dependency_version"]
+    )
     actual = history.validate_history_projection(
         record,
         state["history_projection"],
@@ -879,6 +984,10 @@ def validate_live_queued(marker: Record, record: Record) -> None:
         freeze(_logical_starting(actual, state["restore_receipt"]))
         == state["binding"]["starting_state_sha256"],
         "Actual queued scientific state differs from registered case",
+    )
+    _require(
+        _matched_controls(record, state["restore_receipt"]) == state["binding"]["controls_sha256"],
+        "Actual queued non-treatment controls changed",
     )
     preview_start = datetime.fromisoformat(state["preview"]["started_at"])
     actual_start = datetime.fromisoformat(record["started_at"])
@@ -934,16 +1043,19 @@ async def run_paired_slot(
     from sigma import research_sessions as sessions
     from sigma.rq_matched_runs import account_registered_arm
 
-    _require(binding["arm"] in profiles() and not profiles()[binding["arm"]].auxiliary,
-             "Not a supported paired treatment slot")
+    _require(
+        binding["arm"] in profiles() and not profiles()[binding["arm"]].auxiliary,
+        "Not a supported paired treatment slot",
+    )
     state = await _prepare_context(
         binding, expected_binding_sha256, journal=journal,
         directory=directory, validation=validation,
     )
     preview = validation["preview"]
-    _require(all(os.environ.get(key) == value for key, value in
-                 binding["profile_environment"].items()),
-             "Actual local profile environment differs from frozen treatment")
+    _require(
+        all(os.environ.get(key) == value for key, value in binding["profile_environment"].items()),
+        "Actual local profile environment differs from frozen treatment",
+    )
     marker = marker_for_live_binding(
         binding,
         preview,
@@ -1021,10 +1133,13 @@ async def run_paired_slot(
                 "binding_sha256": binding["sha256"],
                 "registered_accounting": accounting,
                 "campaign_accounting": allocation,
-                "evidence": _terminal_evidence(state, {
-                    "queued.json": _record_digest(queued),
-                    "terminal.json": _record_digest(terminal),
-                }),
+                "evidence": _terminal_evidence(
+                    state,
+                    {
+                        "queued.json": _record_digest(queued),
+                        "terminal.json": _record_digest(terminal),
+                    },
+                ),
                 "scientific_result_accepted": False,
             }
             _write_record(directory / "result.json", result)
@@ -1072,7 +1187,10 @@ def _terminal_review_eligible(
 
 
 def bind_terminal_live_result(
-    directory: Path, *, expected_result_sha256: str, expected_authorization_sha256: str,
+    directory: Path,
+    *,
+    expected_result_sha256: str,
+    expected_authorization_sha256: str,
 ) -> Record:
     """Read a real terminal slot for local independent scientific review.
 
@@ -1087,7 +1205,9 @@ def bind_terminal_live_result(
     result = local._json(local.read_artifact(directory, "result.json", expected_result_sha256))
     evidence = result["evidence"]
     manifest, artifacts = local.load_authorization(
-        directory.parent, Path(__file__).resolve().parents[2], "authorization.json",
+        directory.parent,
+        Path(__file__).resolve().parents[2],
+        "authorization.json",
         expected_authorization_sha256,
     )
     local.validate_protocol(manifest, artifacts)
@@ -1143,24 +1263,40 @@ def bind_terminal_live_result(
             "Actual paired starting input differs from frozen case",
         )
         marker = bounded.validate_saved_arm(terminal, binding["project_path"], check_deadline=False)
-        _require(marker["slot_id"] == binding["physical_slot_id"]
-                 and marker["live_binding_sha256"] == binding["sha256"]
-                 and marker["manifest_digest"] == expected_authorization_sha256,
-                 "Changed actual registered live run")
+        _require(
+            marker["slot_id"] == binding["physical_slot_id"]
+            and marker["live_binding_sha256"] == binding["sha256"]
+            and marker["manifest_digest"] == expected_authorization_sha256,
+            "Changed actual registered live run",
+        )
         _verify_profile(binding["arm"], queued, binding["verification_dependency_version"])
         _verify_profile(binding["arm"], terminal, binding["verification_dependency_version"])
-        registered = account_registered_arm(queued, terminal, expected_marker_digest=marker["admission_digest"])
+        registered = account_registered_arm(
+            queued, terminal, expected_marker_digest=marker["admission_digest"]
+        )
         _require(registered == result["registered_accounting"], "Changed registered accounting")
         ledger = terminal["hard_budget_ledger"]
         output = terminal
         accounting = result["campaign_accounting"]
-        completed = terminal["status"] in {"ended", "completed"} and bool(terminal["artifacts"])
+        _require(
+            _matched_controls(queued, restore) == binding["controls_sha256"]
+            == _matched_controls(terminal, restore),
+            "Changed matched non-treatment controls",
+        )
+        completed = (
+            terminal["status"] in {"ended", "completed"}
+            and bool(terminal["artifacts"])
+            and not registered["budget_exceeded"]
+            and registered["durable_reservation_inventory_complete"] is True
+        )
     else:
         _require(set(files) == common_files | {"request.json", "terminal-ledger.json"}
                  and result["version"] == "rq-live-unaided-v1", "Invalid comparator evidence files")
         ledger = local._json(raw_file("terminal-ledger.json"))
-        _require(ledger == result["ledger"] and len(ledger["calls"]) == 1,
-                 "Changed comparator terminal ledger")
+        _require(
+            ledger == result["ledger"] and len(ledger["calls"]) == 1,
+            "Changed comparator terminal ledger",
+        )
         call = ledger["calls"][0]
         request = local._json(raw_file("request.json"))
         _require(
@@ -1171,10 +1307,12 @@ def bind_terminal_live_result(
             == binding["starting_state_sha256"],
             "Changed comparator scientific input or resource controls",
         )
-        _require(call["call_id"] == binding["slot_id"] + ":unaided"
-                 and call["purpose"] == "unaided_single_model"
-                 and hashlib.sha256(raw_file("request.json")).hexdigest() == call["request_body_sha256"],
-                 "Changed exact comparator request")
+        _require(
+            call["call_id"] == binding["slot_id"] + ":unaided"
+            and call["purpose"] == "unaided_single_model"
+            and hashlib.sha256(raw_file("request.json")).hexdigest() == call["request_body_sha256"],
+            "Changed exact comparator request",
+        )
         accounting = result["accounting"]
         output = None
         completed = False
@@ -1185,34 +1323,68 @@ def bind_terminal_live_result(
     campaign._slot(plan, binding["slot_id"], binding["sha256"], ledger)
     with campaign._locked(journal):
         claim = deepcopy(campaign._read(journal, digest, plan)["claims"][binding["slot_id"]])
-    _require(claim["terminal"] is True and claim["accounting"] == accounting
-             and claim["binding_sha256"] == binding["sha256"], "Unclosed or changed campaign claim")
+    _require(
+        claim["terminal"] is True
+        and claim["accounting"] == accounting
+        and claim["binding_sha256"] == binding["sha256"],
+        "Unclosed or changed campaign claim",
+    )
     recorded_settlements = deepcopy(claim["settlements"])
     campaign._checkpoint(claim, ledger)
-    _require(claim["settlements"] == recorded_settlements, "Incomplete durable settlement inventory")
-    _require(set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]}
-             and set(evidence["receipts"]) == set(claim["captures"]), "Incomplete capture inventory")
+    _require(
+        claim["settlements"] == recorded_settlements, "Incomplete durable settlement inventory"
+    )
+    _require(
+        set(claim["dispatched_call_ids"]) == {row["call_id"] for row in ledger["calls"]}
+        and set(evidence["receipts"]) == set(claim["captures"]),
+        "Incomplete capture inventory",
+    )
     receipts = []
     for call_id, info in evidence["receipts"].items():
         captured = claim["captures"][call_id]
-        _require(info == {key: captured[key] for key in ("sha256", "http_status")},
-                 "Changed capture-time identity")
+        _require(
+            info == {key: captured[key] for key in ("sha256", "http_status")},
+            "Changed capture-time identity",
+        )
         name = hashlib.sha256(call_id.encode()).hexdigest()
         raw = local.read_artifact(directory, name + ".response", info["sha256"])
         meta = {"call_id": call_id, **info}
-        _require(local._json(local.read_artifact(directory, name + ".receipt.json", _record_digest(meta))) == meta,
-                 "Changed captured receipt metadata")
+        _require(
+            local._json(
+                local.read_artifact(directory, name + ".receipt.json", _record_digest(meta))
+            )
+            == meta,
+            "Changed captured receipt metadata",
+        )
         if any(row["call_id"] == call_id and row["status"] == "settled" for row in ledger["calls"]):
             receipts.append({"call_id": call_id, "raw": raw, "sha256": info["sha256"]})
         if not paired:
-            _require(call_id == ledger["calls"][0]["call_id"] and info["sha256"] == result["receipt_sha256"],
-                     "Comparator receipt differs from its actual call")
+            _require(
+                call_id == ledger["calls"][0]["call_id"]
+                and info["sha256"] == result["receipt_sha256"],
+                "Comparator receipt differs from its actual call",
+            )
             output = local._json(raw)
-            _require(output.get("model") == binding["model"] and output.get("status") == result["status"],
-                     "Comparator result differs from provider receipt")
-            completed = output.get("status") == "completed"
+            _require(
+                output.get("model") == binding["model"]
+                and output.get("status") == result["status"],
+                "Comparator result differs from provider receipt",
+            )
+            dispatched = datetime.fromisoformat(result["dispatch_started_at"])
+            received = datetime.fromisoformat(result["response_received_at"])
+            deadline = datetime.fromisoformat(binding["deadline_at"])
+            _require(
+                dispatched.utcoffset() == UTC.utcoffset(None)
+                and received.utcoffset() == UTC.utcoffset(None)
+                and dispatched <= received,
+                "Invalid comparator dispatch and receipt chronology",
+            )
+            completed = output.get("status") == "completed" and received <= deadline
     rebuilt, identities = campaign._receipt_accounting(ledger, receipts, claim["captures"])
-    _require(rebuilt == accounting and identities == claim["receipt_ids"], "Changed terminal receipt accounting")
+    _require(
+        rebuilt == accounting and identities == claim["receipt_ids"],
+        "Changed terminal receipt accounting",
+    )
     eligible = _terminal_review_eligible(
         journal, plan, digest, binding["slot_id"], binding["sha256"],
         ledger, receipts, rebuilt, completed=completed,

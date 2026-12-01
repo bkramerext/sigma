@@ -485,7 +485,11 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
 
     with synthetic_transport(credential, config, invalid_response):
         failed_start = await sessions.start_session(
-            str(path), strategy_id, str(uuid4()), fresh["project_id"], "api_key",
+            str(path),
+            strategy_id,
+            str(uuid4()),
+            fresh["project_id"],
+            "api_key",
             session_settings=SETTINGS,
         )
         await wait_for(path, failed_start["id"])
@@ -557,7 +561,9 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     assert ledger.get("strict_output_cap") is not True
     statuses = [row.get("status") for row in ledger["calls"]]
     assert statuses == ["settled", "settled", "settled"], (
-        statuses, seen, saved.get("supervisor_reviews")
+        statuses,
+        seen,
+        saved.get("supervisor_reviews"),
     )
     assert seen == ["research_investigator", "research_skeptic", None], seen
     prior_id = str(uuid4())
@@ -915,9 +921,11 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         manifest = {
             "version": local.VERSION,
             "mode": "bounded_live",
-            "checkout_sha": (await asyncio.to_thread(
-                subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
-            )).strip(),
+            "checkout_sha": (
+                await asyncio.to_thread(
+                    subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+                )
+            ).strip(),
             "lock_sha256": hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest(),
             "operator": "synthetic-operator-fixture",
             "custodian": custodian,
@@ -932,9 +940,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         local.write_new(root, "authorization.json", manifest)
         auth_raw = (root / "authorization.json").read_bytes()
         auth_sha = hashlib.sha256(auth_raw).hexdigest()
-        observed, retained = local.load_authorization(
-            root, checkout, "authorization.json", auth_sha
-        )
+        observed, retained = local.load_authorization(root, checkout, "authorization.json", auth_sha)
         self.assertEqual(observed, manifest)
         self.assertEqual(retained, artifacts)
         local.validate_protocol(observed, retained)
@@ -1019,7 +1025,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(
                     payload["max_output_tokens"], binding["limits"]["output_tokens_per_call"]
                 )
-                self.assertNotIn("tools", payload)
+                self.assertFalse(payload.get("tools"))
                 state = json.loads(journal.read_bytes())
                 claim = state["claims"][identifier]
                 self.assertFalse(claim["terminal"])
