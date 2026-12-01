@@ -19535,9 +19535,11 @@ async def _portfolio_supervisor_call(
         partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
         transport_fenced = False
+        failure_stage = "dispatch_fence"
 
         async def fence_dispatch(binding: Mapping[str, Any] | None = None) -> None:
-            nonlocal transport_fenced
+            nonlocal failure_stage, transport_fenced
+            failure_stage = "dispatch_fence"
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -19598,10 +19600,12 @@ async def _portfolio_supervisor_call(
                     from sigma.rq_live_calibration import gate_live_dispatch
 
                     gate_live_dispatch(record, call_id)
+            failure_stage = "provider_request"
 
         try:
             if reserved_wire is None:
                 await fence_dispatch()
+            failure_stage = "provider_request"
             provider_started = _provider_attempt_clock()
             wire_kwargs: dict[str, Any] = (
                 {
@@ -19631,6 +19635,9 @@ async def _portfolio_supervisor_call(
                     **wire_kwargs,
                 )
             response_observed = isinstance(raw, dict)
+            failure_stage = "response_metadata"
+            if not isinstance(raw, dict):
+                raise ProjectError("Supervisor response metadata is invalid.")
             raw_usage = raw.get("usage")
             if isinstance(raw_usage, dict):
                 usage = {
@@ -19657,6 +19664,7 @@ async def _portfolio_supervisor_call(
                 cache_observation["observed_reasoning_tokens"] = reasoning
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
+            failure_stage = "reserved_usage"
             if (
                 reserved_wire is not None
                 and usage is not None
@@ -19672,8 +19680,11 @@ async def _portfolio_supervisor_call(
                 )
             ):
                 raise ProjectError("Supervisor response exceeded its reserved token ceiling.")
+            failure_stage = "response_text"
             text = chat._response_text(raw, model)
+            failure_stage = "assessment_validation"
             assessment = session_supervisor.parse_assessment(text)
+            failure_stage = "guidance_policy"
             if safe_process_policy:
                 original_proposal = session_supervisor.constrain_guidance(assessment)
             # Observation-only steering never delivers model-suggested guidance.
@@ -19682,18 +19693,43 @@ async def _portfolio_supervisor_call(
                 assessment["recipient"] = None
                 assessment["guidance"] = ""
         except asyncio.CancelledError:
+            assessment = None
+            original_proposal = None
             failure_reason = "Process review interrupted; provider usage is uncertain."
+            failure_fields.update(failure_stage=failure_stage, failure_kind="cancelled")
             raise
         except Exception as exc:  # noqa: BLE001 — optional review cannot fail research
-            failure_reason = f"Independent process review unavailable ({type(exc).__name__})."
+            assessment = None
+            original_proposal = None
+            failure_fields["failure_stage"] = failure_stage
             failure_fields["failure_exception_type"] = type(exc).__name__
             if isinstance(exc, ChatGPTProviderRejection):
-                from sigma.project_diagnostics import sanitize
-
                 failure_fields.update(_provider_failure_fields(exc))
-                failure_fields["failure_message"] = sanitize(str(exc))
+                failure_reason = "Independent process review rejected by the provider."
             elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 failure_fields["failure_kind"] = "timeout"
+                failure_reason = "Independent process review timed out."
+            elif isinstance(exc, session_supervisor.AssessmentError):
+                failure_fields.update(failure_kind="response_invalid", validation_code=exc.code)
+                failure_reason = f"Independent process review failed validation ({exc.code})."
+            elif isinstance(exc, ProjectError) and failure_stage == "reserved_usage":
+                failure_fields["failure_kind"] = "budget_exceeded"
+                failure_reason = "Independent process review exceeded its reserved usage."
+            elif isinstance(exc, ProjectError) and failure_stage in {
+                "response_metadata",
+                "response_text",
+            }:
+                failure_fields["failure_kind"] = "response_invalid"
+                failure_reason = f"Independent process review rejected ({failure_stage})."
+            else:
+                failure_fields["failure_kind"] = (
+                    "dispatch_denied"
+                    if failure_stage == "dispatch_fence" or not transport_fenced
+                    else "provider_error"
+                    if failure_stage == "provider_request"
+                    else "internal_processing_failure"
+                )
+                failure_reason = f"Independent process review unavailable ({failure_stage})."
         finally:
             provider_duration = _provider_attempt_elapsed(provider_started)
             async with state_lock:
@@ -19736,6 +19772,8 @@ async def _portfolio_supervisor_call(
                         reason=failure_reason or "Supervisor dispatch was not admitted.",
                         budget_reservation=None,
                     )
+                    review.update(failure_fields)
+                    review["provider_response_observed"] = response_observed
                     record["calls_used"] = max(0, record["calls_used"] - 1)
                     record["tokens_reserved"] = max(
                         0, int(record.get("tokens_reserved") or 0) - token_reserve
@@ -19786,6 +19824,9 @@ async def _portfolio_supervisor_call(
                         assessment = None
                         original_proposal = None
                         failure_reason = reason
+                        failure_fields.setdefault("failure_stage", "settlement")
+                        failure_fields.setdefault("failure_kind", "strict_budget_integrity")
+                        failure_fields["settlement_failure_kind"] = "strict_budget_integrity"
                     elif isinstance(ledger, dict):
                         if valid_usage and usage is not None:
                             try:
@@ -19808,6 +19849,9 @@ async def _portfolio_supervisor_call(
                                     failure_reason = (
                                         "Supervisor usage violated its frozen reservation."
                                     )
+                                    failure_fields.setdefault("failure_stage", "settlement")
+                                    failure_fields.setdefault("failure_kind", "budget_exceeded")
+                                    failure_fields["settlement_failure_kind"] = "budget_exceeded"
                         else:
                             mark_unknown(ledger, call_id=call_id)
                             if reserved_wire is not None:
@@ -19816,6 +19860,9 @@ async def _portfolio_supervisor_call(
                                 failure_reason = (
                                     "Supervisor usage is unknown; no guidance delivered."
                                 )
+                                failure_fields.setdefault("failure_stage", "settlement")
+                                failure_fields.setdefault("failure_kind", "usage_unknown")
+                                failure_fields["settlement_failure_kind"] = "usage_unknown"
                     if reserved_wire is not None:
                         valid_usage = (
                             valid_usage

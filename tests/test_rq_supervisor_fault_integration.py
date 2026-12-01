@@ -112,6 +112,15 @@ async def assert_changed_supervisor_wire_denied(
     review = final["supervisor_reviews"][-1]
     assert not review.get("assessment") and not review.get("original_process_proposal")
     assert review["status"] != "completed"
+    assert review["settlement_failure_kind"] == "strict_budget_integrity"
+    if scenario.startswith("pre_"):
+        assert review["failure_stage"] == "dispatch_fence"
+        assert review["failure_kind"] == "dispatch_denied"
+        assert review["provider_response_observed"] is False
+    else:
+        assert review["failure_stage"] == "settlement"
+        assert review["failure_kind"] == "strict_budget_integrity"
+        assert review["provider_response_observed"] is True
     assert seen == ([own["call_id"]] if scenario.startswith("post_") else [])
 
 
