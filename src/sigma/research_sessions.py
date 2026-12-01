@@ -19519,7 +19519,8 @@ async def _portfolio_supervisor_call(
         failure_stage = "dispatch_fence"
 
         async def fence_dispatch(binding: Mapping[str, Any] | None = None) -> None:
-            nonlocal transport_fenced
+            nonlocal failure_stage, transport_fenced
+            failure_stage = "dispatch_fence"
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -19580,6 +19581,7 @@ async def _portfolio_supervisor_call(
                     from sigma.rq_live_calibration import gate_live_dispatch
 
                     gate_live_dispatch(record, call_id)
+            failure_stage = "provider_request"
 
         try:
             if reserved_wire is None:
@@ -19691,17 +19693,19 @@ async def _portfolio_supervisor_call(
             elif isinstance(exc, session_supervisor.AssessmentError):
                 failure_fields.update(failure_kind="response_invalid", validation_code=exc.code)
                 failure_reason = f"Independent process review failed validation ({exc.code})."
+            elif isinstance(exc, ProjectError) and failure_stage == "reserved_usage":
+                failure_fields["failure_kind"] = "budget_exceeded"
+                failure_reason = "Independent process review exceeded its reserved usage."
             elif isinstance(exc, ProjectError) and failure_stage in {
                 "response_metadata",
                 "response_text",
-                "reserved_usage",
             }:
                 failure_fields["failure_kind"] = "response_invalid"
                 failure_reason = f"Independent process review rejected ({failure_stage})."
             else:
                 failure_fields["failure_kind"] = (
                     "dispatch_denied"
-                    if not transport_fenced
+                    if failure_stage == "dispatch_fence" or not transport_fenced
                     else "provider_error"
                     if failure_stage == "provider_request"
                     else "internal_processing_failure"
@@ -19801,9 +19805,9 @@ async def _portfolio_supervisor_call(
                         assessment = None
                         original_proposal = None
                         failure_reason = reason
-                        failure_fields.update(
-                            failure_stage="settlement", failure_kind="strict_budget_integrity"
-                        )
+                        failure_fields.setdefault("failure_stage", "settlement")
+                        failure_fields.setdefault("failure_kind", "strict_budget_integrity")
+                        failure_fields["settlement_failure_kind"] = "strict_budget_integrity"
                     elif isinstance(ledger, dict):
                         if valid_usage and usage is not None:
                             try:
@@ -19826,9 +19830,9 @@ async def _portfolio_supervisor_call(
                                     failure_reason = (
                                         "Supervisor usage violated its frozen reservation."
                                     )
-                                    failure_fields.update(
-                                        failure_stage="settlement", failure_kind="budget_exceeded"
-                                    )
+                                    failure_fields.setdefault("failure_stage", "settlement")
+                                    failure_fields.setdefault("failure_kind", "budget_exceeded")
+                                    failure_fields["settlement_failure_kind"] = "budget_exceeded"
                         else:
                             mark_unknown(ledger, call_id=call_id)
                             if reserved_wire is not None:
@@ -19839,6 +19843,7 @@ async def _portfolio_supervisor_call(
                                 )
                                 failure_fields.setdefault("failure_stage", "settlement")
                                 failure_fields.setdefault("failure_kind", "usage_unknown")
+                                failure_fields["settlement_failure_kind"] = "usage_unknown"
                     if reserved_wire is not None:
                         valid_usage = (
                             valid_usage

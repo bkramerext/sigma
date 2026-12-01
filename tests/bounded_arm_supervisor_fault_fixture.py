@@ -143,17 +143,29 @@ async def assert_supervisor_fault_denied(
     assert final["tokens_reserved"] == injected["tokens"]
     assert final.get("estimated_cost_reserved_usd") == injected["cost"]
     if scenario == "purpose":
+        assert review["failure_stage"] == "dispatch_fence"
+        assert review["failure_kind"] == "dispatch_denied"
+        assert review["settlement_failure_kind"] == "strict_budget_integrity"
+        assert review["provider_response_observed"] is False
         assert not seen
         assert own["purpose"] == "role"
         assert own["status"] in {"reserved", "unknown"}
         assert review["attempt_status"] != "settled"
         assert ledger.get("blocked_reason") or ledger.get("strict_integrity_error")
     elif scenario == "duplicate":
+        assert review["failure_stage"] == "settlement"
+        assert review["failure_kind"] == "strict_budget_integrity"
+        assert review["settlement_failure_kind"] == "strict_budget_integrity"
+        assert review["provider_response_observed"] is True
         assert seen == [own["call_id"]]
         assert own == injected["row"]
         assert own["status"] == "settled"
         assert final["tokens_reserved"] == baseline_tokens
     else:
+        assert review["failure_stage"] == "reserved_usage"
+        assert review["failure_kind"] == "budget_exceeded"
+        assert review["settlement_failure_kind"] == "budget_exceeded"
+        assert review["provider_response_observed"] is True
         assert seen == [own["call_id"]]
         assert own["status"] == "unknown"
         assert own["reported_input_tokens"] == 10**400

@@ -867,7 +867,9 @@ def parse_assessment(raw: str) -> dict[str, Any]:
         "breakthrough_candidate",
         "breakthrough_detail",
     }:
-        raise AssessmentError("response_shape", "Session supervisor returned an invalid response shape.")
+        raise AssessmentError(
+            "response_shape", "Session supervisor returned an invalid response shape."
+        )
     dimensions = result["dimensions"]
     expected_dimensions = {
         "objective_alignment",
@@ -908,7 +910,9 @@ def parse_assessment(raw: str) -> dict[str, Any]:
         raise AssessmentError("field_validation", "Session supervisor response failed validation.")
     if action == "continue":
         if recipient is not None or guidance:
-            raise AssessmentError("continue_guidance", "A continuing supervisor cannot inject guidance.")
+            raise AssessmentError(
+                "continue_guidance", "A continuing supervisor cannot inject guidance."
+            )
     elif (
         type(recipient) is not str
         or recipient not in {"ai_1", "ai_2", "both"}
