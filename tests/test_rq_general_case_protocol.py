@@ -20,8 +20,10 @@ from sigma.research_budget import (
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
     _category_counts,
+    _comparator_time_to_supported_advance,
     _elapsed_to_supported_finding,
     _resource_diagnostics,
+    _retrieval_diagnostics,
     _review_overhead,
     freeze_case_protocol,
     paired_adjudication_diagnostics,
@@ -678,6 +680,85 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         changed["evaluation"]["review_observations"][0]["reviewed_case_sha256"] = "c" * 64
         with self.assertRaises(ValueError):
             paired_adjudication_diagnostics(case, output, changed)
+
+    def test_retrieval_diagnostics_preserve_producer_categories_and_missingness(self):
+        from sigma.research_evidence_dependencies import classify
+
+        outcomes = [
+            ({"status": "available"}, "delivered"),
+            ({"status": "omitted_result_budget"}, "budget_or_size"),
+            ({"status": "denied"}, "inaccessible"),
+            ({"acquisition_status": "pending"}, "uncertain_delivery"),
+            ({"acquisition_retryable": True}, "transient_failure"),
+            ({"status": "not_found_or_inaccessible"}, "absent_or_inaccessible"),
+            ({"status": "not_found"}, "absent"),
+            ({}, "unavailable"),
+        ]
+        counts = {}
+        for index, (row, expected) in enumerate(outcomes, 1):
+            actual = classify(row)
+            self.assertEqual(actual, expected)
+            counts[actual] = index
+        wire = {
+            "retrieval_outcome_occurrences": {**counts, "private historical category": 2},
+            "retrieval_outcome_occurrences_complete": True,
+            "retrieval_context_attempts_observed": 2,
+            "role_context_attempts_parsed": 2,
+            "retrieval_qualification": "Wire occurrences only.",
+        }
+        complete = _retrieval_diagnostics(wire)
+        self.assertEqual(
+            complete["retrieval_outcome_occurrences"], {**counts, "other_or_unknown": 2}
+        )
+        self.assertEqual(complete["retrieval_outcome_count"], 38)
+        partial = _retrieval_diagnostics({**wire, "retrieval_outcome_occurrences_complete": False})
+        self.assertIsNone(partial["retrieval_outcome_occurrences"])
+        self.assertIsNone(partial["retrieval_outcome_count"])
+        self.assertEqual(partial["retrieval_outcome_count_known"], 38)
+        empty = {**wire, "retrieval_outcome_occurrences": {}}
+        self.assertEqual(_retrieval_diagnostics(empty)["retrieval_outcome_count"], 0)
+        missing = _retrieval_diagnostics(
+            {
+                **empty,
+                "retrieval_outcome_occurrences_complete": False,
+                "retrieval_context_attempts_observed": 0,
+                "role_context_attempts_parsed": 0,
+            }
+        )
+        self.assertIsNone(missing["retrieval_outcome_count"])
+        self.assertEqual(missing["retrieval_outcome_count_known"], 0)
+        self.assertEqual(missing["retrieval_context_attempts_observed"], 0)
+
+    def test_comparator_timing_requires_bound_supported_valid_advance(self):
+        terminal = {
+            "binding": {"review_eligible": True},
+            "private_comparator_elapsed_seconds": 12.5,
+        }
+        review = {
+            "advance_count": 1,
+            "validity_regression": False,
+            "adjudication": {"adjudication_complete": True},
+        }
+        self.assertEqual(_comparator_time_to_supported_advance(terminal, review), 12.5)
+        for change in (
+            {"advance_count": 0},
+            {"advance_count": None},
+            {"validity_regression": True},
+            {"validity_regression": None},
+            {"adjudication": {"adjudication_complete": False}},
+        ):
+            self.assertIsNone(_comparator_time_to_supported_advance(terminal, {**review, **change}))
+        for elapsed in (None, -1, float("inf"), float("nan"), True):
+            self.assertIsNone(
+                _comparator_time_to_supported_advance(
+                    {**terminal, "private_comparator_elapsed_seconds": elapsed}, review
+                )
+            )
+        self.assertIsNone(
+            _comparator_time_to_supported_advance(
+                {**terminal, "binding": {"review_eligible": False}}, review
+            )
+        )
 
     def test_diagnostics_preserve_held_liabilities_and_unknown_review_overhead(self):
         accounting = {

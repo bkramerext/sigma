@@ -8,6 +8,7 @@ import json
 import os
 import unittest
 import zlib
+from collections import Counter
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -67,6 +68,7 @@ from sigma.research_verification_observations import (
     verification_facts,
 )
 from sigma.rq_architecture_profiles import profiles
+from sigma.rq_matched_runs import _wire_diagnostics
 
 
 class EvidenceDependencyTests(unittest.TestCase):
@@ -1326,6 +1328,51 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 key = (lanes[step["strategy_id"]], step["role"], step["cycle"])
                 self.assertEqual(step["status"], "completed")
                 self.assertEqual(step["provider_input_audit"]["request_body_sha256"], seen[key][1])
+            # F09: compare measured diagnostics with independent actual HTTP inputs,
+            # not with the derived audit rows used by the diagnostic itself.
+            expected = Counter(
+                row["dependency_outcome"]
+                for context, _ in seen.values()
+                for row in context.get("context_retrieval_results", [])
+                if isinstance(row.get("dependency_outcome"), str)
+            )
+            self.assertGreater(expected["delivered"], 0)
+            self.assertGreater(expected[initial["dependency_outcome"]], 0)
+            self.assertTrue(blocked_outcome(initial))
+            output_limit = final["hard_budget_ledger"]["output_tokens_per_call"]
+            measured = _wire_diagnostics(final, output_limit)
+            self.assertEqual(measured["retrieval_outcome_occurrences"], dict(expected))
+            self.assertEqual(measured["role_context_attempts_observed"], len(seen))
+            # Actual positive and failed retrievals are counted as distinct wire
+            # outcomes; no source URL, source text or dependency identity is exposed.
+            retrieval_json = json.dumps(measured["retrieval_outcome_occurrences"])
+            self.assertNotIn(url, retrieval_json)
+            self.assertNotIn(source_bytes.decode(), retrieval_json)
+            self.assertNotIn(delivered["dependency_key"], retrieval_json)
+            # Missing audit is unknown, not evidence that the request did not occur.
+            missing = deepcopy(final)
+            lost = next(
+                step
+                for step in missing["steps"]
+                if step["strategy_id"] == first.id
+                and step["role"] == "investigator"
+                and step["cycle"] == 2
+            )
+            lost.pop("provider_input_audit")
+            incomplete = _wire_diagnostics(missing, output_limit)
+            remaining = expected.copy()
+            remaining.subtract(
+                row["dependency_outcome"]
+                for row in reopened_context.get("context_retrieval_results", [])
+                if isinstance(row.get("dependency_outcome"), str)
+            )
+            self.assertEqual(
+                incomplete["retrieval_outcome_occurrences"],
+                {key: count for key, count in remaining.items() if count},
+            )
+            self.assertEqual(incomplete["role_context_attempts_observed"], len(seen) - 1)
+            self.assertIsNone(incomplete["role_context_bytes"])
+            self.assertFalse(incomplete["all_dispatch_caps_observed"])
             # Compare logical trajectories across independent sessions; exact IDs
             # and hashes are checked against the actual saved prefix within each.
             return (

@@ -250,6 +250,11 @@ def validate_manifest_roster(
             and assigned["binding_sha256"] == row["binding_sha256"]
             and assigned["reviewer_id"] in review["reviewers"]
         )
+    # Validate the actual treatment/reviewer allocation, not just matching
+    # caller-supplied digests across the review plan and campaign.
+    from sigma.rq_live_review import validate_review_allocations
+
+    validate_review_allocations(protocol, review)
     custody_keys = (
         "history_projection_sha256",
         "restore_sha256",

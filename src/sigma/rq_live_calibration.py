@@ -1232,6 +1232,24 @@ def _terminal_review_eligible(
     return True
 
 
+def _comparator_terminal_elapsed(
+    result: Record, binding: Record, output: Record
+) -> float | None:
+    """Validate retained local chronology; incomplete or late responses have no elapsed result."""
+    dispatched = datetime.fromisoformat(result["dispatch_started_at"])
+    received = datetime.fromisoformat(result["response_received_at"])
+    deadline = datetime.fromisoformat(binding["deadline_at"])
+    _require(
+        dispatched.utcoffset() == UTC.utcoffset(None)
+        and received.utcoffset() == UTC.utcoffset(None)
+        and dispatched <= received,
+        "Invalid comparator dispatch and receipt chronology",
+    )
+    if output.get("status") != "completed" or received > deadline:
+        return None
+    return (received - dispatched).total_seconds()
+
+
 def bind_terminal_live_result(
     directory: Path,
     *,
@@ -1299,6 +1317,7 @@ def bind_terminal_live_result(
     _verify_case_input(artifacts["cases"][slot["case_key"]], starting)
     common_files = {"binding.json", "restore.json", "history.json", "history-inventory.json"}
     paired = binding["arm"] != "unaided_single_model"
+    comparator_elapsed_seconds: float | None = None
     if paired:
         _require(
             set(files) == common_files | {"queued.json", "terminal.json"}
@@ -1422,16 +1441,8 @@ def bind_terminal_live_result(
                 and output.get("status") == result["status"],
                 "Comparator result differs from provider receipt",
             )
-            dispatched = datetime.fromisoformat(result["dispatch_started_at"])
-            received = datetime.fromisoformat(result["response_received_at"])
-            deadline = datetime.fromisoformat(binding["deadline_at"])
-            _require(
-                dispatched.utcoffset() == UTC.utcoffset(None)
-                and received.utcoffset() == UTC.utcoffset(None)
-                and dispatched <= received,
-                "Invalid comparator dispatch and receipt chronology",
-            )
-            completed = output.get("status") == "completed" and received <= deadline
+            comparator_elapsed_seconds = _comparator_terminal_elapsed(result, binding, output)
+            completed = comparator_elapsed_seconds is not None
     rebuilt, identities = campaign._receipt_accounting(ledger, receipts, claim["captures"])
     _require(
         rebuilt == accounting and identities == claim["receipt_ids"],
@@ -1468,6 +1479,9 @@ def bind_terminal_live_result(
         "binding": {**body, "sha256": freeze(body)},
         "private_output": output,
         "private_starting_input": starting,
+        # Derived from the independently retained result digest, not an authenticated clock.
+        # Keep timing outside the existing terminal binding digest and blinded packet.
+        "private_comparator_elapsed_seconds": comparator_elapsed_seconds if eligible else None,
     }
 
 

@@ -253,6 +253,42 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(list(target.iterdir()))
             self.assertFalse((root / "campaign-journal.json").exists())
 
+    def test_comparator_terminal_elapsed_requires_completed_in_deadline_utc_chronology(self):
+        result = {
+            "dispatch_started_at": "2026-11-30T00:00:00+00:00",
+            "response_received_at": "2026-11-30T00:00:02.125000+00:00",
+        }
+        binding = {"deadline_at": "2026-11-30T00:00:03+00:00"}
+        self.assertEqual(
+            live._comparator_terminal_elapsed(result, binding, {"status": "completed"}), 2.125
+        )
+        self.assertEqual(
+            live._comparator_terminal_elapsed(
+                {**result, "response_received_at": result["dispatch_started_at"]},
+                binding,
+                {"status": "completed"},
+            ),
+            0.0,
+        )
+        for status in ("failed", "incomplete", "unknown", None):
+            self.assertIsNone(
+                live._comparator_terminal_elapsed(result, binding, {"status": status})
+            )
+        self.assertIsNone(
+            live._comparator_terminal_elapsed(
+                {**result, "response_received_at": "2026-11-30T00:00:04+00:00"},
+                binding,
+                {"status": "completed"},
+            )
+        )
+        for changed in (
+            {**result, "response_received_at": "2026-11-29T23:59:59+00:00"},
+            {**result, "response_received_at": "2026-11-30T00:00:02"},
+            {**result, "response_received_at": "2026-11-30T01:00:02+01:00"},
+        ):
+            with self.assertRaisesRegex(ValueError, "Invalid comparator dispatch"):
+                live._comparator_terminal_elapsed(changed, binding, {"status": "completed"})
+
     def test_terminal_evidence_rejects_wrong_independent_result_digest(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -339,6 +375,11 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(
                 live._terminal_review_eligible(*args, receipts, accounting, completed=False)
+            )
+            self.assertFalse(
+                live._terminal_review_eligible(
+                    *args, receipts, {**accounting, "reported_tokens": None}, completed=True
+                )
             )
             blocked = deepcopy(args[-1])
             blocked["blocked_reason"] = "test fence after settlement"

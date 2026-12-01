@@ -590,6 +590,30 @@ def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, st
         return None
 
 
+def _comparator_time_to_supported_advance(
+    terminal: dict[str, Any], review: dict[str, Any]
+) -> float | None:
+    """A one-shot result has only a whole-response local elapsed time.
+
+    Use RED's already validated, result-digest-bound local interval; do not
+    infer a meaningful advance from a successful transport or provider clock.
+    """
+    elapsed = terminal["private_comparator_elapsed_seconds"]
+    count = review["advance_count"]
+    if (
+        terminal["binding"]["review_eligible"] is True
+        and review["validity_regression"] is False
+        and review["adjudication"]["adjudication_complete"] is True
+        and type(count) is int
+        and count > 0
+        and type(elapsed) in (int, float)
+        and isfinite(elapsed)
+        and elapsed >= 0
+    ):
+        return float(elapsed)
+    return None
+
+
 def paired_adjudication_diagnostics(
     case: dict[str, Any], record: dict[str, Any], bound_review: dict[str, Any]
 ) -> dict[str, Any]:
@@ -642,6 +666,34 @@ def _category_counts(counts: dict[str, int], allowed: set[str]) -> dict[str, int
     if other:
         result["other_or_unknown"] = other
     return result
+
+
+def _retrieval_diagnostics(wire: dict[str, Any]) -> dict[str, Any]:
+    """Preserve the producer's outcomes and distinguish unknown from zero."""
+    known = _category_counts(
+        wire["retrieval_outcome_occurrences"],
+        {
+            "delivered",
+            "budget_or_size",
+            "inaccessible",
+            "uncertain_delivery",
+            "transient_failure",
+            "absent_or_inaccessible",
+            "absent",
+            "unavailable",
+        },
+    )
+    complete = wire["retrieval_outcome_occurrences_complete"]
+    return {
+        "retrieval_outcome_count": sum(known.values()) if complete else None,
+        "retrieval_outcome_occurrences": known if complete else None,
+        "retrieval_outcome_count_known": sum(known.values()),
+        "retrieval_outcome_occurrences_known": known,
+        "retrieval_outcome_occurrences_complete": complete,
+        "retrieval_context_attempts_observed": wire["retrieval_context_attempts_observed"],
+        "role_context_attempts_parsed": wire["role_context_attempts_parsed"],
+        "retrieval_qualification": wire["retrieval_qualification"],
+    }
 
 
 def _review_diagnostics(review: dict[str, Any]) -> dict[str, Any]:
@@ -757,11 +809,18 @@ def read_live_slot_diagnostics(
                 process_full["selected_opportunity_modes"],
                 {"deepen", "discriminate", "challenge", "acquire", "reframe", "integrate", "defer"},
             ),
-            "attention_projection_counts": None,
             "qualification": process_full["qualification"],
         }
         ledger = record["hard_budget_ledger"]
         wire_full = _wire_diagnostics(record, ledger["output_tokens_per_call"])
+        # Attention is an observed wire projection, not scientific disposition.
+        for key in (
+            "attention_projection_counts",
+            "attention_projection_counts_known",
+            "attention_projection_attempts_observed",
+            "attention_projection_qualification",
+        ):
+            process[key] = wire_full[key]
         # Drop raw per-call identities and text; preserve numerical/aggregate
         # diagnostic evidence without exposing the private output.
         wire = {
@@ -769,23 +828,7 @@ def read_live_slot_diagnostics(
             "role_context_bytes": wire_full["role_context_bytes"],
             "role_context_bytes_known": wire_full["role_context_bytes_known"],
             "role_context_attempts_observed": wire_full["role_context_attempts_observed"],
-            "retrieval_outcome_count": sum(wire_full["retrieval_outcome_occurrences"].values()),
-            "retrieval_outcome_occurrences": _category_counts(
-                wire_full["retrieval_outcome_occurrences"],
-                {
-                    "delivered",
-                    "verified",
-                    "unavailable",
-                    "failed",
-                    "blocked",
-                    "unknown",
-                    "resolved",
-                    "unresolved",
-                    "not_requested",
-                    "not_delivered",
-                },
-            ),
-            "retrieval_qualification": wire_full["retrieval_qualification"],
+            **_retrieval_diagnostics(wire_full),
             "unverified_dispatch_count": len(wire_full["unverified_dispatch_output_cap_ids"]),
             "dispatch_overrun_count": len(wire_full["dispatch_caps_above_reservation"]),
         }
@@ -814,8 +857,7 @@ def read_live_slot_diagnostics(
                 group["rejected_calls"] += 1
             else:
                 group["unknown_or_reserved_calls"] += 1
-    # No trustworthy comparator wall clock is supplied by the current
-    # terminal binder. A provider creation time is not dispatch-to-result time.
+    # Transport completion is not an independently supported scientific advance.
     return {
         "slot_id": slot["slot_id"],
         "terminal_review_eligible": terminal["review_eligible"],
@@ -1033,8 +1075,10 @@ def read_live_scientific_report(
                     raise ValueError("Changed paired adjudication")
                 if primary["validity_regression"] is False:
                     time_to_advance = checked["time_to_first_supported_advance_seconds"]
-            elif primary["verified_review"] is not None:
-                raise ValueError("Unaided evidence cannot be represented as paired steps")
+            else:
+                if primary["verified_review"] is not None:
+                    raise ValueError("Unaided evidence cannot be represented as paired steps")
+                time_to_advance = _comparator_time_to_supported_advance(terminal, primary)
             observations.append(
                 {
                     "slot_id": identifier,
@@ -1057,6 +1101,15 @@ def read_live_scientific_report(
                 if usable and primary
                 else None,
                 "time_to_first_supported_advance_seconds": time_to_advance,
+                "time_to_advance_basis": (
+                    (
+                        "local_dispatch_to_complete_response"
+                        if slot["arm"] == "unaided_single_model"
+                        else "saved_session_start_to_supported_finding"
+                    )
+                    if time_to_advance is not None
+                    else None
+                ),
                 "review_metrics": _review_diagnostics(primary) if usable and primary else None,
                 "review_overhead": _review_overhead(assigned, reviews),
                 "full_success": primary["full_success"] if usable and primary else None,
@@ -1088,6 +1141,12 @@ def read_live_scientific_report(
             "independent_custody_authenticated": False,
             "comparative_context_reduction_is_scientific_benefit": False,
             "unaided_dispatch_to_result_time_verified": False,
+            "clock_qualification": (
+                "Comparator time is local dispatch-to-complete-response; paired time is "
+                "saved session start-to-supported-finding. Neither clock is independently "
+                "authenticated. The intervals have different boundaries and must not be "
+                "treated as identical end-to-end elapsed times."
+            ),
             "qualification": (
                 "Journal totals include closed slots; unclosed allocations remain held separately."
             ),

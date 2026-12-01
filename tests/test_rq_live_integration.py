@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1080,6 +1081,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         "name": name,
                         "raw": raw,
                         "wire_sha256": hashlib.sha256(request.content).hexdigest(),
+                        "slot_id": identifier,
+                        "context": (
+                            json.loads(payload["input"])
+                            if name in ("research_investigator", "research_skeptic")
+                            else None
+                        ),
                     }
                 )
                 if fault and position == 2:
@@ -1215,11 +1222,17 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(report["groups"]["treatment"]["reported_tokens"], 0)
             self.assertIsNone(report["groups"]["review"]["reported_tokens"])
             self._exercise_independent_review(
-                root, protocol, plan, artifacts["review_plan"], auth_sha, result_digests
+                root,
+                protocol,
+                plan,
+                artifacts["review_plan"],
+                auth_sha,
+                result_digests,
+                observed_wires,
             )
 
     def _exercise_independent_review(
-        self, root, protocol, plan, review_plan, auth_sha, result_digests
+        self, root, protocol, plan, review_plan, auth_sha, result_digests, observed_wires
     ):
         """Exercise actual local review allocation, export, import and read.
 
@@ -1432,6 +1445,57 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diagnostics["bound_slots"], 8)
         self.assertEqual(diagnostics["missing_or_unbound_slots"], 0)
         for row in diagnostics["slots"]:
+            identifier = row["slot_id"]
+            observed = row["diagnostic"]
+            contexts = [
+                call["context"]
+                for call in observed_wires
+                if call["slot_id"] == identifier and call["context"] is not None
+            ]
+            if slots[identifier]["arm"] == "unaided_single_model":
+                self.assertIsNone(observed["process_diagnostics"])
+                self.assertIsNone(observed["wire_diagnostics"])
+                continue
+            self.assertEqual(len(contexts), 2)
+            wire = observed["wire_diagnostics"]
+            process = observed["process_diagnostics"]
+            self.assertEqual(wire["role_context_attempts_parsed"], len(contexts))
+            projected = Counter()
+            projections = 0
+            for context in contexts:
+                attention = context.get("context_manifest", {}).get("obligation_attention")
+                if not isinstance(attention, dict):
+                    continue
+                projections += 1
+                for key in (
+                    "available_ledger_count",
+                    "open_count",
+                    "active_count_before_wire_budget",
+                    "deferred_count",
+                    "deprioritized_count",
+                    "prerequisite_deferred_count",
+                    "protected_overflow",
+                    "alias_count",
+                ):
+                    projected[key] += attention.get(key, 0)
+                projected["wire_obligation_count"] += len(context["obligation_ledger"])
+            self.assertEqual(process["attention_projection_attempts_observed"], projections)
+            self.assertEqual(
+                process["attention_projection_counts_known"],
+                dict(projected) if projections else None,
+            )
+            self.assertEqual(
+                process["attention_projection_counts"],
+                dict(projected) if projections == len(contexts) else None,
+            )
+            known = wire["retrieval_outcome_occurrences_known"]
+            self.assertEqual(wire["retrieval_outcome_count_known"], sum(known.values()))
+            if wire["retrieval_outcome_occurrences_complete"]:
+                self.assertEqual(wire["retrieval_outcome_occurrences"], known)
+            else:
+                self.assertIsNone(wire["retrieval_outcome_occurrences"])
+                self.assertIsNone(wire["retrieval_outcome_count"])
+        for row in diagnostics["slots"]:
             actual = row["diagnostic"]["resource_accounting"]
             authoritative = accounts[row["slot_id"]]["accounting"]
             for key in actual.keys() - {"provider_invoice_verified"}:
@@ -1448,6 +1512,40 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(overhead["provider_equivalent_cost_usd"], 0)
             self.assertIsNone(overhead["human_labor_cost_usd"])
             self.assertIsNone(overhead["human_review_elapsed_seconds"])
+            bound = live.bind_terminal_live_result(
+                root / slot_id,
+                expected_result_sha256=result_digests[slot_id],
+                expected_authorization_sha256=auth_sha,
+            )
+            elapsed = row["time_to_first_supported_advance_seconds"]
+            if slots[slot_id]["arm"] == "unaided_single_model":
+                retained = json.loads((root / slot_id / "result.json").read_bytes())
+                expected_elapsed = (
+                    datetime.fromisoformat(retained["response_received_at"])
+                    - datetime.fromisoformat(retained["dispatch_started_at"])
+                ).total_seconds()
+                self.assertEqual(bound["private_comparator_elapsed_seconds"], expected_elapsed)
+                if slot_id in supported_slots:
+                    self.assertEqual(elapsed, expected_elapsed)
+                    self.assertEqual(
+                        row["time_to_advance_basis"], "local_dispatch_to_complete_response"
+                    )
+            else:
+                self.assertIsNone(bound["private_comparator_elapsed_seconds"])
+                if slot_id in supported_slots:
+                    saved = bound["private_output"]
+                    self.assertEqual(len(saved["artifacts"]), 1)
+                    expected_elapsed = (
+                        datetime.fromisoformat(saved["artifacts"][0]["created_at"])
+                        - datetime.fromisoformat(saved["started_at"])
+                    ).total_seconds()
+                    self.assertEqual(elapsed, expected_elapsed)
+                    self.assertEqual(
+                        row["time_to_advance_basis"], "saved_session_start_to_supported_finding"
+                    )
+            if slot_id not in supported_slots:
+                self.assertIsNone(elapsed)
+                self.assertIsNone(row["time_to_advance_basis"])
             if slot_id in supported_slots:
                 accounting = accounts[slot_id]["accounting"]
                 self.assertEqual(row["advance_count"], 1)

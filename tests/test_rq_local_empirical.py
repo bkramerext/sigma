@@ -50,6 +50,7 @@ class LocalEmpiricalTests(unittest.TestCase):
     def test_manifest_roster_cross_checks_commitments_without_launch(self):
         from sigma.rq_benchmarks import freeze
         from sigma.rq_campaign_budget import freeze_campaign
+        from sigma.rq_live_review import review_allocation_digest
 
         root = Path("/private-test-root")
         protocol_digest = "a" * 64
@@ -99,7 +100,12 @@ class LocalEmpiricalTests(unittest.TestCase):
             "reasoning_effort": "medium",
         }
         binding["sha256"] = freeze(binding)
-        review_digest = "e" * 64
+        review_digest = review_allocation_digest(
+            protocol_digest, slot["slot_id"], "fixture-reviewer-a", "primary"
+        )
+        secondary_digest = review_allocation_digest(
+            protocol_digest, slot["slot_id"], "fixture-reviewer-b", "secondary"
+        )
         campaign = freeze_campaign(
             [
                 {
@@ -114,14 +120,20 @@ class LocalEmpiricalTests(unittest.TestCase):
                     "kind": "review",
                     "limits": limits,
                 },
+                {
+                    "slot_id": "secondary-review-slot",
+                    "binding_sha256": secondary_digest,
+                    "kind": "review",
+                    "limits": limits,
+                },
             ],
-            total_cost_nanos=2_000_000_000,
-            total_calls=2,
-            total_input=200,
-            total_output=20,
+            total_cost_nanos=3_000_000_000,
+            total_calls=3,
+            total_input=300,
+            total_output=30,
         )
         artifacts = {
-            "protocol": {"slots": [slot]},
+            "protocol": {"sha256": protocol_digest, "slots": [slot]},
             "campaign": campaign,
             "bindings": {slot["slot_id"]: binding},
             "custody": {
@@ -148,7 +160,11 @@ class LocalEmpiricalTests(unittest.TestCase):
                     "review-slot": {
                         "binding_sha256": review_digest,
                         "reviewer_id": "fixture-reviewer-a",
-                    }
+                    },
+                    "secondary-review-slot": {
+                        "binding_sha256": secondary_digest,
+                        "reviewer_id": "fixture-reviewer-b",
+                    },
                 },
                 "provider_mode": "human_only",
             },
@@ -165,6 +181,17 @@ class LocalEmpiricalTests(unittest.TestCase):
             altered[field][key] = value
             with self.assertRaises((ValueError, KeyError)):
                 validate_manifest_roster(manifest, altered, root, credential)
+        # Consistent but fabricated allocation digests must not pass preflight.
+        altered = deepcopy(artifacts)
+        altered["review_plan"]["slots"]["review-slot"]["binding_sha256"] = "e" * 64
+        altered["campaign"]["slots"][1]["binding_sha256"] = "e" * 64
+        with self.assertRaises(ValueError):
+            validate_manifest_roster(manifest, altered, root, credential)
+        missing = deepcopy(artifacts)
+        del missing["review_plan"]["slots"]["secondary-review-slot"]
+        missing["campaign"]["slots"].pop()
+        with self.assertRaises(ValueError):
+            validate_manifest_roster(manifest, missing, root, credential)
         with self.assertRaises(ValueError):
             validate_manifest_roster(manifest, artifacts, root, "0" * 64)
         with self.assertRaises(ValueError):
@@ -470,6 +497,28 @@ class LiveReviewProjectionTests(unittest.TestCase):
         )
         self.assertIsNone(unknown["validity_regression"])
         self.assertIsNone(unknown["full_success"])
+        # Corrections can qualify as advances; correction alone does not
+        # establish a useful negative result or imply scientific validity.
+        correction = evaluate({**review, "assessments": [{**row, "kind": "correction"}]})
+        self.assertEqual(correction["advance_count"], 1)
+        self.assertTrue(correction["full_success"])
+        unsupported = evaluate(
+            {
+                **review,
+                "assessments": [
+                    {**row, "rigor": "unsupported", "advance_verdict": "unsupported"}
+                ],
+            }
+        )
+        self.assertEqual(unsupported["advance_count"], 0)
+        self.assertFalse(unsupported["full_success"])
+        self.assertFalse(unsupported["validity_regression"])
+        regression = evaluate(
+            {**review, "validity": {**review["validity"], "verdict": "regression"}}
+        )
+        self.assertEqual(regression["advance_count"], 1)
+        self.assertTrue(regression["validity_regression"])
+        self.assertFalse(regression["full_success"])
         with self.assertRaises(ValueError):
             evaluate({**review, "assessments": [{**row, "evidence_ids": group[:1]}]})
         with self.assertRaises(ValueError):
