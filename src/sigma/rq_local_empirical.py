@@ -354,13 +354,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--action",
-        choices=("preflight", "fixture-export", "fixture-agreement"),
+        choices=(
+            "preflight",
+            "fixture-export",
+            "fixture-agreement",
+            "run-historical",
+            "historical-status",
+        ),
         default="preflight",
     )
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--run-spec")
+    parser.add_argument("--run-spec-sha256")
+    parser.add_argument("--checkpoint")
+    parser.add_argument("--checkpoint-sha256")
+    parser.add_argument("--max-slots", type=int, default=8)
     args = parser.parse_args(argv)
     try:
         checkout = Path(__file__).resolve().parents[2]
@@ -368,6 +379,36 @@ def main(argv: list[str] | None = None) -> int:
             report = asyncio.run(
                 preflight(args.root, checkout, args.manifest, args.expected_sha256)
             )
+        elif args.action in ("run-historical", "historical-status"):
+            from sigma.rq_historical_runner import (
+                historical_status,
+                run_historical_calibration,
+                validate_output_name,
+            )
+
+            root = private_root(args.root, checkout)
+            _require(args.manifest == "authorization.json")
+            validate_output_name(root, checkout, args.expected_sha256, args.out)
+            if args.action == "historical-status":
+                report = historical_status(root, checkout, args.expected_sha256)
+            else:
+                _require(bool(args.run_spec) and _digest(args.run_spec_sha256))
+                _require(bool(args.checkpoint) == bool(args.checkpoint_sha256))
+                checkpoint = (
+                    {"file": args.checkpoint, "sha256": args.checkpoint_sha256}
+                    if args.checkpoint
+                    else None
+                )
+                report = asyncio.run(
+                    run_historical_calibration(
+                        root,
+                        checkout,
+                        args.expected_sha256,
+                        run_spec={"file": args.run_spec, "sha256": args.run_spec_sha256},
+                        checkpoint=checkpoint,
+                        max_slots=args.max_slots,
+                    )
+                )
         else:
             from sigma.rq_matched_review import fixture_agreement, registered_fixture_export
 
@@ -380,8 +421,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 report = fixture_agreement(**spec)
         write_new(args.root, args.out, report)
-    except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError):
-        parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
+    except (Exception, KeyboardInterrupt) as exc:
+        if args.action == "run-historical":
+            parser.exit(
+                2, "Historical runner stopped; retain journal and artifacts, do not retry.\n"
+            )
+        if isinstance(
+            exc,
+            (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError),
+        ):
+            parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
+        raise
     return 2 if args.action == "preflight" else 0
 
 

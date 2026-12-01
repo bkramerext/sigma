@@ -40,11 +40,12 @@ from sigma import (
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as bounded
 from sigma import rq_campaign_budget as campaign
+from sigma import rq_historical_runner as runner
 from sigma import rq_live_calibration as live
 from sigma import rq_live_review as review_port
 from sigma import rq_local_empirical as local
 from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
-from sigma.research_budget import BudgetExceeded
+from sigma.research_budget import BudgetExceeded, new_ledger
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
@@ -706,7 +707,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_complete_historical_transport_and_preassigned_review_roundtrip(self):
         await self._exercise_roster(fault=False)
 
-    async def _exercise_roster(self, *, fault: bool):
+    async def test_historical_bridge_rejects_interrupted_active_claim(self):
+        await self._exercise_roster(fault=False, ambiguous=True)
+
+    async def _exercise_roster(self, *, fault: bool, ambiguous: bool = False):
         """Actual historical I/S fixtures and complete case/physical allocation roster.
 
         This is offline admission evidence, not an ONP export or authenticated custody.
@@ -841,11 +845,18 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 for stage in stages.values():
                     self.assertEqual(project_bundle.encode(stage["path"]), stage["raw"])
                 await self._exercise_actual_transport(
-                    root, protocol, cases, snapshots, bindings, contexts, fault=fault
+                    root,
+                    protocol,
+                    cases,
+                    snapshots,
+                    bindings,
+                    contexts,
+                    fault=fault,
+                    ambiguous=ambiguous,
                 )
 
     async def _exercise_actual_transport(
-        self, root, protocol, cases, snapshots, bindings, contexts, *, fault
+        self, root, protocol, cases, snapshots, bindings, contexts, *, fault, ambiguous=False
     ):
         """Use real local authorization, registry, HTTP seam, raw custody and journal."""
         journal = root / "campaign-journal.json"
@@ -972,13 +983,51 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         local.validate_manifest_roster(
             observed, retained, root, bounded.credential_fingerprint("fixture-only-key")
         )
-        campaign.initialize(journal, plan, plan["sha256"])
         consent = {
             "mode": "bounded_live",
             "case_protocol_sha256": protocol["sha256"],
             "authorization_sha256": auth_sha,
             "campaign_sha256": plan["sha256"],
         }
+
+        def artifact_ref(name, value):
+            local.write_new(root, name, value)
+            return {"file": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()}
+
+        sidecars = {}
+        for binding in bindings:
+            identifier = binding["slot_id"]
+            context = contexts[identifier]
+            refs = {}
+            for kind in ("source", "custody"):
+                name = f"{identifier}-{kind}.bin"
+                raw = context[f"{kind}_bytes"]
+                live._write_once(root / name, raw)
+                refs[kind] = {"file": name, "sha256": hashlib.sha256(raw).hexdigest()}
+            sidecars[identifier] = artifact_ref(
+                f"{identifier}-context.json",
+                {
+                    **{
+                        key: context[key]
+                        for key in (
+                            "preview",
+                            "history_projection",
+                            "history_inventory",
+                            "access",
+                            "restore_receipt",
+                        )
+                    },
+                    **refs,
+                },
+            )
+        run_spec = {
+            "version": runner.VERSION,
+            "authorization_sha256": auth_sha,
+            "consent": consent,
+            "slots": sidecars,
+        }
+        run_ref = artifact_ref("run-spec.json", run_spec)
+        checkpoint = None
         credential = {
             "mode": "api_key",
             "identity": "api_key",
@@ -989,10 +1038,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         results = []
         observed_wires = []
         result_digests = {}
+        calls_by_slot = {binding["slot_id"]: [] for binding in bindings}
         for position, binding in enumerate(bindings[:3] if fault else bindings):
             identifier = binding["slot_id"]
             directory = root / identifier
-            directory.mkdir(mode=0o700)
+            if not directory.exists():
+                directory.mkdir(mode=0o700)
             validation = {
                 **contexts[identifier],
                 "protocol": protocol,
@@ -1007,7 +1058,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 "expected_campaign_sha256": plan["sha256"],
             }
             preview = validation["preview"]
-            calls = []
+            calls = calls_by_slot[identifier]
             collision: list[Path] = []
 
             async def invoke(
@@ -1034,16 +1085,15 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            def handler(
-                request,
-                *,
-                binding=binding,
-                identifier=identifier,
-                calls=calls,
-                position=position,
-                directory=directory,
-                collision=collision,
-            ):
+            def handler(request, *, collision=collision):
+                state = json.loads(journal.read_bytes())
+                active = [key for key, row in state["claims"].items() if not row["terminal"]]
+                self.assertEqual(len(active), 1)
+                identifier = active[0]
+                binding = artifacts["bindings"][identifier]
+                calls = calls_by_slot[identifier]
+                directory = root / identifier
+                position = next(i for i, row in enumerate(bindings) if row["slot_id"] == identifier)
                 payload = json.loads(request.content)
                 self.assertEqual(payload["model"], MODEL)
                 self.assertEqual(payload["reasoning"]["effort"], EFFORT)
@@ -1051,7 +1101,6 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     payload["max_output_tokens"], binding["limits"]["output_tokens_per_call"]
                 )
                 self.assertFalse(payload.get("tools"))
-                state = json.loads(journal.read_bytes())
                 claim = state["claims"][identifier]
                 self.assertFalse(claim["terminal"])
                 call_id = claim["dispatched_call_ids"][-1]
@@ -1116,12 +1165,33 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await chatgpt_auth.select("api_key")
                 if position == 0:
-                    original = journal.read_bytes()
+                    self.assertFalse(journal.exists())
+                    with patch.dict(os.environ, {"SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0"}):
+                        report = await local.preflight(
+                            root, checkout, "authorization.json", auth_sha
+                        )
+                        self.assertEqual(report["provider_calls"], 0)
+                        self.assertFalse(report["launch_authorized"])
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=run_ref
+                            )
+                    self.assertEqual(calls, [])
+                    self.assertFalse(journal.exists())
+                    original = None
+
+                    def journal_bytes():
+                        return journal.read_bytes() if journal.exists() else None
+
                     alternate = root / "alternate"
                     alternate.mkdir(mode=0o700)
                     alternate_journal = alternate / journal.name
                     campaign.initialize(alternate_journal, plan, plan["sha256"])
-                    names = ["authorization.json", *(row["file"] for row in references.values())]
+                    names = [
+                        "authorization.json",
+                        "run-spec.json",
+                        *(row["file"] for row in references.values()),
+                    ]
                     for name in names:
                         shutil.copy2(root / name, alternate / name)
                     alternate_directory = alternate / identifier
@@ -1129,8 +1199,12 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     alternate_before = alternate_journal.read_bytes()
                     with self.assertRaises((ValueError, ProjectError, OSError)):
                         await invoke(alternate_journal, alternate_directory, validation)
+                    with self.assertRaises((ValueError, OSError)):
+                        await runner.run_historical_calibration(
+                            alternate, checkout, auth_sha, run_spec=run_ref
+                        )
                     self.assertEqual(alternate_before, alternate_journal.read_bytes())
-                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(original, journal_bytes())
                     self.assertEqual(calls, [])
                     for altered in (
                         {**validation, "consent": {**consent, "mode": "mock_fixture_only"}},
@@ -1139,11 +1213,252 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         with self.assertRaises((ValueError, ProjectError)):
                             await invoke(journal, directory, altered)
-                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(original, journal_bytes())
                     self.assertEqual(calls, [])
                     self.assertFalse(list(directory.iterdir()))
+                    other = bindings[1]["slot_id"]
+                    invalid_specs = (
+                        {
+                            **run_spec,
+                            "slots": {
+                                **sidecars,
+                                identifier: sidecars[other],
+                                other: sidecars[identifier],
+                            },
+                        },
+                        {**run_spec, "consent": None},
+                        {**run_spec, "consent": {**consent, "mode": "mock_fixture_only"}},
+                        {**run_spec, "authorization_sha256": "0" * 64},
+                        {**run_spec, "slots": {}},
+                        {
+                            **run_spec,
+                            "slots": {
+                                **sidecars,
+                                identifier: {**sidecars[identifier], "sha256": "0" * 64},
+                            },
+                        },
+                        {
+                            **run_spec,
+                            "slots": {
+                                **sidecars,
+                                identifier: {
+                                    **sidecars[identifier],
+                                    "file": "../authorization.json",
+                                },
+                            },
+                        },
+                    )
+                    for index, invalid in enumerate(invalid_specs):
+                        ref = artifact_ref(f"invalid-run-{index}.json", invalid)
+                        with self.assertRaises((ValueError, OSError)):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=ref
+                            )
+                        self.assertEqual(journal_bytes(), original)
+                        self.assertEqual(calls, [])
+                    with self.assertRaises((ValueError, OSError)):
+                        await runner.run_historical_calibration(
+                            root, checkout, auth_sha, run_spec={**run_ref, "sha256": "0" * 64}
+                        )
+                    with patch.object(live, "datetime", wraps=datetime) as clock:
+                        clock.now.return_value = datetime.now(UTC) + timedelta(hours=2)
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=run_ref
+                            )
+                    self.assertEqual(journal_bytes(), original)
+                    self.assertEqual(calls, [])
+                    self.assertEqual(
+                        runner.historical_status(root, checkout, auth_sha)["status"],
+                        "NOT_INITIALIZED",
+                    )
+                    status_args = [
+                        "--action",
+                        "historical-status",
+                        "--root",
+                        str(root),
+                        "--manifest",
+                        "authorization.json",
+                        "--expected-sha256",
+                        auth_sha,
+                        "--out",
+                        "status-before.json",
+                    ]
+                    self.assertEqual(local.main(status_args), 0)
+                    self.assertEqual(
+                        json.loads((root / "status-before.json").read_bytes())["status"],
+                        "NOT_INITIALIZED",
+                    )
+                    self.assertFalse(journal.exists())
+                    # Re-freeze a structurally valid but interleaved campaign, with
+                    # independently recomputed manifest and consent commitments.
+                    interleaved = campaign.freeze_campaign(
+                        [allocations[0], allocations[8], *allocations[1:8], *allocations[9:]],
+                        total_cost_nanos=plan["total_cost_nanos"],
+                        total_calls=plan["total_calls"],
+                        total_input=plan["total_input"],
+                        total_output=plan["total_output"],
+                    )
+                    bad_plan_ref = artifact_ref("interleaved-campaign.json", interleaved)
+                    bad_manifest = {
+                        **manifest,
+                        "campaign_sha256": interleaved["sha256"],
+                        "artifacts": {**references, "campaign": bad_plan_ref},
+                    }
+                    bad_auth = live._record_bytes(bad_manifest)
+                    bad_auth_sha = hashlib.sha256(bad_auth).hexdigest()
+                    bad_spec_ref = artifact_ref(
+                        "interleaved-run.json",
+                        {
+                            **run_spec,
+                            "authorization_sha256": bad_auth_sha,
+                            "consent": {
+                                **consent,
+                                "authorization_sha256": bad_auth_sha,
+                                "campaign_sha256": interleaved["sha256"],
+                            },
+                        },
+                    )
+                    auth_path = root / "authorization.json"
+                    try:
+                        auth_path.write_bytes(bad_auth)
+                        bad_observed, bad_artifacts = local.load_authorization(
+                            root, checkout, "authorization.json", bad_auth_sha
+                        )
+                        local.validate_protocol(bad_observed, bad_artifacts)
+                        local.validate_manifest_roster(
+                            bad_observed,
+                            bad_artifacts,
+                            root,
+                            bounded.credential_fingerprint("fixture-only-key"),
+                        )
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, bad_auth_sha, run_spec=bad_spec_ref
+                            )
+                        self.assertFalse(journal.exists())
+                        self.assertEqual(calls, [])
+                    finally:
+                        auth_path.write_bytes(auth_raw)
+                    # Neither command may create a future allocated directory as a file.
+                    future = bindings[-1]["slot_id"]
+                    future_review = allocations[-1]["slot_id"]
+                    for reserved in (future, future_review):
+                        self.assertFalse((root / reserved).exists())
+                        for action in ("historical-status", "run-historical"):
+                            args = [
+                                "--action",
+                                action,
+                                "--root",
+                                str(root),
+                                "--manifest",
+                                "authorization.json",
+                                "--expected-sha256",
+                                auth_sha,
+                                "--out",
+                                reserved,
+                                "--run-spec",
+                                run_ref["file"],
+                                "--run-spec-sha256",
+                                run_ref["sha256"],
+                            ]
+                            with self.assertRaises(SystemExit) as rejected:
+                                await asyncio.to_thread(local.main, args)
+                            self.assertEqual(rejected.exception.code, 2)
+                            self.assertFalse((root / reserved).exists())
+                            self.assertFalse(journal.exists())
+                            self.assertEqual(calls, [])
+                    if ambiguous:
+                        campaign.initialize(journal, plan, plan["sha256"])
+                        campaign.claim_slot(
+                            journal,
+                            plan,
+                            plan["sha256"],
+                            identifier,
+                            binding["sha256"],
+                            new_ledger(**binding["limits"], strict_output_cap=True),
+                        )
+                        before = journal.read_bytes()
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=run_ref
+                            )
+                        self.assertEqual(journal.read_bytes(), before)
+                        self.assertEqual(calls, [])
+                        status = runner.historical_status(root, checkout, auth_sha)
+                        self.assertEqual(status["status"], "FENCED_OR_ACTIVE")
+                        self.assertEqual(status["active_claims"], 1)
+                        self.assertFalse(status["stopped"])
+                        return
                 if not fault or position < 2:
-                    result = await invoke(journal, directory, validation)
+                    if position == 1 or (fault and position):
+                        self.assertIsNotNone(checkpoint)
+                        assert checkpoint is not None
+                        before = journal.read_bytes()
+                        for invalid_checkpoint in (
+                            None,
+                            {**checkpoint, "sha256": "0" * 64},
+                        ):
+                            with self.assertRaises(ValueError):
+                                await runner.run_historical_calibration(
+                                    root,
+                                    checkout,
+                                    auth_sha,
+                                    run_spec=run_ref,
+                                    checkpoint=invalid_checkpoint,
+                                    max_slots=1,
+                                )
+                            self.assertEqual(journal.read_bytes(), before)
+                            self.assertEqual(calls, [])
+                    if fault or position < 2:
+                        if fault:
+                            phase = await runner.run_historical_calibration(
+                                root,
+                                checkout,
+                                auth_sha,
+                                run_spec=run_ref,
+                                checkpoint=checkpoint,
+                                max_slots=1,
+                            )
+                        else:
+                            name = f"cli-run-{position}.json"
+                            args = [
+                                "--action",
+                                "run-historical",
+                                "--root",
+                                str(root),
+                                "--manifest",
+                                "authorization.json",
+                                "--expected-sha256",
+                                auth_sha,
+                                "--run-spec",
+                                run_ref["file"],
+                                "--run-spec-sha256",
+                                run_ref["sha256"],
+                                "--max-slots",
+                                "1" if position == 0 else "8",
+                                "--out",
+                                name,
+                            ]
+                            if checkpoint is not None:
+                                args.extend(
+                                    [
+                                        "--checkpoint",
+                                        checkpoint["file"],
+                                        "--checkpoint-sha256",
+                                        checkpoint["sha256"],
+                                    ]
+                                )
+                            self.assertEqual(await asyncio.to_thread(local.main, args), 0)
+                            phase = json.loads((root / name).read_bytes())
+                        checkpoint = phase["checkpoint"]
+                        self.assertEqual(
+                            hashlib.sha256((root / checkpoint["file"]).read_bytes()).hexdigest(),
+                            checkpoint["sha256"],
+                        )
+                        expected_terminal = position + 1 if fault or position == 0 else 8
+                        self.assertEqual(phase["terminal_treatments"], expected_terminal)
+                    result = json.loads((directory / "result.json").read_bytes())
                     results.append(result)
                     result_digests[identifier] = hashlib.sha256(
                         (directory / "result.json").read_bytes()
@@ -1184,12 +1499,27 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(journal, directory, validation)
                     self.assertEqual(before_replay, journal.read_bytes())
                     self.assertEqual(len(calls), expected_count)
+                    if not fault and position == len(bindings) - 1:
+                        with self.assertRaises(ValueError):
+                            await runner.run_historical_calibration(
+                                root, checkout, auth_sha, run_spec=run_ref, checkpoint=checkpoint
+                            )
+                        self.assertEqual(before_replay, journal.read_bytes())
+                        self.assertEqual(len(calls), expected_count)
                     observed_wires.extend(calls)
                     if fault:
                         exercise_actual_live_review_packet(self, directory, auth_sha)
                 else:
                     try:
-                        result = await invoke(journal, directory, validation)
+                        await runner.run_historical_calibration(
+                            root,
+                            checkout,
+                            auth_sha,
+                            run_spec=run_ref,
+                            checkpoint=checkpoint,
+                            max_slots=1,
+                        )
+                        result = json.loads((directory / "result.json").read_bytes())
                     except (ValueError, ProjectError, OSError):
                         pass
                     else:
@@ -1199,6 +1529,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(collision[0].read_bytes(), b"existing-private-capture")
                     state = json.loads(journal.read_bytes())
                     self.assertTrue(state["stopped"])
+                    before = journal.read_bytes()
+                    with self.assertRaises(ValueError):
+                        await runner.run_historical_calibration(
+                            root, checkout, auth_sha, run_spec=run_ref, checkpoint=checkpoint
+                        )
+                    self.assertEqual(journal.read_bytes(), before)
+                    self.assertEqual(len(calls), 1)
                     claim = state["claims"][identifier]
                     self.assertEqual(len(claim["dispatched_call_ids"]), 1)
                     self.assertNotIn(calls[0]["call_id"], claim["captures"])
@@ -1211,12 +1548,17 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             {row["version"] for row in results}, {"rq-live-paired-v1", "rq-live-unaided-v1"}
         )
         report = campaign.campaign_report(journal, plan, plan["sha256"])
+        phase_status = runner.historical_status(root, checkout, auth_sha)
         if fault:
+            self.assertEqual(phase_status["status"], "FENCED_OR_ACTIVE")
+            self.assertFalse((root / "checkpoint-3.json").exists())
             self.assertEqual(len(observed_wires), 4)
             self.assertTrue(report["stopped"])
             self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
             self.assertIsNone(report["groups"]["review"]["reported_tokens"])
         else:
+            self.assertEqual(phase_status["status"], "TREATMENTS_COMPLETE")
+            self.assertEqual(phase_status["terminal_treatments"], 8)
             self.assertEqual(len(observed_wires), 16)
             self.assertFalse(report["stopped"])
             self.assertEqual(report["groups"]["treatment"]["closed_slots"], 8)
