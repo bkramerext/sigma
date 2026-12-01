@@ -473,9 +473,7 @@ def canonical_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-async def create_historical_stage(
-    root: Path, stage: str, *, v4: bool = False
-) -> dict[str, Any]:
+async def create_historical_stage(root: Path, stage: str, *, v4: bool = False) -> dict[str, Any]:
     """Run one ordinary synthetic pair, retain its complete export and independent indexes."""
     fresh = await actual_preview(root, stage)
     path = Path(fresh["project_path"])
@@ -808,9 +806,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(
                     "artifacts/generated_papers/fixture-note.txt", receipt["original_members"]
                 )
-                self.assertIn(
-                    "artifacts/papers/fixture-note.txt", receipt["restored_members"]
-                )
+                self.assertIn("artifacts/papers/fixture-note.txt", receipt["restored_members"])
                 self.assertFalse(receipt["dispatch_authorized"])
                 verify_historical_restore(destination, receipt, receipt["sha256"], restored)
                 # Exact legacy v1/v2/v3 formats remain supported, not migrated
@@ -848,6 +844,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         bytes(range(256)) * 16,
                     )
+
                 # Exercise the real v4 archive reader, not a mocked decoder.
                 def archive_entry(names):
                     stream = io.BytesIO()
@@ -962,9 +959,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 deny_network(),
             ):
                 configure_method_sources(root)
-                stages = {
-                    key: await create_historical_stage(root, key, v4=True) for key in STAGES
-                }
+                stages = {key: await create_historical_stage(root, key, v4=True) for key in STAGES}
                 deadline = (datetime.now(UTC) + timedelta(minutes=9)).isoformat()
                 originals: dict[str, Any] = {}
                 stage_inputs: dict[str, Any] = {}
