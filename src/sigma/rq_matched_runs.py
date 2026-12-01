@@ -881,6 +881,125 @@ def account_experiment_usage(
     }
 
 
+def _attention_wire_counts(context: dict[str, Any]) -> dict[str, int] | None:
+    """Count only the finite projection categories in the exact dispatched manifest."""
+    manifest = context.get("context_manifest")
+    attention = manifest.get("obligation_attention") if isinstance(manifest, dict) else None
+    if not isinstance(attention, dict) or attention.get("version") not in (
+        "attention-v1",
+        "attention-v2",
+    ):
+        return None
+    fields = (
+        "available_ledger_count",
+        "open_count",
+        "active_count_before_wire_budget",
+        "deferred_count",
+        "deprioritized_count",
+        "prerequisite_deferred_count",
+        "protected_overflow",
+    )
+    counts: dict[str, int] = {}
+    for field in fields:
+        value = attention.get(field)
+        if type(value) is not int or value < 0:
+            return None
+        counts[field] = value
+    aliases = attention.get("alias_count", 0)
+    if type(aliases) is not int or aliases < 0:
+        return None
+    counts["alias_count"] = aliases
+    if (
+        counts["open_count"]
+        != (
+            counts["active_count_before_wire_budget"]
+            + counts["deferred_count"]
+            + counts["deprioritized_count"]
+            + aliases
+        )
+        or counts["open_count"] > counts["available_ledger_count"]
+        or counts["prerequisite_deferred_count"] > counts["deferred_count"]
+        or counts["protected_overflow"] > counts["active_count_before_wire_budget"]
+    ):
+        return None
+    ledger = context.get("obligation_ledger")
+    if not isinstance(ledger, list) or not all(isinstance(row, dict) for row in ledger):
+        return None
+    counts["wire_obligation_count"] = len(ledger)
+    return counts
+
+
+_RETRIEVAL_WIRE_STATUSES = frozenset(
+    {
+        "selected_for_dispatch",
+        "available",
+        "omitted_dispatch_budget",
+        "omitted_result_budget",
+        "omitted_request_budget",
+        "not_found_or_inaccessible",
+        "history_unavailable",
+        "missing",
+        "omitted",
+        "unavailable",
+        "denied",
+        "inaccessible",
+        "source_changed_since_previous_attempt",
+        "external_service_unavailable",
+        "peer_lineage_not_checked",
+        "ambiguous_saved_identity",
+        "saved_original_not_available",
+        "omitted_or_invalid_passage",
+        "conflicting_source_identity",
+        "peer_scope_denied",
+        "peer_missing_or_inaccessible",
+        "peer_retracted_or_incomplete",
+        "peer_source_changed",
+        "peer_followup_unavailable",
+    }
+)
+
+
+_RETRIEVAL_DEPENDENCY_OUTCOMES = frozenset(
+    {
+        "delivered",
+        "budget_or_size",
+        "inaccessible",
+        "uncertain_delivery",
+        "transient_failure",
+        "absent_or_inaccessible",
+        "absent",
+        "unavailable",
+    }
+)
+
+
+def _retrieval_wire_counts(
+    context: dict[str, Any],
+) -> tuple[Counter[str], bool, Counter[str], bool, int]:
+    """Keep classified dependency outcomes independent of raw retrieval statuses."""
+    outcomes: Counter[str] = Counter()
+    statuses: Counter[str] = Counter()
+    rows = context.get("context_retrieval_results")
+    if not isinstance(rows, list):
+        return outcomes, False, statuses, False, 0
+    outcomes_complete = statuses_complete = True
+    unclassified = 0
+    for row in rows:
+        outcome = row.get("dependency_outcome") if isinstance(row, dict) else None
+        status = row.get("status") if isinstance(row, dict) else None
+        if isinstance(outcome, str) and outcome in _RETRIEVAL_DEPENDENCY_OUTCOMES:
+            outcomes[outcome] += 1
+        else:
+            outcomes_complete = False
+            if isinstance(row, dict) and "dependency_outcome" not in row:
+                unclassified += 1
+        if isinstance(status, str) and status in _RETRIEVAL_WIRE_STATUSES:
+            statuses[status] += 1
+        else:
+            statuses_complete = False
+    return outcomes, outcomes_complete, statuses, statuses_complete, unclassified
+
+
 def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, Any]:
     """Observe exact saved wire, never infer a provider ceiling from a reservation."""
     from sigma.research_sessions import _expand_role_input_audit
@@ -889,24 +1008,33 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
     cap_values: dict[str, int] = {}
     missing_caps: list[str] = []
     retrieval: Counter[str] = Counter()
+    retrieval_statuses: Counter[str] = Counter()
+    retrieval_status_contexts = 0
+    retrieval_unclassified = 0
+    missing_ledger_hashes: list[str] = []
+    contradictory_ledger_hashes: list[str] = []
+    attention_counts: Counter[str] = Counter()
+    attention_observed = 0
     role_context_bytes = 0
     role_context_count = 0
+    role_context_parsed = 0
+    retrieval_context_observed = 0
     role_attempt_count = 0
     budget_rows = {row["call_id"]: row for row in record["hard_budget_ledger"]["calls"]}
     for row in rows:
         if row.get("attempt_status") == "not_dispatched":
             continue
+        role = row.get("role")
+        if role in ("investigator", "skeptic"):
+            role_attempt_count += 1
         identifier = row.get("id") or row.get("attempt_id")
         if not isinstance(identifier, str):
             continue
         audit = row.get("provider_input_audit")
-        role = row.get("role")
         if role == "obligation_curation":
             # Saved plan/settlement is not an exact observed provider wire receipt.
             missing_caps.append(identifier)
             continue
-        if role in ("investigator", "skeptic"):
-            role_attempt_count += 1
         if not isinstance(audit, dict):
             missing_caps.append(identifier)
             continue
@@ -921,6 +1049,18 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
             or decoded.get("request_body_bytes")
             != budget_rows[identifier].get("request_body_bytes")
         ):
+            missing_caps.append(identifier)
+            continue
+        expected_hash = budget_rows[identifier].get("request_body_sha256")
+        if not isinstance(expected_hash, str) or not expected_hash:
+            missing_ledger_hashes.append(identifier)
+            # Historical matched records did not reserve a request digest.
+            # Preserve their qualified observations, never their bounded-wire credit.
+            if record.get("matched_arm_admission") is not None:
+                missing_caps.append(identifier)
+                continue
+        elif expected_hash != decoded.get("request_body_sha256"):
+            contradictory_ledger_hashes.append(identifier)
             missing_caps.append(identifier)
             continue
         cap = body.get("max_output_tokens")
@@ -941,11 +1081,21 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
             continue
         if not isinstance(context, dict):
             continue
-        for item in context.get("context_retrieval_results", []):
-            if isinstance(item, dict):
-                outcome = item.get("dependency_outcome")
-                if isinstance(outcome, str):
-                    retrieval[outcome] += 1
+        role_context_parsed += 1
+        projection = _attention_wire_counts(context)
+        if projection is not None:
+            attention_counts.update(projection)
+            attention_observed += 1
+        observed, complete, statuses, status_complete, unclassified = _retrieval_wire_counts(
+            context
+        )
+        retrieval.update(observed)
+        retrieval_statuses.update(statuses)
+        retrieval_unclassified += unclassified
+        if complete:
+            retrieval_context_observed += 1
+        if status_complete:
+            retrieval_status_contexts += 1
     excess = sorted(key for key, value in cap_values.items() if value > output_limit)
     return {
         "observed_dispatch_output_caps": cap_values,
@@ -957,12 +1107,53 @@ def _wire_diagnostics(record: dict[str, Any], output_limit: int) -> dict[str, An
         "role_context_bytes_known": role_context_bytes,
         "role_context_bytes": (
             role_context_bytes
-            if role_context_count == role_attempt_count and not gap and role_context_count
+            if role_context_count == role_attempt_count
+            and not gap
+            and complete_inventory
+            and role_context_count
             else None
         ),
         "role_context_attempts_observed": role_context_count,
+        "role_context_attempts_parsed": role_context_parsed,
+        "attention_projection_counts": (
+            dict(attention_counts)
+            if attention_observed
+            and attention_observed == role_attempt_count
+            and not gap
+            and complete_inventory
+            else None
+        ),
+        "attention_projection_counts_known": dict(attention_counts) if attention_observed else None,
+        "attention_projection_attempts_observed": attention_observed,
+        "attention_projection_qualification": (
+            "Confirmed saved-wire projection occurrences, not unique obligations or scientific "
+            "closure; active count is before wire budget, wire count is the actual ledger array. "
+            "Absent or partially observed projection is unknown, not zero."
+        ),
+        "request_ledger_hash_missing_ids": sorted(set(missing_ledger_hashes)),
+        "request_ledger_hash_contradiction_ids": sorted(set(contradictory_ledger_hashes)),
+        "retrieval_status_occurrences": dict(retrieval_statuses),
+        "retrieval_status_context_attempts_observed": retrieval_status_contexts,
+        "retrieval_status_occurrences_complete": (
+            bool(retrieval_status_contexts)
+            and retrieval_status_contexts == role_attempt_count
+            and not gap
+            and complete_inventory
+        ),
+        "retrieval_unclassified_occurrences": retrieval_unclassified,
         "retrieval_outcome_occurrences": dict(retrieval),
-        "retrieval_qualification": "Wire occurrences, not unique evidence requests or quality.",
+        "retrieval_context_attempts_observed": retrieval_context_observed,
+        "retrieval_outcome_occurrences_complete": (
+            bool(retrieval_context_observed)
+            and retrieval_context_observed == role_attempt_count
+            and not gap
+            and complete_inventory
+        ),
+        "retrieval_qualification": (
+            "Classified dependency outcomes and raw statuses are distinct wire occurrences. "
+            "Counts may be partial; absent, unparsed or unclassified inventory is not a known zero. "
+            "Historical requests without independent ledger hashes remain qualified observations."
+        ),
     }
 
 
