@@ -242,7 +242,14 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
   }, []);
   const setLimit = (key: keyof LimitSettings, value: number | null) => {
     setError(''); setSaved(false);
-    setConfig(current => current ? { ...current, limits: { ...current.limits, [key]: value } } : current);
+    setConfig(current => {
+      if (!current) return current;
+      const limits = { ...current.limits, [key]: value };
+      // A finite input-token ceiling requires a finite cost ceiling. Reject
+      // either edit that would break this backend invariant, not the whole save.
+      if (limits.maximum_input_tokens_per_session !== null && limits.maximum_estimated_cost_usd === null) return current;
+      return { ...current, limits };
+    });
   };
   const setResearch = (patch: Partial<ResearchConfig>) => {
     setError(''); setSaved(false);
@@ -491,6 +498,7 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
               <QuietNumberInput id="sigma-global-input" min={4096} max={1000000} step={1} placeholder="Unlimited" allowUnlimited
                 value={config.limits.maximum_input_tokens_per_session}
                 onCommit={value => setLimit('maximum_input_tokens_per_session', value)}/>
+              <p className="settings-hint">A finite input limit requires a cost limit.</p>
             </div>
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-cost">Max estimated cost (USD)</label>
