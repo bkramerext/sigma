@@ -440,35 +440,49 @@ def main(mode: str = "api_key") -> None:
                 assert len(provider_calls) == 10
                 from sigma import session_log
 
-                session_log.flush()
-                transcript = client.get(
-                    f"/api/projects/research-sessions/{session_id}/log", params={"path": path}
-                )
-                assert transcript.status_code == 200, transcript.text
-                snapshot = transcript.json()
-                responses = {
-                    row["request_id"]: snapshot["transcript_responses"][str(row["seq"])]
-                    for row in snapshot["events"]
-                    if row["type"] == "provider_response"
-                }
-                rows = snapshot["transcript_state"]
-                completed = [row for row in rows if row["status"] == "completed"]
-                assert len(responses) == len(completed) == 10
-                assert all(
-                    row["accepted_response_digest"]
-                    and row["accepted_response_digest"] == responses[row["request_id"]]["content_digest"]
-                    for row in completed
-                )
-                assert any(
-                    row["accepted_response_digest"] != row["content_digest"] for row in completed
-                ), "Fixture must exercise actual wire-to-saved normalization"
-                rendered = session_log.transcript_markdown_export(
-                    snapshot["events"], [], snapshot["session"], "Fixture", rows
-                )
-                assert rendered.count("Accepted response") == 10
-                assert "Accepted response (saved output differs)" in rendered
-                assert "Raw response (acceptance unverified)" not in rendered
-                assert "Reconstructed from saved state" not in rendered
+                def verify_transcript(project_path, identifier, count, *, normalized):
+                    session_log.flush()
+                    transcript = client.get(
+                        f"/api/projects/research-sessions/{identifier}/log",
+                        params={"path": project_path},
+                    )
+                    assert transcript.status_code == 200, transcript.text
+                    snapshot = transcript.json()
+                    responses = {
+                        row["request_id"]: snapshot["transcript_responses"][str(row["seq"])]
+                        for row in snapshot["events"]
+                        if row["type"] == "provider_response"
+                    }
+                    rows = snapshot["transcript_state"]
+                    completed = [row for row in rows if row["status"] == "completed"]
+                    assert len(responses) == len(completed) == count
+                    assert all(
+                        row["accepted_response_digest"]
+                        and row["accepted_response_digest"]
+                        == responses[row["request_id"]]["content_digest"]
+                        for row in completed
+                    )
+                    if normalized:
+                        assert any(
+                            row["accepted_response_digest"] != row["content_digest"]
+                            for row in completed
+                        ), "Fixture must exercise actual wire-to-saved normalization"
+                    else:
+                        assert all(
+                            row["accepted_response_digest"] == row["content_digest"]
+                            for row in completed
+                        )
+                    rendered = session_log.transcript_markdown_export(
+                        snapshot["events"], [], snapshot["session"], "Fixture", rows
+                    )
+                    assert rendered.count("Accepted response") == count
+                    if normalized:
+                        assert "Accepted response (saved output differs)" in rendered
+                    assert "Raw response (acceptance unverified)" not in rendered
+                    assert "Reconstructed from saved state" not in rendered
+
+                # Preserve coverage of the historical v1 HTTP caller.
+                verify_transcript(path, session_id, 10, normalized=False)
                 assert provider_calls == [
                     role for _ in range(5) for role in ("research_investigator", "research_skeptic")
                 ]
@@ -596,6 +610,61 @@ print("PASS fresh-process research, Outcome and report recovery")
                     restarted_read.stdout
                 )
 
+                # Also drive the current browser's explicit Session Settings
+                # admission through the real paired worker, not the v1 caller.
+                paired_project = client.post(
+                    "/api/projects/create",
+                    json={
+                        "title": "Cloud paired provenance",
+                        "problem": "A recurrence bound",
+                        "investigation_type": "mathematical",
+                    },
+                )
+                assert paired_project.status_code == 201, paired_project.text
+                paired_path = paired_project.json()["path"]
+                paired_strategy = client.post(
+                    "/api/projects/strategies",
+                    json={
+                        "path": paired_path,
+                        "title": "Induction",
+                        "approach": "Check the recurrence and its base case.",
+                    },
+                )
+                assert paired_strategy.status_code == 201, paired_strategy.text
+                paired_started = client.post(
+                    "/api/projects/research-sessions/start",
+                    json={
+                        **start_body,
+                        "path": paired_path,
+                        "strategy_id": paired_strategy.json()["strategies"][0]["id"],
+                        "expected_project_id": paired_project.json()["project"]["id"],
+                        "idempotency_key": str(uuid4()),
+                        "session_settings": {"turn_limit": 1, "supervisor_mode": "none"},
+                    },
+                )
+                assert paired_started.status_code == 200, paired_started.text
+                paired_id = paired_started.json()["id"]
+                for _ in range(500):
+                    paired_status = client.get(
+                        f"/api/projects/research-sessions/{paired_id}",
+                        params={"path": paired_path},
+                    )
+                    assert paired_status.status_code == 200, paired_status.text
+                    paired = paired_status.json()
+                    if paired["status"] in {"ended", "failed", "paused", "completed"}:
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise AssertionError("Paired transcript fixture did not terminate")
+                assert paired["status"] in {"ended", "completed"}, paired
+                assert paired["scheduler_version"] == 2
+                assert paired["research_context_version"] == 3
+                assert len(paired["steps"]) == 2
+                assert all(step["status"] == "completed" for step in paired["steps"])
+                verify_transcript(paired_path, paired_id, 2, normalized=True)
+                assert provider_calls[10:] == ["research_investigator", "research_skeptic"]
+                provider_calls_before_failure = len(provider_calls)
+
                 budget = client.get(
                     "/api/cloud-research/budget",
                     params={"workspace_id": "cloud-b", "owner": "cloud-b"},
@@ -693,7 +762,9 @@ print("PASS fresh-process research, Outcome and report recovery")
                 assert failed_status.json()["steps"][1]["status"] == "completed"
                 assert failed_status.json()["artifacts"]
                 provider_calls_after_failure = len(provider_calls)
-                assert provider_calls_after_failure == 10 + failed_status.json()["calls_used"]
+                assert provider_calls_after_failure == (
+                    provider_calls_before_failure + failed_status.json()["calls_used"]
+                )
 
                 # A bounded timeout retry is a new charged attempt. The first
                 # attempt stays unknown and reserved; completed turns persist.

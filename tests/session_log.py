@@ -1886,9 +1886,12 @@ def test_transcript_accepted_wire_commitment_survives_normalization() -> None:
     assert "Continuation reviews" in report
     assert "Reconstructed from saved state" not in report
     assert "acceptance unverified" not in report
-    assert session_log.transcript_conversion_source(
-        {"events": events, "session": record, "transcript_state": saved}, 2
-    ) is None
+    assert (
+        session_log.transcript_conversion_source(
+            {"events": events, "session": record, "transcript_state": saved}, 2
+        )
+        is None
+    )
 
     # Even a raw reply equal to normalized saved text is not the committed reply.
     wrong = {**raw, "response": {"output_text": json.dumps(step["output"])}}
@@ -1913,7 +1916,9 @@ def test_transcript_accepted_wire_commitment_survives_normalization() -> None:
         assert "Reconstructed from saved state" in report
     running = session_log.transcript_saved_steps({"steps": [{**step, "status": "running"}]})
     assert "accepted_response_digest" not in running[0]
-    report = session_log.transcript_markdown_export(events, [], {"status": "running"}, "Test", running)
+    report = session_log.transcript_markdown_export(
+        events, [], {"status": "running"}, "Test", running
+    )
     assert "Accepted response" not in report
 
 
