@@ -124,7 +124,8 @@ def freeze_live_binding(
     _require(_digest(credential_digest), "Missing private credential commitment")
     journal_path = Path(campaign_journal)
     _require(
-        journal_path.is_absolute() and journal_path.resolve() == journal_path
+        journal_path.is_absolute()
+        and journal_path.resolve() == journal_path
         and journal_path.name == "campaign-journal.json",
         "Canonical campaign journal required",
     )
@@ -133,14 +134,22 @@ def freeze_live_binding(
     records, unavailable = sessions.read_session_snapshot(preview["project_path"])
     _require(unavailable == 0, "Incomplete historical snapshot")
     restoration.verify_historical_restore(
-        preview["project_path"], restore_receipt, expected_restore_sha256, records,
+        preview["project_path"],
+        restore_receipt,
+        expected_restore_sha256,
+        records,
     )
     if phase in {"historical_calibration", "historical_exploratory"}:
-        _require(restore_receipt["bundle_sha256"] == slot["snapshot_sha256"],
-                 "Restored historical export differs from registered snapshot")
+        _require(
+            restore_receipt["bundle_sha256"] == slot["snapshot_sha256"],
+            "Restored historical export differs from registered snapshot",
+        )
     starting = history.validate_history_projection(
-        preview, history_projection, expected_history_sha256,
-        access=access, history_inventory=history_inventory,
+        preview,
+        history_projection,
+        expected_history_sha256,
+        access=access,
+        history_inventory=history_inventory,
     )
     logical_starting = _logical_starting(starting, restore_receipt)
     _require(
@@ -300,9 +309,12 @@ def validate_live_binding(
     )
     observed = {
         "case_sha256": binding["case_sha256"],
-        "starting_state_sha256": freeze(_logical_starting(
-            history_projection["starting_input"], restore_receipt,
-        )),
+        "starting_state_sha256": freeze(
+            _logical_starting(
+                history_projection["starting_input"],
+                restore_receipt,
+            )
+        ),
         "access_sha256": freeze(access),
         "source_snapshot_sha256": hashlib.sha256(source_bytes).hexdigest(),
         "custody_commitment_sha256": hashlib.sha256(custody_bytes).hexdigest(),
@@ -317,12 +329,18 @@ def validate_live_binding(
         observed_commitments=observed,
     )
     rebuilt = freeze_live_binding(
-        slot, preview, history_projection,
+        slot,
+        preview,
+        history_projection,
         expected_history_sha256=expected_history_sha256,
-        access=access, history_inventory=history_inventory,
-        source_bytes=source_bytes, custody_bytes=custody_bytes,
-        credential_digest=credential_digest, campaign_journal=campaign_journal,
-        restore_receipt=restore_receipt, expected_restore_sha256=expected_restore_sha256,
+        access=access,
+        history_inventory=history_inventory,
+        source_bytes=source_bytes,
+        custody_bytes=custody_bytes,
+        credential_digest=credential_digest,
+        campaign_journal=campaign_journal,
+        restore_receipt=restore_receipt,
+        expected_restore_sha256=expected_restore_sha256,
     )
     _require(
         rebuilt == binding and rebuilt["sha256"] == expected_binding_sha256,
@@ -630,22 +648,32 @@ async def _prepare_context(
     # Only one named journal in the independently authorized local run root.
     # Refuse alternate journals or run directories. The CLI must validate the
     # root, authorization bytes and exact checkout before invoking this port.
-    _require(str(journal) == binding["campaign_journal"]
-             and directory.parent == journal.parent and journal.name == "campaign-journal.json"
-             and directory.name == binding["slot_id"], "Changed campaign journal or slot path")
+    _require(
+        str(journal) == binding["campaign_journal"]
+        and directory.parent == journal.parent
+        and journal.name == "campaign-journal.json"
+        and directory.name == binding["slot_id"],
+        "Changed campaign journal or slot path",
+    )
     _require(not any(directory.iterdir()), "Calibration slot directory already used")
     state = {
-        "binding": verified, "journal": journal, "directory": directory,
+        "binding": verified,
+        "journal": journal,
+        "directory": directory,
         "plan": validation["campaign_plan"],
         "plan_sha256": validation["expected_campaign_sha256"],
         "authorization_sha256": validation["expected_authorization_sha256"],
         "receipts": [], "receipt_status": {}, "capture_failed": False,
         "preview": validation["preview"], "history_projection": validation["history_projection"],
         "history_sha256": validation["expected_history_sha256"],
-        "access": validation["access"], "history_inventory": validation["history_inventory"],
+        "access": validation["access"],
+        "history_inventory": validation["history_inventory"],
         "restore_receipt": validation["restore_receipt"],
     }
     _write_record(directory / "binding.json", verified)
+    _write_record(directory / "restore.json", state["restore_receipt"])
+    _write_record(directory / "history.json", state["history_projection"])
+    _write_record(directory / "history-inventory.json", state["history_inventory"])
     return state
 
 
@@ -680,7 +708,13 @@ def _terminal_evidence(state: Record, files: Record) -> Record:
         "slot_id": binding["slot_id"], "physical_slot_id": binding["physical_slot_id"],
         "binding_sha256": binding["sha256"], "authorization_sha256": state["authorization_sha256"],
         "campaign_sha256": state["plan_sha256"], "case_sha256": binding["case_sha256"],
-        "files": {"binding.json": _record_digest(binding), **files},
+        "files": {
+            "binding.json": _record_digest(binding),
+            "restore.json": _record_digest(state["restore_receipt"]),
+            "history.json": _record_digest(state["history_projection"]),
+            "history-inventory.json": _record_digest(state["history_inventory"]),
+            **files,
+        },
         "receipts": {
             row["call_id"]: {"sha256": row["sha256"],
                              "http_status": state["receipt_status"][row["call_id"]]}
@@ -804,9 +838,12 @@ async def run_unaided_slot(
             campaign.observe_slot_ledger(*_campaign_args(state, ledger))
             accounting = _reconcile(state, ledger)
             result = {
-                "version": "rq-live-unaided-v1", "binding_sha256": binding["sha256"],
+                "version": "rq-live-unaided-v1",
+                "binding_sha256": binding["sha256"],
                 "receipt_sha256": hashlib.sha256(raw).hexdigest(),
-                "status": receipt.get("status"), "ledger": ledger, "accounting": accounting,
+                "status": receipt.get("status"),
+                "ledger": ledger,
+                "accounting": accounting,
                 "evidence": _terminal_evidence(state, {
                     "request.json": hashlib.sha256(wire).hexdigest(),
                     "terminal-ledger.json": _record_digest(ledger),
@@ -908,21 +945,33 @@ async def run_paired_slot(
                  binding["profile_environment"].items()),
              "Actual local profile environment differs from frozen treatment")
     marker = marker_for_live_binding(
-        binding, preview, expected_binding_sha256=expected_binding_sha256,
+        binding,
+        preview,
+        expected_binding_sha256=expected_binding_sha256,
         expected_authorization_sha256=state["authorization_sha256"],
     )
     _require(
-        set(start_args) <= {"path", "strategy_id", "idempotency_key",
-                            "expected_project_id", "expected_limits",
-                            "strategy_ids", "session_settings"}
-        and all(start_args.get(key) == value for key, value in {
-            "path": marker["project_path"],
-            "idempotency_key": marker["idempotency_key"],
-            "expected_project_id": marker["project_id"],
-            "strategy_id": marker["strategy_ids"][0],
-            "strategy_ids": marker["strategy_ids"],
-            "session_settings": preview["session_settings"],
-        }.items()),
+        set(start_args)
+        <= {
+            "path",
+            "strategy_id",
+            "idempotency_key",
+            "expected_project_id",
+            "expected_limits",
+            "strategy_ids",
+            "session_settings",
+        }
+        and all(
+            start_args.get(key) == value
+            for key, value in {
+                "path": marker["project_path"],
+                "idempotency_key": marker["idempotency_key"],
+                "expected_project_id": marker["project_id"],
+                "strategy_id": marker["strategy_ids"][0],
+                "strategy_ids": marker["strategy_ids"],
+                "session_settings": preview["session_settings"],
+            }.items()
+        ),
         "Start arguments differ from physical binding",
     )
     ledger = preview["hard_budget_ledger"]
@@ -994,6 +1043,34 @@ async def run_paired_slot(
             raise
 
 
+def _terminal_review_eligible(
+    journal: Path,
+    plan: Record,
+    digest: str,
+    slot_id: str,
+    binding_sha256: str,
+    ledger: Record,
+    receipts: list[Record],
+    accounting: Record,
+    *,
+    completed: bool,
+) -> bool:
+    """Normalize only complete, unfenced, independently reconciled actual usage."""
+    if (
+        not completed
+        or accounting["reported_tokens"] is None
+        or accounting["budget_exceeded"]
+        or ledger.get("blocked_reason")
+        or ledger.get("strict_integrity_error")
+    ):
+        return False
+    verified = campaign.read_reconciled_slot(
+        journal, plan, digest, slot_id, binding_sha256, ledger, receipts,
+    )
+    _require(verified == accounting, "Changed independently read accounting")
+    return True
+
+
 def bind_terminal_live_result(
     directory: Path, *, expected_result_sha256: str, expected_authorization_sha256: str,
 ) -> Record:
@@ -1032,12 +1109,39 @@ def bind_terminal_live_result(
         return local.read_artifact(directory, name, files[name])
 
     _require(local._json(raw_file("binding.json")) == binding, "Changed saved binding")
+    restore = local._json(raw_file("restore.json"))
+    projection = local._json(raw_file("history.json"))
+    inventory = local._json(raw_file("history-inventory.json"))
+    _require(
+        restore["sha256"] == binding["restore_sha256"]
+        == freeze({key: value for key, value in restore.items() if key != "sha256"})
+        and restore["bundle_sha256"] == binding["snapshot_sha256"]
+        and restore["project_id"] == binding["project_id"]
+        and restore["project_path"] == binding["project_path"]
+        and projection["sha256"] == binding["history_projection_sha256"]
+        == freeze({key: value for key, value in projection.items() if key != "sha256"})
+        and freeze(inventory) == projection["history_inventory_sha256"]
+        and freeze(projection["access"]) == binding["access_sha256"]
+        and projection["source_sha256"] == binding["source_snapshot_sha256"],
+        "Changed independently committed historical provenance",
+    )
+    starting = _logical_starting(projection["starting_input"], restore)
+    _require(freeze(starting) == binding["starting_state_sha256"], "Changed logical starting state")
+    common_files = {"binding.json", "restore.json", "history.json", "history-inventory.json"}
     paired = binding["arm"] != "unaided_single_model"
     if paired:
-        _require(set(files) == {"binding.json", "queued.json", "terminal.json"}
+        _require(set(files) == common_files | {"queued.json", "terminal.json"}
                  and result["version"] == "rq-live-paired-v1", "Invalid paired evidence files")
         queued = local._json(raw_file("queued.json"))
         terminal = local._json(raw_file("terminal.json"))
+        actual_starting = history.validate_history_projection(
+            queued, projection, binding["history_projection_sha256"],
+            access=projection["access"], history_inventory=inventory,
+        )
+        _require(
+            _logical_starting(actual_starting, restore) == starting,
+            "Actual paired starting input differs from frozen case",
+        )
         marker = bounded.validate_saved_arm(terminal, binding["project_path"], check_deadline=False)
         _require(marker["slot_id"] == binding["physical_slot_id"]
                  and marker["live_binding_sha256"] == binding["sha256"]
@@ -1052,7 +1156,7 @@ def bind_terminal_live_result(
         accounting = result["campaign_accounting"]
         completed = terminal["status"] in {"ended", "completed"} and bool(terminal["artifacts"])
     else:
-        _require(set(files) == {"binding.json", "request.json", "terminal-ledger.json"}
+        _require(set(files) == common_files | {"request.json", "terminal-ledger.json"}
                  and result["version"] == "rq-live-unaided-v1", "Invalid comparator evidence files")
         ledger = local._json(raw_file("terminal-ledger.json"))
         _require(ledger == result["ledger"] and len(ledger["calls"]) == 1,
@@ -1109,29 +1213,25 @@ def bind_terminal_live_result(
             completed = output.get("status") == "completed"
     rebuilt, identities = campaign._receipt_accounting(ledger, receipts, claim["captures"])
     _require(rebuilt == accounting and identities == claim["receipt_ids"], "Changed terminal receipt accounting")
-    eligible = False
-    if (
-        completed
-        and rebuilt["reported_tokens"] is not None
-        and not rebuilt["budget_exceeded"]
-        and not ledger.get("blocked_reason")
-        and not ledger.get("strict_integrity_error")
-    ):
-        verified_accounting = campaign.read_reconciled_slot(
-            journal, plan, digest, binding["slot_id"], binding["sha256"], ledger, receipts,
-        )
-        _require(verified_accounting == rebuilt, "Changed independently read accounting")
-        eligible = True
+    eligible = _terminal_review_eligible(
+        journal, plan, digest, binding["slot_id"], binding["sha256"],
+        ledger, receipts, rebuilt, completed=completed,
+    )
     body = {
         "version": "rq-live-terminal-review-input-v1", "slot_id": binding["slot_id"],
         "physical_slot_id": binding["physical_slot_id"], "case_sha256": binding["case_sha256"],
         "binding_sha256": binding["sha256"], "result_sha256": expected_result_sha256,
         "authorization_sha256": expected_authorization_sha256, "campaign_sha256": digest,
         "output_sha256": freeze({"output": output}), "accounting": rebuilt,
+        "starting_state_sha256": binding["starting_state_sha256"],
         "review_eligible": eligible, "scientific_result_accepted": False,
         "receipt_custody_authenticated": False,
     }
-    return {"binding": {**body, "sha256": freeze(body)}, "private_output": output}
+    return {
+        "binding": {**body, "sha256": freeze(body)},
+        "private_output": output,
+        "private_starting_input": starting,
+    }
 
 
 def validate_live_restore_context(

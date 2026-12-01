@@ -480,11 +480,7 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         name = (payload.get("text") or {}).get("format", {}).get("name")
         seen.append(name)
         if name is None:
-            response = {
-                "status": "completed",
-                "output_text": SUPERVISOR_RESPONSE,
-                "usage": {"input_tokens": 120, "output_tokens": 80},
-            }
+            response = provider_response(json.loads(SUPERVISOR_RESPONSE))
         elif name == "research_investigator":
             response = provider_response(investigation(1))
         elif name == "research_skeptic":
@@ -492,6 +488,9 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         else:
             raise AssertionError(f"Unexpected ordinary historical route: {name}")
         response.update({"id": f"historical-fixture-{uuid4()}", "model": MODEL})
+        for item in response.get("output", []):
+            if item.get("type") == "message":
+                item["role"] = "assistant"
         return httpx.Response(200, json=response)
 
     # Ordinary Supervisor uses chat's independent auth and model discovery ports.
@@ -954,7 +953,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             calls = []
             collision: list[Path] = []
 
-            async def invoke(journal_path, slot_directory, inputs, *, binding=binding, preview=preview):
+            async def invoke(
+                journal_path, slot_directory, inputs, *, binding=binding, preview=preview
+            ):
                 args = {
                     "journal": journal_path,
                     "directory": slot_directory,
@@ -977,8 +978,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             def handler(
-                request, *, binding=binding, identifier=identifier, calls=calls,
-                position=position, directory=directory, collision=collision,
+                request,
+                *,
+                binding=binding,
+                identifier=identifier,
+                calls=calls,
+                position=position,
+                directory=directory,
+                collision=collision,
             ):
                 payload = json.loads(request.content)
                 self.assertEqual(payload["model"], MODEL)
@@ -1001,11 +1008,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(name, ("research_investigator", "research_skeptic", None))
                     output = investigation(2) if name == "research_investigator" else skeptic(2)
                 if binding["arm"] != "unaided_single_model" and name is None:
-                    response = {
-                        "status": "completed",
-                        "output_text": SUPERVISOR_RESPONSE,
-                        "usage": {"input_tokens": 120, "output_tokens": 80},
-                    }
+                    response = provider_response(json.loads(SUPERVISOR_RESPONSE))
                 else:
                     response = provider_response(output)
                 response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
@@ -1284,7 +1287,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(imported["advance_count"], 0)
             self.assertFalse(imported["scientific_result_accepted"])
             self.assertEqual(imported["review_accounting"]["reported_tokens"], 0)
-            self.assertIs(imported["validity_regression"], None if position == "secondary" else False)
+            self.assertIs(
+                imported["validity_regression"], None if position == "secondary" else False
+            )
             settled = journal.read_bytes()
             self.assertEqual(
                 review_port.read_live_review(directory, **common, position=position, **reference),

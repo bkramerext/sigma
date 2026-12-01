@@ -959,6 +959,20 @@ def _human_review_accounting(
     }
 
 
+def _require_unique_review(state: Record, slot_id: str, accounting: Record) -> None:
+    for identifier, other in state["claims"].items():
+        if identifier == slot_id or not other["terminal"]:
+            continue
+        prior = other["accounting"]
+        _require(
+            all(
+                prior.get(key) != accounting[key]
+                for key in ("human_review_attestation_sha256", "human_review_output_sha256")
+            ),
+            "Human review evidence reused across campaign slots",
+        )
+
+
 def reconcile_human_review(
     path: Path,
     plan: Record,
@@ -996,6 +1010,7 @@ def reconcile_human_review(
                 expected_review_sha256=expected_review_sha256,
                 expected_reviewer_id=expected_reviewer_id,
             )
+            _require_unique_review(state, slot_id, accounting)
         except Exception:
             state["stopped"] = True
             _write(path, state)
@@ -1051,6 +1066,7 @@ def read_reconciled_human_review(
             and not claim["receipt_ids"],
             "Changed terminal human review accounting",
         )
+        _require_unique_review(state, slot_id, accounting)
         return accounting
 
 

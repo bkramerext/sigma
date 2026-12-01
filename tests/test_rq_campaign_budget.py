@@ -598,6 +598,95 @@ class CampaignTests(unittest.TestCase):
             campaign.read_reconciled_human_review(*args, **kwargs)
         self.assertEqual(self.path.read_bytes(), changed)
 
+    def test_review_output_cannot_be_reused_across_slots(self):
+        self.path = self.path.parent / "two-reviews.json"
+        self.slots.append({**self.slots[2], "slot_id": "4", "binding_sha256": "4" * 64})
+        self.plan = campaign.freeze_campaign(
+            self.slots,
+            total_cost_nanos=4_000_000_000,
+            total_calls=5,
+            total_input=80000,
+            total_output=160,
+        )
+        self.digest = self.plan["sha256"]
+        campaign.initialize(self.path, self.plan, self.digest)
+        ledger = self.ready_review()
+        raw = b"independent review"
+        digest = hashlib.sha256(raw).hexdigest()
+        proof = self.human_attestation()
+        campaign.reconcile_human_review(
+            *self.args(3, ledger),
+            attestation_bytes=proof,
+            expected_attestation_sha256=hashlib.sha256(proof).hexdigest(),
+            review_bytes=raw,
+            expected_review_sha256=digest,
+            expected_reviewer_id="independent-human",
+        )
+        second = self.ledger(4)
+        campaign.claim_slot(*self.args(4, second))
+        reattested = self.human_attestation(
+            slot_id="4", binding_sha256="4" * 64, reviewer_id="another"
+        )
+        with self.assertRaises(BudgetExceeded):
+            campaign.reconcile_human_review(
+                *self.args(4, second),
+                attestation_bytes=reattested,
+                expected_attestation_sha256=hashlib.sha256(reattested).hexdigest(),
+                review_bytes=raw,
+                expected_review_sha256=digest,
+                expected_reviewer_id="another",
+            )
+        report = campaign.campaign_report(self.path, self.plan, self.digest)
+        self.assertTrue(report["stopped"])
+        self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+        self.assertEqual(report["groups"]["review"]["closed_slots"], 1)
+
+    def test_blocked_all_settled_is_not_review_eligible(self):
+        ledger, receipts = self.settled(1, "first")
+        ledger["blocked_reason"] = "Independent integrity fence"
+        result = campaign.reconcile_slot(*self.args(1, ledger), receipts)
+        self.assertEqual(result["known_tokens"], 30)
+        before = self.path.read_bytes()
+        with self.assertRaises(BudgetExceeded):
+            campaign.read_reconciled_slot(*self.args(1, ledger), receipts)
+        self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaises(BudgetExceeded):
+            campaign.claim_slot(*self.args(2, self.ledger(2)))
+
+    def test_aggregate_known_unknown_and_unclosed_escrow(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        self.reserve(ledger, "known")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="known")
+        self.reserve(ledger, "unknown", concurrent=True)
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="unknown")
+        raw = b'{"id":"known","usage":{"input_tokens":10,"output_tokens":20}}'
+        self.capture(1, "known", raw)
+        settle_after_response(ledger, call_id="known", input_tokens=10, output_tokens=20)
+        campaign.observe_slot_ledger(*self.args(1, ledger))
+        held = ledger["calls"][1]["cost_bound_usd"]
+        held_tokens = (
+            ledger["calls"][1]["input_token_bound"]
+            + ledger["calls"][1]["output_token_reservation"]
+        )
+        mark_unknown(ledger, call_id="unknown")
+        campaign.observe_slot_ledger(*self.args(1, ledger))
+        campaign.reconcile_slot(
+            *self.args(1, ledger),
+            [{"call_id": "known", "raw": raw, "sha256": hashlib.sha256(raw).hexdigest()}],
+        )
+        report = campaign.campaign_report(self.path, self.plan, self.digest)
+        treatment = report["groups"]["treatment"]
+        self.assertEqual(treatment["known_tokens"], 30)
+        self.assertEqual(treatment["known_equivalent_cost_usd"], 0.00005)
+        self.assertEqual(treatment["held_tokens"], held_tokens)
+        self.assertEqual(treatment["held_equivalent_cost_usd"], round(held, 9))
+        self.assertEqual(treatment["unclosed_allocated_cost_nanos"], 1_000_000_000)
+        self.assertEqual(report["groups"]["review"]["unclosed_allocated_cost_nanos"], 1_000_000_000)
+        self.assertIsNone(treatment["equivalent_cost_usd"])
+        self.assertIsNone(report["groups"]["review"]["equivalent_cost_usd"])
+        self.assertTrue(report["stopped"])
+
     def test_binding_and_ledger_drift(self):
         ledger = self.ledger()
         ledger["total_output_token_limit"] = 33

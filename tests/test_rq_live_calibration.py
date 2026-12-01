@@ -7,8 +7,11 @@ positive validator, and never call a real provider.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import unittest
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,8 +24,10 @@ from research_sessions_part1 import setup
 from sigma import global_research_settings, project_types
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as bounded
+from sigma import rq_campaign_budget as campaign
 from sigma import rq_live_calibration as live
 from sigma.projects import ProjectError
+from sigma.research_budget import BudgetExceeded, new_ledger, reserve_before_dispatch, settle_after_response
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_benchmarks import freeze
 
@@ -76,8 +81,12 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                 )
                 session_id, key, slot_id = (str(uuid4()) for _ in range(3))
                 preview = await sessions.preview_bounded_arm(
-                    str(path), strategy.id, key, view.project.id,
-                    session_id=session_id, model=config["model"],
+                    str(path),
+                    strategy.id,
+                    key,
+                    view.project.id,
+                    session_id=session_id,
+                    model=config["model"],
                     reasoning_effort=config["reasoning_effort"],
                     deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
                     session_settings={"turn_limit": 1, "supervisor_mode": "none"},
@@ -183,6 +192,74 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     expected_authorization_sha256="1" * 64,
                 )
             self.assertEqual([item.name for item in root.iterdir()], ["result.json"])
+
+    def test_review_eligibility_requires_actual_unchanged_terminal_campaign(self):
+        with TemporaryDirectory() as directory:
+            journal = Path(directory).resolve() / "campaign-journal.json"
+            limits = {
+                "call_limit": 1,
+                "input_token_limit": 20000,
+                "output_tokens_per_call": 32,
+                "total_output_token_limit": 32,
+                "cost_limit_usd": 1.0,
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 2.0,
+            }
+            slots = [
+                {"slot_id": "one", "kind": "paired", "binding_sha256": "a" * 64, "limits": limits},
+                {"slot_id": "two", "kind": "paired", "binding_sha256": "b" * 64, "limits": limits},
+            ]
+            plan = campaign.freeze_campaign(
+                slots, total_cost_nanos=2_000_000_000, total_calls=2,
+                total_input=40000, total_output=64,
+            )
+            digest = plan["sha256"]
+            campaign.initialize(journal, plan, digest)
+            terminal = []
+            for slot in slots:
+                ledger = new_ledger(**limits, strict_output_cap=True)
+                args = (journal, plan, digest, slot["slot_id"], slot["binding_sha256"], ledger)
+                campaign.claim_slot(*args)
+                call_id = "call"
+                wire = b"{}"
+                row = reserve_before_dispatch(ledger, call_id=call_id, request_body=wire)
+                row["purpose"] = "role"
+                row["request_body_sha256"] = hashlib.sha256(wire).hexdigest()
+                campaign.check_slot_dispatch(*args, call_id=call_id)
+                raw = json.dumps({
+                    "id": "receipt-" + slot["slot_id"],
+                    "usage": {"input_tokens": 10, "output_tokens": 20},
+                }).encode()
+                sha = hashlib.sha256(raw).hexdigest()
+                campaign.capture_slot_receipt(
+                    journal, plan, digest, slot["slot_id"], slot["binding_sha256"],
+                    call_id=call_id, raw=raw, sha256=sha, http_status=200,
+                )
+                settle_after_response(ledger, call_id=call_id, input_tokens=10, output_tokens=20)
+                campaign.observe_slot_ledger(*args)
+                evidence = [{"call_id": call_id, "raw": raw, "sha256": sha}]
+                accounting = campaign.reconcile_slot(*args, evidence)
+                terminal.append((args, evidence, accounting))
+            args, receipts, accounting = terminal[0]
+            saved = journal.read_bytes()
+            self.assertTrue(live._terminal_review_eligible(*args, receipts, accounting, completed=True))
+            self.assertFalse(live._terminal_review_eligible(*args, receipts, accounting, completed=False))
+            blocked = deepcopy(args[-1])
+            blocked["blocked_reason"] = "test fence after settlement"
+            self.assertFalse(live._terminal_review_eligible(
+                *args[:-1], blocked, receipts, accounting, completed=True,
+            ))
+            altered = deepcopy(args[-1])
+            altered["calls"][0]["request_body_sha256"] = "0" * 64
+            with self.assertRaises(BudgetExceeded):
+                live._terminal_review_eligible(
+                    *args[:-1], altered, receipts, accounting, completed=True,
+                )
+            with self.assertRaises(BudgetExceeded):
+                live._terminal_review_eligible(
+                    *args, terminal[1][1], accounting, completed=True,
+                )
+            self.assertEqual(journal.read_bytes(), saved)
 
     def test_unmetered_auxiliary_live_profiles_are_refused(self):
         for name in ("combined_auxiliary", "combined_auxiliary_v2", "unregistered"):
