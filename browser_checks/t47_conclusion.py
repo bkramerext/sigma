@@ -1130,9 +1130,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             # itself, not just the independently rendered Session controls.
             expect(page.locator(".session-transcript-turn")).to_have_count(2)
             expect(page.locator(".session-transcript-turn-entries")).to_have_count(2)
-            title = page.get_by_role(
-                "button", name="Restore default Session transcript expansion"
-            )
+            title = page.get_by_role("button", name="Restore default Session transcript expansion")
             expect(title).to_be_visible()
             title.focus()
             title.press("Enter")
