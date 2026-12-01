@@ -493,14 +493,26 @@ def compile_entry(
                     ssl.SSLError,
                     http.client.HTTPException,
                 ) as exc:
-                    return {**entry, "status": "unavailable", "reason": str(exc)[:160]}
+                    return {
+                        **entry,
+                        "status": "unavailable",
+                        "retrieval_status": "unavailable",
+                        "extraction_quality": research_source_quality.assess_extraction(None),
+                        "reason": str(exc)[:160] or type(exc).__name__,
+                    }
         if session_id is None:
             try:
                 imported = _imported_payload(path, entry["url"])
                 if imported is not None:
                     fetched, import_metadata = imported
             except (ValueError, OSError) as exc:
-                return {**entry, "status": "unavailable", "reason": str(exc)[:160]}
+                return {
+                    **entry,
+                    "status": "unavailable",
+                    "retrieval_status": "unavailable",
+                    "extraction_quality": research_source_quality.assess_extraction(None),
+                    "reason": str(exc)[:160] or type(exc).__name__,
+                }
         result = read_link(entry["url"], fetched)
         if (
             session_id is not None

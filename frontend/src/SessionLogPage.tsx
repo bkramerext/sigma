@@ -280,23 +280,26 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
   };
   const formatTimestamp = (timestamp: string) => {
     const date = new Date(timestamp);
-    return Number.isNaN(date.getTime()) ? timestamp : new Intl.DateTimeFormat(undefined, {
+    return Number.isNaN(date.getTime()) ? 'Time unavailable' : new Intl.DateTimeFormat(undefined, {
       month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
     }).format(date);
   };
-  const entryName = (entry: TranscriptEntry): string => {
-    const roleLabel = transcriptRoleLabel(entry.role, entry.brainstormMode === true);
-    const needsLabel = entry.reconstructed || (!entry.pending &&
-      (entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ')
-        || entry.title === 'Response not retained' || entry.title === 'Accepted response'));
-    const name = roleLabel && needsLabel ? `${roleLabel} · ${entry.title}` : roleLabel || entry.title;
-    if (entry.reconstructed && !entry.timestamp) return name + ' · Time unavailable';
-    if (!entry.reconstructed && (entry.correlationUnknown || entry.title.startsWith('Provider ')
-      || entry.title.startsWith('Raw ') || entry.title === 'Response not retained')) {
-      return name + ` · Raw #${entry.sequence}`
-        + (entry.requestSequence !== undefined ? ` · Request #${entry.requestSequence}` : '');
+  const entryName = (entry: TranscriptEntry): string =>
+    transcriptRoleLabel(entry.role, entry.brainstormMode === true) || entry.title;
+  const entryMetadata = (entry: TranscriptEntry): string => {
+    const parts: string[] = [];
+    const raw = entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ')
+      || entry.title === 'Response not retained';
+    if (entry.pending) parts.push('Awaiting response…');
+    else if (transcriptRoleLabel(entry.role, entry.brainstormMode === true)
+      && (entry.reconstructed || raw || entry.title === 'Accepted response')) parts.push(entry.title);
+    if (entry.correlationUnknown) parts.push('Uncertain attribution');
+    if (entry.reconstructed && !entry.timestamp) parts.push('Time unavailable');
+    if (!entry.reconstructed && (entry.correlationUnknown || raw)) {
+      parts.push(`Raw #${entry.sequence}`);
+      if (entry.requestSequence !== undefined) parts.push(`Request #${entry.requestSequence}`);
     }
-    return name;
+    return parts.join(' · ');
   };
   if (!initialLoadComplete) return <main className="session-log-page session-conversation-page"><div className="workspace-state project-opening-state session-opening-state" role="status" aria-live="polite"><p className="intro">Opening session…</p></div></main>;
   return <main className="session-log-page session-conversation-page">
@@ -306,7 +309,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
         aria-label="Conversation history">
         {shownGroups.map(group => <li key={group.key} className={"session-transcript-turn" + (group.entries.some(entry => entry.brainstormMode === true && (entry.role === "investigator" || entry.role === "skeptic")) ? " is-brainstorm-turn" : "")}>
           <h3 className="session-transcript-turn-heading">
-            <span tabIndex={0} data-tooltip={getHoverText('transcriptTurn')}>{group.label}{strategySuffix(group)}{group.latestTimestamp && <> · <time dateTime={group.latestTimestamp}>{formatTimestamp(group.latestTimestamp)}</time></>}</span>
+            <span tabIndex={0} data-tooltip={getHoverText('transcriptTurn')}>{group.entries.some(entry => entry.correlationUnknown) ? 'Uncertain attribution' : group.label}{strategySuffix(group)}{group.latestTimestamp && <> · <time dateTime={group.latestTimestamp}>{formatTimestamp(group.latestTimestamp)}</time></>}</span>
             {group.key === activeTurnKey && <a
               className="research-running-indicator-frame session-transcript-current-turn"
               href={`/project?${new URLSearchParams({ path, reveal_session: sessionId })}`}
@@ -324,6 +327,8 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
             {group.entries.map(entry => {
               const expanded = expandedEntries[entry.id] ?? transcriptDefaultExpanded(entry);
               const name = entryName(entry);
+              const metadata = entryMetadata(entry);
+              const metadataId = metadata ? 'transcript-metadata-' + entry.id : undefined;
               const asMarkdown = markdownEntries.has(entry.id);
               const supervisor = entry.role === 'supervisor' ? supervisorDisplay(entry.text) : null;
               const formatted = entry.conversionDigest && formattedEntries[entry.id]?.source === entry.conversionDigest ? formattedEntries[entry.id].body : entry.text;
@@ -337,13 +342,13 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                 className={'session-transcript-entry chat-history-entry chat-history-' + entry.role}>
                 <div className="session-transcript-entry-heading">
                   {entry.pending
-                    ? <span className="chat-disclosure-button session-transcript-pending-heading" tabIndex={0} data-tooltip={getHoverText('transcriptPending')}>
+                    ? <span className="chat-disclosure-button session-transcript-pending-heading" tabIndex={0} aria-describedby={metadataId} data-tooltip={getHoverText('transcriptPending')}>
                         <svg aria-hidden="true" className="disclosure-chevron" viewBox="0 0 12 12">
                           <path d="m4 2 4 4-4 4"/>
                         </svg>
                         <strong>{name}</strong>
                       </span>
-                    : <button type="button" className="chat-disclosure-button" aria-expanded={expanded}
+                    : <button type="button" className="chat-disclosure-button" aria-expanded={expanded} aria-describedby={metadataId}
                         data-tooltip={`${expanded ? 'Collapse' : 'Expand'} entry. ${entry.reconstructed ? getHoverText('transcriptReconstructed') : entry.role === 'human' ? getHoverText('transcriptHuman') : entry.historyNotice || entry.correlationUnknown ? getHoverText('transcriptUnknown') : entry.title.startsWith('Provider ') || entry.title.startsWith('Raw ') || entry.title === 'Response not retained' ? getHoverText('transcriptRaw') : getHoverText('transcriptAccepted')}`}
                         aria-controls={'transcript-entry-' + entry.id}
                         onClick={() => setExpandedEntries(current => ({ ...current, [entry.id]: !expanded }))}>
@@ -352,7 +357,6 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                         </svg>
                         <strong>{name}</strong>
                       </button>}
-                  {entry.pending && <small className="session-transcript-pending">Awaiting response…</small>}
                   {!entry.pending && <button type="button" className={'session-transcript-entry-markdown' + (asMarkdown ? ' is-active' : '')}
                     aria-label={asMarkdown ? `Show ${name} as plain text` : `Render ${name} as Markdown`}
                     aria-pressed={asMarkdown}
@@ -365,6 +369,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                   </button>}
                   {!entry.pending && <CopyTranscriptEntryButton title={name} text={entry.text}/>}
                 </div>
+                {metadata && <small id={metadataId} className="session-transcript-entry-metadata">{metadata}</small>}
                 {supervisor?.scores && <small className="session-transcript-supervisor-scores" tabIndex={0} data-tooltip={getHoverText('transcriptSupervisor')}>
                   Objective alignment {supervisor.scores.alignment}{supervisor.scores.originality !== undefined && <> · Originality {supervisor.scores.originality}</>} · Substantive advancement {supervisor.scores.advancement} · Evidence &amp; validation {supervisor.scores.evidence} · Research health {supervisor.scores.health}
                 </small>}

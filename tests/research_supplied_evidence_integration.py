@@ -71,6 +71,7 @@ async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
         stage = saved["supplied_evidence_compilation"]
         assert stage["status"] == "completed"
         assert len(stage["failure_history"]) == (2 if mixed else 1)
+        assert stage["failure_history"][0]["cause"] == "http_403"
         warnings = [
             event for event in saved["events"] if event["kind"] == "source_material.source_failed"
         ]
@@ -494,6 +495,8 @@ def check_robust_link_retrieval() -> None:
     url = "http://example.org/reconstruction.pdf"
     pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
 
+    fetch_once = research_supplied_evidence._fetch_url_once
+
     class FakeSocket:
         def __enter__(self):
             return self
@@ -511,9 +514,8 @@ def check_robust_link_retrieval() -> None:
             pass
 
     class FakeResponse:
-        status = 200
-
-        def __init__(self, content_type: str, payload: bytes) -> None:
+        def __init__(self, content_type: str, payload: bytes, status: int = 200) -> None:
+            self.status = status
             self.content_type = content_type
             self.payload = payload
 
@@ -527,10 +529,11 @@ def check_robust_link_retrieval() -> None:
             }.get(name, default)
 
         def read1(self, limit):
+            assert self.status == 200, "Denial response body must not be read"
             chunk, self.payload = self.payload[:limit], self.payload[limit:]
             return chunk
 
-    def fake_http(content_type: str, payload: bytes):
+    def fake_http(content_type: str, payload: bytes, status: int = 200):
         endpoint = (
             "example.org",
             "example.org",
@@ -554,10 +557,10 @@ def check_robust_link_retrieval() -> None:
             patch.object(
                 research_supplied_evidence.http.client,
                 "HTTPResponse",
-                return_value=FakeResponse(content_type, payload),
+                return_value=FakeResponse(content_type, payload, status),
             ),
         ):
-            return research_supplied_evidence._fetch_url_once(url)
+            return fetch_once(url)
 
     binary, media_type, resolved = fake_http("application/octet-stream", pdf)
     assert binary == pdf and media_type == "application/pdf" and resolved == url
@@ -571,6 +574,24 @@ def check_robust_link_retrieval() -> None:
         assert str(exc) == "binary_response_is_not_pdf"
     else:
         raise AssertionError("Non-PDF binary payload was accepted")
+
+    # Exercise the actual HTTP status boundary without reading denial bodies or
+    # making a network request. A definitive denial must never be retried.
+    for status in (401, 403, 404, 410):
+        with (
+            patch.object(
+                research_supplied_evidence,
+                "_fetch_url_once",
+                side_effect=lambda _url, status=status: fake_http("text/html", b"Denied", status),
+            ) as fetch,
+            patch.object(research_supplied_evidence.time, "sleep") as sleep,
+        ):
+            failed = research_supplied_evidence.read_link(url)
+            assert failed["status"] == failed["retrieval_status"] == "unavailable"
+            assert failed["reason"] == f"http_{status}"
+            assert failed["excerpt"] == "" and failed["content_sha256"] is None
+            fetch.assert_called_once()
+            sleep.assert_not_called()
 
     with (
         patch.object(

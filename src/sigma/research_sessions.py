@@ -44,6 +44,7 @@ from sigma import (
     research_preferences,
     research_presence,
     research_reference_compiler,
+    research_slot_progress,
     rq_bounded_admission,
     session_log,
     session_observability,
@@ -5755,6 +5756,7 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
         result["protocol_target_calls"] = (
             len(record.get("strategy_runs", [])) * int(record.get("cycle_limit", 0)) * 2
         )
+        result["protocol_slot_progress"] = research_slot_progress.project(record)
     result["recoverable_clipped_response"] = (
         record.get("status") == "ended"
         and record.get("terminal_reason") == "Provider response clipped at max_output_tokens."
@@ -10721,6 +10723,11 @@ async def _call_provider(
             str(record.get("problem", "")),
             validated["claim"],
         )
+    # The wire response precedes schema normalization and local enrichment.
+    # Bind the exact original reply only after all provider-output checks pass.
+    context["_provider_response_audit"]["transcript_accepted_response_digest"] = (
+        session_log.transcript_accepted_response_digest(raw, texts[0])
+    )
     return validated, _usage(raw)
 
 
@@ -10756,8 +10763,20 @@ def _session_log_context(record: dict[str, Any]) -> dict[str, Any] | None:
 def _save_transcript_acceptance(step: dict[str, Any], context: dict[str, Any]) -> None:
     """Bind a saved accepted result to the request that actually produced it."""
     request_id = context.get("_session_log_request_id")
+    step.pop("transcript_accepted_response_digest", None)
     if isinstance(request_id, str) and request_id:
         step["request_id"] = request_id
+        audit = context.get("_provider_response_audit")
+        if (
+            isinstance(audit, dict)
+            and audit.get("status") == "provider_response_received"
+            and "transcript_accepted_response_digest" in audit
+        ):
+            # A null commitment explicitly records that exact content could not
+            # be established. It must not fall back to normalized equality.
+            step["transcript_accepted_response_digest"] = audit[
+                "transcript_accepted_response_digest"
+            ]
     attribution = context.get("_session_log_attribution")
     if isinstance(attribution, dict) and type(attribution.get("brainstorm_mode")) is bool:
         step["brainstorm_mode"] = attribution["brainstorm_mode"]
@@ -19638,9 +19657,11 @@ async def _portfolio_supervisor_call(
         partial_usage: dict[str, int | None] | None = None
         provider_started: float | None = None
         transport_fenced = False
+        failure_stage = "dispatch_fence"
 
         async def fence_dispatch(binding: Mapping[str, Any] | None = None) -> None:
-            nonlocal transport_fenced
+            nonlocal failure_stage, transport_fenced
+            failure_stage = "dispatch_fence"
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -19701,10 +19722,12 @@ async def _portfolio_supervisor_call(
                     from sigma.rq_live_calibration import gate_live_dispatch
 
                     gate_live_dispatch(record, call_id)
+            failure_stage = "provider_request"
 
         try:
             if reserved_wire is None:
                 await fence_dispatch()
+            failure_stage = "provider_request"
             provider_started = _provider_attempt_clock()
             wire_kwargs: dict[str, Any] = (
                 {
@@ -19734,6 +19757,9 @@ async def _portfolio_supervisor_call(
                     **wire_kwargs,
                 )
             response_observed = isinstance(raw, dict)
+            failure_stage = "response_metadata"
+            if not isinstance(raw, dict):
+                raise ProjectError("Supervisor response metadata is invalid.")
             raw_usage = raw.get("usage")
             if isinstance(raw_usage, dict):
                 usage = {
@@ -19760,6 +19786,7 @@ async def _portfolio_supervisor_call(
                 cache_observation["observed_reasoning_tokens"] = reasoning
             # Content validation is strictly AFTER usage capture. A bad JSON
             # assessment does not make a completed, metered response uncertain.
+            failure_stage = "reserved_usage"
             if (
                 reserved_wire is not None
                 and usage is not None
@@ -19775,8 +19802,11 @@ async def _portfolio_supervisor_call(
                 )
             ):
                 raise ProjectError("Supervisor response exceeded its reserved token ceiling.")
+            failure_stage = "response_text"
             text = chat._response_text(raw, model)
+            failure_stage = "assessment_validation"
             assessment = session_supervisor.parse_assessment(text)
+            failure_stage = "guidance_policy"
             if safe_process_policy:
                 original_proposal = session_supervisor.constrain_guidance(assessment)
             # Observation-only steering never delivers model-suggested guidance.
@@ -19785,18 +19815,43 @@ async def _portfolio_supervisor_call(
                 assessment["recipient"] = None
                 assessment["guidance"] = ""
         except asyncio.CancelledError:
+            assessment = None
+            original_proposal = None
             failure_reason = "Process review interrupted; provider usage is uncertain."
+            failure_fields.update(failure_stage=failure_stage, failure_kind="cancelled")
             raise
         except Exception as exc:  # noqa: BLE001 — optional review cannot fail research
-            failure_reason = f"Independent process review unavailable ({type(exc).__name__})."
+            assessment = None
+            original_proposal = None
+            failure_fields["failure_stage"] = failure_stage
             failure_fields["failure_exception_type"] = type(exc).__name__
             if isinstance(exc, ChatGPTProviderRejection):
-                from sigma.project_diagnostics import sanitize
-
                 failure_fields.update(_provider_failure_fields(exc))
-                failure_fields["failure_message"] = sanitize(str(exc))
+                failure_reason = "Independent process review rejected by the provider."
             elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 failure_fields["failure_kind"] = "timeout"
+                failure_reason = "Independent process review timed out."
+            elif isinstance(exc, session_supervisor.AssessmentError):
+                failure_fields.update(failure_kind="response_invalid", validation_code=exc.code)
+                failure_reason = f"Independent process review failed validation ({exc.code})."
+            elif isinstance(exc, ProjectError) and failure_stage == "reserved_usage":
+                failure_fields["failure_kind"] = "budget_exceeded"
+                failure_reason = "Independent process review exceeded its reserved usage."
+            elif isinstance(exc, ProjectError) and failure_stage in {
+                "response_metadata",
+                "response_text",
+            }:
+                failure_fields["failure_kind"] = "response_invalid"
+                failure_reason = f"Independent process review rejected ({failure_stage})."
+            else:
+                failure_fields["failure_kind"] = (
+                    "dispatch_denied"
+                    if failure_stage == "dispatch_fence" or not transport_fenced
+                    else "provider_error"
+                    if failure_stage == "provider_request"
+                    else "internal_processing_failure"
+                )
+                failure_reason = f"Independent process review unavailable ({failure_stage})."
         finally:
             provider_duration = _provider_attempt_elapsed(provider_started)
             async with state_lock:
@@ -19839,6 +19894,8 @@ async def _portfolio_supervisor_call(
                         reason=failure_reason or "Supervisor dispatch was not admitted.",
                         budget_reservation=None,
                     )
+                    review.update(failure_fields)
+                    review["provider_response_observed"] = response_observed
                     record["calls_used"] = max(0, record["calls_used"] - 1)
                     record["tokens_reserved"] = max(
                         0, int(record.get("tokens_reserved") or 0) - token_reserve
@@ -19889,6 +19946,9 @@ async def _portfolio_supervisor_call(
                         assessment = None
                         original_proposal = None
                         failure_reason = reason
+                        failure_fields.setdefault("failure_stage", "settlement")
+                        failure_fields.setdefault("failure_kind", "strict_budget_integrity")
+                        failure_fields["settlement_failure_kind"] = "strict_budget_integrity"
                     elif isinstance(ledger, dict):
                         if valid_usage and usage is not None:
                             try:
@@ -19911,6 +19971,9 @@ async def _portfolio_supervisor_call(
                                     failure_reason = (
                                         "Supervisor usage violated its frozen reservation."
                                     )
+                                    failure_fields.setdefault("failure_stage", "settlement")
+                                    failure_fields.setdefault("failure_kind", "budget_exceeded")
+                                    failure_fields["settlement_failure_kind"] = "budget_exceeded"
                         else:
                             mark_unknown(ledger, call_id=call_id)
                             if reserved_wire is not None:
@@ -19919,6 +19982,9 @@ async def _portfolio_supervisor_call(
                                 failure_reason = (
                                     "Supervisor usage is unknown; no guidance delivered."
                                 )
+                                failure_fields.setdefault("failure_stage", "settlement")
+                                failure_fields.setdefault("failure_kind", "usage_unknown")
+                                failure_fields["settlement_failure_kind"] = "usage_unknown"
                     if reserved_wire is not None:
                         valid_usage = (
                             valid_usage

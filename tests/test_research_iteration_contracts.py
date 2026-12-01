@@ -21,8 +21,11 @@ from research_sessions_part1 import (
     skeptic,
     wait_for,
 )
+from test_validation_recovery_interruptions import (
+    ValidationRecoveryInterruptionTests as ValidationRecoveryInterruptionTests,
+)
 
-from sigma import chat, project_transfer, projects, research_sessions
+from sigma import chat, project_transfer, projects, research_sessions, session_supervisor
 from sigma.research_adaptive_iteration import AdaptivePolicy
 from sigma.research_adaptive_iteration_records import selected_question
 from sigma.research_iteration import (
@@ -66,6 +69,50 @@ SUPERVISOR_RESPONSE = json.dumps(
         "breakthrough_detail": "",
     }
 )
+
+
+class SupervisorParserTests(unittest.TestCase):
+    def test_malformed_assessment_rejected_with_fixed_code(self):
+        original = json.loads(SUPERVISOR_RESPONSE)
+        self.assertEqual(
+            session_supervisor.parse_assessment(SUPERVISOR_RESPONSE)["action"], "continue"
+        )
+        for changes, code in (
+            ({"action": []}, "field_validation"),
+            ({"action": {"private": "sentinel"}}, "field_validation"),
+            ({"action": "nudge", "recipient": [], "guidance": "clarify"}, "guidance_recipient"),
+            ({"action": "nudge", "recipient": {}, "guidance": "clarify"}, "guidance_recipient"),
+            ({"assessment": "x" * 1001}, "field_validation"),
+            ({"guidance": "x" * 701}, "field_validation"),
+            ({"breakthrough_detail": "x" * 1201}, "field_validation"),
+            ({"guidance": "private sentinel"}, "continue_guidance"),
+            ({"breakthrough_candidate": True}, "candidate_description"),
+            ({"breakthrough_detail": "private sentinel"}, "unexpected_candidate"),
+            (
+                {"dimensions": {**original["dimensions"], "originality": 10**400}},
+                "dimension_scores",
+            ),
+            (
+                {"dimensions": {**original["dimensions"], "originality": float("nan")}},
+                "dimension_scores",
+            ),
+            ({"extra": "private sentinel"}, "response_shape"),
+        ):
+            with (
+                self.subTest(code=code),
+                self.assertRaises(session_supervisor.AssessmentError) as caught,
+            ):
+                session_supervisor.parse_assessment(json.dumps({**original, **changes}))
+            self.assertEqual(caught.exception.code, code)
+            self.assertNotIn("private sentinel", str(caught.exception))
+        for raw, code in (
+            ("private sentinel", "invalid_json"),
+            ("[" * 2000, "invalid_json"),
+            ("x" * 10001, "response_size_or_type"),
+        ):
+            with self.assertRaises(session_supervisor.AssessmentError) as caught:
+                session_supervisor.parse_assessment(raw)
+            self.assertEqual(caught.exception.code, code)
 
 
 class IterationContractTests(unittest.TestCase):
@@ -532,7 +579,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(first["failure_kind"], "response_invalid")
                     self.assertEqual(first["response_validation_kind"], "research_validation_failure")
                     self.assertNotIn("output", first)
-                    self.assertEqual(first["provider_input_audit"]["status"], "provider_response_invalid")
+                    self.assertEqual(
+                        first["provider_input_audit"]["status"], "provider_response_invalid"
+                    )
                     self.assertEqual(saved["call_limit"], started["call_limit"])
                     self.assertLessEqual(saved["calls_used"], saved["call_limit"])
                     self.assertEqual(
@@ -592,6 +641,90 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertFalse(saved["artifacts"])
                         self.assertFalse(any(step["status"] == "completed" for step in attempts[1:]))
+
+    async def test_supervisor_invalid_then_valid_pair_preserves_usage_and_research(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "supervisor-validation.sigma"
+            view, strategy, credential, config = await setup(path)
+            responses = [
+                {
+                    "usage": {"input_tokens": 7, "output_tokens": 2},
+                    "status": "completed",
+                    "model": config["model"],
+                    "output_text": "private sentinel invalid JSON",
+                },
+                {
+                    "usage": {"input_tokens": 11, "output_tokens": 3},
+                    "status": "completed",
+                    "model": config["model"],
+                    "output_text": SUPERVISOR_RESPONSE,
+                },
+            ]
+
+            async def provider(record, role, context, timeout_seconds=None, step_id=None):
+                del context, timeout_seconds
+                saved = research_sessions._read(str(path), record["id"])
+                step = next(item for item in saved["steps"] if item["id"] == step_id)
+                cycle = step["cycle"]
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                return output, {"input_tokens": 120, "output_tokens": 90}
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                    },
+                ),
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=config)
+                ),
+                patch.object(research_sessions, "_call", new=AsyncMock(side_effect=provider)),
+                patch.object(chat, "respond", new=AsyncMock(side_effect=responses)) as supervisor,
+                patch.object(research_sessions, "execution_capabilities", return_value=[]),
+            ):
+                session = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    session_settings={"turn_limit": 2, "supervisor_mode": "none"},
+                )
+                await wait_for(path, session["id"])
+                saved = research_sessions._read(str(path), session["id"])
+            self.assertEqual(supervisor.await_count, 2)
+            failed, completed = saved["supervisor_reviews"]
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["failure_stage"], "assessment_validation")
+            self.assertEqual(failed["failure_kind"], "response_invalid")
+            self.assertEqual(failed["validation_code"], "invalid_json")
+            self.assertTrue(failed["provider_response_observed"])
+            self.assertEqual(failed["attempt_status"], "settled")
+            self.assertEqual(failed["token_usage"], responses[0]["usage"])
+            self.assertNotIn("assessment", failed)
+            self.assertNotIn("original_process_proposal", failed)
+            self.assertNotIn("private sentinel", json.dumps(failed))
+            self.assertEqual(completed["status"], "completed")
+            self.assertEqual(completed["attempt_status"], "settled")
+            self.assertEqual(completed["token_usage"], responses[1]["usage"])
+            self.assertNotEqual(failed["id"], completed["id"])
+            self.assertNotEqual(failed["pair_key"], completed["pair_key"])
+            self.assertEqual(
+                [call.kwargs["conversation_id"] for call in supervisor.await_args_list],
+                [failed["id"], completed["id"]],
+            )
+            self.assertEqual(saved["calls_used"], 6)
+            self.assertEqual(len(saved["artifacts"]), 2)
+            self.assertEqual(
+                len([step for step in saved["steps"] if step["status"] == "completed"]), 4
+            )
+            self.assertEqual(saved["tokens_reserved"], 0)
 
     async def test_saved_dispatch_and_pair_through_real_worker(self):
         results = []

@@ -182,7 +182,7 @@ type ResearchSourceMaterial = { version: string; status: string; mode: string; b
 type ExecutionProvenance = { records: { id: string; runtime: string; statuses: string[]; artifact_ids: string[]; step_ids: string[]; source_recorded: boolean; output_recorded: boolean }[]; unidentified_count: number; completed_count: number; completed_without_recorded_io_count?: number; other_count: number; note: string };
 type ResearchOutcome = { assessment: 'pending' | 'positive' | 'mixed' | 'negative'; label: string; verification_label?: string; argument_availability?: { status: 'structured' | 'narrative' | 'not_recorded'; label: string }; summary?: string; conclusion?: string; caveats?: string[]; basis_artifact_ids?: string[]; provisional: boolean; source_material?: ResearchSourceMaterial; execution_provenance?: ExecutionProvenance; metrics?: ResearchOutcomeMetrics; solution_review?: { status: string; claim?: string; claim_scope?: 'conditional' | 'unconditional' | 'disputed'; argument_summary?: string; skeptic_response?: string; skeptic_objections?: string[]; open_obligations?: string[]; argument_steps?: OutcomeArgumentStep[]; strategy_findings?: StrategyFinding[]; assumptions?: string[]; proof_obligations?: string[]; verification_status?: string; unresolved_objections?: string[]; resolved_objections?: string[]; basis_artifact_ids?: string[] } | null };
 type StrategyAssessment = { strategy_id: string | null; strategy_title: string; assessment: 'contributed_to_solution' | 'productive' | 'unproductive' | 'not_used' | 'disabled' | 'unknown'; rationale: string; basis_artifact_ids: string[] };
-type ResearchSession = { supplied_evidence_compilation?: SourceMaterialStage; session_settings?: SessionSettings; settings_extended?: boolean; investigation_type?: string; provider_usage_limited?: boolean; cloud_sponsored?: boolean; research_method_sources?: { advisory?: string | null; sources?: unknown[] }; approved_continuations?: Record<string, { parent_strategy_id: string; question: string; packet_digest: string; sources: { artifact_id: string; source: EvidencePointer; status: string; verification: string; claim: string; strategy_title: string; artifact: Record<string, unknown> }[]; rejected_sources: { artifact_id: string; rationale: string }[] }>; id: string; project_id?: string; problem?: string; session_number: number; strategy_id: string; strategy_title: string; strategy_text?: string; strategy_ids?: string[]; strategy_snapshot?: Record<string, unknown>; strategy_runs?: ResearchStrategyRun[]; portfolio_decision?: PortfolioDecision | null; peer_handoffs_prompted?: unknown[]; interventions?: ResearchIntervention[]; status: 'queued' | 'running' | 'paused' | 'stopped' | 'completed' | 'ended' | 'failed'; backend_build_commit?: string | null; model: string; reasoning_effort: string; mode: string; calls_used: number; call_limit: number; cycle: number; cycle_limit?: number; scheduler_version?: number; turns_per_round?: number; research_round?: number; research_round_limit?: number; paired_turn_in_round?: number; configured_duration_limit_minutes?: number | null; duration_limit_minutes?: number | null; termination_reason_code?: string; current_question: string; current_action: string; message: string; next_step_guidance?: string; recoverable_clipped_response?: boolean; protocol_completed_calls?: number; protocol_target_calls?: number; provider_limit_continuation?: { eligible: boolean; missing_calls: number; reason?: string | null }; artifacts: ResearchArtifact[]; prior_session_findings?: PriorSessionFinding[]; strategy_assessments?: StrategyAssessment[]; steps: ResearchStep[]; events: ResearchEvent[]; created_at: string; updated_at: string; started_at?: string; elapsed_seconds?: number; output_token_limit?: number; tokens_used?: number | null; token_usage_status?: string; estimated_cost_usd?: number | null; cost_status?: string; outcome: ResearchOutcome };
+type ResearchSession = { supplied_evidence_compilation?: SourceMaterialStage; session_settings?: SessionSettings; settings_extended?: boolean; investigation_type?: string; provider_usage_limited?: boolean; cloud_sponsored?: boolean; research_method_sources?: { advisory?: string | null; sources?: unknown[] }; approved_continuations?: Record<string, { parent_strategy_id: string; question: string; packet_digest: string; sources: { artifact_id: string; source: EvidencePointer; status: string; verification: string; claim: string; strategy_title: string; artifact: Record<string, unknown> }[]; rejected_sources: { artifact_id: string; rationale: string }[] }>; id: string; project_id?: string; problem?: string; session_number: number; strategy_id: string; strategy_title: string; strategy_text?: string; strategy_ids?: string[]; strategy_snapshot?: Record<string, unknown>; strategy_runs?: ResearchStrategyRun[]; portfolio_decision?: PortfolioDecision | null; peer_handoffs_prompted?: unknown[]; interventions?: ResearchIntervention[]; status: 'queued' | 'running' | 'paused' | 'stopped' | 'completed' | 'ended' | 'failed'; backend_build_commit?: string | null; model: string; reasoning_effort: string; mode: string; calls_used: number; call_limit: number; cycle: number; cycle_limit?: number; scheduler_version?: number; turns_per_round?: number; research_round?: number; research_round_limit?: number; paired_turn_in_round?: number; configured_duration_limit_minutes?: number | null; duration_limit_minutes?: number | null; termination_reason_code?: string; current_question: string; current_action: string; message: string; next_step_guidance?: string; recoverable_clipped_response?: boolean; protocol_completed_calls?: number; protocol_target_calls?: number; protocol_slot_progress?: { accepted: number; skipped: number; failed: number; cancelled: number; in_progress: number; unstarted: number; unknown: number; target: number; resolved: number } | null; provider_limit_continuation?: { eligible: boolean; missing_calls: number; reason?: string | null }; artifacts: ResearchArtifact[]; prior_session_findings?: PriorSessionFinding[]; strategy_assessments?: StrategyAssessment[]; steps: ResearchStep[]; events: ResearchEvent[]; created_at: string; updated_at: string; started_at?: string; elapsed_seconds?: number; output_token_limit?: number; tokens_used?: number | null; token_usage_status?: string; estimated_cost_usd?: number | null; cost_status?: string; outcome: ResearchOutcome };
 
 
 /**
@@ -297,6 +297,21 @@ function compilationBarrierActive(session: ResearchSession): boolean {
   // A pre-compiler or partially migrated session may expose only its action.
   // Never let stale action text override a persisted completed/fallback state.
   return /compiling (?:research references|supplied evidence)/i.test(session.current_action);
+}
+
+function sessionRoleProgressLabel(session: ResearchSession): string {
+  const completed = session.protocol_completed_calls ?? 0;
+  const calls = `${completed} completed agent calls`;
+  const progress = session.protocol_slot_progress;
+  if (!progress) return calls;
+  const counts: [number, string][] = [
+    [progress.skipped, 'skipped'], [progress.failed, 'failed'],
+    [progress.cancelled, 'cancelled'], [progress.in_progress, 'in progress'],
+    [progress.unstarted, 'unstarted'], [progress.unknown, 'unknown'],
+  ];
+  return [`${progress.resolved}/${progress.target} resolved role slots`, calls,
+    ...counts.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`),
+  ].join(' · ');
 }
 
 function parallelSessionActivity(session: ResearchSession): string | null {
@@ -2581,7 +2596,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                 <small className="session-run-metadata" tabIndex={0} data-tooltip={getHoverText('sessionRunMetadata')}>{dateLabel(item.created_at)}{typeof item.elapsed_seconds === 'number' ? ` · Elapsed ${formatDuration(item.elapsed_seconds)}` : ''} · {formatRunAttribution({ kind: 'session', creator, model: item.model, thinking: item.reasoning_effort })}{pendingAction ? ` · ${statusLabel}` : (['ended', 'completed', 'failed'].includes(item.status)) ? ` · Outcome: ${outcomeDisplayLabel(item)}` : ''}</small>
                 <small className="session-progress-inline" tabIndex={0} data-tooltip={getHoverText('sessionProgress')}>{pendingAction === 'stop' || pendingAction === 'pause'
                   ? 'Stopping · findings remain available'
-                  : <>{item.scheduler_version === 2 ? `Turn ${item.cycle} of ${(item.session_settings as SessionSettings | undefined)?.unlimited_turns ? '∞' : item.cycle_limit ?? 3}` : `Round ${item.cycle} of ${item.cycle_limit ?? 3}`} · {item.scheduler_version === 2 ? `${item.protocol_completed_calls ?? 0}/${item.protocol_target_calls ?? item.call_limit} completed agent calls` : `${item.calls_used}/${item.call_limit} agent calls`}{parallelSessionActivity(item) ? ` · ${parallelSessionActivity(item)}` : ''} · {item.artifacts.length} findings recorded · {sessionEstimatedCostLabel(item)}</>}</small>
+                  : <>{item.scheduler_version === 2 ? `Turn ${item.cycle} of ${(item.session_settings as SessionSettings | undefined)?.unlimited_turns ? '∞' : item.cycle_limit ?? 3}` : `Round ${item.cycle} of ${item.cycle_limit ?? 3}`} · {item.scheduler_version === 2 ? sessionRoleProgressLabel(item) : `${item.calls_used}/${item.call_limit} agent calls`}{parallelSessionActivity(item) ? ` · ${parallelSessionActivity(item)}` : ''} · {item.artifacts.length} findings recorded · {sessionEstimatedCostLabel(item)}</>}</small>
                 {!pendingAction && strategyLiveStatusLines(item).length > 0 && <ul className="session-strategy-live-status" aria-label={`Session ${item.session_number} strategy status`}>{strategyLiveStatusLines(item).slice(0, 5).map(line => <li key={line.id} className={line.id === 'reference-compilation' ? 'session-standards-guidance' : undefined}><strong>{line.label}:</strong> {line.detail}</li>)}</ul>}
                 {!pendingAction && strategyLiveStatusLines(item).length > 5 && <small className="session-progress-inline">and {strategyLiveStatusLines(item).length - 5} others</small>}
               </div>
@@ -6752,10 +6767,17 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
         : chatPage ? null : <p className="expansion">Strategy Investigation, Generation, Measurement &amp; Assessment</p>}
       {chatPage && <div className="brainstorm-header-copy">
         <p className="chat-eyebrow">{sessionPage ? `Research session for ${projectTitle || 'project'}` : 'Open conversation'}</p>
-        <h1>{sessionPage ? <span className="session-page-title-and-activity">
-          <button type="button" className="session-page-title-reset"
+        <h1>{sessionPage ? <>
+          <span role="button" tabIndex={0} className="session-page-title-reset"
             aria-label="Restore default Session transcript expansion" data-tooltip="Restore transcript expansion"
-            onClick={onSessionTitleClick}>{sessionTitle || 'Session'}</button>
+            onClick={onSessionTitleClick}
+            onKeyDown={event => {
+              if (event.key === ' ' || event.key === 'Enter') event.preventDefault();
+              if (event.key === 'Enter' && !event.repeat) onSessionTitleClick?.();
+            }}
+            onKeyUp={event => {
+              if (event.key === ' ') { event.preventDefault(); onSessionTitleClick?.(); }
+            }}>{sessionTitle || 'Session'}</span>
           <span className="session-title-activity-slot">
             {['running', 'queued'].includes(sessionActivityStatus ?? '') &&
               <a className="research-running-indicator-frame session-title-activity session-activity-navigation"
@@ -6769,7 +6791,7 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
                 <span className="research-running-indicator"/>
               </a>}
           </span>
-        </span> : chatPageTitle}
+        </> : chatPageTitle}
           {sessionPage && sessionActions}
           {sessionPage && <button type="button" className="session-page-close workspace-icon-button" aria-label="Close Session page" data-tooltip="Close Session page" onClick={() => close?.action()}>
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M6 6 18 18M18 6 6 18"/></svg>

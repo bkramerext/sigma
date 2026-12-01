@@ -23,7 +23,7 @@ export type TranscriptIntervention = {
 export type TranscriptSavedStep = {
   step_id: string; role: string; status: string; strategy_id?: string; round?: number;
   request_id?: string; started_at?: string; finished_at?: string; text?: string;
-  content_digest?: string | null;
+  content_digest?: string | null; accepted_response_digest?: string | null;
   attempt_status?: string; failure_kind?: string; interruption_reason?: string;
   incomplete_reason?: string; reason?: string; partial_text?: string; brainstorm_mode?: boolean;
 };
@@ -335,15 +335,19 @@ export function projectTranscript(
       const ambiguous = !!event.request_id && ((responseCounts.get(event.request_id) ?? 0) > 1
         || ambiguousRequests.has(event.request_id) || contradictoryRequests.has(event.request_id));
       const recordedFailure = !!event.request_id && failedRequests.has(event.request_id);
-      const contentMatches = step?.content_digest !== undefined || responseEvidence !== undefined
-        ? !!evidence?.content_digest && evidence.content_digest === step?.content_digest
+      const expectedDigest = step?.accepted_response_digest !== undefined
+        ? step.accepted_response_digest : step?.content_digest;
+      const contentMatches = expectedDigest !== undefined || responseEvidence !== undefined
+        ? !!evidence?.content_digest && evidence.content_digest === expectedDigest
         : step?.text === rawText;
       const accepted = !failure && !!step && step.status === 'completed' && bound
         && !ambiguous && !recordedFailure && !!rawText && contentMatches;
       if (step && accepted) represented.add(step);
+      const savedDiffers = accepted && !!step && step.accepted_response_digest !== undefined
+        && evidence?.content_digest !== step.content_digest;
       // A failure event is not the saved terminal status or its reason. Keep
       // both, and never overwrite raw text with a normalized saved result.
-      const convertible = !failure && !ambiguous && !recordedFailure && !!event.request_id
+      const convertible = !failure && !ambiguous && !recordedFailure && !savedDiffers && !!event.request_id
         && (savedSteps === undefined || accepted);
       const id = failure ? `failure-${event.request_id ?? 'unknown'}-${event.seq}`
         : convertible ? `response-${event.request_id}`
@@ -351,19 +355,21 @@ export function projectTranscript(
       const title = failure ? 'Provider failure'
         : recordedFailure ? 'Provider response with recorded failure'
           : ambiguous ? 'Provider response with ambiguous correlation'
-            : accepted ? 'Accepted response'
+            : accepted ? (savedDiffers ? 'Accepted response (saved output differs)' : 'Accepted response')
               : savedSteps !== undefined ? 'Raw response (acceptance unverified)'
                 : role === 'other' ? 'Provider response' : role[0].toUpperCase() + role.slice(1);
       const unknown = savedSteps !== undefined && !bound;
       entries.push({
         id, timestamp: event.timestamp, role, title,
-        text: rawText || 'The response text was not retained in this historical log.',
+        text: savedDiffers && step
+          ? rawText + '\n\n---\n\n#### Saved result (after local processing)\n\n' + savedStepMessage(step)
+          : rawText || 'The response text was not retained in this historical log.',
         round: event.round ?? request?.round ?? step?.round,
         strategyId: event.strategy_id ?? request?.strategy_id ?? step?.strategy_id,
         sequence: event.seq, request: request?.request, response: event.response,
         requestTimestamp: request && !contradictoryRequests.has(event.request_id ?? '') ? request.timestamp : undefined,
         requestSequence: request && !contradictoryRequests.has(event.request_id ?? '') ? request.seq : undefined,
-        conversionDigest: accepted && (role === 'investigator' || role === 'skeptic')
+        conversionDigest: accepted && !savedDiffers && (role === 'investigator' || role === 'skeptic')
           && sequenceCounts.get(event.seq) === 1 ? evidence?.conversion_digest ?? undefined : undefined,
         brainstormMode: request || typeof event.brainstorm_mode === 'boolean'
           ? brainstormAtDispatch(request ?? event) : step?.brainstorm_mode === true,

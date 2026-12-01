@@ -68,6 +68,7 @@
 }
 .session-log-page .session-transcript-entry {
   box-sizing: border-box;
+  display: block;
   min-width: 0;
   max-width: 100%;
   margin: 0;
@@ -89,10 +90,13 @@
 .session-log-page .session-transcript-entry .chat-disclosure-button {
   box-sizing: border-box;
   display: inline-flex;
-  /* Default role column fits Investigator; Brainstorm turns widen it below. */
-  flex: 0 0 116px;
-  width: 116px;
-  white-space: nowrap;
+  /* Keep the usual column, but allow the actual role glyphs to determine
+     its minimum content width when fonts or browser zoom differ. */
+  flex: 0 1 auto;
+  width: max-content;
+  min-width: min(116px, 100%);
+  max-width: 100%;
+  white-space: normal;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
@@ -111,12 +115,34 @@
 /* A per-turn shared column sized to the Co-investigator label, without
    adding extra space before Markdown compared with the normal Investigator row. */
 .session-log-page .session-transcript-turn.is-brainstorm-turn .chat-disclosure-button {
-  flex-basis: 140px;
-  width: 140px;
+  min-width: min(140px, 100%);
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: inherit;
   font-size: .86rem;
+}
+/* Non-role notices keep their existing titles and can wrap rather than
+   overflowing the role column into adjacent action buttons. */
+.session-log-page .session-transcript-entry.chat-history-other .chat-disclosure-button {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.session-log-page .session-transcript-entry-metadata {
+  box-sizing: border-box;
+  display: block;
+  min-width: 0;
+  max-width: calc(100% - 24px);
+  margin: 1px 0 5px 24px;
+  color: #a69d92;
+  font: 12px/1.45 Inter, ui-sans-serif, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button:hover:not(:disabled) {
   color: #ffe0ae;
@@ -207,10 +233,6 @@
 }
 .session-log-page .session-transcript-pending-heading .disclosure-chevron {
   visibility: hidden;
-}
-.session-log-page .session-transcript-pending {
-  color: #a69d92;
-  font: 12px/1.45 Inter, ui-sans-serif, system-ui, sans-serif;
 }
 .session-log-page .session-transcript-entry [hidden] { display: none; }
 .session-log-page .session-transcript-plain {
@@ -305,34 +327,27 @@
 
 /* Session belongs within the Project navigation hierarchy. */
 .session-workspace .brainstorm-header-copy h1 {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .session-page-header-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  vertical-align: middle;
+  margin-inline-start: 16px;
 }
-/* 9px flex gap + 12.6px inset = 21.6px, 20% less than the prior 27px. */
-/* 9px heading gap + 7.2px inset = 16.2px, 25% tighter than 21.6px. */
-.session-workspace .brainstorm-header-copy h1 .session-page-header-actions { margin-left: 7.2px; }
 /* Keep a reserved activity slot so Play/Stop/Settings/Close never move
-   when the green heartbeat appears or disappears. */
-.session-workspace .brainstorm-header-copy h1 .session-page-title-and-activity {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+   when the green heartbeat appears or disappears. Use the Project title's
+   modest text-to-status clearance, independently of the action gaps. */
 .session-workspace .brainstorm-header-copy h1 .session-title-activity-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 18px;
   width: 18px;
   height: 24px;
+  margin-inline-start: 4px;
+  vertical-align: middle;
 }
 .session-workspace .brainstorm-header-copy h1 .session-title-activity {
   display: inline-flex;
@@ -381,19 +396,14 @@
   align-items: center;
   gap: 10px;
 }
-.session-workspace .brainstorm-header-copy h1 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 9px;
-}
 .session-workspace .session-page-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 28px;
   width: 28px;
   height: 28px;
+  margin-inline-start: 9px;
+  vertical-align: middle;
   padding: 4px;
   background: transparent;
   border: 1px solid transparent;
