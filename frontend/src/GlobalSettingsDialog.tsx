@@ -89,14 +89,19 @@ type QuietNumberProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'va
   allowUnlimited?: boolean;
 };
 function QuietNumberInput({ value, onCommit, allowUnlimited = false, ...props }: QuietNumberProps) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return <input {...props} type="number" value={draft ?? textValue(value)}
-    onChange={event => setDraft(event.currentTarget.value)}
+  const [draft, setDraft] = useState<{ text: string; badInput: boolean } | null>(null);
+  return <input {...props} type="number" value={draft?.text ?? textValue(value)}
+    onChange={event => setDraft({
+      text: event.currentTarget.value,
+      badInput: event.currentTarget.validity.badInput,
+    })}
     onBlur={event => {
       const input = event.currentTarget;
-      if (draft !== null && !input.validity.badInput) {
-        if (draft === '' && allowUnlimited) onCommit(null);
-        else if (draft !== '' && input.validity.valid && Number.isFinite(Number(draft))) onCommit(Number(draft));
+      // Some browsers expose malformed number text as an empty string. Do
+      // not mistake that for an explicit request to remove a safety ceiling.
+      if (draft !== null && !draft.badInput && !input.validity.badInput) {
+        if (draft.text === '' && allowUnlimited) onCommit(null);
+        else if (draft.text !== '' && input.validity.valid && Number.isFinite(Number(draft.text))) onCommit(Number(draft.text));
       }
       setDraft(null);
     }}
