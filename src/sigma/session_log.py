@@ -1268,6 +1268,17 @@ def _transcript_response_evidence(value: Any) -> dict[str, Any]:
     return evidence
 
 
+def transcript_accepted_response_digest(response: Any, accepted_text: str) -> str | None:
+    """Commit only the exact validated reply, not a different extracted block."""
+    try:
+        if _response_text(response) != accepted_text:
+            return None
+        return _transcript_response_evidence(response)["content_digest"]
+    except (ValueError, RecursionError, DecimalException):
+        # Transcript diagnostics must not change the research outcome.
+        return None
+
+
 def _transcript_conversion_digest(text: str) -> str | None:
     if (
         not 40 <= len(text) <= 20000
@@ -1342,6 +1353,15 @@ def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
             if type(step.get("brainstorm_mode")) is bool:
                 row["brainstorm_mode"] = step["brainstorm_mode"]
             if status == "completed":
+                if role in {"investigator", "skeptic"} and (
+                    "transcript_accepted_response_digest" in step
+                ):
+                    digest = step["transcript_accepted_response_digest"]
+                    row["accepted_response_digest"] = (
+                        digest
+                        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                        else None
+                    )
                 output = step.get("output")
                 if role == "supervisor" and isinstance(step.get("assessment"), dict):
                     row["text"] = _saved_supervisor_text(_redact(step["assessment"]))
@@ -1480,6 +1500,15 @@ def _transcript_saved_message(step: dict[str, Any]) -> str:
     if step.get("partial_text"):
         message += "\n\nSaved partial output (not accepted):\n\n" + str(step["partial_text"])
     return message
+
+
+def _transcript_content_matches(
+    step: dict[str, Any], evidence: dict[str, Any], message: str
+) -> bool:
+    if "accepted_response_digest" in step or "content_digest" in step:
+        expected = step.get("accepted_response_digest", step.get("content_digest"))
+        return bool(evidence.get("content_digest")) and evidence["content_digest"] == expected
+    return step.get("text") == message
 
 
 def transcript_markdown_export(
@@ -1670,14 +1699,7 @@ def transcript_markdown_export(
                     and request_id not in failed_requests
                     and raw_response_counts.get(request_id) == 1
                     and bool(message)
-                    and (
-                        (
-                            bool(evidence.get("content_digest"))
-                            and evidence["content_digest"] == step.get("content_digest")
-                        )
-                        if "content_digest" in step
-                        else step.get("text") == message
-                    )
+                    and _transcript_content_matches(step, evidence, message)
                 ):
                     label += " · Accepted response"
                     accepted_response = True
@@ -1705,6 +1727,17 @@ def transcript_markdown_export(
                 ):
                     conversion_sources[sequence] = message
                 continue
+            if (
+                accepted_response
+                and step is not None
+                and "accepted_response_digest" in step
+                and evidence["content_digest"] != step.get("content_digest")
+            ):
+                label += " (saved output differs)"
+                message += (
+                    "\n\n---\n\n#### Saved result (after local processing)\n\n"
+                    + _transcript_saved_message(step)
+                )
             uncertain = saved_steps is not None and not bound
             group_key, group_label = _transcript_raw_group(
                 strategy, turn, sequence, uncertain, _transcript_claimed_attribution(event, request)
@@ -1983,7 +2016,7 @@ def _transcript_state_version(
 ) -> str:
     # Scope the opaque version to the authorized canonical path and both IDs;
     # an import, atomic replacement or in-place write changes file identity.
-    identity = ("transcript-v4", str(project_file), project_id, session_id, checkpoint)
+    identity = ("transcript-v5", str(project_file), project_id, session_id, checkpoint)
     return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
 
 
