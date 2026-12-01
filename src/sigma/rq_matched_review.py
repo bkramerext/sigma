@@ -20,6 +20,7 @@ from sigma import rq_case_oracles as oracles
 from sigma import rq_experiment_packets as packets
 from sigma.rq_matched_runs import (
     account_experiment_usage,
+    bind_registered_run,
     bind_saved_run,
     saved_response_identities,
 )
@@ -69,9 +70,43 @@ def make_packet(
         admission=admission,
         result=result,
     )
+    return _project_packet(run, protocol["reviewer_seed"], admission, result)
+
+
+def make_registered_fixture_packet(
+    *,
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    binding_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Rebuild the actual V4 mock binding; never upgrade it to live eligibility."""
+    if type(reviewer_seed) is not int:
+        raise ValueError("Expected independently frozen reviewer seed")
+    run = bind_registered_run(admission=admission, result=result, **binding_inputs)
+    # Retain a commitment to the complete validated run, not its operational
+    # accounting, call identifiers, or potentially sensitive diagnostics.
+    accounting = run["registered_accounting"]
+    commitment = {
+        "mode": "mock_fixture_only",
+        "sha256": run["sha256"],
+        "slot_sha256": rq.freeze(run["pilot_slot_id"]),
+        "run_id_sha256": rq.freeze(run["run_id"]),
+        "saved_output_sha256": accounting["saved_output_sha256"],
+        "usage": {"reported_total_tokens": accounting["usage"]["reported_total_tokens"]},
+    }
+    return _project_packet(commitment, reviewer_seed, admission, result)
+
+
+def _project_packet(
+    run: dict[str, Any],
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
     # Opaque identifier and randomized packet order use a separate private
     # reviewer seed. This is blinding, not an authenticated identity.
-    blind_id = hashlib.sha256(f"{protocol['reviewer_seed']}:{run['sha256']}".encode()).hexdigest()
+    blind_id = hashlib.sha256(f"{reviewer_seed}:{run['sha256']}".encode()).hexdigest()
     rq.replay_output(result)  # Reject ambiguous evidence identities.
     findings = [
         {
@@ -140,6 +175,40 @@ def bind_review(
         admission=admission,
         result=result,
     )
+    return _evaluate_bound_review(
+        expected, envelope, assessments, reviewer_packet_sha256, reviewer_id
+    )
+
+
+def bind_registered_fixture_review(
+    envelope: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    *,
+    reviewer_packet_sha256: str,
+    reviewer_id: str,
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    binding_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    expected = make_registered_fixture_packet(
+        reviewer_seed=reviewer_seed,
+        admission=admission,
+        result=result,
+        binding_inputs=binding_inputs,
+    )
+    return _evaluate_bound_review(
+        expected, envelope, assessments, reviewer_packet_sha256, reviewer_id
+    )
+
+
+def _evaluate_bound_review(
+    expected: dict[str, Any],
+    envelope: dict[str, Any],
+    assessments: list[dict[str, Any]],
+    reviewer_packet_sha256: str,
+    reviewer_id: str,
+) -> dict[str, Any]:
     if (
         expected != envelope
         or reviewer_packet_sha256 != expected["private_binding"]["packet_sha256"]
@@ -147,6 +216,8 @@ def bind_review(
         raise ValueError("Changed packet or saved output")
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         raise ValueError("An independent human reviewer identity is required")
+    run = expected["private_binding"]["run"]
+    usage = run["usage"]
     packet = expected["packet"]
     findings = {row["id"] for row in packet["findings"]}
     evidence = findings | {row["id"] for row in packet["accepted_role_evidence"]}
@@ -165,7 +236,7 @@ def bind_review(
         assessments,
         finding_ids=findings,
         evidence_ids=evidence,
-        total_tokens=run["usage"]["reported_total_tokens"],
+        total_tokens=usage["reported_total_tokens"],
     )
     body = {
         "version": VERSION,
@@ -186,6 +257,108 @@ def ordered_packets(envelopes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for packet in visible:
         packets._bounded(packet)
     return sorted(visible, key=lambda row: row["blind_id"])
+
+
+def registered_fixture_export(
+    trials: list[dict[str, Any]], *, reviewer_seed: int
+) -> list[dict[str, Any]]:
+    """Rebuild all supplied registered fixture envelopes; return visible packets only."""
+    if not isinstance(trials, list) or not trials:
+        raise ValueError("Expected registered fixture trials")
+    slots: set[str] = set()
+    runs: set[str] = set()
+    outputs: set[str] = set()
+    envelopes = []
+    for trial in trials:
+        rebuilt = make_registered_fixture_packet(
+            reviewer_seed=reviewer_seed,
+            admission=trial["admission"],
+            result=trial["result"],
+            binding_inputs=trial["binding_inputs"],
+        )
+        if rebuilt != trial["envelope"]:
+            raise ValueError("Changed registered fixture packet")
+        run = rebuilt["private_binding"]["run"]
+        slot = run["slot_sha256"]
+        run_id = run["run_id_sha256"]
+        output = run["saved_output_sha256"]
+        if slot in slots or run_id in runs or output in outputs:
+            raise ValueError("Duplicate registered fixture trial")
+        slots.add(slot)
+        runs.add(run_id)
+        outputs.add(output)
+        envelopes.append(rebuilt)
+    return ordered_packets(envelopes)
+
+
+def fixture_agreement(
+    *,
+    envelope: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    expected_reviewer_ids: list[str],
+    reviewer_seed: int,
+    admission: dict[str, Any],
+    result: dict[str, Any],
+    binding_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare two independently bound rubric reviews; missing is never agreement."""
+    if (
+        len(expected_reviewer_ids) != 2
+        or any(not isinstance(value, str) or not value.strip() for value in expected_reviewer_ids)
+        or len(set(expected_reviewer_ids)) != 2
+        or len(reviews) != 2
+        or [row["reviewer_id"] for row in reviews] != expected_reviewer_ids
+    ):
+        raise ValueError("Expected two preassigned distinct reviewers")
+    bound = [
+        bind_registered_fixture_review(
+            envelope,
+            row["assessments"],
+            reviewer_packet_sha256=row["reviewer_packet_sha256"],
+            reviewer_id=row["reviewer_id"],
+            reviewer_seed=reviewer_seed,
+            admission=admission,
+            result=result,
+            binding_inputs=binding_inputs,
+        )
+        for row in reviews
+    ]
+    fields = ("kind", "rigor", "importance", "alignment")
+    maps = []
+    for review in bound:
+        observations = review["evaluation"]["review_observations"]
+        indexed = {row["finding_id"]: row for row in observations}
+        if len(indexed) != len(observations):
+            raise ValueError("Duplicate reviewer finding")
+        maps.append(indexed)
+    agreed = disagreed = missing = 0
+    discrepancies = []
+    for finding in envelope["packet"]["findings"]:
+        identifier = finding["id"]
+        left, right = (mapping.get(identifier) for mapping in maps)
+        for field in fields:
+            a = left.get(field) if left is not None else None
+            b = right.get(field) if right is not None else None
+            if a is None or b is None or "unknown" in (a, b):
+                missing += 1
+            elif a == b:
+                agreed += 1
+            else:
+                disagreed += 1
+                discrepancies.append({"finding_id": identifier, "field": field})
+    comparable = agreed + disagreed
+    return {
+        "version": "rq-fixture-review-agreement-v1",
+        "blind_id": envelope["packet"]["blind_id"],
+        "packet_sha256": envelope["private_binding"]["packet_sha256"],
+        "agreed": agreed,
+        "disagreed": disagreed,
+        "missing_or_unknown": missing,
+        "raw_agreement": agreed / comparable if comparable else None,
+        "discrepancies": discrepancies,
+        "reviewer_identity_authenticated": False,
+        "empirical_eligible": False,
+    }
 
 
 def compare_runs(

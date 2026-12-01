@@ -1,0 +1,1690 @@
+"""Detached offline integration fixture for the general-case live admission train.
+
+All inputs are synthetic and created through the actual zero-dispatch preview.
+The fixture cannot assert historical ONP custody or authorize a live request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import unittest
+from collections import Counter
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from provider_replay import deny_network, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+from test_rq_local_empirical import exercise_actual_live_review_packet
+
+from sigma import (
+    chat,
+    chatgpt_auth,
+    global_research_settings,
+    project_bundle,
+    project_types,
+    rq_benchmarks,
+    session_log,
+)
+from sigma import research_sessions as sessions
+from sigma import rq_bounded_admission as bounded
+from sigma import rq_campaign_budget as campaign
+from sigma import rq_live_calibration as live
+from sigma import rq_live_review as review_port
+from sigma import rq_local_empirical as local
+from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
+from sigma.research_budget import BudgetExceeded
+from sigma.rq_architecture_profiles import profiles
+from sigma.rq_case_adjudication import freeze_case
+from sigma.rq_general_case_protocol import (
+    freeze_case_protocol,
+    read_live_scientific_report,
+    validate_case_consent,
+    validate_case_slot,
+)
+from sigma.rq_historical_input import freeze_history_projection, validate_history_projection
+from sigma.rq_historical_restore import (
+    _rebind,
+    restore_historical_project,
+    verify_historical_restore,
+)
+
+MODEL = "gpt-6.1-sol"
+EFFORT = "high"
+SETTINGS = {"turn_limit": 1, "supervisor_mode": "none"}
+STAGES = ("pre_stagnation", "blocked")
+
+
+def configure_method_sources(root: Path) -> None:
+    """Use actual project-type settings, with no remote methodology acquisition."""
+    common = project_types.common_references()["research_standards_references"]
+    mathematical = next(item for item in project_types.builtin_types() if item.id == "mathematical")
+    project_types.replace_custom_types(
+        [],
+        reference_preferences_update={
+            "common": {"research_standards_references": [row["url"] for row in common]},
+            mathematical.id: {
+                "research_standards_references": [
+                    row["url"] for row in mathematical.research_standards_references
+                ]
+            },
+        },
+    )
+
+
+async def actual_preview(root: Path, stage: str) -> dict:
+    """Capture actual physical controls without registry claim, save, or provider calls."""
+    path = root / f"{stage}.sigma"
+    objective = f"Synthetic {stage} input: establish the finite claim from supplied facts."
+    view = initialize_project(
+        path,
+        "Synthetic local calibration fixture",
+        objective,
+        research_mode="mathematical",
+        ai_model=MODEL,
+        reasoning_effort=EFFORT,
+    )
+    strategy = create_strategy(
+        path, "Finite argument", "Check assumptions and derive a justified result."
+    ).project.strategies[0]
+    sessions.save_limits(
+        str(path),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "session_duration_minutes": 10,
+            "maximum_estimated_cost_usd": 4.0,
+            "maximum_input_tokens_per_session": 200_000,
+            "output_tokens_per_call": 4000,
+        },
+    )
+    profile = profiles()["paired_control"]
+    with (
+        patch.dict(os.environ, profile.experiment_environment()),
+        patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
+        patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+        patch.object(sessions, "_worker", side_effect=AssertionError("worker")),
+        patch.object(sessions, "_save", side_effect=AssertionError("session write")),
+    ):
+        queued = await sessions.preview_bounded_arm(
+            str(path),
+            strategy.id,
+            str(uuid4()),
+            view.project.id,
+            session_id=str(uuid4()),
+            model=MODEL,
+            reasoning_effort=EFFORT,
+            deadline_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+            session_settings=SETTINGS,
+            total_output_token_limit=8000,
+        )
+    assert sessions._all(str(path)) == []
+    assert bounded.KEY not in queued
+    assert queued["hard_budget_ledger"]["calls"] == []
+    assert queued["hard_budget_ledger"]["strict_output_cap"] is True
+    profile.verify_saved(queued)
+    return queued
+
+
+def source_access(queued: dict) -> dict:
+    source = {
+        "methodology": queued["research_method_sources"],
+        "uploaded": queued.get("uploaded_project_evidence", []),
+    }
+    return {
+        "mode": "bounded_live",
+        "source_sha256": rq_benchmarks.freeze(source),
+        "external_acquisition": False,
+        "external_tools": False,
+        "external_synthesis": False,
+    }
+
+
+def fresh_inventory(queued: dict) -> dict:
+    """The actual new synthetic projects have independently known empty history."""
+    assert queued["prior_session_findings"] == []
+    assert queued["prior_session_obligations"] == []
+    assert queued["prior_session_failures"] == []
+    return {
+        "prior_session_findings": [],
+        "prior_session_obligations": [],
+        "prior_session_failures": [],
+        "approved_continuations": deepcopy(queued.get("approved_continuations")),
+        "initial_question_provenance": {
+            "primary": deepcopy(queued.get("initial_question_source")),
+            "strategies": [
+                {
+                    "strategy_id": row["strategy_id"],
+                    "source": deepcopy(row.get("initial_question_source")),
+                }
+                for row in queued["strategy_runs"]
+            ],
+        },
+    }
+
+
+def historical_projection(queued: dict) -> dict:
+    access = source_access(queued)
+    return freeze_history_projection(
+        queued,
+        access=access,
+        expected_source_sha256=access["source_sha256"],
+        history_inventory=fresh_inventory(queued),
+    )
+
+
+def frozen_case_from_preview(stage: str, queued: dict) -> dict:
+    """Use actual starting input and explicit synthetic no-external-access custody."""
+    projection = historical_projection(queued)
+    access = projection["access"]
+    return freeze_case(
+        {
+            "version": "rq-general-case-v1",
+            "case_id": f"synthetic-{stage}",
+            "category": "onp",
+            "partition": "historical_exploratory",
+            "objective": queued["problem"],
+            "evaluator_id": "synthetic-independent-fixture",
+            "rubric": rq_benchmarks.RUBRIC_VERSION,
+            "advances": [
+                {"id": "material-1", "criterion": "Establish the claim with valid reasoning."}
+            ],
+            "starting_state_sha256": rq_benchmarks.freeze(projection["starting_input"]),
+            "access_sha256": rq_benchmarks.freeze(access),
+            "source_snapshot_sha256": access["source_sha256"],
+            "custody_commitment_sha256": rq_benchmarks.freeze({"synthetic_fixture_only": stage}),
+        }
+    )
+
+
+class LiveIntegrationPreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_preview_and_case_input_are_not_interchangeable(self):
+        """Independently retain two real preview records, never claim private history."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
+                deny_network(),
+            ):
+                configure_method_sources(root)
+                previews = {stage: await actual_preview(root, stage) for stage in STAGES}
+                cases = {
+                    stage: frozen_case_from_preview(stage, queued)
+                    for stage, queued in previews.items()
+                }
+                snapshots = {
+                    stage: rq_benchmarks.freeze(queued) for stage, queued in previews.items()
+                }
+                args: dict[str, Any] = {
+                    "phase": "historical_calibration",
+                    "cases": cases,
+                    "snapshots": snapshots,
+                    "reviewer_seed": 17,
+                }
+                protocol = freeze_case_protocol(**args)
+                self.assertEqual(len(protocol["slots"]), 8)
+                self.assertFalse(protocol["production_launch_authorized"])
+                # Allocation ceilings come from real preview controls. These are
+                # synthetic allocation bindings, not RED's physical live manifest.
+                allocations: list[dict[str, Any]] = []
+                for slot in protocol["slots"]:
+                    queued = previews[slot["case_key"]]
+                    limits = {key: queued["hard_budget_ledger"][key] for key in campaign.LIMITS}
+                    kind = "paired" if slot["arm"] == "paired_control" else "comparator"
+                    if kind == "comparator":
+                        limits["call_limit"] = 1
+                        limits["total_output_token_limit"] = limits["output_tokens_per_call"]
+                    allocations.append(
+                        {
+                            "slot_id": slot["slot_id"],
+                            "kind": kind,
+                            "binding_sha256": rq_benchmarks.freeze(
+                                {
+                                    "synthetic_allocation_only": slot["slot_id"],
+                                    "preview_sha256": snapshots[slot["case_key"]],
+                                }
+                            ),
+                            "limits": limits,
+                        }
+                    )
+                review_limits = {
+                    **allocations[0]["limits"],
+                    "call_limit": 1,
+                    "cost_limit_usd": 8.0,
+                }
+                allocations.append(
+                    {
+                        "slot_id": "fixture-review",
+                        "kind": "review",
+                        "binding_sha256": rq_benchmarks.freeze(
+                            {"synthetic_review_only": protocol["sha256"]}
+                        ),
+                        "limits": review_limits,
+                    }
+                )
+                ceilings = {
+                    "total_cost_nanos": 40_000_000_000,
+                    "total_calls": sum(row["limits"]["call_limit"] for row in allocations),
+                    "total_input": sum(row["limits"]["input_token_limit"] for row in allocations),
+                    "total_output": sum(
+                        row["limits"]["total_output_token_limit"] for row in allocations
+                    ),
+                }
+                budget = campaign.freeze_campaign(allocations, **ceilings)
+                budget_path = root / "fixture-campaign.json"
+                campaign.initialize(budget_path, budget, budget["sha256"])
+                report = campaign.campaign_report(budget_path, budget, budget["sha256"])
+                self.assertEqual(report["unclaimed_slots"], 9)
+                self.assertEqual(
+                    report["groups"]["treatment"]["allocated_cost_nanos"], 32_000_000_000
+                )
+                self.assertEqual(report["groups"]["review"]["allocated_cost_nanos"], 8_000_000_000)
+                self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
+                with self.assertRaises(BudgetExceeded):
+                    campaign.freeze_campaign(
+                        allocations, **{**ceilings, "total_cost_nanos": 39_999_999_999}
+                    )
+                authorization_digest = rq_benchmarks.freeze(
+                    {"synthetic_fixture_only": True, "campaign": budget["sha256"]}
+                )
+                consent = {
+                    "mode": "bounded_live",
+                    "case_protocol_sha256": protocol["sha256"],
+                    "authorization_sha256": authorization_digest,
+                    "campaign_sha256": budget["sha256"],
+                }
+                validate_case_consent(
+                    protocol,
+                    protocol["sha256"],
+                    consent=consent,
+                    expected_authorization_sha256=authorization_digest,
+                    expected_campaign_sha256=budget["sha256"],
+                )
+                with self.assertRaises(ValueError):
+                    validate_case_consent(
+                        protocol,
+                        protocol["sha256"],
+                        consent=consent,
+                        expected_authorization_sha256=authorization_digest,
+                        expected_campaign_sha256="c" * 64,
+                    )
+                for slot in protocol["slots"]:
+                    stage = slot["case_key"]
+                    queued = previews[stage]
+                    observed_case = frozen_case_from_preview(stage, queued)
+                    observed = {
+                        "case_sha256": observed_case["sha256"],
+                        "snapshot_sha256": snapshots[stage],
+                        **{
+                            key: observed_case[key]
+                            for key in (
+                                "starting_state_sha256",
+                                "access_sha256",
+                                "source_snapshot_sha256",
+                                "custody_commitment_sha256",
+                            )
+                        },
+                    }
+                    validation: dict[str, Any] = {
+                        **args,
+                        "slot_id": slot["slot_id"],
+                        "observed_commitments": observed,
+                    }
+                    self.assertEqual(
+                        validate_case_slot(protocol, protocol["sha256"], **validation), slot
+                    )
+                    other = STAGES[1] if stage == STAGES[0] else STAGES[0]
+                    foreign = frozen_case_from_preview(other, previews[other])
+                    with self.assertRaises(ValueError):
+                        validate_case_slot(
+                            protocol,
+                            protocol["sha256"],
+                            **{
+                                **validation,
+                                "observed_commitments": {
+                                    "case_sha256": foreign["sha256"],
+                                    **{
+                                        key: foreign[key]
+                                        for key in observed
+                                        if key not in {"case_sha256", "snapshot_sha256"}
+                                    },
+                                    "snapshot_sha256": snapshots[other],
+                                },
+                            },
+                        )
+                    changed = deepcopy(queued)
+                    changed["strategy_runs"][0]["current_question"] += " Changed."
+                    changed["matched_arm_initial_questions"][0]["question"] += " Changed."
+                    with self.assertRaises(ValueError):
+                        validate_case_slot(
+                            protocol,
+                            protocol["sha256"],
+                            **{
+                                **validation,
+                                "observed_commitments": {
+                                    **observed,
+                                    "starting_state_sha256": rq_benchmarks.freeze(
+                                        historical_projection(changed)["starting_input"]
+                                    ),
+                                },
+                            },
+                        )
+                with self.assertRaises(ValueError):
+                    validate_case_consent(
+                        protocol,
+                        protocol["sha256"],
+                        consent={
+                            "mode": "mock_fixture_only",
+                            "case_protocol_sha256": protocol["sha256"],
+                            "authorization_sha256": "a" * 64,
+                            "campaign_sha256": "b" * 64,
+                        },
+                        expected_authorization_sha256="a" * 64,
+                        expected_campaign_sha256="b" * 64,
+                    )
+                self.assertNotEqual(
+                    cases[STAGES[0]]["starting_state_sha256"],
+                    cases[STAGES[1]]["starting_state_sha256"],
+                )
+                for stage, queued in previews.items():
+                    original = deepcopy(queued)
+                    projection = historical_projection(queued)
+                    access = source_access(queued)
+                    inventory = fresh_inventory(queued)
+                    starting = validate_history_projection(
+                        queued,
+                        projection,
+                        projection["sha256"],
+                        access=access,
+                        history_inventory=inventory,
+                    )
+                    self.assertEqual(
+                        rq_benchmarks.freeze(starting), cases[stage]["starting_state_sha256"]
+                    )
+                    changed = deepcopy(queued)
+                    changed["strategy_runs"][0]["current_question"] += " Changed."
+                    with self.assertRaises(ValueError):
+                        validate_history_projection(
+                            changed,
+                            projection,
+                            projection["sha256"],
+                            access=access,
+                            history_inventory=inventory,
+                        )
+                    omitted = deepcopy(queued)
+                    omitted["prior_session_findings_omitted"] = 1
+                    with self.assertRaises(ValueError):
+                        validate_history_projection(
+                            omitted,
+                            projection,
+                            projection["sha256"],
+                            access=access,
+                            history_inventory=inventory,
+                        )
+                    with self.assertRaises(ValueError):
+                        validate_history_projection(
+                            queued,
+                            projection,
+                            projection["sha256"],
+                            access={**access, "external_acquisition": True},
+                            history_inventory=inventory,
+                        )
+                    self.assertEqual(queued, original)
+                    self.assertEqual(sessions._all(queued["project_path"]), [])
+                    self.assertIsNone(
+                        bounded.registered_arm(queued["project_path"], queued["project_id"])
+                    )
+
+
+def canonical_bytes(value: Any) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
+    """Run one ordinary synthetic pair, retain its complete export and independent indexes."""
+    fresh = await actual_preview(root, stage)
+    path = Path(fresh["project_path"])
+    strategy_id = fresh["strategy_runs"][0]["strategy_id"]
+    credential = {
+        "mode": "api_key",
+        "identity": "api_key",
+        "token": "fixture-only-key",
+        "status": "connected",
+    }
+    config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
+    # Retain a real unsuccessful attempt with known usage before the accepted pair.
+    failed_requests = []
+
+    def invalid_response(_request):
+        failed_requests.append(1)
+        raw = provider_response({"invalid": "synthetic malformed scientific output"})
+        raw.update({"id": f"historical-failure-{uuid4()}", "model": MODEL})
+        return httpx.Response(200, json=raw)
+
+    with synthetic_transport(credential, config, invalid_response):
+        failed_start = await sessions.start_session(
+            str(path),
+            strategy_id,
+            str(uuid4()),
+            fresh["project_id"],
+            "api_key",
+            session_settings=SETTINGS,
+        )
+        await wait_for(path, failed_start["id"])
+        session_log.flush()
+    failed = sessions._read(str(path), failed_start["id"])
+    assert failed_requests and failed["status"] == "failed"
+    assert all(
+        row["status"] in {"settled", "rejected"} for row in failed["hard_budget_ledger"]["calls"]
+    )
+    failed_attempt = next(step["id"] for step in failed["steps"] if step["status"] == "failed")
+    seen: list[str | None] = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        name = (payload.get("text") or {}).get("format", {}).get("name")
+        seen.append(name)
+        if name is None:
+            response = provider_response(json.loads(SUPERVISOR_RESPONSE))
+        elif name == "research_investigator":
+            inquiry = investigation(1)
+            inquiry["prior_session_failure_attempt_ids"] = [failed_attempt]
+            response = provider_response(inquiry)
+        elif name == "research_skeptic":
+            response = provider_response(skeptic(1))
+        else:
+            raise AssertionError(f"Unexpected ordinary historical route: {name}")
+        response.update({"id": f"historical-fixture-{uuid4()}", "model": MODEL})
+        for item in response.get("output", []):
+            if item.get("type") == "message":
+                item["role"] = "assistant"
+        return httpx.Response(200, json=response)
+
+    # Ordinary Supervisor uses chat's independent auth and model discovery ports.
+    # Use the real isolated preference store and synthetic discovery metadata;
+    # all three actual response requests still traverse the same mock HTTP seam.
+    with (
+        TemporaryDirectory() as auth_home,
+        patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": credential["token"], "SIGMA_AUTH_HOME": auth_home},
+        ),
+        patch.object(
+            chat,
+            "models",
+            return_value={
+                "connection": {"status": "connected"},
+                "models": [{"id": MODEL, "availability": "available"}],
+            },
+        ),
+        synthetic_transport(credential, config, handler),
+    ):
+        await chatgpt_auth.select("api_key")
+        started = await sessions.start_session(
+            str(path),
+            strategy_id,
+            str(uuid4()),
+            fresh["project_id"],
+            "api_key",
+            session_settings=SETTINGS,
+        )
+        await wait_for(path, started["id"])
+        session_log.flush()
+    saved = sessions._read(str(path), started["id"])
+    assert saved["status"] == "ended"
+    assert len(saved["artifacts"]) == 1
+    ledger = saved["hard_budget_ledger"]
+    assert isinstance(ledger, dict)
+    assert ledger.get("strict_output_cap") is not True
+    statuses = [row.get("status") for row in ledger["calls"]]
+    assert statuses == ["settled", "settled", "settled"], (
+        statuses,
+        seen,
+        saved.get("supervisor_reviews"),
+    )
+    assert seen == ["research_investigator", "research_skeptic", None], seen
+    prior_id = str(uuid4())
+    obligations = sessions._prior_session_obligations_index(str(path), prior_id, [strategy_id])
+    findings = sessions._prior_session_findings_index(
+        str(path),
+        prior_id,
+        strategy_ids=[strategy_id],
+        obligation_source_ids={
+            artifact_id
+            for row in obligations[0]
+            for artifact_id in row.get("source_artifact_ids", [])
+        },
+    )
+    failures = sessions._prior_session_failures_index(str(path), prior_id)
+    assert findings[0] and obligations[0] and failures[0]
+    assert (findings[1], obligations[1], failures[1]) == (0, 0, 0)
+    original_records, unavailable = sessions.read_session_snapshot(str(path))
+    assert unavailable == 0
+    followup = sessions._saved_followup_questions(original_records, [strategy_id], findings[0])[
+        strategy_id
+    ]
+    raw = project_bundle.encode(path)
+    return {
+        "followup": followup,
+        "path": path,
+        "strategy_id": strategy_id,
+        "objective": fresh["problem"],
+        "raw": raw,
+        "snapshot_sha256": hashlib.sha256(raw).hexdigest(),
+        "findings": findings[0],
+        "obligations": obligations[0],
+        "failures": failures[0],
+        "custody_bytes": canonical_bytes({"synthetic_fixture_only": stage}),
+    }
+
+
+async def restore_stage_preview(
+    root: Path, stage: dict[str, Any], name: str, deadline: str
+) -> dict[str, Any]:
+    """Make a real independent physical copy; never splice a positive admission record."""
+    target = root / f"{name}.json"
+    receipt = restore_historical_project(stage["raw"], stage["snapshot_sha256"], target)
+    restored = inspect_project(target)
+    with (
+        patch.object(sessions, "_worker", side_effect=AssertionError("preview dispatch")),
+        patch.object(sessions, "configuration", side_effect=AssertionError("discovery")),
+        patch.object(sessions, "auth_context", side_effect=AssertionError("auth")),
+    ):
+        queued = await sessions.preview_bounded_arm(
+            str(target),
+            stage["strategy_id"],
+            str(uuid4()),
+            restored.project.id,
+            session_id=str(uuid4()),
+            model=MODEL,
+            reasoning_effort=EFFORT,
+            deadline_at=deadline,
+            session_settings=SETTINGS,
+            total_output_token_limit=8000,
+            historical_restore_receipt=receipt,
+            expected_restore_sha256=receipt["sha256"],
+        )
+    mapping = receipt["identity_mapping"]
+    inventory = {
+        "prior_session_findings": _rebind(stage["findings"], mapping),
+        "prior_session_obligations": _rebind(stage["obligations"], mapping),
+        "prior_session_failures": _rebind(stage["failures"], mapping),
+        "approved_continuations": None,
+        "initial_question_provenance": {
+            "primary": _rebind(stage["followup"], mapping),
+            "strategies": [
+                {
+                    "strategy_id": stage["strategy_id"],
+                    "source": _rebind(stage["followup"], mapping),
+                }
+            ],
+        },
+    }
+    logical_source = live._logical_starting(
+        {
+            "methodology": queued["research_method_sources"],
+            "uploaded": queued.get("uploaded_project_evidence", []),
+        },
+        receipt,
+    )
+    source_bytes = canonical_bytes(logical_source)
+    access = {
+        **source_access(queued),
+        "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
+    }
+    # Independent source rows must survive the exact physical copy projection.
+    # A useful failure identifies the actual differing synthetic field, rather
+    # than retrying blind or weakening the complete inventory equality.
+    for key in ("prior_session_findings", "prior_session_obligations", "prior_session_failures"):
+        expected_rows = inventory[key]
+        actual_rows = queued[key]
+        assert len(actual_rows) == len(expected_rows), (
+            key,
+            len(expected_rows),
+            len(actual_rows),
+        )
+        for expected, actual in zip(expected_rows, actual_rows, strict=True):
+            differences = {
+                field: (expected.get(field), actual.get(field))
+                for field in set(expected) | set(actual)
+                if expected.get(field) != actual.get(field)
+            }
+            assert not differences, (key, differences)
+    projection = freeze_history_projection(
+        queued,
+        access=access,
+        expected_source_sha256=access["source_sha256"],
+        history_inventory=inventory,
+    )
+    logical = live._logical_starting(projection["starting_input"], receipt)
+    assert logical["prior_findings"] == stage["findings"]
+    assert logical["prior_obligations"] == stage["obligations"]
+    assert logical["prior_failures"] == stage["failures"]
+    assert logical["objective"] == stage["objective"]
+    assert logical["initial_question_provenance"]["primary"] == stage["followup"]
+    records, unavailable = sessions.read_session_snapshot(str(target))
+    assert unavailable == 0
+    verify_historical_restore(target, receipt, receipt["sha256"], records)
+    return {
+        "preview": queued,
+        "projection": projection,
+        "inventory": inventory,
+        "receipt": receipt,
+        "source_bytes": source_bytes,
+        "access": access,
+        "logical": logical,
+    }
+
+
+class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_all_eight_slots_bind_distinct_physical_restores_and_exact_raw_sources(self):
+        await self._exercise_roster(fault=True)
+
+    async def test_complete_historical_transport_and_preassigned_review_roundtrip(self):
+        await self._exercise_roster(fault=False)
+
+    async def _exercise_roster(self, *, fault: bool):
+        """Actual historical I/S fixtures and complete case/physical allocation roster.
+
+        This is offline admission evidence, not an ONP export or authenticated custody.
+        No live authorization or scientific-review eligibility is asserted.
+        """
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
+                deny_network(),
+            ):
+                configure_method_sources(root)
+                stages = {key: await create_historical_stage(root, key) for key in STAGES}
+                deadline = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+                clones = {
+                    key: [
+                        await restore_stage_preview(root, stages[key], f"{key}-{n}", deadline)
+                        for n in range(4)
+                    ]
+                    for key in STAGES
+                }
+                cases = {}
+                for key in STAGES:
+                    stage = stages[key]
+                    initial = clones[key][0]
+                    cases[key] = freeze_case(
+                        {
+                            "version": "rq-general-case-v1",
+                            "case_id": f"synthetic-restored-{key}",
+                            "category": "onp",
+                            "partition": "historical_exploratory",
+                            "objective": stage["objective"],
+                            "evaluator_id": "synthetic-independent-fixture",
+                            "rubric": rq_benchmarks.RUBRIC_VERSION,
+                            "advances": [
+                                {"id": "material-1", "criterion": "Support the local finite claim."}
+                            ],
+                            "starting_state_sha256": rq_benchmarks.freeze(initial["logical"]),
+                            "access_sha256": rq_benchmarks.freeze(initial["access"]),
+                            "source_snapshot_sha256": hashlib.sha256(
+                                initial["source_bytes"]
+                            ).hexdigest(),
+                            "custody_commitment_sha256": hashlib.sha256(
+                                stage["custody_bytes"]
+                            ).hexdigest(),
+                        }
+                    )
+                    for clone in clones[key]:
+                        self.assertEqual(clone["logical"], initial["logical"])
+                        self.assertEqual(clone["source_bytes"], initial["source_bytes"])
+                        self.assertEqual(clone["access"], initial["access"])
+                snapshots = {key: stage["snapshot_sha256"] for key, stage in stages.items()}
+                protocol = freeze_case_protocol(
+                    "historical_calibration", cases, snapshots=snapshots, reviewer_seed=17
+                )
+                positions = dict.fromkeys(STAGES, 0)
+                bindings = []
+                contexts = {}
+                for slot in protocol["slots"]:
+                    key = slot["case_key"]
+                    clone = clones[key][positions[key]]
+                    positions[key] += 1
+                    projection = clone["projection"]
+                    receipt = clone["receipt"]
+                    kwargs = {
+                        "expected_history_sha256": projection["sha256"],
+                        "access": clone["access"],
+                        "history_inventory": clone["inventory"],
+                        "source_bytes": clone["source_bytes"],
+                        "custody_bytes": stages[key]["custody_bytes"],
+                        "credential_digest": bounded.credential_fingerprint("fixture-only-key"),
+                        "campaign_journal": str(root / "campaign-journal.json"),
+                        "restore_receipt": receipt,
+                        "expected_restore_sha256": receipt["sha256"],
+                    }
+                    binding = live.freeze_live_binding(slot, clone["preview"], projection, **kwargs)
+                    self.assertEqual(binding["snapshot_sha256"], snapshots[key])
+                    self.assertEqual(
+                        binding["starting_state_sha256"], cases[key]["starting_state_sha256"]
+                    )
+                    self.assertEqual(
+                        binding["preview_sha256"], rq_benchmarks.freeze(clone["preview"])
+                    )
+                    self.assertEqual(
+                        binding["source_snapshot_sha256"], cases[key]["source_snapshot_sha256"]
+                    )
+                    with self.assertRaises(ValueError):
+                        live.freeze_live_binding(
+                            slot,
+                            clone["preview"],
+                            projection,
+                            **{**kwargs, "source_bytes": b"changed exact source"},
+                        )
+                    with self.assertRaises(ValueError):
+                        live.freeze_live_binding(
+                            slot,
+                            clone["preview"],
+                            projection,
+                            **{**kwargs, "custody_bytes": b"changed custody bytes"},
+                        )
+                    with self.assertRaises(ValueError):
+                        live.freeze_live_binding(
+                            {**slot, "snapshot_sha256": "f" * 64},
+                            clone["preview"],
+                            projection,
+                            **kwargs,
+                        )
+                    self.assertEqual(clone["preview"]["hard_budget_ledger"]["calls"], [])
+                    bindings.append(binding)
+                    contexts[binding["slot_id"]] = {
+                        **kwargs,
+                        "preview": clone["preview"],
+                        "history_projection": projection,
+                    }
+                self.assertEqual(positions, dict.fromkeys(STAGES, 4))
+                self.assertEqual(len({b["physical_slot_id"] for b in bindings}), 8)
+                self.assertEqual(len({b["restore_sha256"] for b in bindings}), 8)
+                self.assertEqual(len({b["preview_sha256"] for b in bindings}), 8)
+                self.assertFalse((root / "campaign-journal.json").exists())
+                for stage in stages.values():
+                    self.assertEqual(project_bundle.encode(stage["path"]), stage["raw"])
+                await self._exercise_actual_transport(
+                    root, protocol, cases, snapshots, bindings, contexts, fault=fault
+                )
+
+    async def _exercise_actual_transport(
+        self, root, protocol, cases, snapshots, bindings, contexts, *, fault
+    ):
+        """Use real local authorization, registry, HTTP seam, raw custody and journal."""
+        journal = root / "campaign-journal.json"
+        allocations = [
+            {
+                "slot_id": binding["slot_id"],
+                "kind": "comparator" if binding["arm"] == "unaided_single_model" else "paired",
+                "binding_sha256": binding["sha256"],
+                "limits": binding["limits"],
+            }
+            for binding in bindings
+        ]
+        reviewers = ["synthetic-reviewer-one", "synthetic-reviewer-two"]
+        review_slots = {}
+        assignments = [(binding["slot_id"], reviewers[0], "primary") for binding in bindings] + [
+            (binding["slot_id"], reviewers[1], "secondary") for binding in bindings[:2]
+        ]
+        for treatment_slot_id, reviewer, position in assignments:
+            binding_sha256 = rq_benchmarks.freeze(
+                {
+                    "version": "rq-live-review-allocation-v1",
+                    "protocol_sha256": protocol["sha256"],
+                    "treatment_slot_id": treatment_slot_id,
+                    "reviewer_id": reviewer,
+                    "position": position,
+                }
+            )
+            slot = rq_benchmarks.freeze({"review_allocation": binding_sha256})
+            limits = dict(bindings[0]["base_limits"])
+            limits["call_limit"] = 1
+            limits["cost_limit_usd"] = 0.8
+            allocations.append(
+                {
+                    "slot_id": slot,
+                    "kind": "review",
+                    "binding_sha256": binding_sha256,
+                    "limits": limits,
+                }
+            )
+            review_slots[slot] = {"binding_sha256": binding_sha256, "reviewer_id": reviewer}
+        plan = campaign.freeze_campaign(
+            allocations,
+            total_cost_nanos=40_000_000_000,
+            total_calls=sum(row["limits"]["call_limit"] for row in allocations),
+            total_input=sum(row["limits"]["input_token_limit"] for row in allocations),
+            total_output=sum(row["limits"]["total_output_token_limit"] for row in allocations),
+        )
+        custodian = "synthetic-independent-custodian"
+        custody_keys = (
+            "history_projection_sha256",
+            "restore_sha256",
+            "source_snapshot_sha256",
+            "custody_commitment_sha256",
+            "starting_state_sha256",
+            "access_sha256",
+        )
+        artifacts = {
+            "protocol": protocol,
+            "cases": cases,
+            "snapshots": snapshots,
+            "campaign": plan,
+            "bindings": {binding["slot_id"]: binding for binding in bindings},
+            "custody": {
+                "version": "rq-live-custody-v1",
+                "protocol_sha256": protocol["sha256"],
+                "custodian": custodian,
+                "slot_commitments": {
+                    binding["slot_id"]: {key: binding[key] for key in custody_keys}
+                    for binding in bindings
+                },
+            },
+            "pricing": {
+                "version": "rq-live-pricing-v1",
+                "models": {
+                    MODEL: {key: bindings[0]["limits"][key] for key in campaign.LIMITS[-2:]}
+                },
+                "reviewed_at": datetime.now(UTC).isoformat(),
+            },
+            "review_plan": {
+                "version": "rq-live-human-review-v1",
+                "protocol_sha256": protocol["sha256"],
+                "reviewers": reviewers,
+                "slots": review_slots,
+                "provider_mode": "human_only",
+            },
+        }
+        references = {}
+        for name, value in artifacts.items():
+            filename = f"{name}.json"
+            local.write_new(root, filename, value)
+            references[name] = {
+                "file": filename,
+                "sha256": hashlib.sha256((root / filename).read_bytes()).hexdigest(),
+            }
+        checkout = Path(__file__).resolve().parents[1]
+        manifest = {
+            "version": local.VERSION,
+            "mode": "bounded_live",
+            "checkout_sha": (
+                await asyncio.to_thread(
+                    subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+                )
+            ).strip(),
+            "lock_sha256": hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest(),
+            "operator": "synthetic-operator-fixture",
+            "custodian": custodian,
+            "approved_at": datetime.now(UTC).isoformat(),
+            "credential_mode": "api_key",
+            "fallback": False,
+            "retry_unknown": False,
+            "protocol_sha256": protocol["sha256"],
+            "campaign_sha256": plan["sha256"],
+            "artifacts": references,
+        }
+        local.write_new(root, "authorization.json", manifest)
+        auth_raw = (root / "authorization.json").read_bytes()
+        auth_sha = hashlib.sha256(auth_raw).hexdigest()
+        observed, retained = local.load_authorization(
+            root, checkout, "authorization.json", auth_sha
+        )
+        self.assertEqual(observed, manifest)
+        self.assertEqual(retained, artifacts)
+        local.validate_protocol(observed, retained)
+        local.validate_manifest_roster(
+            observed, retained, root, bounded.credential_fingerprint("fixture-only-key")
+        )
+        campaign.initialize(journal, plan, plan["sha256"])
+        consent = {
+            "mode": "bounded_live",
+            "case_protocol_sha256": protocol["sha256"],
+            "authorization_sha256": auth_sha,
+            "campaign_sha256": plan["sha256"],
+        }
+        credential = {
+            "mode": "api_key",
+            "identity": "api_key",
+            "token": "fixture-only-key",
+            "status": "connected",
+        }
+        config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
+        results = []
+        observed_wires = []
+        result_digests = {}
+        for position, binding in enumerate(bindings[:3] if fault else bindings):
+            identifier = binding["slot_id"]
+            directory = root / identifier
+            directory.mkdir(mode=0o700)
+            validation = {
+                **contexts[identifier],
+                "protocol": protocol,
+                "expected_protocol_sha256": protocol["sha256"],
+                "cases": cases,
+                "snapshots": snapshots,
+                "reviewer_seed": protocol["reviewer_seed"],
+                "authorization_bytes": auth_raw,
+                "expected_authorization_sha256": auth_sha,
+                "consent": consent,
+                "campaign_plan": plan,
+                "expected_campaign_sha256": plan["sha256"],
+            }
+            preview = validation["preview"]
+            calls = []
+            collision: list[Path] = []
+
+            async def invoke(
+                journal_path, slot_directory, inputs, *, binding=binding, preview=preview
+            ):
+                args = {
+                    "journal": journal_path,
+                    "directory": slot_directory,
+                    "validation": inputs,
+                }
+                if binding["arm"] == "unaided_single_model":
+                    return await live.run_unaided_slot(binding, binding["sha256"], **args)
+                return await live.run_paired_slot(
+                    binding,
+                    binding["sha256"],
+                    **args,
+                    start_args={
+                        "path": preview["project_path"],
+                        "strategy_id": preview["strategy_ids"][0],
+                        "strategy_ids": preview["strategy_ids"],
+                        "idempotency_key": preview["idempotency_key"],
+                        "expected_project_id": preview["project_id"],
+                        "session_settings": preview["session_settings"],
+                    },
+                )
+
+            def handler(
+                request,
+                *,
+                binding=binding,
+                identifier=identifier,
+                calls=calls,
+                position=position,
+                directory=directory,
+                collision=collision,
+            ):
+                payload = json.loads(request.content)
+                self.assertEqual(payload["model"], MODEL)
+                self.assertEqual(payload["reasoning"]["effort"], EFFORT)
+                self.assertLessEqual(
+                    payload["max_output_tokens"], binding["limits"]["output_tokens_per_call"]
+                )
+                self.assertFalse(payload.get("tools"))
+                state = json.loads(journal.read_bytes())
+                claim = state["claims"][identifier]
+                self.assertFalse(claim["terminal"])
+                call_id = claim["dispatched_call_ids"][-1]
+                self.assertNotIn(call_id, [row["call_id"] for row in calls])
+                self.assertIn(call_id, claim["reservations"])
+                name = (payload.get("text") or {}).get("format", {}).get("name")
+                if binding["arm"] == "unaided_single_model":
+                    self.assertIsNone(name)
+                    output = {"claim": "Synthetic independent result; not human-adjudicated."}
+                else:
+                    self.assertIn(name, ("research_investigator", "research_skeptic", None))
+                    output = investigation(2) if name == "research_investigator" else skeptic(2)
+                    if name == "research_skeptic":
+                        output["supporting_cycles"] = [1]
+                if binding["arm"] != "unaided_single_model" and name is None:
+                    response = provider_response(json.loads(SUPERVISOR_RESPONSE))
+                else:
+                    response = provider_response(output)
+                response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
+                for item in response.get("output", []):
+                    if item.get("type") == "message":
+                        item["role"] = "assistant"
+                raw = canonical_bytes(response) + b"\n"
+                calls.append(
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "raw": raw,
+                        "wire_sha256": hashlib.sha256(request.content).hexdigest(),
+                        "slot_id": identifier,
+                        "context": (
+                            json.loads(payload["input"])
+                            if name in ("research_investigator", "research_skeptic")
+                            else None
+                        ),
+                    }
+                )
+                if fault and position == 2:
+                    # Actual transport reached after durable reservation. Fail the exclusive
+                    # response file write without patching admission or the capture function.
+                    target = directory / (
+                        hashlib.sha256(call_id.encode()).hexdigest() + ".response"
+                    )
+                    target.write_bytes(b"existing-private-capture")
+                    target.chmod(0o600)
+                    collision.append(target)
+                return httpx.Response(
+                    200, content=raw, headers={"Content-Type": "application/json"}
+                )
+
+            with (
+                TemporaryDirectory() as auth_home,
+                patch.dict(
+                    os.environ,
+                    {
+                        "OPENAI_API_KEY": "fixture-only-key",
+                        "SIGMA_AUTH_HOME": auth_home,
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "1",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                await chatgpt_auth.select("api_key")
+                if position == 0:
+                    original = journal.read_bytes()
+                    alternate = root / "alternate"
+                    alternate.mkdir(mode=0o700)
+                    alternate_journal = alternate / journal.name
+                    campaign.initialize(alternate_journal, plan, plan["sha256"])
+                    names = ["authorization.json", *(row["file"] for row in references.values())]
+                    for name in names:
+                        shutil.copy2(root / name, alternate / name)
+                    alternate_directory = alternate / identifier
+                    alternate_directory.mkdir(mode=0o700)
+                    alternate_before = alternate_journal.read_bytes()
+                    with self.assertRaises((ValueError, ProjectError, OSError)):
+                        await invoke(alternate_journal, alternate_directory, validation)
+                    self.assertEqual(alternate_before, alternate_journal.read_bytes())
+                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(calls, [])
+                    for altered in (
+                        {**validation, "consent": {**consent, "mode": "mock_fixture_only"}},
+                        {**validation, "source_bytes": b"changed actual source"},
+                        {**validation, "expected_authorization_sha256": "0" * 64},
+                    ):
+                        with self.assertRaises((ValueError, ProjectError)):
+                            await invoke(journal, directory, altered)
+                    self.assertEqual(original, journal.read_bytes())
+                    self.assertEqual(calls, [])
+                    self.assertFalse(list(directory.iterdir()))
+                if not fault or position < 2:
+                    result = await invoke(journal, directory, validation)
+                    results.append(result)
+                    result_digests[identifier] = hashlib.sha256(
+                        (directory / "result.json").read_bytes()
+                    ).hexdigest()
+                    self.assertFalse(result["scientific_result_accepted"])
+                    expected_count = 1 if binding["arm"] == "unaided_single_model" else 3
+                    self.assertEqual(len(calls), expected_count)
+                    completed_state = json.loads(journal.read_bytes())
+                    claim = completed_state["claims"][identifier]
+                    if binding["arm"] == "unaided_single_model":
+                        terminal = {}
+                        ledger = json.loads((directory / "terminal-ledger.json").read_bytes())
+                    else:
+                        terminal = json.loads((directory / "terminal.json").read_bytes())
+                        ledger = terminal["hard_budget_ledger"]
+                        self._assert_independent_wire_binding(terminal)
+                    self.assertFalse(
+                        completed_state["stopped"],
+                        {
+                            "arm": binding["arm"],
+                            "position": position,
+                            "terminal_status": terminal.get("status"),
+                            "termination_reason_code": terminal.get("termination_reason_code"),
+                            "ledger_blocked_reason": ledger.get("blocked_reason"),
+                            "strict_integrity_error": ledger.get("strict_integrity_error"),
+                            "accounting": claim.get("accounting"),
+                        },
+                    )
+                    self.assertTrue(claim["terminal"])
+                    self.assertEqual(len(claim["captures"]), expected_count)
+                    for call in calls:
+                        name = hashlib.sha256(call["call_id"].encode()).hexdigest()
+                        self.assertEqual(
+                            (directory / (name + ".response")).read_bytes(), call["raw"]
+                        )
+                    before_replay = journal.read_bytes()
+                    with self.assertRaises((ValueError, ProjectError, OSError)):
+                        await invoke(journal, directory, validation)
+                    self.assertEqual(before_replay, journal.read_bytes())
+                    self.assertEqual(len(calls), expected_count)
+                    observed_wires.extend(calls)
+                    if fault:
+                        exercise_actual_live_review_packet(self, directory, auth_sha)
+                else:
+                    try:
+                        result = await invoke(journal, directory, validation)
+                    except (ValueError, ProjectError, OSError):
+                        pass
+                    else:
+                        self.assertFalse(result["scientific_result_accepted"])
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(len(collision), 1)
+                    self.assertEqual(collision[0].read_bytes(), b"existing-private-capture")
+                    state = json.loads(journal.read_bytes())
+                    self.assertTrue(state["stopped"])
+                    claim = state["claims"][identifier]
+                    self.assertEqual(len(claim["dispatched_call_ids"]), 1)
+                    self.assertNotIn(calls[0]["call_id"], claim["captures"])
+                    if claim["terminal"]:
+                        self.assertIsNone(claim["accounting"]["reported_tokens"])
+                        self.assertGreater(claim["accounting"]["held_tokens"], 0)
+                    else:
+                        self.assertIsNone(claim["accounting"])
+        self.assertEqual(
+            {row["version"] for row in results}, {"rq-live-paired-v1", "rq-live-unaided-v1"}
+        )
+        report = campaign.campaign_report(journal, plan, plan["sha256"])
+        if fault:
+            self.assertEqual(len(observed_wires), 4)
+            self.assertTrue(report["stopped"])
+            self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
+            self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+        else:
+            self.assertEqual(len(observed_wires), 16)
+            self.assertFalse(report["stopped"])
+            self.assertEqual(report["groups"]["treatment"]["closed_slots"], 8)
+            self.assertGreater(report["groups"]["treatment"]["reported_tokens"], 0)
+            self.assertIsNone(report["groups"]["review"]["reported_tokens"])
+            self._exercise_independent_review(
+                root,
+                protocol,
+                plan,
+                artifacts["review_plan"],
+                auth_sha,
+                result_digests,
+                observed_wires,
+            )
+
+    def _assert_independent_wire_binding(self, terminal):
+        import base64
+        import zlib
+
+        from sigma.rq_matched_runs import _retrieval_wire_counts, _wire_diagnostics
+
+        limit = terminal["hard_budget_ledger"]["output_tokens_per_call"]
+        original = _wire_diagnostics(terminal, limit)
+        self.assertEqual(original["role_context_attempts_parsed"], 2)
+        self.assertFalse(original["request_ledger_hash_contradiction_ids"])
+        self.assertFalse(original["request_ledger_hash_missing_ids"])
+        self.assertIsNotNone(terminal.get("matched_arm_admission"))
+        step = next(row for row in terminal["steps"] if row["role"] == "investigator")
+        identifier = step["id"]
+        for variant in ("tampered", "missing_hash", "missing_audit"):
+            changed = deepcopy(terminal)
+            target = next(row for row in changed["steps"] if row["id"] == identifier)
+            reservation = next(
+                row
+                for row in changed["hard_budget_ledger"]["calls"]
+                if row["call_id"] == identifier
+            )
+            audit = target["provider_input_audit"]
+            self.assertEqual(audit["request_body_sha256"], reservation["request_body_sha256"])
+            if variant == "tampered":
+                original_bytes = zlib.decompress(base64.b64decode(audit["request_body_compressed"]))
+                # A same-size, internally rehashed request audit is not the
+                # independently reserved request. Keep valid JSON and length.
+                modified = original_bytes.replace(b"gpt-6.1-sol", b"gpt-6.1-sox", 1)
+                self.assertNotEqual(modified, original_bytes)
+                self.assertEqual(len(modified), len(original_bytes))
+                self.assertIsInstance(json.loads(modified), dict)
+                audit["request_body_sha256"] = hashlib.sha256(modified).hexdigest()
+                audit["request_body_compressed"] = base64.b64encode(zlib.compress(modified)).decode(
+                    "ascii"
+                )
+            elif variant == "missing_hash":
+                reservation.pop("request_body_sha256")
+            else:
+                target.pop("provider_input_audit")
+            diagnostics = _wire_diagnostics(changed, limit)
+            self.assertEqual(diagnostics["role_context_attempts_parsed"], 1)
+            self.assertIsNone(diagnostics["role_context_bytes"])
+            self.assertIn(identifier, diagnostics["unverified_dispatch_output_cap_ids"])
+            self.assertFalse(diagnostics["retrieval_outcome_occurrences_complete"])
+            self.assertIsNone(diagnostics["attention_projection_counts"])
+            if variant == "tampered":
+                self.assertIn(identifier, diagnostics["request_ledger_hash_contradiction_ids"])
+            elif variant == "missing_hash":
+                self.assertIn(identifier, diagnostics["request_ledger_hash_missing_ids"])
+
+        # Production transport contexts are asserted independently below;
+        # these malformed/legacy controls isolate completeness semantics.
+        self.assertEqual(_retrieval_wire_counts({}), (Counter(), False, Counter(), False, 0))
+        self.assertEqual(
+            _retrieval_wire_counts({"context_retrieval_results": []}),
+            (Counter(), True, Counter(), True, 0),
+        )
+        mixed = {
+            "context_retrieval_results": [
+                {"status": "available", "dependency_outcome": "delivered"},
+                {"status": "selected_for_dispatch"},
+                {"status": "omitted_dispatch_budget", "dependency_outcome": "budget_or_size"},
+                {"status": "private unexpected label", "dependency_outcome": "private text"},
+                None,
+            ]
+        }
+        self.assertEqual(
+            _retrieval_wire_counts(mixed),
+            (
+                Counter({"delivered": 1, "budget_or_size": 1}),
+                False,
+                Counter({"available": 1, "selected_for_dispatch": 1, "omitted_dispatch_budget": 1}),
+                False,
+                1,
+            ),
+        )
+
+    def _exercise_independent_review(
+        self, root, protocol, plan, review_plan, auth_sha, result_digests, observed_wires
+    ):
+        """Exercise actual local review allocation, export, import and read.
+
+        Review records are explicitly synthetic test declarations. They are not
+        scientific findings, authenticated human identities, or empirical evidence.
+        """
+        journal = root / "campaign-journal.json"
+        assignments = review_port.validate_review_allocations(protocol, review_plan)
+        by_review_slot = {
+            row["review_slot_id"]: (treatment, position, row)
+            for treatment, positions in assignments.items()
+            for position, row in positions.items()
+        }
+        refs = {}
+        accounts = json.loads(journal.read_bytes())["claims"]
+        slots = {row["slot_id"]: row for row in protocol["slots"]}
+        supported_pairs = {
+            (slot["case_key"], slot["block"])
+            for slot in slots.values()
+            if len(assignments[slot["slot_id"]]) == 1
+        }
+        supported_pair = next(
+            pair
+            for pair in sorted(supported_pairs)
+            if all(
+                len(assignments[slot["slot_id"]]) == 1
+                for slot in slots.values()
+                if (slot["case_key"], slot["block"]) == pair
+            )
+        )
+        supported_slots = {
+            slot["slot_id"]
+            for slot in slots.values()
+            if (slot["case_key"], slot["block"]) == supported_pair
+        }
+        self.assertEqual(len(supported_slots), 2)
+        missing = read_live_scientific_report(
+            root,
+            expected_authorization_sha256=auth_sha,
+            expected_result_sha256_by_slot=result_digests,
+            review_inputs_by_slot={},
+        )
+        self.assertEqual(len(missing["review_slots"]), 8)
+        self.assertTrue(all(row["bound_review_count"] == 0 for row in missing["review_slots"]))
+        self.assertFalse(missing["primary_rates_verified"])
+        self.assertTrue(
+            all(
+                row["review_overhead"]["reported_provider_tokens"] is None
+                for row in missing["review_slots"]
+            )
+        )
+        self.assertEqual(
+            missing["campaign_accounting"], campaign.campaign_report(journal, plan, plan["sha256"])
+        )
+        for allocation in plan["slots"]:
+            if allocation["kind"] != "review":
+                continue
+            slot_id, position, assigned = by_review_slot[allocation["slot_id"]]
+            directory = root / slot_id
+            common = {
+                "expected_result_sha256": result_digests[slot_id],
+                "expected_authorization_sha256": auth_sha,
+            }
+            envelope = review_port.rebuild_live_packet(directory, **common)
+            digest = envelope["private_binding"]["packet_sha256"]
+            packet = envelope["packet"]
+            before = journal.read_bytes()
+            with self.assertRaises(ValueError):
+                review_port.export_live_packet(
+                    directory, **common, independently_approved_packet_sha256="0" * 64
+                )
+            self.assertEqual(before, journal.read_bytes())
+            self.assertEqual(
+                review_port.export_live_packet(
+                    directory, **common, independently_approved_packet_sha256=digest
+                ),
+                packet,
+            )
+            self.assertNotIn("private_binding", packet)
+            self.assertNotIn(slot_id, str(packet))
+            starting = packet["starting"]
+            for obligation in starting["prior_obligations"]:
+                for source in obligation["source_refs"]:
+                    self.assertEqual(len(source["project_id"]), 32)
+            self.assertEqual(
+                review_port.claim_live_review(
+                    directory,
+                    **common,
+                    independently_approved_packet_sha256=digest,
+                    position=position,
+                ),
+                packet,
+            )
+            claimed = journal.read_bytes()
+            with self.assertRaises(ValueError):
+                review_port.claim_live_review(
+                    directory,
+                    **common,
+                    independently_approved_packet_sha256=digest,
+                    position=position,
+                )
+            self.assertEqual(claimed, journal.read_bytes())
+            arm = slots[slot_id]["arm"]
+            supported = slot_id in supported_slots
+            rows = []
+            for group in packet["evidence_groups"]:
+                # Exercise both conditional supported rates and absent/unknown review
+                # outcomes using synthetic declarations, never scientific evidence.
+                evidence = group["ids"]
+                verdict = "supported" if supported and not group["withdrawn"] else "unsupported"
+                row = {
+                    "finding_id": (
+                        packet["criteria"][0]["id"]
+                        if arm == "unaided_single_model"
+                        else evidence[0]
+                    ),
+                    "reviewer_id": assigned["reviewer_id"],
+                    "reviewer_kind": "human",
+                    "reviewed_packet_sha256": digest,
+                    "kind": "new",
+                    "rigor": verdict,
+                    "importance": "material",
+                    "alignment": "objective",
+                    "rationale": "Synthetic review declaration; not empirical evidence.",
+                    "evidence_ids": evidence,
+                    "advance_verdict": verdict,
+                }
+                if arm != "unaided_single_model":
+                    row["advance_id"] = packet["criteria"][0]["id"]
+                rows.append(row)
+            validity = {
+                "verdict": "unknown" if position == "secondary" else "valid",
+                "rationale": "Synthetic validity fixture; no claim of scientific validation.",
+                "evidence_ids": [packet["evidence"][0]["id"]] if position == "primary" else [],
+            }
+            review = {
+                "version": review_port.VERSION,
+                "reviewer_id": assigned["reviewer_id"],
+                "packet_sha256": digest,
+                "assessments": rows,
+                "validity": validity,
+            }
+
+            def write_review(name, value, *, directory=directory, assigned=assigned, digest=digest):
+                review_name = name + ".review.json"
+                attestation_name = name + ".attestation.json"
+                local.write_new(directory, review_name, value)
+                review_sha = hashlib.sha256((directory / review_name).read_bytes()).hexdigest()
+                local.write_new(
+                    directory,
+                    attestation_name,
+                    {
+                        "version": "rq-human-review-zero-provider-v1",
+                        "slot_id": assigned["review_slot_id"],
+                        "binding_sha256": assigned["binding_sha256"],
+                        "reviewer_id": assigned["reviewer_id"],
+                        "review_sha256": review_sha,
+                        "provider_calls": 0,
+                        "provider_input_tokens": 0,
+                        "provider_output_tokens": 0,
+                        "provider_cost_nanos": 0,
+                    },
+                )
+                return {
+                    "independently_approved_packet_sha256": digest,
+                    "review_name": review_name,
+                    "expected_review_sha256": review_sha,
+                    "attestation_name": attestation_name,
+                    "expected_attestation_sha256": hashlib.sha256(
+                        (directory / attestation_name).read_bytes()
+                    ).hexdigest(),
+                }
+
+            invalid = write_review(position + "-wrong", {**review, "reviewer_id": "unassigned"})
+            with self.assertRaises(ValueError):
+                review_port.import_live_review(directory, **common, position=position, **invalid)
+            self.assertEqual(claimed, journal.read_bytes())
+            reference = write_review(position, review)
+            imported = review_port.import_live_review(
+                directory, **common, position=position, **reference
+            )
+            self.assertEqual(imported["advance_count"], int(supported))
+            self.assertFalse(imported["scientific_result_accepted"])
+            self.assertEqual(imported["review_accounting"]["reported_tokens"], 0)
+            self.assertIs(
+                imported["validity_regression"], None if position == "secondary" else False
+            )
+            settled = journal.read_bytes()
+            self.assertEqual(
+                review_port.read_live_review(directory, **common, position=position, **reference),
+                imported,
+            )
+            self.assertEqual(settled, journal.read_bytes())
+            with self.assertRaises(ValueError):
+                review_port.import_live_review(directory, **common, position=position, **reference)
+            self.assertEqual(settled, journal.read_bytes())
+            refs.setdefault(slot_id, {})[position] = reference
+        report = read_live_scientific_report(
+            root,
+            expected_authorization_sha256=auth_sha,
+            expected_result_sha256_by_slot=result_digests,
+            review_inputs_by_slot=refs,
+        )
+        self.assertEqual(sum(row["bound_review_count"] for row in report["review_slots"]), 10)
+        self.assertFalse(report["primary_rates_verified"])
+        self.assertFalse(report["confirmatory_eligible"])
+        self.assertFalse(report["independent_custody_authenticated_here"])
+        self.assertTrue(all(row["complete_review_positions"] for row in report["review_slots"]))
+        diagnostics = report["terminal_diagnostics"]
+        self.assertEqual(diagnostics["bound_slots"], 8)
+        self.assertEqual(diagnostics["missing_or_unbound_slots"], 0)
+        for row in diagnostics["slots"]:
+            identifier = row["slot_id"]
+            observed = row["diagnostic"]
+            contexts = [
+                call["context"]
+                for call in observed_wires
+                if call["slot_id"] == identifier and call["context"] is not None
+            ]
+            if slots[identifier]["arm"] == "unaided_single_model":
+                self.assertIsNone(observed["process_diagnostics"])
+                self.assertIsNone(observed["wire_diagnostics"])
+                continue
+            self.assertEqual(len(contexts), 2)
+            wire = observed["wire_diagnostics"]
+            process = observed["process_diagnostics"]
+            self.assertEqual(wire["role_context_attempts_parsed"], len(contexts))
+            projected = Counter()
+            projections = 0
+            for context in contexts:
+                attention = context.get("context_manifest", {}).get("obligation_attention")
+                if not isinstance(attention, dict):
+                    continue
+                projections += 1
+                for key in (
+                    "available_ledger_count",
+                    "open_count",
+                    "active_count_before_wire_budget",
+                    "deferred_count",
+                    "deprioritized_count",
+                    "prerequisite_deferred_count",
+                    "protected_overflow",
+                    "alias_count",
+                ):
+                    projected[key] += attention.get(key, 0)
+                projected["wire_obligation_count"] += len(context["obligation_ledger"])
+            self.assertEqual(process["attention_projection_attempts_observed"], projections)
+            self.assertEqual(
+                process["attention_projection_counts_known"],
+                dict(projected) if projections else None,
+            )
+            self.assertEqual(
+                process["attention_projection_counts"],
+                dict(projected) if projections == len(contexts) else None,
+            )
+            expected_retrieval = Counter()
+            complete_contexts = 0
+            categories = {
+                "delivered",
+                "budget_or_size",
+                "inaccessible",
+                "uncertain_delivery",
+                "transient_failure",
+                "absent_or_inaccessible",
+                "absent",
+                "unavailable",
+            }
+            for context in contexts:
+                entries = context.get("context_retrieval_results")
+                if not isinstance(entries, list):
+                    continue
+                complete = True
+                for entry in entries:
+                    outcome = entry.get("dependency_outcome") if isinstance(entry, dict) else None
+                    if isinstance(outcome, str) and outcome in categories:
+                        expected_retrieval[outcome] += 1
+                    else:
+                        complete = False
+                if complete:
+                    complete_contexts += 1
+            known = wire["retrieval_outcome_occurrences_known"]
+            self.assertEqual(known, dict(expected_retrieval))
+            self.assertEqual(wire["retrieval_outcome_count_known"], sum(known.values()))
+            self.assertEqual(wire["retrieval_context_attempts_observed"], complete_contexts)
+            self.assertEqual(
+                wire["retrieval_outcome_occurrences_complete"], complete_contexts == len(contexts)
+            )
+            if wire["retrieval_outcome_occurrences_complete"]:
+                self.assertEqual(wire["retrieval_outcome_occurrences"], known)
+            else:
+                self.assertIsNone(wire["retrieval_outcome_occurrences"])
+                self.assertIsNone(wire["retrieval_outcome_count"])
+        for row in diagnostics["slots"]:
+            actual = row["diagnostic"]["resource_accounting"]
+            authoritative = accounts[row["slot_id"]]["accounting"]
+            for key in actual.keys() - {"provider_invoice_verified"}:
+                self.assertEqual(actual[key], authoritative[key])
+            self.assertFalse(actual["provider_invoice_verified"])
+        rates = {
+            row["slot_id"]: row for row in report["conditional_comparison"]["conditional_rate_rows"]
+        }
+        for row in report["review_slots"]:
+            slot_id = row["slot_id"]
+            overhead = row["review_overhead"]
+            self.assertEqual(overhead["bound_review_slots"], overhead["allocated_review_slots"])
+            self.assertEqual(overhead["reported_provider_tokens"], 0)
+            self.assertEqual(overhead["provider_equivalent_cost_usd"], 0)
+            self.assertIsNone(overhead["human_labor_cost_usd"])
+            self.assertIsNone(overhead["human_review_elapsed_seconds"])
+            bound = live.bind_terminal_live_result(
+                root / slot_id,
+                expected_result_sha256=result_digests[slot_id],
+                expected_authorization_sha256=auth_sha,
+            )
+            elapsed = row["time_to_first_supported_advance_seconds"]
+            if slots[slot_id]["arm"] == "unaided_single_model":
+                retained = json.loads((root / slot_id / "result.json").read_bytes())
+                expected_elapsed = (
+                    datetime.fromisoformat(retained["response_received_at"])
+                    - datetime.fromisoformat(retained["dispatch_started_at"])
+                ).total_seconds()
+                self.assertEqual(bound["private_comparator_elapsed_seconds"], expected_elapsed)
+                if slot_id in supported_slots:
+                    self.assertEqual(elapsed, expected_elapsed)
+                    self.assertEqual(
+                        row["time_to_advance_basis"], "local_dispatch_to_complete_response"
+                    )
+            else:
+                self.assertIsNone(bound["private_comparator_elapsed_seconds"])
+                if slot_id in supported_slots:
+                    saved = bound["private_output"]
+                    self.assertEqual(len(saved["artifacts"]), 1)
+                    expected_elapsed = (
+                        datetime.fromisoformat(saved["artifacts"][0]["created_at"])
+                        - datetime.fromisoformat(saved["started_at"])
+                    ).total_seconds()
+                    self.assertEqual(elapsed, expected_elapsed)
+                    self.assertEqual(
+                        row["time_to_advance_basis"], "saved_session_start_to_supported_finding"
+                    )
+            if slot_id not in supported_slots:
+                self.assertIsNone(elapsed)
+                self.assertIsNone(row["time_to_advance_basis"])
+            if slot_id in supported_slots:
+                accounting = accounts[slot_id]["accounting"]
+                self.assertEqual(row["advance_count"], 1)
+                self.assertIs(row["validity_regression"], False)
+                self.assertAlmostEqual(
+                    rates[slot_id]["per_million_tokens"], 1_000_000 / accounting["reported_tokens"]
+                )
+                self.assertAlmostEqual(
+                    rates[slot_id]["per_equivalent_dollar"], 1 / accounting["equivalent_cost_usd"]
+                )
+            if row["validity_regression"] is None:
+                self.assertIsNone(rates[slot_id]["per_million_tokens"])
+                self.assertIsNone(rates[slot_id]["per_equivalent_dollar"])
+        wrong_refs = deepcopy(refs)
+        first, second = list(refs)[:2]
+        wrong_refs[first]["primary"] = refs[second]["primary"]
+        before = journal.read_bytes()
+        with self.assertRaises((ValueError, OSError)):
+            read_live_scientific_report(
+                root,
+                expected_authorization_sha256=auth_sha,
+                expected_result_sha256_by_slot=result_digests,
+                review_inputs_by_slot=wrong_refs,
+            )
+        self.assertEqual(before, journal.read_bytes())
+        final = campaign.campaign_report(journal, plan, plan["sha256"])
+        self.assertEqual(report["campaign_accounting"], final)
+        self.assertEqual(final["groups"]["review"]["closed_slots"], 10)
+        self.assertEqual(final["groups"]["review"]["reported_tokens"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

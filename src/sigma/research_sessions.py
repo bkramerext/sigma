@@ -5386,6 +5386,11 @@ def _save(path: str, record: dict[str, Any]) -> None:
         return
     with project_write_lock(path):
         _save_unlocked(path, record)
+    marker = record.get(rq_bounded_admission.KEY)
+    if isinstance(marker, dict) and "live_binding_sha256" in marker:
+        from sigma.rq_live_calibration import observe_saved_live_budget
+
+        observe_saved_live_budget(record)
 
 
 def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str, Any]) -> None:
@@ -8080,6 +8085,8 @@ async def preview_bounded_arm(
     strategy_ids: list[str] | None = None,
     expected_limits: dict[str, Any] | None = None,
     total_output_token_limit: int | None = None,
+    historical_restore_receipt: dict[str, Any] | None = None,
+    expected_restore_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Construct the real queued admission without claiming, saving or dispatching.
 
@@ -8108,6 +8115,9 @@ async def preview_bounded_arm(
         expected_limits=expected_limits,
         strategy_ids=strategy_ids,
         session_settings=session_settings,
+        _bounded_historical_restore=(historical_restore_receipt, expected_restore_sha256)
+        if historical_restore_receipt is not None or expected_restore_sha256 is not None
+        else None,
         _bounded_preview={
             "session_id": session_id,
             "model": model,
@@ -8136,11 +8146,15 @@ async def start_session(
     matched_arm_slot: str | None = None,
     *,
     _bounded_preview: dict[str, Any] | None = None,
+    _bounded_queued_capture: Callable[[dict[str, Any]], None] | None = None,
+    _bounded_historical_restore: tuple[dict[str, Any] | None, str | None] | None = None,
 ) -> dict[str, Any]:
     from sigma import project_collaboration
     from sigma.memory_guard import require_capacity
 
     preview_only = _bounded_preview is not None
+    if _bounded_queued_capture is not None and (preview_only or matched_arm_slot is None):
+        raise ProjectError("Queued capture is reserved for an explicit live bounded slot")
     if preview_only and matched_arm_slot is not None:
         raise ProjectError("A bounded preview cannot claim a registered slot")
     if not preview_only:
@@ -8225,16 +8239,48 @@ async def start_session(
     if view.project.id != expected_project_id:
         raise ProjectError("Project changed; reopen it before starting research")
     selected_ids = list(dict.fromkeys(strategy_ids or [strategy_id]))
+
     # Reuse the admission snapshot for idempotency and frozen methodology
     # discovery. The later locked read still checks the authoritative records.
-    initial_records = await asyncio.to_thread(_all, view.path)
-    if arm_marker is not None and initial_records and preview_only:
+    def historical_records() -> list[dict[str, Any]]:
+        if _bounded_historical_restore is None:
+            raise ProjectError("Historical restore receipt is missing")
+        receipt, expected = _bounded_historical_restore
+        if not isinstance(receipt, dict) or not isinstance(expected, str):
+            raise ProjectError("Historical restore receipt or independent digest is invalid")
+        from sigma.rq_historical_restore import verify_historical_restore
+
+        records, unavailable = read_session_snapshot(view.path)
+        if unavailable:
+            raise ProjectError("Historical session inventory is incomplete")
+        verify_historical_restore(view.path, receipt, expected, records)
+        records.sort(key=lambda row: row.get("created_at", ""), reverse=True)
+        return records
+
+    if _bounded_historical_restore is not None:
+        if not preview_only:
+            if arm_marker is None or "live_binding_sha256" not in arm_marker:
+                raise ProjectError("Historical restore requires an explicit live slot or preview")
+            from sigma.rq_live_calibration import validate_live_restore_context
+
+            validate_live_restore_context(arm_marker, _bounded_historical_restore)
+        initial_records = await asyncio.to_thread(historical_records)
+    else:
+        initial_records = await asyncio.to_thread(_all, view.path)
+    if (
+        arm_marker is not None
+        and initial_records
+        and preview_only
+        and _bounded_historical_restore is None
+    ):
         raise ProjectError("Bounded preview requires an isolated single-session project")
     existing = next(
         (record for record in initial_records if record.get("idempotency_key") == idempotency_key),
         None,
     )
     if existing is not None:
+        if preview_only or _bounded_historical_restore is not None:
+            raise ProjectError("Historical or preview idempotency key must be unused")
         if (
             existing.get("project_id") != expected_project_id
             or existing.get("strategy_id") != strategy_id
@@ -8371,7 +8417,9 @@ async def start_session(
                     "model_calls": 2 * turn_limit,
                 }
             runtime_limits = _effective_limits(limits)
-            records = _all(view.path)
+            records = (
+                historical_records() if _bounded_historical_restore is not None else _all(view.path)
+            )
             existing = next(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
             )
@@ -8387,16 +8435,28 @@ async def start_session(
                     raise ProjectError(
                         "Idempotency key is already bound to a different research request"
                     )
-                if preview_only:
-                    raise ProjectError("Bounded preview requires an unused project")
+                if preview_only or _bounded_historical_restore is not None:
+                    raise ProjectError("Historical or preview idempotency key must be unused")
                 if arm_marker is not None:
                     rq_bounded_admission.validate_saved_arm(
                         existing, view.path, check_deadline=False
                     )
                 return _public(_recover(existing))
-            if arm_marker is not None and records:
+            if arm_marker is not None and records and _bounded_historical_restore is None:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
-            active = [_recover(r) for r in records]
+            if (
+                arm_marker is not None
+                and "live_binding_sha256" in arm_marker
+                and _bounded_historical_restore is None
+            ):
+                raise ProjectError(
+                    "Live historical calibration requires a verified restore receipt"
+                )
+            # Restored histories were independently checked as terminal and
+            # complete; do not recover or mutate them during preview/admission.
+            active = (
+                [] if _bounded_historical_restore is not None else [_recover(r) for r in records]
+            )
             active = [r for r in active if r["status"] in {"queued", "running"}]
             # Resource concurrency is enforced at worker dispatch, not at
             # admission. Independent collaborators get durable queue records
@@ -8659,6 +8719,12 @@ async def start_session(
                 record["id"],
                 record["strategy_ids"],
                 diagnostics=cloud_research.billing_enabled(),
+                historical_records=records if _bounded_historical_restore is not None else None,
+                historical_restore_receipt=(
+                    _bounded_historical_restore[0]
+                    if _bounded_historical_restore is not None
+                    else None
+                ),
                 legacy_wire=record.get("obligation_lifecycle_version") != 1,
                 attention_snapshot=(
                     attention_version in ATTENTION_VERSIONS
@@ -8829,6 +8895,7 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
+                historical_records=records if _bounded_historical_restore is not None else None,
                 query=(
                     str(record.get("problem", ""))
                     if record.get("research_context_version") == 3
@@ -8850,7 +8917,11 @@ async def start_session(
                 record["prior_session_failures"],
                 record["prior_session_failures_omitted"],
                 record["prior_session_failure_omitted_attempt_ids"],
-            ) = _prior_session_failures_index(view.path, record["id"])
+            ) = _prior_session_failures_index(
+                view.path,
+                record["id"],
+                historical_records=records if _bounded_historical_restore is not None else None,
+            )
             if arm_marker is not None:
                 record["deadline_at"] = arm_marker["deadline_at"]
                 record["matched_arm_initial_questions"] = [
@@ -8860,6 +8931,14 @@ async def start_session(
                 if preview_only:
                     return deepcopy(record)
                 rq_bounded_admission.validate_record(arm_marker, record, view.path)
+                if "live_binding_sha256" in arm_marker:
+                    from sigma.rq_live_calibration import validate_live_queued
+
+                    if _bounded_queued_capture is None:
+                        raise ProjectError("Live arm requires atomic queued capture")
+                    validate_live_queued(arm_marker, record)
+                elif _bounded_queued_capture is not None:
+                    raise ProjectError("Mock bounded arm cannot use live queued capture")
                 rq_bounded_admission.claim_arm(arm_marker)
                 rq_bounded_admission.validate_credential(
                     arm_marker, credential["token"], credential["identity"]
@@ -8873,6 +8952,11 @@ async def start_session(
                 except cloud_research.CloudResearchUnavailable as exc:
                     raise ProjectError(str(exc)) from exc
             _save(view.path, record)
+            if _bounded_queued_capture is not None:
+                # Capture the actual saved queued record while admission locks
+                # still exclude all worker progress. Failure leaves the claim
+                # consumed and prevents creation of the worker task.
+                _bounded_queued_capture(_read(view.path, record["id"]))
             if reservation is not None:
                 project_collaboration.note_execution_artifact_author(
                     view.path, "session", record["id"], record["id"]
@@ -10183,6 +10267,12 @@ async def _call_provider(
             timeout_seconds = min(timeout_seconds, _call_timeout_seconds(latest))
             if timeout_seconds <= 0:
                 raise ProjectError("Bounded arm deadline expired before role transport")
+            if "live_binding_sha256" in arm_marker:
+                from sigma.rq_live_calibration import gate_live_dispatch
+
+                if not isinstance(step_id, str):
+                    raise ProjectError("Live role reservation identity is missing")
+                gate_live_dispatch(latest, step_id)
         except ProjectError as exc:
             raise rq_bounded_admission.BoundedDispatchDenied(str(exc)) from exc
         personal_raw = None
@@ -10224,6 +10314,12 @@ async def _call_provider(
                     _sponsor_inference_diagnostic(record, "response_overflow")
                     raise ProjectError("Research provider transport exceeded the 8 MB safety bound")
             body = bytes(collected)
+            if arm_marker is not None and "live_binding_sha256" in arm_marker:
+                from sigma.rq_live_calibration import capture_live_receipt
+
+                if not isinstance(step_id, str):
+                    raise ProjectError("Live role receipt identity is missing")
+                capture_live_receipt(step_id, body, response.status_code)
             if response.status_code != 200:
                 try:
                     error_data = json.loads(body)
@@ -15959,6 +16055,18 @@ async def _portfolio_role_call(
         from sigma.research_curation_port import CurationPort
         from sigma.research_curation_service import service_optional_curation
 
+        def validate_curation_wire(
+            record: dict[str, Any], call_id: str, wire: bytes, cap: int
+        ) -> None:
+            rq_bounded_admission.validate_wire_reservation(
+                record, call_id, wire, cap, purpose="obligation_curation"
+            )
+            marker = record.get(rq_bounded_admission.KEY)
+            if isinstance(marker, dict) and "live_binding_sha256" in marker:
+                from sigma.rq_live_calibration import deny_live_curation
+
+                deny_live_curation(record)
+
         port = CurationPort(
             read=_read,
             save=_save,
@@ -15984,11 +16092,7 @@ async def _portfolio_role_call(
             refresh_accounting=_refresh_token_accounting,
             validate_arm=rq_bounded_admission.validate_saved_arm,
             validate_arm_credential=rq_bounded_admission.validate_credential,
-            validate_arm_wire=lambda record, call_id, wire, cap: (
-                rq_bounded_admission.validate_wire_reservation(
-                    record, call_id, wire, cap, purpose="obligation_curation"
-                )
-            ),
+            validate_arm_wire=validate_curation_wire,
         )
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
     tools = (
@@ -19471,6 +19575,10 @@ async def _portfolio_supervisor_call(
                 # A failed checkpoint write cannot authorize transport.
                 _save(path, record)
                 transport_fenced = True
+                if arm_marker is not None and "live_binding_sha256" in arm_marker:
+                    from sigma.rq_live_calibration import gate_live_dispatch
+
+                    gate_live_dispatch(record, call_id)
 
         try:
             if reserved_wire is None:
@@ -20197,6 +20305,7 @@ def _prior_session_findings_index(
     strategy_ids: list[str] | None = None,
     obligation_source_ids: set[str] | None = None,
     query: str = "",
+    historical_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -20206,7 +20315,7 @@ def _prior_session_findings_index(
     # artifacts remain available in their original session records.
     previous = [
         item
-        for item in _all(project_path)
+        for item in (historical_records if historical_records is not None else _all(project_path))
         if item.get("id") != current_session_id
         and item.get("status") not in {"queued", "running"}
         and isinstance(item.get("artifacts"), list)
@@ -20371,6 +20480,8 @@ def _prior_session_obligations_index(
     diagnostics: bool = False,
     legacy_wire: bool = False,
     attention_snapshot: bool = False,
+    historical_records: list[dict[str, Any]] | None = None,
+    historical_restore_receipt: dict[str, Any] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -20380,6 +20491,10 @@ def _prior_session_obligations_index(
     dict[str, list[dict[str, str]]],
 ]:
     """Freeze scoped unresolved obligations from completed history for this session."""
+    if historical_records is not None and legacy_wire:
+        raise ProjectError("Historical restore requires read-only lifecycle identity")
+    if historical_restore_receipt is not None and historical_records is None:
+        raise ProjectError("Historical alias projection requires verified read-only records")
     attention_snapshot = attention_snapshot and not legacy_wire
     count_limit = (
         MAX_ATTENTION_PRIOR_OBLIGATIONS_PER_STRATEGY
@@ -20405,7 +20520,7 @@ def _prior_session_obligations_index(
     max_reference_bytes = 0
     sessions = [
         item
-        for item in _all(project_path)
+        for item in (historical_records if historical_records is not None else _all(project_path))
         if item.get("id") != current_session_id
         and item.get("status") not in {"queued", "running"}
         and isinstance(item.get("artifacts"), list)
@@ -20429,6 +20544,7 @@ def _prior_session_obligations_index(
             strategy_id=strategy_id,
             unbounded_for_admission=True,
             identity_path=project_path,
+            read_only_identity=historical_records is not None,
             legacy_wire=legacy_wire,
             accepted_steps=None if legacy_wire else _session_obligation_steps(sessions),
         )
@@ -20522,6 +20638,12 @@ def _prior_session_obligations_index(
                 "basis_step_ids": obligation.get("basis_step_ids", []),
                 "rationale": obligation.get("rationale", ""),
             }
+            if historical_restore_receipt is not None:
+                from sigma.rq_historical_restore import original_obligation_aliases
+
+                compact["alias_ids"] = original_obligation_aliases(
+                    compact, historical_restore_receipt
+                )
             if legacy_wire:
                 for key in (
                     "equivalence_key",
@@ -20656,14 +20778,17 @@ def _prior_session_failures(
 
 
 def _prior_session_failures_index(
-    project_path: Any, current_session_id: Any
+    project_path: Any,
+    current_session_id: Any,
+    *,
+    historical_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """Return a bounded, metadata-only index of earlier failed model attempts."""
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
     failures: list[dict[str, Any]] = []
     all_failures: list[dict[str, Any]] = []
-    for session in _all(project_path):
+    for session in historical_records if historical_records is not None else _all(project_path):
         if session.get("id") == current_session_id or session.get("status") in {
             "queued",
             "running",

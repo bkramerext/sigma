@@ -107,7 +107,11 @@ def _path(value: Any) -> str:
 
 def validate_marker(marker: Any) -> dict[str, Any]:
     """Validate structure and content identity; this alone is not admission."""
-    if not isinstance(marker, dict) or set(marker) != _FIELDS or marker.get("version") != VERSION:
+    if (
+        not isinstance(marker, dict)
+        or set(marker) not in (_FIELDS, _FIELDS | {"live_binding_sha256", "live_history_sha256"})
+        or marker.get("version") != VERSION
+    ):
         raise ProjectError("Invalid bounded arm marker")
     if not all(
         _uuid(marker[key]) for key in ("slot_id", "project_id", "session_id", "idempotency_key")
@@ -126,6 +130,10 @@ def validate_marker(marker: Any) -> dict[str, Any]:
         )
     ):
         raise ProjectError("Invalid bounded arm digest")
+    if "live_binding_sha256" in marker and not all(
+        _hex(marker[key]) for key in ("live_binding_sha256", "live_history_sha256")
+    ):
+        raise ProjectError("Invalid live calibration binding digest")
     _path(marker["project_path"])
     _deadline(marker["deadline_at"])
     if marker["mode"] != "api_key" or marker["funding_source"] != "api_key":
@@ -275,6 +283,7 @@ def register_arm(marker: dict[str, Any], *, credential_digest: str) -> None:
     One project identity and canonical path per arm; no overwrite or reset.
     """
     marker = validate_marker(marker)
+    _require_live_context(marker)
     if _deadline(marker["deadline_at"]) <= datetime.now(UTC):
         raise ProjectError("Bounded arm deadline has expired")
     if not _hex(credential_digest) or not Path(marker["project_path"]).exists():
@@ -318,6 +327,7 @@ def registered_arm(path: str, project_id: str) -> dict[str, Any] | None:
 def claim_arm(marker: dict[str, Any]) -> None:
     """Consume an exact registered slot durably before any external dispatch."""
     marker = validate_marker(marker)
+    _require_live_context(marker)
     if _deadline(marker["deadline_at"]) <= datetime.now(UTC):
         raise ProjectError("Bounded arm deadline has expired")
     with _locked_registry() as directory:
@@ -381,6 +391,35 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
     )
 
 
+def live_history_controls_digest(record: dict[str, Any]) -> str:
+    """Bind complete history extraction and original question provenance for live arms."""
+    return freeze(
+        {
+            **{
+                key: record.get(key)
+                for key in (
+                    "prior_session_findings_omitted",
+                    "prior_session_findings_omitted_source_ids",
+                    "prior_session_obligations_omitted",
+                    "prior_session_obligation_omitted_ids",
+                    "prior_session_obligation_omitted_by_strategy",
+                    "prior_session_obligation_omitted_ids_by_strategy",
+                    "prior_session_failures_omitted",
+                    "prior_session_failure_omitted_attempt_ids",
+                    "initial_question_source",
+                )
+            },
+            "strategy_question_sources": [
+                {
+                    "strategy_id": row.get("strategy_id"),
+                    "source": row.get("initial_question_source"),
+                }
+                for row in record.get("strategy_runs", [])
+            ],
+        }
+    )
+
+
 def validate_credential(
     marker: dict[str, Any], token: str, identity: str, *, require_claim: bool = True
 ) -> None:
@@ -431,6 +470,10 @@ def validate_record(marker: dict[str, Any], record: dict[str, Any], path: str) -
         or admission_controls_digest(record) != marker["controls_digest"]
     ):
         raise ProjectError("Bounded arm saved execution policy changed")
+    if "live_history_sha256" in marker and (
+        live_history_controls_digest(record) != marker["live_history_sha256"]
+    ):
+        raise ProjectError("Bounded live history or question provenance changed")
     questions = record.get("matched_arm_initial_questions")
     runs = record.get("strategy_runs")
     if (
@@ -489,6 +532,8 @@ def validate_saved_arm(
 ) -> dict[str, Any]:
     """Positive validation at resume and dispatch, not a permission from a key."""
     marker = validate_marker(record.get(KEY))
+    if check_deadline:
+        _require_live_context(marker)
     with _locked_registry() as directory:
         if directory is None:
             raise ProjectError("Bounded arm registry unavailable")
@@ -541,7 +586,15 @@ def start_registration(path: str, project_id: str, slot: str | None) -> dict[str
         return None
     if marker is None or marker["slot_id"] != slot:
         raise ProjectError("Explicit registered bounded arm slot is required")
+    _require_live_context(marker)
     return marker
+
+
+def _require_live_context(marker: dict[str, Any]) -> None:
+    if "live_binding_sha256" in marker:
+        from sigma.rq_live_calibration import require_live_context
+
+        require_live_context(marker)
 
 
 def require_integrated_ports() -> None:
@@ -598,7 +651,11 @@ def validate_wire_reservation(
 
 
 def marker_from_preview(
-    record: dict[str, Any], *, slot_id: str, manifest_digest: str
+    record: dict[str, Any],
+    *,
+    slot_id: str,
+    manifest_digest: str,
+    live_binding_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Freeze a reviewed, provider-free production preview for a distinct slot.
 
@@ -641,6 +698,14 @@ def marker_from_preview(
             "session_id": record["id"],
             "slot_id": slot_id,
             "manifest_digest": manifest_digest,
+            **(
+                {
+                    "live_binding_sha256": live_binding_sha256,
+                    "live_history_sha256": live_history_controls_digest(record),
+                }
+                if live_binding_sha256 is not None
+                else {}
+            ),
             "source_digest": record["research_method_sources"]["sha256"],
             "settings_digest": freeze({"settings": record["session_settings"]}),
             "controls_digest": admission_controls_digest(record),
