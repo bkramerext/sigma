@@ -1159,6 +1159,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         terminal = json.loads((directory / "terminal.json").read_bytes())
                         ledger = terminal["hard_budget_ledger"]
+                        self._assert_independent_wire_binding(terminal)
                     self.assertFalse(
                         completed_state["stopped"],
                         {
@@ -1230,6 +1231,82 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 result_digests,
                 observed_wires,
             )
+
+    def _assert_independent_wire_binding(self, terminal):
+        import base64
+        import zlib
+
+        from sigma.rq_matched_runs import _retrieval_wire_counts, _wire_diagnostics
+
+        limit = terminal["hard_budget_ledger"]["output_tokens_per_call"]
+        original = _wire_diagnostics(terminal, limit)
+        self.assertEqual(original["role_context_attempts_parsed"], 2)
+        self.assertFalse(original["request_ledger_hash_contradiction_ids"])
+        self.assertFalse(original["request_ledger_hash_missing_ids"])
+        self.assertIsNotNone(terminal.get("matched_arm_admission"))
+        step = next(row for row in terminal["steps"] if row["role"] == "investigator")
+        identifier = step["id"]
+        for variant in ("tampered", "missing_hash", "missing_audit"):
+            changed = deepcopy(terminal)
+            target = next(row for row in changed["steps"] if row["id"] == identifier)
+            reservation = next(
+                row for row in changed["hard_budget_ledger"]["calls"] if row["call_id"] == identifier
+            )
+            audit = target["provider_input_audit"]
+            self.assertEqual(audit["request_body_sha256"], reservation["request_body_sha256"])
+            if variant == "tampered":
+                original_bytes = zlib.decompress(base64.b64decode(audit["request_body_compressed"]))
+                # A same-size, internally rehashed request audit is not the
+                # independently reserved request. Keep valid JSON and length.
+                modified = original_bytes.replace(b"gpt-6.1-sol", b"gpt-6.1-sox", 1)
+                self.assertNotEqual(modified, original_bytes)
+                self.assertEqual(len(modified), len(original_bytes))
+                self.assertIsInstance(json.loads(modified), dict)
+                audit["request_body_sha256"] = hashlib.sha256(modified).hexdigest()
+                audit["request_body_compressed"] = base64.b64encode(zlib.compress(modified)).decode(
+                    "ascii"
+                )
+            elif variant == "missing_hash":
+                reservation.pop("request_body_sha256")
+            else:
+                target.pop("provider_input_audit")
+            diagnostics = _wire_diagnostics(changed, limit)
+            self.assertEqual(diagnostics["role_context_attempts_parsed"], 1)
+            self.assertIsNone(diagnostics["role_context_bytes"])
+            self.assertIn(identifier, diagnostics["unverified_dispatch_output_cap_ids"])
+            self.assertFalse(diagnostics["retrieval_outcome_occurrences_complete"])
+            self.assertIsNone(diagnostics["attention_projection_counts"])
+            if variant == "tampered":
+                self.assertIn(identifier, diagnostics["request_ledger_hash_contradiction_ids"])
+            elif variant == "missing_hash":
+                self.assertIn(identifier, diagnostics["request_ledger_hash_missing_ids"])
+
+        # Production transport contexts are asserted independently below;
+        # these malformed/legacy controls isolate completeness semantics.
+        self.assertEqual(_retrieval_wire_counts({}), (Counter(), False, Counter(), False, 0))
+        self.assertEqual(
+            _retrieval_wire_counts({"context_retrieval_results": []}),
+            (Counter(), True, Counter(), True, 0),
+        )
+        mixed = {
+            "context_retrieval_results": [
+                {"status": "available", "dependency_outcome": "delivered"},
+                {"status": "selected_for_dispatch"},
+                {"status": "omitted_dispatch_budget", "dependency_outcome": "budget_or_size"},
+                {"status": "private unexpected label", "dependency_outcome": "private text"},
+                None,
+            ]
+        }
+        self.assertEqual(
+            _retrieval_wire_counts(mixed),
+            (
+                Counter({"delivered": 1, "budget_or_size": 1}),
+                False,
+                Counter({"available": 1, "selected_for_dispatch": 1, "omitted_dispatch_budget": 1}),
+                False,
+                1,
+            ),
+        )
 
     def _exercise_independent_review(
         self, root, protocol, plan, review_plan, auth_sha, result_digests, observed_wires
