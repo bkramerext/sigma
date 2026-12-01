@@ -516,6 +516,7 @@ def _evaluate_review(
     }
 
 
+
 def _validity(review: Record, evidence: set[str]) -> bool | None:
     """Explicit independent judgment, separate from number of advances."""
     value = review["validity"]

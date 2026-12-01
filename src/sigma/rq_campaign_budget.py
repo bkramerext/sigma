@@ -618,7 +618,11 @@ def observe_slot_ledger(
         claim = _active_claim(state, slot_id, binding_sha256)
         try:
             _checkpoint(claim, ledger)
-            if _exceeded(ledger) or ledger.get("blocked_reason"):
+            if (
+                _exceeded(ledger)
+                or ledger.get("blocked_reason")
+                or any(row["status"].startswith("unknown") for row in ledger["calls"])
+            ):
                 state["stopped"] = True
             else:
                 _validate_strict_calls(ledger)
@@ -652,7 +656,12 @@ def check_slot_dispatch(
         claim = _active_claim(state, slot_id, binding_sha256)
         _require(not state["stopped"], "Campaign dispatch fenced")
         try:
-            _require(not _exceeded(ledger) and not ledger.get("blocked_reason"), "Ledger fenced")
+            _require(
+                not _exceeded(ledger)
+                and not ledger.get("blocked_reason")
+                and not any(row["status"].startswith("unknown") for row in ledger["calls"]),
+                "Ledger fenced",
+            )
             _validate_strict_calls(ledger)
             _require(slot["kind"] != "review", "Model reviewer transport is not supported")
             _checkpoint(claim, ledger)
@@ -756,15 +765,27 @@ def _receipt_accounting(
     held = [row for row in rows.values() if row["status"] not in {"settled", "rejected"}]
     known = sum(row["input_tokens"] + row["output_tokens"] for row in settled)
     known_cost = sum(row["cost_bound_usd"] for row in settled)
-    held_cost = sum(row["cost_bound_usd"] for row in held)
+    held_tokens = 0
+    held_cost = 0.0
+    for row in held:
+        inp, out = row["input_token_bound"], row["output_token_reservation"]
+        capture = captures.get(row["call_id"])
+        usage = capture.get("usage") if isinstance(capture, dict) else None
+        if isinstance(usage, dict):
+            # A response can report an overrun before authoritative settlement
+            # fails. Do not charge it twice or release the original reservation.
+            inp = max(inp, usage["input_tokens"])
+            out = max(out, usage["output_tokens"])
+        minimum = _cost_bound(ledger, inp, out)
+        _require(_finite_amount(minimum), "Unrepresentable captured held liability")
+        held_tokens += inp + out
+        held_cost += max(row["cost_bound_usd"], minimum)
     complete = bool(rows) and len(captured) == len(settled) == len(rows)
     return {
         "calls": len(rows),
         "known_tokens": known,
         "known_equivalent_cost_usd": round(known_cost, 9),
-        "held_tokens": sum(
-            row["input_token_bound"] + row["output_token_reservation"] for row in held
-        ),
+        "held_tokens": held_tokens,
         "held_equivalent_cost_usd": round(held_cost, 9),
         "captured_http_responses": len(captures),
         "settled_receipts": len(captured),

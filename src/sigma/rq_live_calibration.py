@@ -38,7 +38,7 @@ from sigma.research_budget import (
     settle_after_response,
 )
 from sigma.rq_architecture_profiles import profiles
-from sigma.rq_benchmarks import freeze
+from sigma.rq_benchmarks import RUBRIC_VERSION, freeze
 from sigma.rq_matched_runs import expected_verification_versions
 
 Record = dict[str, Any]
@@ -99,6 +99,16 @@ def _verify_profile(arm: str, record: Record, expected_version: str | None) -> N
             and config.get("repeat_matching") == 1,
             "Changed adaptive thresholds or repeat matching revision",
         )
+
+
+def _verify_case_input(case: Record, starting: Record) -> None:
+    """Reject a case whose declared objective or rubric differs from actual inputs."""
+    _require(
+        case["objective"] == starting["objective"]
+        and case["rubric"] == RUBRIC_VERSION
+        and case["starting_state_sha256"] == freeze(starting),
+        "Case objective, rubric or starting input differs",
+    )
 
 
 def _matched_controls(record: Record, restore: Record) -> str:
@@ -383,6 +393,10 @@ def validate_live_binding(
         reviewer_seed=reviewer_seed,
         slot_id=binding["slot_id"],
         observed_commitments=observed,
+    )
+    _verify_case_input(
+        cases[slot["case_key"]],
+        _logical_starting(history_projection["starting_input"], restore_receipt),
     )
     rebuilt = freeze_live_binding(
         slot,
@@ -1267,6 +1281,8 @@ def bind_terminal_live_result(
     )
     starting = _logical_starting(projection["starting_input"], restore)
     _require(freeze(starting) == binding["starting_state_sha256"], "Changed logical starting state")
+    slot = next(row for row in artifacts["protocol"]["slots"] if row["slot_id"] == directory.name)
+    _verify_case_input(artifacts["cases"][slot["case_key"]], starting)
     common_files = {"binding.json", "restore.json", "history.json", "history-inventory.json"}
     paired = binding["arm"] != "unaided_single_model"
     if paired:

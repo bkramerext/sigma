@@ -666,7 +666,8 @@ class CampaignTests(unittest.TestCase):
         campaign.observe_slot_ledger(*self.args(1, ledger))
         held = ledger["calls"][1]["cost_bound_usd"]
         held_tokens = (
-            ledger["calls"][1]["input_token_bound"] + ledger["calls"][1]["output_token_reservation"]
+            ledger["calls"][1]["input_token_bound"]
+            + ledger["calls"][1]["output_token_reservation"]
         )
         mark_unknown(ledger, call_id="unknown")
         campaign.observe_slot_ledger(*self.args(1, ledger))
@@ -685,6 +686,41 @@ class CampaignTests(unittest.TestCase):
         self.assertIsNone(treatment["equivalent_cost_usd"])
         self.assertIsNone(report["groups"]["review"]["equivalent_cost_usd"])
         self.assertTrue(report["stopped"])
+
+    def test_unsettled_captured_overrun_retains_larger_liability(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        self.reserve(ledger, "overrun")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="overrun")
+        row = ledger["calls"][0]
+        inp = row["input_token_bound"] + 10
+        out = row["output_token_reservation"] + 2
+        raw = json.dumps(
+            {"id": "overrun", "usage": {"input_tokens": inp, "output_tokens": out}}
+        ).encode()
+        self.capture(1, "overrun", raw)
+        mark_unknown(ledger, call_id="overrun")
+        result = campaign.reconcile_slot(*self.args(1, ledger), [])
+        self.assertEqual(result["known_tokens"], 0)
+        self.assertEqual(result["held_tokens"], inp + out)
+        self.assertEqual(
+            result["held_equivalent_cost_usd"], round((inp + 2 * out) / 1_000_000, 9)
+        )
+        self.assertIsNone(result["reported_tokens"])
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+
+    def test_unknown_even_without_blocked_reason_fences_campaign(self):
+        ledger = self.ledger()
+        campaign.claim_slot(*self.args(1, ledger))
+        self.reserve(ledger, "unknown")
+        campaign.check_slot_dispatch(*self.args(1, ledger), call_id="unknown")
+        self.reserve(ledger, "sibling", concurrent=True)
+        mark_unknown(ledger, call_id="unknown")
+        ledger["blocked_reason"] = None
+        campaign.observe_slot_ledger(*self.args(1, ledger))
+        self.assertTrue(campaign.campaign_report(self.path, self.plan, self.digest)["stopped"])
+        with self.assertRaises(BudgetExceeded):
+            campaign.check_slot_dispatch(*self.args(1, ledger), call_id="sibling")
 
     def test_binding_and_ledger_drift(self):
         ledger = self.ledger()

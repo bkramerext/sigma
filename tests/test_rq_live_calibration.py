@@ -34,7 +34,8 @@ from sigma.research_budget import (
     settle_after_response,
 )
 from sigma.rq_architecture_profiles import profiles
-from sigma.rq_benchmarks import freeze
+from sigma.rq_benchmarks import RUBRIC_VERSION, freeze
+from sigma.rq_matched_comparator import scientific_starting_input
 
 
 class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
@@ -98,6 +99,22 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     total_output_token_limit=12_000,
                 )
                 live._verify_profile("paired_control", preview, None)
+                starting = scientific_starting_input(preview)
+                case = {
+                    "objective": preview["problem"],
+                    "rubric": RUBRIC_VERSION,
+                    "starting_state_sha256": freeze(starting),
+                }
+                live._verify_case_input(case, starting)
+                for changed_case in (
+                    {**case, "objective": "Unmatched objective"},
+                    {**case, "rubric": "unregistered-rubric"},
+                    {**case, "starting_state_sha256": "0" * 64},
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, "Case objective, rubric or starting input"
+                    ):
+                        live._verify_case_input(changed_case, starting)
                 with self.assertRaisesRegex(ValueError, "Saved research policy"):
                     live._verify_profile("iteration", preview, None)
                 with self.assertRaisesRegex(ValueError, "verification dependency"):

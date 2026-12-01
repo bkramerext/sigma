@@ -518,6 +518,7 @@ def exercise_actual_live_review_packet(test, directory, auth_sha):
 
 def exercise_actual_live_review_roundtrip(test, root, auth_sha, protocol, review_plan, plan):
     """Run only after every actual treatment slot has settled in a success campaign."""
+    from sigma.research_budget import BudgetExceeded
     from sigma.rq_live_review import (
         VERSION,
         claim_live_review,
@@ -627,8 +628,6 @@ def exercise_actual_live_review_roundtrip(test, root, auth_sha, protocol, review
         settled = journal.read_bytes()
         test.assertEqual(read_live_review(directory, **args), result)
         test.assertEqual(journal.read_bytes(), settled)
-        from sigma.research_budget import BudgetExceeded
-
         with test.assertRaises((ValueError, BudgetExceeded)):
             import_live_review(directory, **args)
         test.assertEqual(journal.read_bytes(), settled)
