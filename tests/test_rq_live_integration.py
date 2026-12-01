@@ -27,6 +27,7 @@ from research_sessions_part1 import investigation, provider_response, skeptic, w
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import (
+    chat,
     chatgpt_auth,
     global_research_settings,
     project_bundle,
@@ -493,7 +494,26 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         response.update({"id": f"historical-fixture-{uuid4()}", "model": MODEL})
         return httpx.Response(200, json=response)
 
-    with synthetic_transport(credential, config, handler):
+    # Ordinary Supervisor uses chat's independent auth and model discovery ports.
+    # Use the real isolated preference store and synthetic discovery metadata;
+    # all three actual response requests still traverse the same mock HTTP seam.
+    with (
+        TemporaryDirectory() as auth_home,
+        patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": credential["token"], "SIGMA_AUTH_HOME": auth_home},
+        ),
+        patch.object(
+            chat,
+            "models",
+            return_value={
+                "connection": {"status": "connected"},
+                "models": [{"id": MODEL, "availability": "available"}],
+            },
+        ),
+        synthetic_transport(credential, config, handler),
+    ):
+        await chatgpt_auth.select("api_key")
         started = await sessions.start_session(
             str(path),
             strategy_id,
@@ -511,7 +531,9 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     assert isinstance(ledger, dict)
     assert ledger.get("strict_output_cap") is not True
     statuses = [row.get("status") for row in ledger["calls"]]
-    assert statuses == ["settled", "settled", "settled"], statuses
+    assert statuses == ["settled", "settled", "settled"], (
+        statuses, seen, saved.get("supervisor_reviews")
+    )
     assert seen == ["research_investigator", "research_skeptic", None], seen
     prior_id = str(uuid4())
     obligations = sessions._prior_session_obligations_index(str(path), prior_id, [strategy_id])
