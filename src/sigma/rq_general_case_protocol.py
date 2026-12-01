@@ -488,8 +488,7 @@ def summarize_reconciled_rates(
                 },
             }
         complete_pairs = all(
-            metric["complete_pairs"] == metric["planned_pairs"]
-            for metric in metrics.values()
+            metric["complete_pairs"] == metric["planned_pairs"] for metric in metrics.values()
         )
         scientific = next(row for row in report["comparisons"] if row["contrast"] == contrast)
         screen = _conditional_effect_screen(
@@ -512,7 +511,6 @@ def summarize_reconciled_rates(
         "receipt custody and live terminal verification are separate gates."
     )
     return report
-
 
 
 def _conditional_effect_screen(
@@ -568,9 +566,7 @@ def read_reconciled_case_accounting(
     )
 
 
-def _elapsed_to_supported_finding(
-    record: dict[str, Any], statuses: dict[str, str]
-) -> float | None:
+def _elapsed_to_supported_finding(record: dict[str, Any], statuses: dict[str, str]) -> float | None:
     """Use only actual saved timestamps of independently adjudicated advances."""
     try:
         start = datetime.fromisoformat(record["started_at"])
@@ -586,11 +582,7 @@ def _elapsed_to_supported_finding(
             if identifier not in supported:
                 continue
             committed = datetime.fromisoformat(finding["created_at"])
-            if (
-                identifier in times
-                or committed.tzinfo is None
-                or not start <= committed <= end
-            ):
+            if identifier in times or committed.tzinfo is None or not start <= committed <= end:
                 return None
             times[identifier] = (committed - start).total_seconds()
         return min(times.values()) if set(times) == supported else None
@@ -807,10 +799,13 @@ def read_live_scientific_report(
     or unresolved validity remains explicit. No caller-supplied scientific scores.
     """
     from sigma import rq_local_empirical as local
+    from sigma.rq_live_calibration import bind_terminal_live_result
     from sigma.rq_live_review import read_live_review, review_agreement, validate_review_allocations
 
     manifest, artifacts = local.load_authorization(
-        root, Path(__file__).resolve().parents[2], "authorization.json",
+        root,
+        Path(__file__).resolve().parents[2],
+        "authorization.json",
         expected_authorization_sha256,
     )
     local.validate_protocol(manifest, artifacts)
@@ -885,10 +880,38 @@ def read_live_scientific_report(
             and complete_positions
             and (agreement is None or agreement["adjudication_required"] is False)
         )
+        time_to_advance = None
         if usable and primary is not None:
-            # RED/INDIGO bind actual saved output and independently retained
-            # review artifacts. Current INDIGO reports unresolved validity as
-            # None; the metric layer therefore suppresses normalized rates.
+            terminal = bind_terminal_live_result(
+                root / identifier,
+                expected_result_sha256=expected_result_sha256_by_slot[identifier],
+                expected_authorization_sha256=expected_authorization_sha256,
+            )
+            if terminal["binding"] != primary["terminal_binding"]:
+                raise ValueError("Reviewed terminal evidence changed")
+            if terminal["binding"]["starting_state_sha256"] != slot["starting_state_sha256"]:
+                raise ValueError("Reviewed logical starting state differs")
+            science = primary["adjudication"]
+            if (
+                science["case_sha256"] != slot["case_sha256"]
+                or science["distinct_expert_adjudicated_advances"] != primary["advance_count"]
+                or science["adjudication_complete"] != (primary["advance_count"] is not None)
+            ):
+                raise ValueError("Review adjudication differs from bound observation")
+            if slot["arm"] != "unaided_single_model":
+                if primary["verified_review"] is None:
+                    raise ValueError("Paired review lacks actual committed evidence")
+                checked = paired_adjudication_diagnostics(
+                    artifacts["cases"][slot["case_key"]],
+                    terminal["private_output"],
+                    primary["verified_review"],
+                )
+                if checked["adjudication"] != science:
+                    raise ValueError("Changed paired adjudication")
+                if primary["validity_regression"] is False:
+                    time_to_advance = checked["time_to_first_supported_advance_seconds"]
+            elif primary["verified_review"] is not None:
+                raise ValueError("Unaided evidence cannot be represented as paired steps")
             observations.append(
                 {
                     "slot_id": identifier,
@@ -908,7 +931,7 @@ def read_live_scientific_report(
                 "complete_review_positions": complete_positions,
                 "advance_count": primary["advance_count"] if usable and primary else None,
                 "validity_regression": primary["validity_regression"] if usable and primary else None,
-                "time_to_first_supported_advance_seconds": None,
+                "time_to_first_supported_advance_seconds": time_to_advance,
                 "reviewer_identity_authenticated_here": False,
                 "human_review_fees_verified": False,
             }

@@ -25,6 +25,7 @@ import httpx
 from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
+from test_rq_local_empirical import exercise_actual_live_review_packet
 
 from sigma import (
     chat,
@@ -473,6 +474,29 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         "status": "connected",
     }
     config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
+    # Retain a real unsuccessful attempt with known usage before the accepted pair.
+    failed_requests = []
+
+    def invalid_response(_request):
+        failed_requests.append(1)
+        raw = provider_response({"invalid": "synthetic malformed scientific output"})
+        raw.update({"id": f"historical-failure-{uuid4()}", "model": MODEL})
+        return httpx.Response(200, json=raw)
+
+    with synthetic_transport(credential, config, invalid_response):
+        failed_start = await sessions.start_session(
+            str(path), strategy_id, str(uuid4()), fresh["project_id"], "api_key",
+            session_settings=SETTINGS,
+        )
+        await wait_for(path, failed_start["id"])
+        session_log.flush()
+    failed = sessions._read(str(path), failed_start["id"])
+    assert failed_requests and failed["status"] == "failed"
+    assert all(
+        row["status"] in {"settled", "rejected"}
+        for row in failed["hard_budget_ledger"]["calls"]
+    )
+    failed_attempt = next(step["id"] for step in failed["steps"] if step["status"] == "failed")
     seen: list[str | None] = []
 
     def handler(request):
@@ -482,7 +506,9 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         if name is None:
             response = provider_response(json.loads(SUPERVISOR_RESPONSE))
         elif name == "research_investigator":
-            response = provider_response(investigation(1))
+            inquiry = investigation(1)
+            inquiry["prior_session_failure_attempt_ids"] = [failed_attempt]
+            response = provider_response(inquiry)
         elif name == "research_skeptic":
             response = provider_response(skeptic(1))
         else:
@@ -547,7 +573,7 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         },
     )
     failures = sessions._prior_session_failures_index(str(path), prior_id)
-    assert findings[0] and obligations[0]
+    assert findings[0] and obligations[0] and failures[0]
     assert (findings[1], obligations[1], failures[1]) == (0, 0, 0)
     raw = project_bundle.encode(path)
     return {
@@ -1100,6 +1126,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(before_replay, journal.read_bytes())
                     self.assertEqual(len(calls), expected_count)
                     observed_wires.extend(calls)
+                    if fault:
+                        exercise_actual_live_review_packet(self, directory, auth_sha)
                 else:
                     try:
                         result = await invoke(journal, directory, validation)

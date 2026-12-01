@@ -8239,7 +8239,6 @@ async def start_session(
     if view.project.id != expected_project_id:
         raise ProjectError("Project changed; reopen it before starting research")
     selected_ids = list(dict.fromkeys(strategy_ids or [strategy_id]))
-
     # Reuse the admission snapshot for idempotency and frozen methodology
     # discovery. The later locked read still checks the authoritative records.
     def historical_records() -> list[dict[str, Any]]:

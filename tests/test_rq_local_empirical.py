@@ -482,5 +482,161 @@ class LiveReviewProjectionTests(unittest.TestCase):
             validate_review_allocations(protocol, swapped)
 
 
+def exercise_actual_live_review_packet(test, directory, auth_sha):
+    """Use BLUE's genuine transport artifacts, before the failure/collision probe."""
+    from sigma.rq_live_review import export_live_packet, rebuild_live_packet
+
+    result_sha = hashlib.sha256((directory / "result.json").read_bytes()).hexdigest()
+    kwargs = {
+        "expected_result_sha256": result_sha,
+        "expected_authorization_sha256": auth_sha,
+    }
+    journal = directory.parent / "campaign-journal.json"
+    before = journal.read_bytes()
+    envelope = rebuild_live_packet(directory, **kwargs)
+    packet = envelope["packet"]
+    digest = envelope["private_binding"]["packet_sha256"]
+    test.assertEqual(
+        export_live_packet(directory, **kwargs, independently_approved_packet_sha256=digest),
+        packet,
+    )
+    test.assertNotIn("private_binding", packet)
+    test.assertNotIn(directory.name, str(packet))
+    test.assertNotIn(str(directory.parent), str(packet))
+    test.assertTrue(packet["evidence_groups"])
+    test.assertTrue(packet["starting"]["prior_findings"])
+    test.assertTrue(packet["starting"]["prior_obligations"])
+    test.assertTrue(packet["starting"]["prior_failures"])
+    with test.assertRaises(ValueError):
+        export_live_packet(directory, **kwargs, independently_approved_packet_sha256="0" * 64)
+    with test.assertRaises(ValueError):
+        rebuild_live_packet(directory, **{**kwargs, "expected_result_sha256": "0" * 64})
+    test.assertEqual(journal.read_bytes(), before)
+    return envelope, result_sha
+
+
+def exercise_actual_live_review_roundtrip(test, root, auth_sha, protocol, review_plan, plan):
+    """Run only after every actual treatment slot has settled in a success campaign."""
+    from sigma.rq_live_review import (
+        VERSION,
+        claim_live_review,
+        import_live_review,
+        read_live_review,
+        review_agreement,
+        validate_review_allocations,
+    )
+
+    assignments = validate_review_allocations(protocol, review_plan)
+    inverse = {
+        assigned["review_slot_id"]: (slot_id, position, assigned)
+        for slot_id, rows in assignments.items()
+        for position, assigned in rows.items()
+    }
+    reviews = {}
+    journal = root / "campaign-journal.json"
+    for allocation in plan["slots"]:
+        if allocation["kind"] != "review":
+            continue
+        slot_id, position, assignment = inverse[allocation["slot_id"]]
+        directory = root / slot_id
+        envelope, result_sha = exercise_actual_live_review_packet(test, directory, auth_sha)
+        packet = envelope["packet"]
+        digest = envelope["private_binding"]["packet_sha256"]
+        args = {
+            "expected_result_sha256": result_sha,
+            "expected_authorization_sha256": auth_sha,
+            "independently_approved_packet_sha256": digest,
+            "position": position,
+        }
+        before = journal.read_bytes()
+        with test.assertRaises(ValueError):
+            claim_live_review(directory, **{**args, "independently_approved_packet_sha256": "0" * 64})
+        test.assertEqual(journal.read_bytes(), before)
+        test.assertEqual(claim_live_review(directory, **args), packet)
+        reviewer = assignment["reviewer_id"]
+        comparator = not envelope["private_binding"]["raw_evidence_ids"]
+        group_ids = packet["evidence_groups"][0]["ids"]
+        criterion = packet["criteria"][0]["id"]
+        rows = []
+        # These are synthetic review inputs for pipeline verification, not real
+        # expert evidence or a claim that the synthetic science is correct.
+        for group in packet["evidence_groups"]:
+            row = {
+                "finding_id": criterion if comparator else group["ids"][0],
+                "advance_verdict": "unknown",
+                "reviewer_id": reviewer,
+                "reviewer_kind": "human",
+                "reviewed_packet_sha256": digest,
+                "kind": "unknown",
+                "rigor": "unknown",
+                "importance": "unknown",
+                "alignment": "unknown",
+                "rationale": "Synthetic test only; no scientific judgment.",
+                "evidence_ids": group["ids"],
+            }
+            if not comparator:
+                row["advance_id"] = None
+            rows.append(row)
+        review = {
+            "version": VERSION,
+            "reviewer_id": reviewer,
+            "packet_sha256": digest,
+            "assessments": rows,
+            "validity": {
+                "verdict": "unknown",
+                "rationale": "Synthetic test only.",
+                "evidence_ids": group_ids,
+            },
+        }
+        review_name = f"{position}-review.json"
+        attestation_name = f"{position}-attestation.json"
+        write_new(directory, review_name, review)
+        raw = (directory / review_name).read_bytes()
+        review_sha = hashlib.sha256(raw).hexdigest()
+        proof = {
+            "version": "rq-human-review-zero-provider-v1",
+            "slot_id": allocation["slot_id"],
+            "binding_sha256": assignment["binding_sha256"],
+            "reviewer_id": reviewer,
+            "review_sha256": review_sha,
+            "provider_calls": 0,
+            "provider_input_tokens": 0,
+            "provider_output_tokens": 0,
+            "provider_cost_nanos": 0,
+        }
+        write_new(directory, attestation_name, proof)
+        attestation_sha = hashlib.sha256((directory / attestation_name).read_bytes()).hexdigest()
+        args.update(
+            review_name=review_name,
+            expected_review_sha256=review_sha,
+            attestation_name=attestation_name,
+            expected_attestation_sha256=attestation_sha,
+        )
+        before = journal.read_bytes()
+        with test.assertRaises(ValueError):
+            import_live_review(directory, **{**args, "expected_review_sha256": "0" * 64})
+        test.assertEqual(journal.read_bytes(), before)
+        result = import_live_review(directory, **args)
+        test.assertIsNone(result["advance_count"])
+        test.assertIsNone(result["validity_regression"])
+        test.assertFalse(result["scientific_result_accepted"])
+        test.assertEqual(result["review_accounting"]["reported_tokens"], 0)
+        settled = journal.read_bytes()
+        test.assertEqual(read_live_review(directory, **args), result)
+        test.assertEqual(journal.read_bytes(), settled)
+        from sigma.research_budget import BudgetExceeded
+
+        with test.assertRaises((ValueError, BudgetExceeded)):
+            import_live_review(directory, **args)
+        test.assertEqual(journal.read_bytes(), settled)
+        reviews.setdefault(slot_id, {})[position] = result
+    for rows in reviews.values():
+        if "secondary" in rows:
+            agreement = review_agreement(rows["primary"], rows["secondary"])
+            test.assertIsNone(agreement["agreement"])
+            test.assertTrue(agreement["adjudication_required"])
+    return reviews
+
+
 if __name__ == "__main__":
     unittest.main()

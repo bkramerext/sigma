@@ -10,7 +10,6 @@ from typing import Any
 from sigma import rq_benchmarks as rq
 from sigma import rq_experiment_packets as packets
 from sigma import rq_local_empirical as local
-from sigma.rq_matched_comparator import scientific_starting_input
 
 Record = dict[str, Any]
 VERSION = "rq-live-blind-review-v1"
@@ -80,6 +79,11 @@ _ID_FIELDS = {
     "artifact_id", "finding_id", "passage_id", "step_id", "basis_artifact_ids",
     "basis_passage_ids", "retracted_by_artifact_ids",
     "retracted_cross_strategy_source_artifact_ids", "dependency_ids", "sha256",
+    "session_id", "source_session_id", "source_artifact_ids", "selection_key",
+    "source_obligation_id", "source_strategy_id", "source_attempt_id", "source_step_id",
+    "source_session_ids", "source_step_ids", "source_attempt_ids",
+    "legacy_obligation_id", "equivalence_key", "alias_ids", "depends_on",
+    "basis_step_ids", "disposition_source_artifact_id", "prior_session_failure_attempt_ids",
 }
 _SCI_FIELDS = (
     packets._ARTIFACT_FIELDS
@@ -96,6 +100,24 @@ _SCI_FIELDS = (
         "statement", "summary", "content", "result", "kind", "relation",
         "source_readiness", "claim_status", "verification", "verdict", "rationale",
         "extract_truncated_fields", "text_complete", "sha256",
+        "version", "mode", "branch", "retrieval_summary", "retrieved", "unavailable",
+        "advisory", "selection_reason", "attempted_at", "session_number", "strategy_title",
+        "cycle", "role", "failure_kind", "attempt_status", "provider_status", "error_code",
+        "source_kind", "question_source", "source_session_number", "source_cycle",
+        "source_artifact_ids", "source_session_ids", "source_step_ids", "source_attempt_ids",
+        "sequence", "coordinator_decision", "next_question", "number", "epistemic_status",
+        "argument", "review", "disposition", "objection", "step_number", "source_field",
+        "original_in_context", "independently_verified", "scope_assumptions",
+        "first_observed_at", "last_observed_at", "kind_reason", "importance", "level",
+        "dependency_rationale", "reported_status", "justification_status",
+        "source_refs", "source_artifact_count", "source_artifact_ids_omitted_count",
+        "source_refs_omitted_count", "source_step_ids_omitted_count",
+        "basis_artifact_ids_omitted_count", "basis_step_ids_omitted_count",
+        "claim_is_conditional", "objective_status", "supporting_cycles",
+        "strategy_contribution", "contribution_rationale", "cross_strategy_relations",
+        "peer_handoff_reviews", "human_guidance_reviews", "computational_citations",
+        "assessment", "stop_reason", "model_assessment", "model_stop_reason",
+        "model_remaining_obligations", "python_code", "sage_code",
     }
 )
 # Deliberately reject path-like or UUID-like scientific prose for manual
@@ -112,7 +134,7 @@ def _opaque(seed: str, value: str) -> str:
 
 def _scientific(value: Any, blind: str, field: str = "") -> Any:
     if field in _ID_FIELDS:
-        if value is None:
+        if value is None or value == "":
             return None
         if isinstance(value, list):
             return [_scientific(item, blind, field) for item in value]
@@ -126,6 +148,18 @@ def _scientific(value: Any, blind: str, field: str = "") -> Any:
     if isinstance(value, str):
         _require(_PRIVATE_TEXT.search(value) is None)
     return value
+
+
+# Actual role output includes the fields below in addition to legacy review fields.
+# Retain scientific obligations, caveats and retractions rather than dropping them.
+_ROLE_SCIENCE = packets._ROLE_FIELDS | {
+    "claim_is_conditional", "objective_status", "supporting_cycles",
+    "strategy_contribution", "contribution_rationale", "cross_strategy_relations",
+    "retracted_cross_strategy_source_artifact_ids", "proof_obligations",
+    "remaining_obligations", "unresolved_objections", "assumptions_reviewed",
+    "solution_claim", "objective_retracted", "next_question",
+    "prior_session_failure_attempt_ids", "computational_citations",
+}
 
 
 def _comparator_text(output: Record) -> list[str]:
@@ -184,7 +218,7 @@ def _build_packet(
             withdrawn = _withdrawn(output, finding, skeptic)
             for row, identity in zip((finding, investigator, skeptic), ids, strict=True):
                 source = row if row is finding else row["output"]
-                fields = packets._ARTIFACT_FIELDS if row is finding else packets._ROLE_FIELDS
+                fields = packets._ARTIFACT_FIELDS if row is finding else _ROLE_SCIENCE
                 science = {key: item for key, item in source.items() if key in fields}
                 _require(bool(science))
                 evidence.append(
@@ -254,23 +288,18 @@ def rebuild_live_packet(
     validate_review_allocations(protocol, artifacts["review_plan"])
     slot = next(row for row in protocol["slots"] if row["slot_id"] == directory.name)
     case = artifacts["cases"][slot["case_key"]]
-    result = local._json(local.read_artifact(directory, "result.json", expected_result_sha256))
-    files = result["evidence"]["files"]
-    if slot["arm"] == "unaided_single_model":
-        request = local._json(local.read_artifact(directory, "request.json", files["request.json"]))
-        starting = local._json(request["input"].encode())
-    else:
-        queued = local._json(local.read_artifact(directory, "queued.json", files["queued.json"]))
-        starting = scientific_starting_input(queued)
-        # Match the complete historical comparator starting projection.
-        starting["approved_continuations"] = queued.get("approved_continuations")
-        starting["initial_question_provenance"] = {
-            "primary": queued.get("initial_question_source"),
-            "strategies": [
-                {"strategy_id": row["strategy_id"], "source": row.get("initial_question_source")}
-                for row in queued["strategy_runs"]
-            ],
-        }
+    starting = terminal["private_starting_input"]
+    _require(
+        rq.freeze(starting)
+        == terminal["binding"]["starting_state_sha256"]
+        == case["starting_state_sha256"]
+    )
+    _require(
+        rq.freeze({
+            "methodology": starting["research_method_sources"],
+            "uploaded": starting["uploaded_project_evidence"],
+        }) == case["source_snapshot_sha256"]
+    )
     return _build_packet(terminal, starting, case, protocol["reviewer_seed"])
 
 
@@ -678,21 +707,18 @@ def _read_or_import_live_review(
             expected_reviewer_id=assignment["reviewer_id"],
         )
     else:
-        # Read the existing authoritative claim, never claim or settle it again.
-        with campaign._locked(journal):
-            state = campaign._read(journal, manifest["campaign_sha256"], plan)
-            claim = state["claims"][assignment["review_slot_id"]]
-        accounted = claim["accounting"]
-        _require(
-            claim["terminal"] is True
-            and claim["binding_sha256"] == assignment["binding_sha256"]
-            and claim["dispatched_call_ids"] == []
-            and accounted["human_review_attestation_sha256"] == expected_attestation_sha256
-            and accounted["human_review_output_sha256"] == expected_review_sha256
-            and accounted["human_review_reviewer_id"] == assignment["reviewer_id"]
-            and accounted["reported_tokens"] == 0
-            and accounted["equivalent_cost_usd"] == 0
-            and accounted["budget_exceeded"] is False
+        accounted = campaign.read_reconciled_human_review(
+            journal,
+            plan,
+            manifest["campaign_sha256"],
+            assignment["review_slot_id"],
+            assignment["binding_sha256"],
+            ledger,
+            attestation_bytes=attestation,
+            expected_attestation_sha256=expected_attestation_sha256,
+            review_bytes=raw,
+            expected_review_sha256=expected_review_sha256,
+            expected_reviewer_id=assignment["reviewer_id"],
         )
     return {
         **evaluated,

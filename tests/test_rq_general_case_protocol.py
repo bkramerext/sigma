@@ -21,6 +21,7 @@ from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
     _elapsed_to_supported_finding,
     freeze_case_protocol,
+    paired_adjudication_diagnostics,
     read_live_campaign_diagnostics,
     read_reconciled_case_accounting,
     summarize_case_observations,
@@ -511,12 +512,8 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         self.assertEqual(
             screen(observations, accounting), "conditional_threshold_met_not_acceptance"
         )
-        self.assertEqual(
-            screen(observations[:-1], accounting), "inconclusive_missing_evidence"
-        )
-        treatment = {
-            slot["slot_id"] for slot in plan["slots"] if slot["arm"] != "paired_control"
-        }
+        self.assertEqual(screen(observations[:-1], accounting), "inconclusive_missing_evidence")
+        treatment = {slot["slot_id"] for slot in plan["slots"] if slot["arm"] != "paired_control"}
         changed = deepcopy(observations)
         for row in changed:
             if row["slot_id"] in treatment:
@@ -528,9 +525,7 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             row["validity_regression"] = False
             if row["slot_id"] not in treatment:
                 row["advance_count"] = 0
-        self.assertEqual(
-            screen(changed, accounting), "inconclusive_relative_baseline_unavailable"
-        )
+        self.assertEqual(screen(changed, accounting), "inconclusive_relative_baseline_unavailable")
         expensive = deepcopy(accounting)
         for identifier in treatment:
             expensive[identifier]["equivalent_cost_usd"] = 3.0
@@ -558,9 +553,9 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             changed["artifacts"][1]["created_at"] = timestamp
             self.assertIsNone(_elapsed_to_supported_finding(changed, statuses))
 
-
     def test_missing_terminal_roster_is_not_a_zero_scientific_result(self):
         with TemporaryDirectory() as directory:
+
             def read(digests):
                 return read_live_campaign_diagnostics(
                     Path(directory).resolve(),
@@ -582,6 +577,105 @@ class GeneralCaseProtocolTests(unittest.TestCase):
                 read({"unknown": "c" * 64})
             with self.assertRaises(ValueError):
                 read({slot["slot_id"]: "c" * 64 for slot in self.plan["slots"]})
+
+
+    def test_committed_pair_review_links_timestamp_to_existing_adjudicator(self):
+        from sigma.research_iteration import CONTRACT_VERSION
+        from sigma.rq_live_review import VERSION, _build_packet, evaluate_bound_science
+
+        investigation = {"claim": "The bound is one.", "reasoning_steps": ["Derive it."]}
+        skepticism = {"response": "The derivation supports the claim."}
+        case = self.cases["blocked"]
+        output = {
+            "id": "fixture-session",
+            "project_id": "fixture-project",
+            "strategy_ids": ["fixture-strategy"],
+            "started_at": "2026-11-30T00:00:00+00:00",
+            "updated_at": "2026-11-30T00:01:00+00:00",
+            "artifacts": [
+                {
+                    "id": "fixture-finding",
+                    "project_id": "fixture-project",
+                    "session_id": "fixture-session",
+                    "strategy_id": "fixture-strategy",
+                    "strategy_cycle": 1,
+                    "created_at": "2026-11-30T00:00:40+00:00",
+                    "claim_or_question": investigation["claim"],
+                    "investigator_output": investigation,
+                    "skeptic_output": skepticism,
+                    "iteration_checkpoint": {
+                        "contract_version": CONTRACT_VERSION,
+                        "investigator_step_id": "fixture-investigation",
+                        "skeptic_step_id": "fixture-skepticism",
+                    },
+                }
+            ],
+            "steps": [
+                {
+                    "id": identifier,
+                    "strategy_id": "fixture-strategy",
+                    "cycle": 1,
+                    "role": role,
+                    "status": "completed",
+                    "output": value,
+                }
+                for identifier, role, value in (
+                    ("fixture-investigation", "investigator", investigation),
+                    ("fixture-skepticism", "skeptic", skepticism),
+                )
+            ],
+        }
+        terminal = {
+            "binding": {
+                "version": "rq-live-terminal-review-input-v1",
+                "review_eligible": True,
+                "scientific_result_accepted": False,
+                "case_sha256": case["sha256"],
+                "output_sha256": rq.freeze({"output": output}),
+                "sha256": "b" * 64,
+            },
+            "private_output": output,
+        }
+        envelope = _build_packet(terminal, {"objective": case["objective"]}, case, 17)
+        packet = envelope["packet"]
+        group = packet["evidence_groups"][0]["ids"]
+        digest = envelope["private_binding"]["packet_sha256"]
+        review = {
+            "version": VERSION,
+            "reviewer_id": "fixture-reviewer",
+            "packet_sha256": digest,
+            "assessments": [
+                {
+                    "finding_id": group[0],
+                    "advance_id": packet["criteria"][0]["id"],
+                    "advance_verdict": "supported",
+                    "reviewer_id": "fixture-reviewer",
+                    "reviewer_kind": "human",
+                    "reviewed_packet_sha256": digest,
+                    "kind": "new",
+                    "rigor": "supported",
+                    "importance": "material",
+                    "alignment": "objective",
+                    "rationale": "Both accepted steps support the claim.",
+                    "evidence_ids": group,
+                }
+            ],
+            "validity": {
+                "verdict": "valid",
+                "rationale": "The accepted pair supports the derivation.",
+                "evidence_ids": group,
+            },
+        }
+        result = evaluate_bound_science(
+            envelope, review, "fixture-reviewer", 12, case=case, actual_output=output
+        )
+        checked = paired_adjudication_diagnostics(case, output, result["verified_review"])
+        self.assertEqual(checked["adjudication"], result["adjudication"])
+        self.assertEqual(checked["time_to_first_supported_advance_seconds"], 40)
+        changed = deepcopy(result["verified_review"])
+        changed["evaluation"]["review_observations"][0]["reviewed_case_sha256"] = "c" * 64
+        with self.assertRaises(ValueError):
+            paired_adjudication_diagnostics(case, output, changed)
 
 
 if __name__ == "__main__":
