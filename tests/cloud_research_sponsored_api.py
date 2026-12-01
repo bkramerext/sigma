@@ -479,7 +479,24 @@ def main(mode: str = "api_key") -> None:
                     if normalized:
                         assert "Accepted response (saved output differs)" in rendered
                     assert "Raw response (acceptance unverified)" not in rendered
-                    assert "Reconstructed from saved state" not in rendered
+                    # The paired path also attempts an observation-only Supervisor
+                    # review, even with steering None. The role fake has no
+                    # Supervisor transport response; preserve its failed saved row.
+                    reconstructed = [
+                        line
+                        for line in rendered.splitlines()
+                        if line.startswith("### ") and "Reconstructed from saved state" in line
+                    ]
+                    other_rows = [row for row in rows if row["role"] == "supervisor"]
+                    if normalized:
+                        assert len(other_rows) == 1, [
+                            (row["role"], row["status"]) for row in rows
+                        ]
+                        assert other_rows[0]["status"] == "failed"
+                        assert reconstructed == ["### Supervisor · Reconstructed from saved state"]
+                    else:
+                        assert not other_rows
+                        assert not reconstructed
 
                 # Preserve coverage of the historical v1 HTTP caller.
                 verify_transcript(path, session_id, 10, normalized=False)
