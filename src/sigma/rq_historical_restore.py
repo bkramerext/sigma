@@ -11,11 +11,13 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from sigma import project_bundle, project_copy
+from sigma import project_bundle, project_copy, project_transfer
 from sigma.projects import _decode as validate_project
 from sigma.projects import local_projects_root
 from sigma.rq_benchmarks import freeze
@@ -24,6 +26,43 @@ VERSION = "rq-historical-restore-v1"
 _SESSION = re.compile(r"research-sessions/([0-9a-f-]{36})\.json$")
 _CONFIGURATION = {"research-sessions/limits.json", "research-sessions/sequence.json"}
 _OBLIGATIONS = "research-sessions/obligation-ids.json"
+
+
+class HistoricalRestoreError(ValueError):
+    """Finite rejection category; never embeds source content or paths."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@contextmanager
+def restore_gate(reason: str) -> Iterator[None]:
+    try:
+        yield
+    except HistoricalRestoreError:
+        raise
+    # The private transfer/restore boundary must not expose backend details.
+    except Exception as exc:  # noqa: BLE001
+        raise HistoricalRestoreError(reason) from exc
+
+
+def decode_historical_export(raw: bytes) -> dict[str, bytes]:
+    """Use the actual bounded v4 transfer decoder; keep legacy decoding intact."""
+    with restore_gate("EXPORT_DECODER_REJECTED"):
+        payload = _json(raw)
+        if isinstance(payload, dict) and payload.get("version") == project_transfer.VERSION:
+            # Passive diagnostics are not part of the supported historical
+            # scientific restore, even if a diagnostic section is empty.
+            if "diagnostics" in payload:
+                raise HistoricalRestoreError("PRIVATE_DIAGNOSTICS_UNSUPPORTED")
+            members = project_transfer.decode_bundle(payload)
+        else:
+            members = project_bundle._decode(payload)
+    with restore_gate("PRIVATE_DIAGNOSTICS_UNSUPPORTED"):
+        if any(project_bundle.private_diagnostic_member(name) for name in members):
+            raise ValueError("Private diagnostics unsupported")
+    return members
 
 
 def _sha(raw: bytes) -> str:
@@ -39,7 +78,10 @@ def _json(raw: bytes) -> Any:
             result[key] = value
         return result
 
-    return json.loads(raw, object_pairs_hook=unique)
+    def invalid_constant(value: str) -> None:
+        raise ValueError("Invalid historical JSON constant")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
 
 
 def _canonical(value: Any) -> str:
@@ -234,107 +276,119 @@ def restore_historical_project(
     boundary, not a later project with selected findings removed.
     Unsupported transformations fail *before* publishing the new project.
     """
-    path = _private_path(destination)
-    if os.path.lexists(path) or _sha(bundle_bytes) != expected_bundle_sha256:
-        raise ValueError("Historical export digest differs or destination already exists")
-    members = project_bundle._decode(_json(bundle_bytes))
-    if any(project_bundle.private_diagnostic_member(name) for name in members):
-        raise ValueError("Private diagnostic transfer requires a separately validated path")
-    project_bundle.reject_matched_arm_publication(members)
-    original = _json(members["project.json"])
-    validate_project(original)
-    old_rows = _sessions(members)
-    paths = {row["project_path"] for row in old_rows.values()}
-    if len(paths) != 1 or str(path) in paths:
-        raise ValueError("Historical project path inventory is ambiguous")
-    old_path = next(iter(paths))
-    new_project_id = str(uuid4())
-    session_ids: dict[str, str] = {}
-    prepared_members = dict(members)
-    prepared_members["project.json"] = json.dumps(
-        {**original, "id": new_project_id}, ensure_ascii=False
-    ).encode()
-    prepared = project_copy.rebase_copy(
-        project_bundle.stored_bundle(prepared_members),
-        source_id=original["id"],
-        new_id=new_project_id,
-        source_path=old_path,
-        destination_path=str(path),
-        session_ids_out=session_ids,
-    )
-    copied = project_bundle._decode(prepared)
-    copied_rows = _sessions(copied)
-    if set(session_ids) != set(old_rows) or set(session_ids.values()) != set(copied_rows):
-        raise ValueError("Historical copy did not preserve the complete session roster")
-    mapping = {
-        original["id"]: new_project_id,
-        old_path: str(path),
-        **session_ids,
-        **{
-            row["idempotency_key"]: copied_rows[session_ids[identifier]]["idempotency_key"]
-            for identifier, row in old_rows.items()
-        },
-        **{
-            f"research-sessions/{old}.json": f"research-sessions/{new}.json"
-            for old, new in session_ids.items()
-        },
-    }
-    if len(mapping) != 2 + 3 * len(old_rows) or len(set(mapping.values())) != len(mapping):
-        raise ValueError("Ambiguous historical identity correspondence")
-    expected_names = {mapping.get(name, name) for name in members}
-    if len(expected_names) != len(members) or expected_names != set(copied):
-        raise ValueError("Historical copy changed member inventory")
-    # Obligation namespace changes must be exactly the product's own audited
-    # rebase operation. Compare every full saved record, not just its summary.
-    expected_rows = {identifier: _rebind(row, mapping) for identifier, row in old_rows.items()}
-    generated_aliases: dict[str, dict[str, str]] = {}
-    if _OBLIGATIONS in members:
-        from sigma.project_obligation_ids import rebase_obligation_ids
-
-        pairs = [(row, expected_rows[identifier]) for identifier, row in old_rows.items()]
-        expected_obligations = rebase_obligation_ids(members[_OBLIGATIONS], pairs)
-        if _member_digest(_OBLIGATIONS, expected_obligations) != _member_digest(
-            _OBLIGATIONS, copied[_OBLIGATIONS]
-        ):
-            raise ValueError("Historical obligation namespace changed unexpectedly")
-        generated_aliases = _generated_obligation_aliases(
-            members[_OBLIGATIONS], copied[_OBLIGATIONS], pairs
+    with restore_gate("RESTORE_DESTINATION_OR_DIGEST_REJECTED"):
+        path = _private_path(destination)
+        if os.path.lexists(path) or _sha(bundle_bytes) != expected_bundle_sha256:
+            raise ValueError("Historical export digest differs or destination already exists")
+    members = decode_historical_export(bundle_bytes)
+    with restore_gate("HISTORICAL_PROJECT_OR_SESSION_REJECTED"):
+        project_bundle.reject_matched_arm_publication(members)
+        original = _json(members["project.json"])
+        validate_project(original)
+        old_rows = _sessions(members)
+        paths = {row["project_path"] for row in old_rows.values()}
+        if len(paths) != 1 or str(path) in paths:
+            raise ValueError("Historical project path inventory is ambiguous")
+        old_path = next(iter(paths))
+    with restore_gate("HISTORICAL_REBIND_REJECTED"):
+        new_project_id = str(uuid4())
+        session_ids: dict[str, str] = {}
+        prepared_members = dict(members)
+        prepared_members["project.json"] = json.dumps(
+            {**original, "id": new_project_id}, ensure_ascii=False
+        ).encode()
+        prepared = project_copy.rebase_copy(
+            project_bundle.stored_bundle(prepared_members),
+            source_id=original["id"],
+            new_id=new_project_id,
+            source_path=old_path,
+            destination_path=str(path),
+            session_ids_out=session_ids,
         )
-    for name, data in members.items():
-        target = mapping.get(name, name)
-        if name == _OBLIGATIONS:
-            continue
-        match = _SESSION.fullmatch(name)
-        if match is not None:
-            expected = expected_rows[match.group(1)]
-        elif name.endswith(".json"):
-            expected = _rebind(_json(data), mapping)
-        else:
-            if copied[target] != data:
-                raise ValueError("Historical binary or text source bytes changed")
-            continue
-        if _canonical(expected) != _canonical(_json(copied[target])):
-            raise ValueError("Historical copy changed content outside exact identity mapping")
-    body = {
-        "version": VERSION,
-        "bundle_sha256": expected_bundle_sha256,
-        "source_project_id": original["id"],
-        "project_id": new_project_id,
-        "project_path": str(path),
-        "identity_mapping": mapping,
-        "generated_obligation_aliases": generated_aliases,
-        "original_members": _inventory(members),
-        "restored_members": _inventory(copied),
-        "history_record_sha256": {
-            identifier: _canonical(row) for identifier, row in copied_rows.items()
-        },
-        "dispatch_authorized": False,
-    }
-    project_bundle.import_bundle(prepared, path, rekey_sessions=False)
+        copied = project_bundle._decode(prepared)
+        copied_rows = _sessions(copied)
+        if set(session_ids) != set(old_rows) or set(session_ids.values()) != set(copied_rows):
+            raise ValueError("Historical copy did not preserve the complete session roster")
+        mapping = {
+            original["id"]: new_project_id,
+            old_path: str(path),
+            **session_ids,
+            **{
+                row["idempotency_key"]: copied_rows[session_ids[identifier]]["idempotency_key"]
+                for identifier, row in old_rows.items()
+            },
+            **{
+                f"research-sessions/{old}.json": f"research-sessions/{new}.json"
+                for old, new in session_ids.items()
+            },
+        }
+        if len(mapping) != 2 + 3 * len(old_rows) or len(set(mapping.values())) != len(mapping):
+            raise ValueError("Ambiguous historical identity correspondence")
+        # v4 uses the canonical disk-backed paper namespace; the historical
+        # .json runtime uses the product's existing transitional storage names.
+        # Retain original inventory names in the receipt. No content rewrite is
+        # allowed merely because an artifact has a storage alias.
+        v4 = _json(bundle_bytes)["version"] == project_transfer.VERSION
+        target_names = {
+            name: mapping.get(name, project_copy._member_name(name) if v4 else name)
+            for name in members
+        }
+        expected_names = set(target_names.values())
+        if len(expected_names) != len(members) or expected_names != set(copied):
+            raise ValueError("Historical copy changed member inventory")
+        # Obligation namespace changes must be exactly the product's own audited
+        # rebase operation. Compare every full saved record, not just its summary.
+        expected_rows = {identifier: _rebind(row, mapping) for identifier, row in old_rows.items()}
+        generated_aliases: dict[str, dict[str, str]] = {}
+        if _OBLIGATIONS in members:
+            from sigma.project_obligation_ids import rebase_obligation_ids
+
+            pairs = [(row, expected_rows[identifier]) for identifier, row in old_rows.items()]
+            expected_obligations = rebase_obligation_ids(members[_OBLIGATIONS], pairs)
+            if _member_digest(_OBLIGATIONS, expected_obligations) != _member_digest(
+                _OBLIGATIONS, copied[_OBLIGATIONS]
+            ):
+                raise ValueError("Historical obligation namespace changed unexpectedly")
+            generated_aliases = _generated_obligation_aliases(
+                members[_OBLIGATIONS], copied[_OBLIGATIONS], pairs
+            )
+        for name, data in members.items():
+            target = target_names[name]
+            if name == _OBLIGATIONS:
+                continue
+            match = _SESSION.fullmatch(name)
+            if match is not None:
+                expected = expected_rows[match.group(1)]
+            elif name.endswith(".json"):
+                expected = _rebind(_json(data), mapping)
+            else:
+                if copied[target] != data:
+                    raise ValueError("Historical binary or text source bytes changed")
+                continue
+            if _canonical(expected) != _canonical(_json(copied[target])):
+                raise ValueError("Historical copy changed content outside exact identity mapping")
+        body = {
+            "version": VERSION,
+            "bundle_sha256": expected_bundle_sha256,
+            "source_project_id": original["id"],
+            "project_id": new_project_id,
+            "project_path": str(path),
+            "identity_mapping": mapping,
+            "generated_obligation_aliases": generated_aliases,
+            "original_members": _inventory(members),
+            "restored_members": _inventory(copied),
+            "history_record_sha256": {
+                identifier: _canonical(row) for identifier, row in copied_rows.items()
+            },
+            "dispatch_authorized": False,
+        }
+    with restore_gate("HISTORICAL_IMPORT_REJECTED"):
+        project_bundle.import_bundle(prepared, path, rekey_sessions=False)
     # Do not overwrite or delete a partially published candidate if verification
     # fails: retain it for operator investigation, never return a usable receipt.
     receipt = {**body, "sha256": freeze(body)}
-    verify_historical_restore(path, receipt, receipt["sha256"], list(copied_rows.values()))
+    with restore_gate("HISTORICAL_RECEIPT_REJECTED"):
+        verify_historical_restore(path, receipt, receipt["sha256"], list(copied_rows.values()))
     return receipt
 
 

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 from uuid import uuid4
 
-from sigma import chat, project_bundle
+from sigma import chat
 from sigma import research_sessions as sessions
 from sigma import rq_campaign_budget as campaign
 from sigma import rq_historical_input as history
@@ -67,6 +67,8 @@ def _stage_gate(stage: str, reason: str) -> Iterator[None]:
     try:
         yield
     # Any private decoder/backend failure must be sanitized at this boundary.
+    except restore.HistoricalRestoreError as exc:
+        raise PreparationError(stage, exc.reason) from None
     except Exception:  # noqa: BLE001
         raise PreparationError(stage, reason) from None
 
@@ -172,8 +174,9 @@ def _stage(root: Path, key: str, reference: Record, raw: bytes, expected: str) -
         },
     )
     _require(data["stage"] == key and data["original_sha256"] == expected)
-    members = project_bundle._decode(local._json(raw))
-    records = restore._sessions(members)
+    members = restore.decode_historical_export(raw)
+    with restore.restore_gate("HISTORICAL_PROJECT_OR_SESSION_REJECTED"):
+        records = restore._sessions(members)
     last = max(records.values(), key=lambda row: row["session_number"])
     identifier = data["boundary_session_id"]
     strategy = data["strategy_id"]
@@ -332,9 +335,10 @@ def _schedule(runtime: Record, now: datetime) -> None:
 
 def _restore(raw: bytes, expected: str, destination: Path) -> Record:
     receipt = restore.restore_historical_project(raw, expected, destination)
-    records, unavailable = sessions.read_session_snapshot(str(destination))
-    _require(unavailable == 0)
-    restore.verify_historical_restore(destination, receipt, receipt["sha256"], records)
+    with restore.restore_gate("HISTORICAL_RECEIPT_REJECTED"):
+        records, unavailable = sessions.read_session_snapshot(str(destination))
+        _require(unavailable == 0)
+        restore.verify_historical_restore(destination, receipt, receipt["sha256"], records)
     return receipt
 
 
@@ -549,22 +553,31 @@ async def prepare_historical(
     specification: Record | None = None,
 ) -> Record:
     """Validate actual originals; optionally assemble all unsigned native artifacts."""
-    root = local.private_root(root, checkout)
-    lock_sha = _checkout(checkout, expected_checkout)
+    with _stage_gate("global", "PRIVATE_ROOT_REJECTED"):
+        root = local.private_root(root, checkout)
+    with _stage_gate("global", "CHECKOUT_REJECTED"):
+        lock_sha = _checkout(checkout, expected_checkout)
     _require(action in {"check", "prepare"})
-    _require(
-        not os.environ.get("OPENAI_API_KEY")
-        and os.environ.get("SIGMA_RQ_BOUNDED_ARMS_ENABLED") != "1"
-    )
-    chat.require_local_supervisor_wire_transport()
-    _keys(originals, set(STAGES))
-    _require(all(local._digest(ref["sha256"]) for ref in originals.values()))
-    _require(len({ref["sha256"] for ref in originals.values()}) == 2)
+    with _stage_gate("global", "LOCAL_TRANSPORT_OR_OPT_IN_REJECTED"):
+        _require(
+            not os.environ.get("OPENAI_API_KEY")
+            and os.environ.get("SIGMA_RQ_BOUNDED_ARMS_ENABLED") != "1"
+        )
+        chat.require_local_supervisor_wire_transport()
+    with _stage_gate("global", "ORIGINAL_ROSTER_REJECTED"):
+        _keys(originals, set(STAGES))
+        _require(len({ref["sha256"] for ref in originals.values()}) == 2)
     raw: dict[str, bytes] = {}
+    status: Record = {}
     for key in STAGES:
-        with _stage_gate(key, "ORIGINAL_INTEGRITY_OR_PATH_REJECTED"):
-            _require(not Path(originals[key]["path"]).is_relative_to(checkout.resolve()))
-            raw[key] = _original(originals[key])
+        try:
+            with _stage_gate(key, "ORIGINAL_INTEGRITY_OR_PATH_REJECTED"):
+                _require(not Path(originals[key]["path"]).is_relative_to(checkout.resolve()))
+                raw[key] = _original(originals[key])
+        except PreparationError as exc:
+            if action != "check":
+                raise
+            status[key] = exc.reason
     for name in (
         "authorization.json",
         "run-spec.json",
@@ -598,11 +611,16 @@ async def prepare_historical(
         if runtime is not None:
             _runtime(runtime)
         for key in STAGES:
-            if spec["stages"][key] is not None:
-                with _stage_gate(key, "BOUNDARY_OR_INDEPENDENT_INPUT_REJECTED"):
-                    stages[key] = _stage(
-                        root, key, spec["stages"][key], raw[key], originals[key]["sha256"]
-                    )
+            if spec["stages"][key] is not None and key in raw:
+                try:
+                    with _stage_gate(key, "BOUNDARY_OR_INDEPENDENT_INPUT_REJECTED"):
+                        stages[key] = _stage(
+                            root, key, spec["stages"][key], raw[key], originals[key]["sha256"]
+                        )
+                except PreparationError as exc:
+                    if action != "check":
+                        raise
+                    status[key] = exc.reason
     for key in STAGES:
         if key not in stages:
             missing.append(key + "_independent_boundary_history_source_access_custody")
@@ -624,25 +642,35 @@ async def prepare_historical(
             _require(type(spec["reviewer_seed"]) is int)
     if spec is not None and isinstance(spec["review"], dict) and "producers" in spec["review"]:
         _check_evaluator_independence(stages, spec["review"])
-    status: Record = {}
     if action == "check" or missing:
         name = "check-projects" if action == "check" else "draft-projects"
         with _isolated_projects(root, name) as projects:
             for key in STAGES:
-                destination = projects / (key + ".json")
-                with _stage_gate(key, "RESTORE_OR_BOUNDED_INPUT_REJECTED"):
-                    if runtime is not None and key in stages:
-                        context = await _preview(stages[key], runtime, destination)
-                        local.write_new(
-                            root, name + "-" + key + "-receipt.json", context["restore_receipt"]
-                        )
-                        if action == "prepare":
-                            local.write_new(root, name + "-" + key + "-context.json", context)
-                        status[key] = "BOUNDED_INPUT_VERIFIED"
-                    else:
-                        receipt = _restore(raw[key], originals[key]["sha256"], destination)
-                        local.write_new(root, name + "-" + key + "-receipt.json", receipt)
-                        status[key] = "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"
+                if key in status:
+                    continue
+                try:
+                    destination = projects / (key + ".json")
+                    with _stage_gate(key, "RESTORE_OR_BOUNDED_INPUT_REJECTED"):
+                        if runtime is not None and key in stages:
+                            context = await _preview(stages[key], runtime, destination)
+                            local.write_new(
+                                root, name + "-" + key + "-receipt.json", context["restore_receipt"]
+                            )
+                            if action == "prepare":
+                                local.write_new(root, name + "-" + key + "-context.json", context)
+                            status[key] = "BOUNDED_INPUT_VERIFIED"
+                        else:
+                            receipt = _restore(raw[key], originals[key]["sha256"], destination)
+                            local.write_new(root, name + "-" + key + "-receipt.json", receipt)
+                            status[key] = "STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"
+                except PreparationError as exc:
+                    if action != "check":
+                        raise
+                    status[key] = exc.reason
+        if action == "check" and any(
+            value.endswith(("_REJECTED", "_UNSUPPORTED")) for value in status.values()
+        ):
+            return _summary("NO_GO_REJECTED", status, missing + ["inspect_private_inputs_locally"])
         if (
             action == "prepare"
             and len(stages) == 2
