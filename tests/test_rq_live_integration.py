@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import unittest
 from collections import Counter
+from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +42,7 @@ from sigma import (
 from sigma import research_sessions as sessions
 from sigma import rq_bounded_admission as bounded
 from sigma import rq_campaign_budget as campaign
+from sigma import rq_historical_prepare as prepare
 from sigma import rq_historical_runner as runner
 from sigma import rq_live_calibration as live
 from sigma import rq_live_review as review_port
@@ -709,6 +712,442 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_historical_bridge_rejects_interrupted_active_claim(self):
         await self._exercise_roster(fault=False, ambiguous=True)
+
+    async def test_provider_free_preparation_of_actual_historical_originals(self):
+        """Exercise the public utility with original ordinary-session exports."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        **profiles()["paired_control"].experiment_environment(),
+                        "SIGMA_PROJECTS_ROOT": str(root),
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        "SIGMA_RQ_BOUNDED_ARMS_ENABLED": "0",
+                    },
+                ),
+                patch.object(project_types, "_store_path", return_value=root / "types.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
+                deny_network(),
+            ):
+                configure_method_sources(root)
+                stages = {key: await create_historical_stage(root, key) for key in STAGES}
+                deadline = (datetime.now(UTC) + timedelta(minutes=9)).isoformat()
+                originals: dict[str, Any] = {}
+                stage_inputs: dict[str, Any] = {}
+                input_names: set[str] = set()
+                expected_limits: dict[str, Any] = {}
+                starting_by_stage: dict[str, Any] = {}
+
+                def raw_ref(name, raw):
+                    live._write_once(root / name, raw)
+                    input_names.add(name)
+                    return {"file": name, "sha256": hashlib.sha256(raw).hexdigest()}
+
+                def record_ref(name, value):
+                    return raw_ref(name, live._record_bytes(value))
+
+                for key, stage in stages.items():
+                    original_ref = raw_ref(key + "-original.json", stage["raw"])
+                    originals[key] = {
+                        "path": str(root / original_ref["file"]),
+                        "sha256": original_ref["sha256"],
+                    }
+                    # Synthetic source-side fixture has independently captured complete
+                    # original finding/obligation/failure and question rows.
+                    clone = await restore_stage_preview(
+                        root, stage, key + "-expected-input", deadline
+                    )
+                    logical = clone["logical"]
+                    self.assertEqual(logical["prior_findings"], stage["findings"])
+                    self.assertEqual(logical["prior_obligations"], stage["obligations"])
+                    self.assertEqual(logical["prior_failures"], stage["failures"])
+                    starting_by_stage[key] = logical
+                    mapping = clone["receipt"]["identity_mapping"]
+                    inventory = _rebind(
+                        clone["inventory"], {value: name for name, value in mapping.items()}
+                    )
+                    self.assertEqual(inventory["prior_session_findings"], stage["findings"])
+                    ledger = clone["preview"]["hard_budget_ledger"]
+                    limits = {name: ledger[name] for name in campaign.LIMITS}
+                    if expected_limits:
+                        self.assertEqual(expected_limits, limits)
+                    expected_limits = limits
+                    members = project_bundle._decode(local._json(stage["raw"]))
+                    records = prepare.restore._sessions(members)
+                    boundary = max(records.values(), key=lambda row: row["session_number"])
+                    boundary_file = f"research-sessions/{boundary['id']}.json"
+                    sidecar = raw_ref(key + "-scientific.bin", b"fixture-hidden-oracle-sentinel")
+                    evaluator = {
+                        "version": "rq-historical-evaluator-input-v1",
+                        "stage": key,
+                        "case_id": "fixture-" + key,
+                        "evaluator_id": "fixture-evaluator",
+                        "objective": logical["objective"],
+                        "advances": [
+                            {"id": "finite", "criterion": "Independently check the finite claim."}
+                        ],
+                        "scientific_sidecar_sha256": sidecar["sha256"],
+                    }
+                    stage_input = {
+                        "stage": key,
+                        "original_sha256": original_ref["sha256"],
+                        "project_id": boundary["project_id"],
+                        "boundary_session_id": boundary["id"],
+                        "boundary_session_sha256": hashlib.sha256(
+                            members[boundary_file]
+                        ).hexdigest(),
+                        "strategy_id": stage["strategy_id"],
+                        "inventory": record_ref(key + "-inventory.json", inventory),
+                        "starting": record_ref(key + "-starting.json", logical),
+                        "access": record_ref(key + "-access.json", clone["access"]),
+                        "source": raw_ref(key + "-source.bin", clone["source_bytes"]),
+                        "custody": raw_ref(key + "-custody.bin", stage["custody_bytes"]),
+                        "evaluator": record_ref(key + "-evaluator.json", evaluator),
+                        "scientific_sidecar": sidecar,
+                    }
+                    stage_inputs[key] = stage_input
+                reviewers = ["fixture-review-one", "fixture-review-two"]
+                reviewer_consents = {
+                    identifier: record_ref(
+                        identifier + "-consent.json",
+                        {
+                            "version": "rq-historical-review-consent-v1",
+                            "reviewer_id": identifier,
+                            "phase": "historical_calibration",
+                            "qualified": True,
+                            "independent": True,
+                            "prior_answer_exposure": False,
+                            "consents": True,
+                        },
+                    )
+                    for identifier in reviewers
+                }
+                review_limits = {**expected_limits, "call_limit": 1, "cost_limit_usd": 0.8}
+                runtime = {
+                    "model": MODEL,
+                    "reasoning_effort": EFFORT,
+                    "session_settings": SETTINGS,
+                    "total_output_token_limit": expected_limits["total_output_token_limit"],
+                    "deadline_at": deadline,
+                    "expected_limits": expected_limits,
+                    "pricing_reviewed_at": datetime.now(UTC).isoformat(),
+                    "schedule_seconds": [1] * 8,
+                    "contingency_seconds": 5,
+                }
+                specification = {
+                    "version": prepare.VERSION,
+                    "stages": {
+                        key: record_ref(key + "-input.json", value)
+                        for key, value in stage_inputs.items()
+                    },
+                    "runtime": runtime,
+                    "credential_digest": bounded.credential_fingerprint("fixture-only-key"),
+                    "custodian": "fixture-independent-custodian",
+                    "reviewer_seed": 17,
+                    "review": {
+                        "reviewers": reviewers,
+                        "consents": reviewer_consents,
+                        "producers": ["fixture-producer"],
+                        "blocks": [
+                            {
+                                "case_key": key,
+                                "block": block,
+                                "primary": reviewers[0],
+                                "secondary": reviewers[1] if key == STAGES[0] and block == 1 else None,
+                            }
+                            for key in STAGES
+                            for block in (1, 2)
+                        ],
+                        "limits": review_limits,
+                    },
+                    "campaign": {
+                        "total_cost_nanos": 40_000_000_000,
+                        "total_calls": 4 * expected_limits["call_limit"] + 4 + 10,
+                        "total_input": 18 * expected_limits["input_token_limit"],
+                        "total_output": (
+                            14 * expected_limits["total_output_token_limit"]
+                            + 4 * expected_limits["output_tokens_per_call"]
+                        ),
+                    },
+                }
+                spec_ref = record_ref("prepare-input.json", specification)
+                checkout = Path(__file__).resolve().parents[1]
+                head = (
+                    await asyncio.to_thread(
+                        subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=checkout,
+                        text=True,
+                    )
+                ).strip()
+                originals_before = {
+                    key: Path(ref["path"]).read_bytes() for key, ref in originals.items()
+                }
+                os.environ.pop("OPENAI_API_KEY", None)
+                forbidden = AssertionError("Preparation must not dispatch or authorize")
+                with (
+                    patch.object(sessions, "_worker", side_effect=forbidden),
+                    patch.object(sessions, "configuration", side_effect=forbidden),
+                    patch.object(sessions, "auth_context", side_effect=forbidden),
+                    patch.object(sessions, "start_session", side_effect=forbidden),
+                    patch.object(bounded, "register_arm", side_effect=forbidden),
+                    patch.object(campaign, "initialize", side_effect=forbidden),
+                    patch.object(campaign, "claim_slot", side_effect=forbidden),
+                    patch.object(live, "run_paired_slot", side_effect=forbidden),
+                    patch.object(live, "run_unaided_slot", side_effect=forbidden),
+                ):
+                    async def invoke(ref, *, action="prepare", run_root=root, files=originals):
+                        return await prepare.prepare_historical(
+                            run_root, checkout, head, files, action=action, specification=ref
+                        )
+
+                    cli_args = [
+                        "--root", str(root), "--checkout-sha", head,
+                        "--pre-stagnation", originals[STAGES[0]]["path"],
+                        "--pre-sha256", originals[STAGES[0]]["sha256"],
+                        "--blocked", originals[STAGES[1]]["path"],
+                        "--blocked-sha256", originals[STAGES[1]]["sha256"],
+                    ]
+                    # First invocation needs no reviewer, model, key or invented case.
+                    with redirect_stdout(io.StringIO()) as output:
+                        result = await asyncio.to_thread(
+                            prepare.main, ["--action", "check", *cli_args]
+                        )
+                    self.assertEqual(result, 2)
+                    check = json.loads(output.getvalue())
+                    self.assertEqual(check["provider_calls"], 0)
+                    self.assertFalse(check["launch_authorized"])
+                    self.assertEqual(
+                        set(check["stages"].values()),
+                        {"STRUCTURE_VERIFIED_BOUNDED_INPUT_UNVERIFIED"},
+                    )
+                    key = STAGES[0]
+                    wrong = deepcopy(originals)
+                    wrong[key]["sha256"] = "0" * 64
+                    with self.assertRaises(ValueError):
+                        await invoke(spec_ref, files=wrong)
+                    with self.assertRaises(ValueError):
+                        await invoke(spec_ref, files=dict.fromkeys(STAGES, originals[key]))
+                    link = root / "original-link.json"
+                    link.symlink_to(originals[key]["path"])
+                    wrong = deepcopy(originals)
+                    wrong[key]["path"] = str(link)
+                    with self.assertRaises(ValueError):
+                        await invoke(spec_ref, files=wrong)
+                    link.unlink()
+                    link.hardlink_to(originals[key]["path"])
+                    with self.assertRaises(ValueError):
+                        await invoke(spec_ref, files=wrong)
+                    link.unlink()
+
+                    wrong_stage = {**stage_inputs[key], "stage": STAGES[1]}
+                    wrong_boundary = {**stage_inputs[key], "boundary_session_sha256": "0" * 64}
+                    wrong_source = {
+                        **stage_inputs[key],
+                        "source": raw_ref("changed-source.bin", b"changed original source"),
+                    }
+                    evaluator = local._json(
+                        local.read_artifact(root, **{
+                            "name": stage_inputs[key]["evaluator"]["file"],
+                            "expected_sha256": stage_inputs[key]["evaluator"]["sha256"],
+                        })
+                    )
+                    wrong_evaluator = {
+                        **stage_inputs[key],
+                        "evaluator": record_ref(
+                            "wrong-evaluator.json", {**evaluator, "objective": "changed objective"}
+                        ),
+                    }
+                    for index, wrong_input in enumerate(
+                        (wrong_stage, wrong_boundary, wrong_source, wrong_evaluator)
+                    ):
+                        wrong_spec = {
+                            **specification,
+                            "stages": {
+                                **specification["stages"],
+                                key: record_ref(f"wrong-stage-{index}.json", wrong_input),
+                            },
+                        }
+                        with self.assertRaises(ValueError):
+                            await invoke(record_ref(f"wrong-spec-{index}.json", wrong_spec))
+                    bad_runtime = (
+                        {**runtime, "model": "not-a-real-model"},
+                        {**runtime, "schedule_seconds": [3600] * 8},
+                        {**runtime, "deadline_at": "2000-01-01T00:00:00+00:00"},
+                        {
+                            **runtime,
+                            "expected_limits": {
+                                **expected_limits, "input_price_per_million": 0,
+                            },
+                        },
+                    )
+                    for index, bad in enumerate(bad_runtime):
+                        with self.assertRaises((ValueError, KeyError)):
+                            await invoke(record_ref(
+                                f"wrong-runtime-{index}.json", {**specification, "runtime": bad}
+                            ))
+                    for index, bad in enumerate((
+                        {
+                            **specification,
+                            "review": {
+                                **specification["review"], "consents": {},
+                            },
+                        },
+                        {
+                            **specification,
+                            "review": {
+                                **specification["review"], "producers": [reviewers[0]],
+                            },
+                        },
+                        {
+                            **specification,
+                            "campaign": {**specification["campaign"], "total_cost_nanos": 41_000_000_000},
+                        },
+                    )):
+                        with self.assertRaises(ValueError):
+                            await invoke(record_ref(f"wrong-phase-{index}.json", bad))
+                    self.assertFalse((root / "prepare-projects").exists())
+                    # Fully rehashed independent inventory that omits a real original
+                    # failure must be rejected by the actual projection, not just a hash.
+                    bad_root = root / "wrong-projection"
+                    bad_root.mkdir(mode=0o700)
+                    bad_inventory = local._json(
+                        prepare._ref(root, stage_inputs[key]["inventory"])
+                    )
+                    self.assertTrue(bad_inventory["prior_session_failures"])
+                    bad_inventory["prior_session_failures"] = []
+                    bad_input = {
+                        **stage_inputs[key],
+                        "inventory": record_ref("missing-failure.json", bad_inventory),
+                    }
+                    bad_spec = {
+                        **specification,
+                        "stages": {
+                            **specification["stages"],
+                            key: record_ref("missing-failure-input.json", bad_input),
+                        },
+                    }
+                    bad_ref = record_ref("missing-failure-spec.json", bad_spec)
+                    for name in input_names:
+                        shutil.copy2(root / name, bad_root / name)
+                    with self.assertRaises(ValueError):
+                        await invoke(bad_ref, run_root=bad_root)
+                    self.assertFalse((bad_root / "unsigned-preparation.json").exists())
+
+                    draft = await invoke(record_ref(
+                        "draft-input.json", {**specification, "credential_digest": None}
+                    ))
+                    self.assertEqual(draft["status"], "NO_GO_INPUTS_OR_APPROVAL_PENDING")
+                    self.assertIn("credential_digest", draft["missing"])
+                    self.assertTrue((root / "draft-protocol.json").is_file())
+                    self.assertFalse((root / "unsigned-preparation.json").exists())
+
+                    with redirect_stdout(io.StringIO()) as output:
+                        result = await asyncio.to_thread(
+                            prepare.main,
+                            [
+                                "--action", "prepare", *cli_args,
+                                "--spec", spec_ref["file"], "--spec-sha256", spec_ref["sha256"],
+                            ],
+                        )
+                    self.assertEqual(result, 0)
+                    report = json.loads(output.getvalue())
+                    self.assertEqual(report["status"], "UNSIGNED_CANDIDATE_PREPARED")
+                    self.assertEqual(report["prepared_treatments"], 8)
+                    self.assertEqual(report["prepared_reviews"], 10)
+                    self.assertEqual(report["comparator_reservations_verified"], 4)
+                    self.assertFalse(report["launch_authorized"])
+                    self.assertFalse(report["custody_authenticated"])
+                    self.assertEqual(report["provider_calls"], 0)
+                    self.assertNotIn(str(root), output.getvalue())
+                    self.assertNotIn("fixture-review", output.getvalue())
+                    self.assertNotIn("fixture-hidden-oracle-sentinel", output.getvalue())
+                    for name in ("authorization.json", "run-spec.json", "campaign-journal.json"):
+                        self.assertFalse((root / name).exists())
+                    unsigned = local._json((root / "unsigned-preparation.json").read_bytes())
+                    self.assertFalse(unsigned["launch_authorized"])
+                    self.assertNotIn("approved_at", unsigned)
+                    self.assertNotIn("consent", unsigned)
+                    artifacts = {
+                        name: local._json(prepare._ref(root, ref))
+                        for name, ref in unsigned["artifacts"].items()
+                    }
+                    protocol = artifacts["protocol"]
+                    self.assertEqual(
+                        protocol,
+                        freeze_case_protocol(
+                            "historical_calibration", artifacts["cases"],
+                            snapshots=artifacts["snapshots"], reviewer_seed=17,
+                        ),
+                    )
+                    self.assertEqual(len(unsigned["slots"]), 8)
+                    self.assertEqual(len(artifacts["review_plan"]["slots"]), 10)
+                    self.assertEqual(
+                        [row["slot_id"] for row in artifacts["campaign"]["slots"][:8]],
+                        [row["slot_id"] for row in protocol["slots"]],
+                    )
+                    for slot in protocol["slots"]:
+                        context = local._json(
+                            prepare._ref(root, unsigned["slots"][slot["slot_id"]])
+                        )
+                        self.assertNotIn("fixture-hidden-oracle-sentinel", str(context))
+                        self.assertEqual(
+                            live._logical_starting(
+                                context["history_projection"]["starting_input"],
+                                context["restore_receipt"],
+                            ),
+                            starting_by_stage[slot["case_key"]],
+                        )
+                    # Rebuild actual full native validators after a separate SYNTHETIC
+                    # test-only authorization. The utility itself cannot issue it.
+                    auth = {
+                        "version": local.VERSION,
+                        "mode": "bounded_live",
+                        "checkout_sha": unsigned["checkout_sha"],
+                        "lock_sha256": unsigned["lock_sha256"],
+                        "operator": "fixture-only-operator",
+                        "custodian": unsigned["custodian"],
+                        "approved_at": datetime.now(UTC).isoformat(),
+                        "credential_mode": "api_key",
+                        "fallback": False,
+                        "retry_unknown": False,
+                        "protocol_sha256": unsigned["protocol_sha256"],
+                        "campaign_sha256": unsigned["campaign_sha256"],
+                        "artifacts": unsigned["artifacts"],
+                    }
+                    local.write_new(root, "authorization.json", auth)
+                    auth_raw = (root / "authorization.json").read_bytes()
+                    auth_sha = hashlib.sha256(auth_raw).hexdigest()
+                    manifest, retained = local.load_authorization(
+                        root, checkout, "authorization.json", auth_sha
+                    )
+                    local.validate_protocol(manifest, retained)
+                    consent = {
+                        "mode": "bounded_live",
+                        "case_protocol_sha256": protocol["sha256"],
+                        "authorization_sha256": auth_sha,
+                        "campaign_sha256": auth["campaign_sha256"],
+                    }
+                    with patch.dict(
+                        os.environ, {"SIGMA_PROJECTS_ROOT": unsigned["projects_root"]}
+                    ):
+                        for identifier, ref in unsigned["slots"].items():
+                            binding = retained["bindings"][identifier]
+                            context = runner._context(
+                                root, ref, binding, retained, auth_raw, auth_sha, consent
+                            )
+                            self.assertEqual(
+                                live.validate_live_binding(binding, binding["sha256"], **context),
+                                binding,
+                            )
+                            live._validate_binding_roster(
+                                manifest, retained, root / "campaign-journal.json", binding
+                            )
+                    self.assertFalse((root / "campaign-journal.json").exists())
+                    for key, ref in originals.items():
+                        self.assertEqual(Path(ref["path"]).read_bytes(), originals_before[key])
 
     async def _exercise_roster(self, *, fault: bool, ambiguous: bool = False):
         """Actual historical I/S fixtures and complete case/physical allocation roster.
