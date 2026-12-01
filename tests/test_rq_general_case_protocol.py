@@ -9,6 +9,7 @@ from sigma import rq_benchmarks as rq
 from sigma.rq_case_adjudication import freeze_case
 from sigma.rq_general_case_protocol import (
     freeze_case_protocol,
+    summarize_case_observations,
     validate_case_consent,
     validate_case_slot,
 )
@@ -169,6 +170,106 @@ class GeneralCaseProtocolTests(unittest.TestCase):
                 snapshots=self.snapshots,
                 reviewer_seed=17,
             )
+
+    def test_sealed_calibration_and_ablation_are_independent_counterbalanced_slots(self):
+        cases = {
+            key: case_fixture(key, key, "sealed_candidate")
+            for key in ("onp", "mathematical", "computational", "evidence-limited")
+        }
+        plans = {
+            phase: freeze_case_protocol(phase, cases, reviewer_seed=17)
+            for phase in ("sealed_calibration", "sealed_pilot", "sealed_ablation")
+        }
+        self.assertEqual([len(plan["slots"]) for plan in plans.values()], [16, 32, 64])
+        all_slots = [row["slot_id"] for plan in plans.values() for row in plan["slots"]]
+        self.assertEqual(len(set(all_slots)), 112)
+        for phase in ("sealed_calibration", "sealed_ablation"):
+            plan = plans[phase]
+            for key in cases:
+                rows = [
+                    row for row in plan["order"]["blocks"] if row["case_category"] == key
+                ]
+                for contrast in {row["contrast"] for row in rows}:
+                    pair = [row for row in rows if row["contrast"] == contrast]
+                    self.assertEqual(len(pair), 2)
+                    self.assertEqual(pair[0]["arms"], pair[1]["arms"][::-1])
+                    self.assertEqual(
+                        set(pair[0]["arms"]), {pair[0]["control"], pair[0]["treatment"]}
+                    )
+                    if contrast == "scheduler":
+                        self.assertEqual(pair[0]["control"], "iteration")
+                        self.assertEqual(pair[0]["treatment"], "iteration_schedule")
+            slot = plan["slots"][0]
+            self.assertEqual(
+                validate_case_slot(
+                    plan,
+                    plan["sha256"],
+                    phase=phase,
+                    cases=cases,
+                    snapshots=None,
+                    reviewer_seed=17,
+                    slot_id=slot["slot_id"],
+                    observed_commitments=plan["bindings"][slot["case_key"]],
+                ),
+                slot,
+            )
+        with self.assertRaises(ValueError):
+            validate_case_slot(
+                plans["sealed_ablation"],
+                plans["sealed_ablation"]["sha256"],
+                phase="sealed_ablation",
+                cases=cases,
+                snapshots=None,
+                reviewer_seed=17,
+                slot_id=plans["sealed_calibration"]["slots"][0]["slot_id"],
+                observed_commitments=plans["sealed_calibration"]["bindings"]["onp"],
+            )
+
+
+
+    def test_descriptive_analysis_missingness_and_calibration(self):
+        def summarize(rows):
+            return summarize_case_observations(
+                self.plan, self.plan["sha256"], **self.args, observations=rows
+            )
+
+        rows = [
+            {
+                "slot_id": slot["slot_id"],
+                "report_sha256": rq.freeze({"report": slot["slot_id"]}),
+                "advance_count": 0,
+                "full_success": False,
+                "validity_regression": False,
+            }
+            for slot in self.plan["slots"]
+        ]
+        report = summarize(rows)
+        self.assertEqual(report["comparisons"][0]["complete_pairs"], 4)
+        self.assertEqual(
+            {row["screen"] for row in report["comparisons"][0]["calibration_screens"]},
+            {"floor"},
+        )
+        self.assertFalse(report["primary_rates_verified"])
+        incomplete = summarize(rows[:-1])
+        self.assertEqual(incomplete["missing_slots"], 1)
+        self.assertEqual(incomplete["comparisons"][0]["complete_pairs"], 3)
+        self.assertEqual(
+            incomplete["comparisons"][0]["disposition"], "inconclusive_missing_evidence"
+        )
+        altered = deepcopy(rows)
+        for row in altered:
+            if next(
+                slot for slot in self.plan["slots"] if slot["slot_id"] == row["slot_id"]
+            )["arm"] == "unaided_single_model":
+                row["validity_regression"] = True
+        self.assertEqual(
+            summarize(altered)["comparisons"][0]["disposition"],
+            "disable_or_tune_pending_review",
+        )
+        with self.assertRaises(ValueError):
+            summarize(rows + [rows[0]])
+        with self.assertRaises(ValueError):
+            summarize([{**rows[0], "advance_count": 2}])
 
 
 if __name__ == "__main__":

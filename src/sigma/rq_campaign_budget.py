@@ -134,7 +134,7 @@ def freeze_campaign(
         "total_calls": total_calls,
         "total_input": total_input,
         "total_output": total_output,
-        "slots": sorted(clean, key=lambda row: row["slot_id"]),
+        "slots": clean,  # Frozen protocol order; never sort or let a caller skip slots.
     }
     return {**body, "sha256": freeze(body)}
 
@@ -177,7 +177,7 @@ def _locked(path: Path, *, create: bool = False) -> Iterator[None]:
     _private_parent(path)
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
     if create:
-        flags |= os.O_CREAT
+        flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path.with_name(path.name + ".lock"), flags, 0o600)
     try:
         _private_fd(fd)
@@ -230,6 +230,15 @@ def _read(path: Path, digest: str, plan: Record) -> Record:
             and claim["terminal"] == (claim["accounting"] is not None),
             "Invalid campaign claim",
         )
+    # Every claim is a prefix of the independently frozen order, with at
+    # most one active slot. Refuse corrupt or reordered recovery journals.
+    order = [slot["slot_id"] for slot in plan["slots"]]
+    claimed = state["claims"]
+    _require(
+        set(claimed) == set(order[: len(claimed)])
+        and all(claimed[key]["terminal"] for key in order[: max(0, len(claimed) - 1)]),
+        "Campaign claim order changed",
+    )
     return state
 
 
@@ -299,6 +308,14 @@ def claim_slot(
     with _locked(path):
         state = _read(path, expected_sha256, plan)
         _require(not state["stopped"] and slot_id not in state["claims"], "Campaign claim denied")
+        order = [slot["slot_id"] for slot in plan["slots"]]
+        claimed = state["claims"]
+        _require(
+            len(claimed) < len(order)
+            and order[len(claimed)] == slot_id
+            and all(claim["terminal"] for claim in claimed.values()),
+            "Campaign slots must be claimed in frozen order after prior settlement",
+        )
         state["claims"][slot_id] = {
             "binding_sha256": binding_sha256,
             "terminal": False,
@@ -351,7 +368,8 @@ def check_slot_dispatch(
     with _locked(path):
         state = _read(path, expected_sha256, plan)
         claim = state["claims"].get(slot_id)
-        _require(claim is not None and not claim["terminal"], "Campaign slot is not active")
+        if claim is None or claim["terminal"]:
+            raise BudgetExceeded("Campaign slot is not active")
         _require(not state["stopped"], "Campaign dispatch fenced")
         try:
             _require(not _exceeded(ledger) and not ledger.get("blocked_reason"), "Ledger fenced")
@@ -477,7 +495,8 @@ def reconcile_slot(
     with _locked(path):
         state = _read(path, expected_sha256, plan)
         claim = state["claims"].get(slot_id)
-        _require(claim is not None and not claim["terminal"], "Campaign slot is not active")
+        if claim is None or claim["terminal"]:
+            raise BudgetExceeded("Campaign slot is not active")
         try:
             if not _exceeded(ledger):
                 _validate_strict_calls(ledger)
