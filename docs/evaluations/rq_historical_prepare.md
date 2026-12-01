@@ -146,7 +146,8 @@ not also be evaluator or reviewer identities. Review allocations are ordered
 by a domain-separated deterministic rank from the preregistered reviewer
 seed, protocol digest and review slot ID, independently of treatment or input
 block order. This does not guarantee adjacent counterparts never occur by
-chance or that real reviewers cannot infer treatment. No reviewer is executed or assigned
+chance or that real reviewers cannot infer treatment. No reviewer is executed
+or assigned
 invented credentials.
 
 The campaign object has exact positive integer keys total_cost_nanos,
@@ -188,8 +189,10 @@ with exact artifact references, scope commitments and projects root.
 UNSIGNED_CANDIDATE_PREPARED (exit 0) means only that offline preparation
 succeeded. All launch/custody/science/enforcement flags remain false.
 There is no authorization.json, consent, runnable run-spec, journal, review
-claim or result created by this utility. Failed partial output is not usable
-as a complete candidate; never overwrite it.
+claim or result created by this utility. Serial deadline feasibility is
+rechecked after all candidate files are written, immediately before the
+completion marker. Failed partial output is not usable as a complete
+candidate; never overwrite it.
 
 Only after independent real custody/reviewer/model/rate and budget
 verification, separate phase-specific authorization and fresh deadline

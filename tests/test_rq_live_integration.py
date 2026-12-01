@@ -1258,6 +1258,21 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(key + "_independent_evaluator", pending["missing"])
                     self.assertFalse((missing_root / "draft-protocol.json").exists())
                     self.assertFalse((missing_root / "unsigned-preparation.json").exists())
+                    pending_root = root / "unchecked-review"
+                    pending_root.mkdir(mode=0o700)
+                    pending_spec = {
+                        **specification,
+                        "review": {**review_spec, "consents": {}},
+                        "campaign": {**specification["campaign"], "total_calls": 1},
+                    }
+                    pending_ref = record_ref("unchecked-input.json", pending_spec)
+                    for name in input_names:
+                        shutil.copy2(root / name, pending_root / name)
+                    pending = await invoke(pending_ref, action="check", run_root=pending_root)
+                    self.assertIn("full_unsigned_native_assembly", pending["missing"])
+                    self.assertIn("review_supplied_not_validated", pending["missing"])
+                    self.assertIn("campaign_supplied_not_validated", pending["missing"])
+                    self.assertFalse((pending_root / "unsigned-preparation.json").exists())
                     try:
                         draft = await invoke(
                             record_ref(
@@ -1275,7 +1290,50 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((root / "draft-protocol.json").is_file())
                     self.assertFalse((root / "unsigned-preparation.json").exists())
 
-                    with redirect_stdout(io.StringIO()) as output:
+                    # Actual full unsigned assembly must fence an expired deadline
+                    # after final artifact writes, not merely at the first preview.
+                    expired_root = root / "late-expiry"
+                    expired_root.mkdir(mode=0o700)
+                    for name in input_names:
+                        shutil.copy2(root / name, expired_root / name)
+                    real_write = prepare._write_ref
+                    writes = []
+                    with patch.object(prepare, "datetime", wraps=datetime) as clock:
+
+                        def late_write(target, name, value):
+                            reference = real_write(target, name, value)
+                            writes.append(name)
+                            if len(writes) == 16:
+                                clock.now.return_value = (
+                                    datetime.fromisoformat(deadline) + timedelta(seconds=1)
+                                )
+                            return reference
+
+                        with (
+                            patch.object(prepare, "_write_ref", side_effect=late_write),
+                            self.assertRaises(ValueError),
+                        ):
+                            await invoke(spec_ref, run_root=expired_root)
+                    self.assertEqual(len(writes), 16)
+                    self.assertFalse((expired_root / "unsigned-preparation.json").exists())
+                    self.assertFalse((expired_root / "campaign-journal.json").exists())
+
+                    # Capture the cause only in this wholly synthetic fixture; the
+                    # actual CLI still uses finite, privacy-preserving output.
+                    actual_prepare = prepare.prepare_historical
+                    synthetic_errors = []
+
+                    async def observed_prepare(*args, **kwargs):
+                        try:
+                            return await actual_prepare(*args, **kwargs)
+                        except (ValueError, OSError, KeyError, ProjectError) as exc:
+                            synthetic_errors.append(exc.__context__ or exc)
+                            raise
+
+                    with (
+                        redirect_stdout(io.StringIO()) as output,
+                        patch.object(prepare, "prepare_historical", side_effect=observed_prepare),
+                    ):
                         result = await asyncio.to_thread(
                             prepare.main,
                             [
@@ -1288,6 +1346,10 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                                 spec_ref["sha256"],
                             ],
                         )
+                    if synthetic_errors:
+                        raise AssertionError(
+                            "Synthetic full preparation failed"
+                        ) from synthetic_errors[0]
                     self.assertEqual(result, 0)
                     report = json.loads(output.getvalue())
                     self.assertEqual(report["status"], "UNSIGNED_CANDIDATE_PREPARED")
@@ -1328,8 +1390,13 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(actual_plan["sha256"], unsigned["campaign_sha256"])
                     self.assertEqual(len(actual_plan["slots"]), 18)
                     self.assertEqual(actual_plan["slots"][8:], allocations)
+                    self.assertLessEqual(actual_plan["total_cost_nanos"], 40_000_000_000)
+                    self.assertFalse((root / "campaign-journal.json.lock").exists())
+                    self.assertFalse(list(root.glob("checkpoint-*.json")))
                     self.assertEqual(
-                        sum(campaign._nanos(row["limits"]["cost_limit_usd"]) for row in allocations),
+                        sum(
+                            campaign._nanos(row["limits"]["cost_limit_usd"]) for row in allocations
+                        ),
                         8_000_000_000,
                     )
                     self.assertLessEqual(
