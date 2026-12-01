@@ -664,9 +664,7 @@ def _review_diagnostics(review: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _review_overhead(
-    assigned: dict[str, Any], reviews: dict[str, Any]
-) -> dict[str, Any]:
+def _review_overhead(assigned: dict[str, Any], reviews: dict[str, Any]) -> dict[str, Any]:
     """Account each actual validated review once; do not price human labor."""
     complete = set(assigned) == set(reviews)
     accounts = [row["review_accounting"] for row in reviews.values()]
@@ -681,9 +679,7 @@ def _review_overhead(
             sum(row["reported_tokens"] for row in accounts) if complete else None
         ),
         "provider_equivalent_cost_usd": (
-            round(sum(row["equivalent_cost_usd"] for row in accounts), 9)
-            if complete
-            else None
+            round(sum(row["equivalent_cost_usd"] for row in accounts), 9) if complete else None
         ),
         "human_labor_cost_usd": None,
         "human_review_elapsed_seconds": None,
@@ -777,8 +773,16 @@ def read_live_slot_diagnostics(
             "retrieval_outcome_occurrences": _category_counts(
                 wire_full["retrieval_outcome_occurrences"],
                 {
-                    "delivered", "verified", "unavailable", "failed", "blocked", "unknown",
-                    "resolved", "unresolved", "not_requested", "not_delivered",
+                    "delivered",
+                    "verified",
+                    "unavailable",
+                    "failed",
+                    "blocked",
+                    "unknown",
+                    "resolved",
+                    "unresolved",
+                    "not_requested",
+                    "not_delivered",
                 },
             ),
             "retrieval_qualification": wire_full["retrieval_qualification"],

@@ -679,7 +679,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             paired_adjudication_diagnostics(case, output, changed)
 
-
     def test_diagnostics_preserve_held_liabilities_and_unknown_review_overhead(self):
         accounting = {
             "known_tokens": 30,

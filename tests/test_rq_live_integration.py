@@ -1438,8 +1438,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual[key], authoritative[key])
             self.assertFalse(actual["provider_invoice_verified"])
         rates = {
-            row["slot_id"]: row
-            for row in report["conditional_comparison"]["conditional_rate_rows"]
+            row["slot_id"]: row for row in report["conditional_comparison"]["conditional_rate_rows"]
         }
         for row in report["review_slots"]:
             slot_id = row["slot_id"]

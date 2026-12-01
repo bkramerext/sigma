@@ -415,9 +415,7 @@ class LiveReviewProjectionTests(unittest.TestCase):
         digest = private["packet_sha256"]
         group = packet["evidence_groups"][0]["ids"]
         scientific_finding = packet["evidence"][0]["scientific"]
-        self.assertEqual(
-            scientific_finding["reasoning_steps"][0]["research_artifact_id"], group[0]
-        )
+        self.assertEqual(scientific_finding["reasoning_steps"][0]["research_artifact_id"], group[0])
         self.assertNotIn("investigator_output", scientific_finding)
         self.assertNotIn("skeptic_output", scientific_finding)
         self.assertEqual(packet["evidence"][1]["scientific"]["claim"], investigation["claim"])
