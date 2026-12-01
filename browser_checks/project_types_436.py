@@ -389,29 +389,50 @@ with sync_playwright() as playwright:
         duration.press("Tab")
         expect(duration).to_have_value(previous_duration)
 
-    # Explicit Unlimited is still meaningful for nullable safety ceilings.
+    # Explicit Unlimited is still meaningful, subject to the backend rule
+    # that a finite token limit requires a finite cost limit.
     previous_input = input_ceiling.input_value()
+    previous_cost = cost_ceiling.input_value()
     finite_input = "8192" if previous_input != "8192" else "16384"
-    with page.expect_response(settings_put, timeout=15000):
+    if not previous_cost:
         input_ceiling.fill(finite_input)
         input_ceiling.press("Tab")
-    assert (
-        page.request.get(settings_url).json()["limits"]["maximum_input_tokens_per_session"]
-        == int(finite_input)
-    )
+        expect(input_ceiling).to_have_value(previous_input)
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+        with page.expect_response(settings_put, timeout=15000) as response:
+            cost_ceiling.fill("5")
+            cost_ceiling.press("Tab")
+        assert response.value.ok, response.value.text()
+        expect(cost_ceiling).to_be_enabled()
+    with page.expect_response(settings_put, timeout=15000) as response:
+        input_ceiling.fill(finite_input)
+        input_ceiling.press("Tab")
+    assert response.value.ok, response.value.text()
+    saved_limits = page.request.get(settings_url).json()["limits"]
+    assert saved_limits["maximum_input_tokens_per_session"] == int(finite_input)
     expect(input_ceiling).to_be_enabled()
-    with page.expect_response(settings_put, timeout=15000):
+    finite_cost = cost_ceiling.input_value()
+    cost_ceiling.fill("")
+    cost_ceiling.press("Tab")
+    expect(cost_ceiling).to_have_value(finite_cost)
+    expect(dialog.get_by_role("alert")).to_have_count(0)
+    with page.expect_response(settings_put, timeout=15000) as response:
         input_ceiling.fill("")
         input_ceiling.press("Tab")
-    assert (
-        page.request.get(settings_url).json()["limits"]["maximum_input_tokens_per_session"] is None
-    )
+    assert response.value.ok, response.value.text()
+    saved_limits = page.request.get(settings_url).json()["limits"]
+    assert saved_limits["maximum_input_tokens_per_session"] is None
     expect(input_ceiling).to_be_enabled()
     if previous_input:
         with page.expect_response(settings_put, timeout=15000):
             input_ceiling.fill(previous_input)
             input_ceiling.press("Tab")
         expect(input_ceiling).to_be_enabled()
+    if not previous_cost:
+        with page.expect_response(settings_put, timeout=15000):
+            cost_ceiling.fill("")
+            cost_ceiling.press("Tab")
+        expect(cost_ceiling).to_be_enabled()
 
     # Waiting past the autosave debounce must not save an empty required field.
     turns.fill("")
