@@ -350,6 +350,7 @@ def test_first_cycle_formal_proof_uses_reviewed_step_ids_not_future_artifact_id(
     assert not empirical["candidate_complete"]
     assert "empirical_observations_not_recorded" in empirical["blocking_reasons"]
 
+
 def test_finite_role_slot_progress_is_evidence_bound():
     from sigma import research_slot_progress
 
@@ -362,8 +363,7 @@ def test_finite_role_slot_progress_is_evidence_bound():
         "cycle_limit": 6,
         "strategy_ids": ids,
         "strategy_runs": [
-            {"strategy_id": sid, "cycle": 6 if sid != "a" else 2, "status": "ended"}
-            for sid in ids
+            {"strategy_id": sid, "cycle": 6 if sid != "a" else 2, "status": "ended"} for sid in ids
         ],
         "steps": [
             {
@@ -411,6 +411,23 @@ def test_finite_role_slot_progress_is_evidence_bound():
     }
     assert record == before
 
+    # Lowered limits cannot hide already admitted role slots.
+    assert research_slot_progress.project({**record, "cycle_limit": 1}) is None
+    # Contradictory accepted basis records must invalidate future skips as well.
+    basis_step = next(row for row in record["steps"] if row["id"] == "a-skeptic-2")
+    record["steps"].append(
+        {**basis_step, "id": "contradiction", "attempt_status": "not_dispatched"}
+    )
+    contradictory = research_slot_progress.project(record)
+    assert contradictory is not None
+    assert contradictory["unknown"] == 1 and contradictory["skipped"] == 0
+    record["steps"].pop()
+    saved_schedule = record["artifacts"][0]["adaptive_schedule"]
+    saved_schedule["redistribution"] = True
+    redistributed = research_slot_progress.project(record)
+    assert redistributed is not None and redistributed["skipped"] == 0
+    saved_schedule["redistribution"] = False
+
     # Resuming a parked branch removes the current skip disposition.
     branch["status"] = "running"
     decision["state"] = "reopened"
@@ -439,6 +456,11 @@ def test_finite_role_slot_progress_is_evidence_bound():
     assert failed is not None
     assert failed["accepted"] == failed["resolved"] == 27
     assert failed["failed"] == 1 and failed["unstarted"] == 8 and failed["skipped"] == 0
+    # A clipped ordinary response is known failed, even without a hard ledger.
+    step.update(status="incomplete", incomplete_reason="max_output_tokens")
+    step["provider_input_audit"]["status"] = "provider_response_incomplete"
+    clipped = research_slot_progress.project(record)
+    assert clipped is not None and clipped["failed"] == 1 and clipped["unknown"] == 0
     step["provider_input_audit"]["status"] = "call_failed_dispatch_unknown"
     unknown = research_slot_progress.project(record)
     assert unknown is not None
@@ -457,7 +479,7 @@ def test_finite_role_slot_progress_is_evidence_bound():
     assert duplicate is not None
     assert duplicate["unknown"] == 1 and duplicate["accepted"] == 27
     assert research_slot_progress.project({**record, "scheduler_version": 1}) is None
-    assert research_slot_progress.project(
-        {**record, "session_settings": {"unlimited_turns": True}}
-    ) is None
-
+    assert (
+        research_slot_progress.project({**record, "session_settings": {"unlimited_turns": True}})
+        is None
+    )

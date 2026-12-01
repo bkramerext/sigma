@@ -19,8 +19,7 @@ def _accepted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         row
         for row in rows
-        if row.get("status") == "completed"
-        and row.get("attempt_status") != "not_dispatched"
+        if row.get("status") == "completed" and row.get("attempt_status") != "not_dispatched"
     ]
 
 
@@ -44,10 +43,13 @@ def _deferred_after(
         return None
     basis = []
     for role in _ROLES:
-        rows = _accepted(attempts.get((sid, role, cycle), []))
-        if len(rows) != 1 or not isinstance(rows[0].get("id"), str) or not rows[0]["id"]:
+        rows = attempts.get((sid, role, cycle), [])
+        if _attempt_disposition(rows, active=False) != "accepted":
             return None
-        basis.append(rows[0]["id"])
+        accepted = _accepted(rows)[0]
+        if not isinstance(accepted.get("id"), str) or not accepted["id"]:
+            return None
+        basis.append(accepted["id"])
     if len(set(basis)) != 2 or decision.get("basis_step_ids") != basis:
         return None
     artifact_ids = branch.get("artifacts")
@@ -71,6 +73,7 @@ def _deferred_after(
         or saved.get("basis_step_ids") != basis
         or saved.get("state") not in {"parked", "exhausted"}
         or saved.get("state") != decision.get("state")
+        or saved.get("redistribution") is not False
     ):
         return None
     return cycle
@@ -93,10 +96,12 @@ def _attempt_disposition(rows: list[dict[str, Any]], *, active: bool) -> str:
             dispositions.add("in_progress")
         elif status in {"failed", "incomplete"} and (
             row.get("attempt_status") == "not_dispatched"
-            or audit_status in {
+            or audit_status
+            in {
                 "provider_response_invalid",
                 "provider_response_rejected",
                 "provider_response_received",
+                "provider_response_incomplete",
             }
             or row.get("hard_budget_status") == "settled"
         ):
@@ -145,9 +150,7 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
             return None
         by_id[sid] = branch
     declared = record.get("strategy_ids")
-    if declared is not None and (
-        not isinstance(declared, list) or declared != list(by_id)
-    ):
+    if declared is not None and (not isinstance(declared, list) or declared != list(by_id)):
         return None
     attempts: dict[Slot, list[dict[str, Any]]] = {}
     for step in steps:
@@ -160,15 +163,18 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
         cycle = step.get("cycle")
         if not isinstance(sid, str) or sid not in by_id or type(cycle) is not int or cycle < 1:
             return None
-        if cycle <= limit:
-            attempts.setdefault((sid, role, cycle), []).append(step)
-    counts = dict.fromkeys(
+        # A reduced ceiling must not silently exclude admitted historical roles.
+        if cycle > limit:
+            return None
+        attempts.setdefault((sid, role, cycle), []).append(step)
+    counts: dict[str, int] = dict.fromkeys(
         ("accepted", "skipped", "failed", "cancelled", "in_progress", "unstarted", "unknown"), 0
     )
     for sid, branch in by_id.items():
         deferred = _deferred_after(record, branch, attempts)
         active = record.get("status") in {"running", "queued"} and branch.get("status") in {
-            "running", "queued"
+            "running",
+            "queued",
         }
         for cycle in range(1, limit + 1):
             for role in _ROLES:
