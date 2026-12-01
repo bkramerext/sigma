@@ -489,11 +489,11 @@ def main(mode: str = "api_key") -> None:
                     ]
                     other_rows = [row for row in rows if row["role"] == "supervisor"]
                     if normalized:
-                        assert len(other_rows) == 1, [
-                            (row["role"], row["status"]) for row in rows
-                        ]
+                        assert len(other_rows) == 1, [(row["role"], row["status"]) for row in rows]
                         assert other_rows[0]["status"] == "failed"
-                        assert reconstructed == ["### Supervisor · Reconstructed from saved state"]
+                        assert reconstructed == [
+                            "### supervisor · Reconstructed from saved state"
+                        ], reconstructed
                     else:
                         assert not other_rows
                         assert not reconstructed
