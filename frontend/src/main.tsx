@@ -5808,6 +5808,34 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   </section>;
 }
 
+// Full-width disclosures remain clickable and focusable across the whole row.
+// Position their tooltip using the rendered label, not that hit target.
+function tooltipAnchorRect(element: HTMLElement): DOMRect {
+  const controlRect = element.getBoundingClientRect();
+  if (!element.matches('summary') &&
+      !(element.matches('button[aria-expanded]') && element.querySelector('.disclosure-chevron'))) {
+    return controlRect;
+  }
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!node.textContent?.trim() || !parent) continue;
+    const excluded = parent.closest('svg, [aria-hidden="true"], button, a, input, select, textarea');
+    if (excluded && excluded !== element && element.contains(excluded)) continue;
+    range.selectNodeContents(node);
+    for (const rect of Array.from(range.getClientRects())) {
+      if (!rect.width || !rect.height) continue;
+      left = Math.min(left, rect.left);
+      top = Math.min(top, rect.top);
+      right = Math.max(right, rect.right);
+      bottom = Math.max(bottom, rect.bottom);
+    }
+  }
+  return Number.isFinite(left) ? new DOMRect(left, top, right - left, bottom - top) : controlRect;
+}
+
 function FloatingTooltip() {
   const [active, setActive] = useState<{ element: HTMLElement; text: string } | null>(null);
   const tooltip = useRef<HTMLDivElement>(null);
@@ -5838,7 +5866,7 @@ function FloatingTooltip() {
     const element = activeRef.current;
     const hint = tooltip.current;
     if (!element?.isConnected || !hint) return;
-    const anchor = element.getBoundingClientRect();
+    const anchor = tooltipAnchorRect(element);
     const box = hint.getBoundingClientRect();
     if (element.dataset.tooltipFollowCursor === 'true' && element.matches(':hover')) {
       const left = Math.max(8, Math.min(window.innerWidth - box.width - 8, tooltipPointerPosition.current.x + 14));
