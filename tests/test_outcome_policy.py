@@ -349,3 +349,115 @@ def test_first_cycle_formal_proof_uses_reviewed_step_ids_not_future_artifact_id(
     empirical = research_sessions._scientific_candidate_evaluation(record, candidate)
     assert not empirical["candidate_complete"]
     assert "empirical_observations_not_recorded" in empirical["blocking_reasons"]
+
+def test_finite_role_slot_progress_is_evidence_bound():
+    from sigma import research_slot_progress
+
+    roles = ("investigator", "skeptic")
+    ids = ["a", "b", "c"]
+    record = {
+        "scheduler_version": 2,
+        "adaptive_schedule_version": "adaptive-schedule-v1",
+        "status": "ended",
+        "cycle_limit": 6,
+        "strategy_ids": ids,
+        "strategy_runs": [
+            {"strategy_id": sid, "cycle": 6 if sid != "a" else 2, "status": "ended"}
+            for sid in ids
+        ],
+        "steps": [
+            {
+                "id": f"{sid}-{role}-{cycle}",
+                "strategy_id": sid,
+                "role": role,
+                "cycle": cycle,
+                "status": "completed",
+            }
+            for sid in ids
+            for cycle in range(1, 3 if sid == "a" else 7)
+            for role in roles
+        ],
+        "artifacts": [],
+    }
+    branch = record["strategy_runs"][0]
+    decision = {
+        "version": "adaptive-schedule-v1",
+        "cycle": 2,
+        "basis_step_ids": ["a-investigator-2", "a-skeptic-2"],
+        "state": "parked",
+        "redistribution": False,
+    }
+    branch.update(adaptive_schedule=decision, artifacts=["a-pair-2"])
+    record["artifacts"].append(
+        {
+            "id": "a-pair-2",
+            "strategy_id": "a",
+            "strategy_cycle": 2,
+            "adaptive_schedule": deepcopy(decision),
+        }
+    )
+    before = deepcopy(record)
+    result = research_slot_progress.project(record)
+    assert result == {
+        "accepted": 28,
+        "skipped": 8,
+        "failed": 0,
+        "cancelled": 0,
+        "in_progress": 0,
+        "unstarted": 0,
+        "unknown": 0,
+        "target": 36,
+        "resolved": 36,
+    }
+    assert record == before
+
+    # Resuming a parked branch removes the current skip disposition.
+    branch["status"] = "running"
+    decision["state"] = "reopened"
+    record["status"] = "running"
+    reopened = research_slot_progress.project(record)
+    assert reopened is not None
+    assert reopened["resolved"] == 28 and reopened["unstarted"] == 8
+    branch["status"] = record["status"] = "ended"
+    decision["state"] = "parked"
+    # Missing/foreign decision provenance cannot turn gaps into skips.
+    decision["basis_step_ids"] = ["a-investigator-2", "foreign"]
+    invalid = research_slot_progress.project(record)
+    assert invalid is not None
+    assert invalid["skipped"] == 0 and invalid["unstarted"] == 8
+    decision["basis_step_ids"] = ["a-investigator-2", "a-skeptic-2"]
+
+    # Actual incident shape: one half-pair failed, eight never started.
+    branch.pop("adaptive_schedule")
+    step = next(row for row in record["steps"] if row["id"] == "a-skeptic-2")
+    step.update(
+        status="failed",
+        failure_kind="response_invalid",
+        provider_input_audit={"status": "provider_response_invalid"},
+    )
+    failed = research_slot_progress.project(record)
+    assert failed is not None
+    assert failed["accepted"] == failed["resolved"] == 27
+    assert failed["failed"] == 1 and failed["unstarted"] == 8 and failed["skipped"] == 0
+    step["provider_input_audit"]["status"] = "call_failed_dispatch_unknown"
+    unknown = research_slot_progress.project(record)
+    assert unknown is not None
+    assert unknown["unknown"] == 1 and unknown["failed"] == 0
+    step.update(status="interrupted", failure_kind="cancelled")
+    cancelled = research_slot_progress.project(record)
+    assert cancelled is not None
+    assert cancelled["cancelled"] == 1 and cancelled["resolved"] == 27
+    # A confirmed replacement resolves one slot, without deleting attempts.
+    record["steps"].append({**step, "id": "replacement", "status": "completed"})
+    retried = research_slot_progress.project(record)
+    assert retried is not None
+    assert retried["accepted"] == 28 and retried["cancelled"] == 0
+    record["steps"].append({**record["steps"][-1], "id": "duplicate"})
+    duplicate = research_slot_progress.project(record)
+    assert duplicate is not None
+    assert duplicate["unknown"] == 1 and duplicate["accepted"] == 27
+    assert research_slot_progress.project({**record, "scheduler_version": 1}) is None
+    assert research_slot_progress.project(
+        {**record, "session_settings": {"unlimited_turns": True}}
+    ) is None
+

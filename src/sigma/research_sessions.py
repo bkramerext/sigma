@@ -44,6 +44,7 @@ from sigma import (
     research_preferences,
     research_presence,
     research_reference_compiler,
+    research_slot_progress,
     rq_bounded_admission,
     session_log,
     session_observability,
@@ -5733,6 +5734,7 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
         result["protocol_target_calls"] = (
             len(record.get("strategy_runs", [])) * int(record.get("cycle_limit", 0)) * 2
         )
+        result["protocol_slot_progress"] = research_slot_progress.project(record)
     result["recoverable_clipped_response"] = (
         record.get("status") == "ended"
         and record.get("terminal_reason") == "Provider response clipped at max_output_tokens."

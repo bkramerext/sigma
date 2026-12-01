@@ -87,7 +87,7 @@ const hoverText = {
   "epistemicStatus": "The saved type of reasoning or evidence claimed for this step, not independent validation.",
   "provisional": "A provisional assessment is tentative and may change as more evidence or objections are considered.",
   "partialUsage": "Some provider token usage was reported, but the total may be incomplete; missing usage is not zero.",
-  "sessionProgress": "Recorded turn or round progress, agent calls, saved findings and estimated cost. A finding is not necessarily a verified result.",
+  "sessionProgress": "Recorded turn or round progress. Resolved role slots include accepted calls and explicitly deferred future roles; reopening may change the count. Failed, cancelled, unknown and unstarted roles are not resolved. Completed agent calls are shown separately. Findings remain unverified.",
   "sessionRunMetadata": "When the session was created, recorded elapsed time, configured model and outcome assessment.",
   "turnLimit": "Maximum research turns for this session, not a guarantee that every turn will finish.",
   "unlimitedTurns": "Removes the turn-count limit only; other safety and funding limits still apply.",
