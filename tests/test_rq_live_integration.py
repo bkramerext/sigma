@@ -497,8 +497,7 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     failed = sessions._read(str(path), failed_start["id"])
     assert failed_requests and failed["status"] == "failed"
     assert all(
-        row["status"] in {"settled", "rejected"}
-        for row in failed["hard_budget_ledger"]["calls"]
+        row["status"] in {"settled", "rejected"} for row in failed["hard_budget_ledger"]["calls"]
     )
     failed_attempt = next(step["id"] for step in failed["steps"] if step["status"] == "failed")
     seen: list[str | None] = []
@@ -940,7 +939,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         local.write_new(root, "authorization.json", manifest)
         auth_raw = (root / "authorization.json").read_bytes()
         auth_sha = hashlib.sha256(auth_raw).hexdigest()
-        observed, retained = local.load_authorization(root, checkout, "authorization.json", auth_sha)
+        observed, retained = local.load_authorization(
+            root, checkout, "authorization.json", auth_sha
+        )
         self.assertEqual(observed, manifest)
         self.assertEqual(retained, artifacts)
         local.validate_protocol(observed, retained)

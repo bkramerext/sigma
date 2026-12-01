@@ -440,10 +440,12 @@ class LiveReviewProjectionTests(unittest.TestCase):
         incomplete = evaluate({**review, "assessments": []})
         self.assertIsNone(incomplete["advance_count"])
         self.assertIsNone(incomplete["full_success"])
-        unknown = evaluate({
-            **review,
-            "validity": {"verdict": "unknown", "rationale": "Uncertain.", "evidence_ids": []},
-        })
+        unknown = evaluate(
+            {
+                **review,
+                "validity": {"verdict": "unknown", "rationale": "Uncertain.", "evidence_ids": []},
+            }
+        )
         self.assertIsNone(unknown["validity_regression"])
         self.assertIsNone(unknown["full_success"])
         with self.assertRaises(ValueError):
@@ -457,8 +459,7 @@ class LiveReviewProjectionTests(unittest.TestCase):
         protocol = {
             "sha256": "a" * 64,
             "slots": [
-                {"slot_id": slot, "case_key": "case", "block": 1}
-                for slot in ("left", "right")
+                {"slot_id": slot, "case_key": "case", "block": 1} for slot in ("left", "right")
             ],
         }
         review_plan = {"reviewers": ["primary", "secondary"], "slots": {}}
@@ -550,7 +551,9 @@ def exercise_actual_live_review_roundtrip(test, root, auth_sha, protocol, review
         }
         before = journal.read_bytes()
         with test.assertRaises(ValueError):
-            claim_live_review(directory, **{**args, "independently_approved_packet_sha256": "0" * 64})
+            claim_live_review(
+                directory, **{**args, "independently_approved_packet_sha256": "0" * 64}
+            )
         test.assertEqual(journal.read_bytes(), before)
         test.assertEqual(claim_live_review(directory, **args), packet)
         reviewer = assignment["reviewer_id"]

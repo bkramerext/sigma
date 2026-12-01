@@ -27,7 +27,12 @@ from sigma import rq_bounded_admission as bounded
 from sigma import rq_campaign_budget as campaign
 from sigma import rq_live_calibration as live
 from sigma.projects import ProjectError
-from sigma.research_budget import BudgetExceeded, new_ledger, reserve_before_dispatch, settle_after_response
+from sigma.research_budget import (
+    BudgetExceeded,
+    new_ledger,
+    reserve_before_dispatch,
+    settle_after_response,
+)
 from sigma.rq_architecture_profiles import profiles
 from sigma.rq_benchmarks import freeze
 
@@ -260,8 +265,11 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                 {"slot_id": "two", "kind": "paired", "binding_sha256": "b" * 64, "limits": limits},
             ]
             plan = campaign.freeze_campaign(
-                slots, total_cost_nanos=2_000_000_000, total_calls=2,
-                total_input=40000, total_output=64,
+                slots,
+                total_cost_nanos=2_000_000_000,
+                total_calls=2,
+                total_input=40000,
+                total_output=64,
             )
             digest = plan["sha256"]
             campaign.initialize(journal, plan, digest)
@@ -276,14 +284,23 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                 row["purpose"] = "role"
                 row["request_body_sha256"] = hashlib.sha256(wire).hexdigest()
                 campaign.check_slot_dispatch(*args, call_id=call_id)
-                raw = json.dumps({
-                    "id": "receipt-" + slot["slot_id"],
-                    "usage": {"input_tokens": 10, "output_tokens": 20},
-                }).encode()
+                raw = json.dumps(
+                    {
+                        "id": "receipt-" + slot["slot_id"],
+                        "usage": {"input_tokens": 10, "output_tokens": 20},
+                    }
+                ).encode()
                 sha = hashlib.sha256(raw).hexdigest()
                 campaign.capture_slot_receipt(
-                    journal, plan, digest, slot["slot_id"], slot["binding_sha256"],
-                    call_id=call_id, raw=raw, sha256=sha, http_status=200,
+                    journal,
+                    plan,
+                    digest,
+                    slot["slot_id"],
+                    slot["binding_sha256"],
+                    call_id=call_id,
+                    raw=raw,
+                    sha256=sha,
+                    http_status=200,
                 )
                 settle_after_response(ledger, call_id=call_id, input_tokens=10, output_tokens=20)
                 campaign.observe_slot_ledger(*args)
@@ -292,28 +309,48 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                 terminal.append((args, evidence, accounting))
             args, receipts, accounting = terminal[0]
             saved = journal.read_bytes()
-            self.assertTrue(live._terminal_review_eligible(*args, receipts, accounting, completed=True))
-            self.assertFalse(live._terminal_review_eligible(*args, receipts, accounting, completed=False))
+            self.assertTrue(
+                live._terminal_review_eligible(*args, receipts, accounting, completed=True)
+            )
+            self.assertFalse(
+                live._terminal_review_eligible(*args, receipts, accounting, completed=False)
+            )
             blocked = deepcopy(args[-1])
             blocked["blocked_reason"] = "test fence after settlement"
-            self.assertFalse(live._terminal_review_eligible(
-                *args[:-1], blocked, receipts, accounting, completed=True,
-            ))
+            self.assertFalse(
+                live._terminal_review_eligible(
+                    *args[:-1],
+                    blocked,
+                    receipts,
+                    accounting,
+                    completed=True,
+                )
+            )
             altered = deepcopy(args[-1])
             altered["calls"][0]["request_body_sha256"] = "0" * 64
             with self.assertRaises(BudgetExceeded):
                 live._terminal_review_eligible(
-                    *args[:-1], altered, receipts, accounting, completed=True,
+                    *args[:-1],
+                    altered,
+                    receipts,
+                    accounting,
+                    completed=True,
                 )
             with self.assertRaises(BudgetExceeded):
                 live._terminal_review_eligible(
-                    *args, terminal[1][1], accounting, completed=True,
+                    *args,
+                    terminal[1][1],
+                    accounting,
+                    completed=True,
                 )
             self.assertEqual(journal.read_bytes(), saved)
 
     def test_unmetered_auxiliary_live_profiles_are_refused(self):
         for name in ("combined_auxiliary", "combined_auxiliary_v2", "unregistered"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Unsupported live profile"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "Unsupported live profile"),
+            ):
                 live._profile_for(name)
 
     def test_exact_receipt_custody_and_explicit_identity_map(self):

@@ -578,7 +578,6 @@ class GeneralCaseProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read({slot["slot_id"]: "c" * 64 for slot in self.plan["slots"]})
 
-
     def test_committed_pair_review_links_timestamp_to_existing_adjudicator(self):
         from sigma.research_iteration import CONTRACT_VERSION
         from sigma.rq_live_review import VERSION, _build_packet, evaluate_bound_science

@@ -16,7 +16,14 @@ from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import chat, chatgpt_auth, global_research_settings, project_bundle, project_types, session_log
+from sigma import (
+    chat,
+    chatgpt_auth,
+    global_research_settings,
+    project_bundle,
+    project_types,
+    session_log,
+)
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, initialize_project, inspect_project
 from sigma.rq_architecture_profiles import profiles
