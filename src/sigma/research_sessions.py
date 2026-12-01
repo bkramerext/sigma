@@ -16383,7 +16383,9 @@ async def _portfolio_role_call(
                         f"after {record.get('calls_used', 0)}/{record.get('call_limit', 0)} agent turns "
                         f"because the hard token/cost budget refused another provider call. Research is incomplete. {exc}"
                         + (
-                            " No Skeptic agent turn was dispatched for this round."
+                            " No additional Skeptic attempt was dispatched for this round."
+                            if context.get("retry_after_obligation_validation") is True
+                            else " No Skeptic agent turn was dispatched for this round."
                             if role == "skeptic"
                             else ""
                         )
@@ -17080,6 +17082,16 @@ async def _portfolio_role_call(
                     and step.get("failure_kind") == "response_invalid"
                     and step.get("response_validation_kind") == "research_validation_failure"
                 )
+                if (
+                    validation_rejection
+                    and response_received
+                    and reported_usage
+                    and response_cost is not None
+                    and not cloud_research.billing_enabled()
+                ):
+                    # Known rejected model output is still metered, including
+                    # locally billed API-key sessions. Unknown usage stays unknown.
+                    step["attempt_status"] = "usage_estimated"
                 # One known-settled correction may consume an existing attempt,
                 # never additional authority. A failed correction is not a new
                 # automatic transport/clipping recovery opportunity.
@@ -17166,6 +17178,13 @@ async def _portfolio_role_call(
                 )
                 if validation_retry_allowed:
                     step["validation_recovery_scheduled"] = True
+                    record["current_steps"] = [
+                        item["id"] for item in record["steps"] if item.get("status") == "running"
+                    ]
+                    record["current_step"] = (
+                        record["current_steps"][-1] if record["current_steps"] else None
+                    )
+                    _refresh_token_accounting(record)
                     branch["status"] = "queued"
                     branch["current_action"] = "Retrying evidence review"
                     branch["reason"] = (
