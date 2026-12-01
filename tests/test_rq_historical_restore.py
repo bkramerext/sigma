@@ -16,7 +16,7 @@ from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
-from sigma import global_research_settings, project_bundle, project_types, session_log
+from sigma import chat, chatgpt_auth, global_research_settings, project_bundle, project_types, session_log
 from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, initialize_project, inspect_project
 from sigma.rq_architecture_profiles import profiles
@@ -155,6 +155,7 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 )
                 path = root / "original.sigma"
                 view, strategy, credential, config = await setup(path)
+                credential["identity"] = "api_key"
                 settings = {"turn_limit": 1, "supervisor_mode": "none"}
                 sessions.save_limits(
                     str(path),
@@ -202,14 +203,46 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 )
                 response = investigation(1)
                 response["prior_session_failure_attempt_ids"] = [failed_attempt]
-                responses = iter((response, skeptic(1), json.loads(SUPERVISOR_RESPONSE)))
                 seen = []
 
-                def handler(_request):
-                    seen.append(1)
-                    return httpx.Response(200, json=provider_response(next(responses)))
+                def handler(request):
+                    payload = json.loads(request.content)
+                    name = (payload.get("text") or {}).get("format", {}).get("name")
+                    seen.append(name)
+                    if name is None:
+                        result = json.loads(SUPERVISOR_RESPONSE)
+                    elif name == "research_investigator":
+                        result = response
+                    elif name == "research_skeptic":
+                        result = skeptic(1)
+                    else:
+                        raise AssertionError(f"Unexpected historical route: {name}")
+                    raw = provider_response(result)
+                    raw.update({"id": f"historical-fixture-{uuid4()}", "model": config["model"]})
+                    for item in raw["output"]:
+                        if item.get("type") == "message":
+                            item["role"] = "assistant"
+                    return httpx.Response(200, json=raw)
 
-                with synthetic_transport(credential, config, handler):
+                # Ordinary Supervisor uses chat's separate auth and discovery.
+                # Exercise actual isolated API-key selection and HTTP transport.
+                with (
+                    TemporaryDirectory() as auth_home,
+                    patch.dict(
+                        os.environ,
+                        {"OPENAI_API_KEY": credential["token"], "SIGMA_AUTH_HOME": auth_home},
+                    ),
+                    patch.object(
+                        chat,
+                        "models",
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        },
+                    ),
+                    synthetic_transport(credential, config, handler),
+                ):
+                    await chatgpt_auth.select("api_key")
                     started = await sessions.start_session(
                         str(path),
                         strategy.id,
@@ -223,11 +256,11 @@ class HistoricalPreviewParityTests(unittest.IsolatedAsyncioTestCase):
                 original = sessions._read(str(path), started["id"])
                 self.assertEqual(original["status"], "ended")
                 self.assertEqual(len(original["artifacts"]), 1)
-                self.assertEqual(len(seen), 3)
+                self.assertEqual(seen, ["research_investigator", "research_skeptic", None])
                 self.assertEqual(
                     [row["status"] for row in original["hard_budget_ledger"]["calls"]],
                     ["settled", "settled", "settled"],
-                    "All historical liabilities must be known; do not weaken restoration",
+                    (seen, original.get("supervisor_reviews")),
                 )
                 # Independent source-side indexes, not either derived clone.
                 prior_id = str(uuid4())

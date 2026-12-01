@@ -264,7 +264,8 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 record["calls_used"] += 1
                 record["tokens_reserved"] = (
                     int(record.get("tokens_reserved") or 0)
-                    + sibling["input_token_bound"] + sibling["output_token_reservation"]
+                    + sibling["input_token_bound"]
+                    + sibling["output_token_reservation"]
                 )
                 record["estimated_cost_reserved_usd"] = (
                     float(record.get("estimated_cost_reserved_usd") or 0)
@@ -287,7 +288,8 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(after["supervisor_reviews"][-1].get("original_process_proposal"))
                 self.assertEqual(
                     next(
-                        row for row in after["hard_budget_ledger"]["calls"]
+                        row
+                        for row in after["hard_budget_ledger"]["calls"]
                         if row["call_id"] == sibling_id
                     ),
                     held,
@@ -297,9 +299,14 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                     or after["hard_budget_ledger"].get("blocked_reason")
                 )
                 # No repair, replay, or extra dispatch after the fault.
-                with synthetic_transport(
-                    credential, config, lambda _: self.fail("Unexpected Resume provider dispatch")
-                ), self.assertRaises(ProjectError):
+                with (
+                    synthetic_transport(
+                        credential,
+                        config,
+                        lambda _: self.fail("Unexpected Resume provider dispatch"),
+                    ),
+                    self.assertRaises(ProjectError),
+                ):
                     await sessions.control_session(str(path), identifier, "resume")
             finally:
                 session_log.flush()
