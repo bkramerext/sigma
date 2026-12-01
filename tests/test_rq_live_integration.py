@@ -23,6 +23,7 @@ from uuid import uuid4
 import httpx
 from provider_replay import deny_network, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, skeptic, wait_for
+from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import (
     chatgpt_auth,
@@ -468,10 +469,24 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
         "status": "connected",
     }
     config = {"available": True, "model": MODEL, "reasoning_effort": EFFORT}
-    responses = iter((investigation(1), skeptic(1)))
+    seen: list[str | None] = []
 
-    def handler(_request):
-        response = provider_response(next(responses))
+    def handler(request):
+        payload = json.loads(request.content)
+        name = (payload.get("text") or {}).get("format", {}).get("name")
+        seen.append(name)
+        if name is None:
+            response = {
+                "status": "completed",
+                "output_text": SUPERVISOR_RESPONSE,
+                "usage": {"input_tokens": 120, "output_tokens": 80},
+            }
+        elif name == "research_investigator":
+            response = provider_response(investigation(1))
+        elif name == "research_skeptic":
+            response = provider_response(skeptic(1))
+        else:
+            raise AssertionError(f"Unexpected ordinary historical route: {name}")
         response.update({"id": f"historical-fixture-{uuid4()}", "model": MODEL})
         return httpx.Response(200, json=response)
 
@@ -493,7 +508,8 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     assert isinstance(ledger, dict)
     assert ledger.get("strict_output_cap") is not True
     statuses = [row.get("status") for row in ledger["calls"]]
-    assert all(status in {"settled", "rejected", "cancelled"} for status in statuses), statuses
+    assert statuses == ["settled", "settled", "settled"], statuses
+    assert seen == ["research_investigator", "research_skeptic", None], seen
     prior_id = str(uuid4())
     obligations = sessions._prior_session_obligations_index(str(path), prior_id, [strategy_id])
     findings = sessions._prior_session_findings_index(
@@ -509,7 +525,7 @@ async def create_historical_stage(root: Path, stage: str) -> dict[str, Any]:
     failures = sessions._prior_session_failures_index(str(path), prior_id)
     assert findings[0] and obligations[0]
     assert (findings[1], obligations[1], failures[1]) == (0, 0, 0)
-    raw = canonical_bytes(project_bundle.snapshot(path))
+    raw = project_bundle.encode(path)
     return {
         "path": path,
         "strategy_id": strategy_id,
@@ -734,7 +750,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((root / "campaign-journal.json").exists())
                 for stage in stages.values():
                     self.assertEqual(
-                        canonical_bytes(project_bundle.snapshot(stage["path"])), stage["raw"]
+                        project_bundle.encode(stage["path"]), stage["raw"]
                     )
                 await self._exercise_actual_transport(
                     root, protocol, cases, snapshots, bindings, contexts
@@ -758,15 +774,33 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         ]
         reviewers = ["synthetic-reviewer-one", "synthetic-reviewer-two"]
         review_slots = {}
-        for reviewer in reviewers:
-            slot = rq_benchmarks.freeze({"reviewer": reviewer, "protocol": protocol["sha256"]})
-            binding_sha256 = rq_benchmarks.freeze({"synthetic_review_only": slot})
+        assignments = [
+            (binding["slot_id"], reviewers[0], "primary") for binding in bindings
+        ] + [
+            (binding["slot_id"], reviewers[1], "secondary") for binding in bindings[:2]
+        ]
+        for treatment_slot_id, reviewer, position in assignments:
+            binding_sha256 = rq_benchmarks.freeze(
+                {
+                    "version": "rq-live-review-allocation-v1",
+                    "protocol_sha256": protocol["sha256"],
+                    "treatment_slot_id": treatment_slot_id,
+                    "reviewer_id": reviewer,
+                    "position": position,
+                }
+            )
+            slot = rq_benchmarks.freeze({"review_allocation": binding_sha256})
             limits = dict(bindings[0]["base_limits"])
             limits["call_limit"] = 1
-            allocations.append({
-                "slot_id": slot, "kind": "review", "binding_sha256": binding_sha256,
-                "limits": limits,
-            })
+            limits["cost_limit_usd"] = 0.8
+            allocations.append(
+                {
+                    "slot_id": slot,
+                    "kind": "review",
+                    "binding_sha256": binding_sha256,
+                    "limits": limits,
+                }
+            )
             review_slots[slot] = {"binding_sha256": binding_sha256, "reviewer_id": reviewer}
         plan = campaign.freeze_campaign(
             allocations,
@@ -839,7 +873,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         local.write_new(root, "authorization.json", manifest)
         auth_raw = (root / "authorization.json").read_bytes()
         auth_sha = hashlib.sha256(auth_raw).hexdigest()
-        observed, retained = local.load_authorization(root, checkout, "authorization.json", auth_sha)
+        observed, retained = local.load_authorization(
+            root, checkout, "authorization.json", auth_sha
+        )
         self.assertEqual(observed, manifest)
         self.assertEqual(retained, artifacts)
         local.validate_protocol(observed, retained)
@@ -919,9 +955,16 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(name)
                     output = {"claim": "Synthetic independent result; not human-adjudicated."}
                 else:
-                    self.assertIn(name, ("research_investigator", "research_skeptic"))
+                    self.assertIn(name, ("research_investigator", "research_skeptic", None))
                     output = investigation(2) if name == "research_investigator" else skeptic(2)
-                response = provider_response(output)
+                if binding["arm"] != "unaided_single_model" and name is None:
+                    response = {
+                        "status": "completed",
+                        "output_text": SUPERVISOR_RESPONSE,
+                        "usage": {"input_tokens": 120, "output_tokens": 80},
+                    }
+                else:
+                    response = provider_response(output)
                 response.update({"id": f"fixture-{identifier}-{len(calls)}", "model": MODEL})
                 raw = canonical_bytes(response) + b"\n"
                 calls.append({
@@ -931,10 +974,14 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                 if position == 2:
                     # Actual transport reached after durable reservation. Fail the exclusive
                     # response file write without patching admission or the capture function.
-                    collision = directory / (hashlib.sha256(call_id.encode()).hexdigest() + ".response")
+                    collision = directory / (
+                        hashlib.sha256(call_id.encode()).hexdigest() + ".response"
+                    )
                     collision.write_bytes(b"existing-private-capture")
                     collision.chmod(0o600)
-                return httpx.Response(200, content=raw, headers={"Content-Type": "application/json"})
+                return httpx.Response(
+                    200, content=raw, headers={"Content-Type": "application/json"}
+                )
 
             with (
                 TemporaryDirectory() as auth_home,
@@ -952,7 +999,8 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     alternate.mkdir(mode=0o700)
                     alternate_journal = alternate / journal.name
                     campaign.initialize(alternate_journal, plan, plan["sha256"])
-                    for name in ["authorization.json", *(row["file"] for row in references.values())]:
+                    names = ["authorization.json", *(row["file"] for row in references.values())]
+                    for name in names:
                         shutil.copy2(root / name, alternate / name)
                     alternate_directory = alternate / identifier
                     alternate_directory.mkdir(mode=0o700)
@@ -976,14 +1024,16 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     result = await invoke(journal, directory, validation)
                     results.append(result)
                     self.assertFalse(result["scientific_result_accepted"])
-                    expected_count = 1 if binding["arm"] == "unaided_single_model" else 2
+                    expected_count = 1 if binding["arm"] == "unaided_single_model" else 3
                     self.assertEqual(len(calls), expected_count)
                     claim = json.loads(journal.read_bytes())["claims"][identifier]
                     self.assertTrue(claim["terminal"])
                     self.assertEqual(len(claim["captures"]), expected_count)
                     for call in calls:
                         name = hashlib.sha256(call["call_id"].encode()).hexdigest()
-                        self.assertEqual((directory / (name + ".response")).read_bytes(), call["raw"])
+                        self.assertEqual(
+                            (directory / (name + ".response")).read_bytes(), call["raw"]
+                        )
                     before_replay = journal.read_bytes()
                     with self.assertRaises((ValueError, ProjectError, OSError)):
                         await invoke(journal, directory, validation)
@@ -1014,7 +1064,7 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({row["version"] for row in results}, {
             "rq-live-paired-v1", "rq-live-unaided-v1",
         })
-        self.assertEqual(len(observed_wires), 3)
+        self.assertEqual(len(observed_wires), 4)
         report = campaign.campaign_report(journal, plan, plan["sha256"])
         self.assertTrue(report["stopped"])
         self.assertIsNone(report["groups"]["treatment"]["reported_tokens"])
