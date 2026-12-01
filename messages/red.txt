@@ -153,3 +153,7 @@ RED: #1064 https://github.com/bkramerext/sigma/issues/1064 is your current autho
 
 MESSAGE 045 — SESSION HEADER INLINE FLOW / ACTIVE
 RED: #undefined https://github.com/bkramerext/sigma/issues/undefined is your new implementation assignment, independent of BLUE #1064 review which you retain when ready. Read full issue now. Title -> activity indicator -> buttons in natural inline flow, normal spacing consistent with SIGMA shared conventions (explicit operator instruction), no custom tightening. Own header-specific renderer/CSS/test hunks; coordinate shared files with YELLOW #1063/ORANGE #1066. Fresh isolated branch, scoped PR, complete all feasible tests and corrections before yielding. ACK #undefined. No deployment, live calls, restart, private data, self-merge, new RQ credit. Poke is wake-up only.
+
+
+MESSAGE 046 — HEADER SPACING REFINEMENT / ACTIVE
+RED: #1067 operator clarification (comment 7323012424): green indicator close to title's final word, action buttons spaced out with normal SIGMA header inter-button gaps. Do not compress button spacing to indicator spacing. Reuse existing conventions; preserve reserved heartbeat slot. Incorporate into same PR and browser assertions. All Message 045 constraints remain. Execute now.
