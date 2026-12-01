@@ -956,7 +956,9 @@ class HistoricalPhysicalBindingTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(sessions, "_worker", side_effect=forbidden) as worker,
                     patch.object(sessions, "configuration", side_effect=forbidden) as discovery,
                     patch.object(sessions, "auth_context", side_effect=forbidden) as auth_context,
-                    patch.object(sessions, "start_session", side_effect=preview_only_start) as start,
+                    patch.object(
+                        sessions, "start_session", side_effect=preview_only_start
+                    ) as start,
                     patch.object(bounded, "register_arm", side_effect=forbidden) as register,
                     patch.object(campaign, "initialize", side_effect=forbidden) as initialize,
                     patch.object(campaign, "claim_slot", side_effect=forbidden) as claim,
