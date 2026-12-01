@@ -308,6 +308,7 @@ class LiveIntegrationPreviewTests(unittest.IsolatedAsyncioTestCase):
                     observed_case = frozen_case_from_preview(stage, queued)
                     observed = {
                         "case_sha256": observed_case["sha256"],
+                        "snapshot_sha256": snapshots[stage],
                         **{
                             key: observed_case[key]
                             for key in (
@@ -339,8 +340,9 @@ class LiveIntegrationPreviewTests(unittest.IsolatedAsyncioTestCase):
                                     **{
                                         key: foreign[key]
                                         for key in observed
-                                        if key != "case_sha256"
+                                        if key not in {"case_sha256", "snapshot_sha256"}
                                     },
+                                    "snapshot_sha256": snapshots[other],
                                 },
                             },
                         )

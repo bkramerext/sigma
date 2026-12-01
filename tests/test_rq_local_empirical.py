@@ -42,7 +42,6 @@ class LocalEmpiricalTests(unittest.TestCase):
                 private_root(root, checkout)
 
 
-
 def check_registered_fixture_review(trial, reviewer_seed):
     """Call with a real registered fixture from the existing four-slot test."""
     from copy import deepcopy
@@ -64,6 +63,21 @@ def check_registered_fixture_review(trial, reviewer_seed):
     visible = registered_fixture_export([row], reviewer_seed=reviewer_seed)
     assert visible == [envelope["packet"]]
     assert "private_binding" not in visible[0]
+    private = envelope["private_binding"]["run"]
+    assert set(private) == {
+        "mode",
+        "sha256",
+        "slot_sha256",
+        "run_id_sha256",
+        "saved_output_sha256",
+        "usage",
+    }
+    assert set(private["usage"]) == {"reported_total_tokens"}
+    assert private["mode"] == "mock_fixture_only"
+    changed_commitment = deepcopy(row)
+    changed_commitment["envelope"]["private_binding"]["run"]["sha256"] = "0" * 64
+    with unittest.TestCase().assertRaises(ValueError):
+        registered_fixture_export([changed_commitment], reviewer_seed=reviewer_seed)
     with unittest.TestCase().assertRaises(ValueError):
         registered_fixture_export([row, row], reviewer_seed=reviewer_seed)
     changed = deepcopy(row)

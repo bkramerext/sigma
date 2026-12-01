@@ -50,8 +50,10 @@ def _require(ok: bool, reason: str) -> None:
 
 
 def _digest(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(
-        char in "0123456789abcdef" for char in value
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
     )
 
 
@@ -236,6 +238,8 @@ def validate_live_binding(
         "source_snapshot_sha256": hashlib.sha256(source_bytes).hexdigest(),
         "custody_commitment_sha256": hashlib.sha256(custody_bytes).hexdigest(),
     }
+    # The selected historical bundle is checked against the independently retained
+    # raw restore digest by freeze_live_binding, not inferred from the declaration.
     slot = general.validate_case_slot(
         protocol, expected_protocol_sha256,
         phase="historical_calibration", cases=cases, snapshots=snapshots,
@@ -365,7 +369,7 @@ def require_live_context(marker: Record) -> None:
     _active(marker)
 
 
-def _campaign_args(state: Record, ledger: Record) -> tuple[Any, ...]:
+def _campaign_args(state: Record, ledger: Record) -> tuple[Path, Record, str, str, str, Record]:
     binding = state["binding"]
     return (
         state["journal"], state["plan"], state["plan_sha256"],
@@ -380,6 +384,7 @@ def gate_live_dispatch(record: Record, call_id: str) -> None:
     state = _active(marker)
     ledger = record["hard_budget_ledger"]
     try:
+        _require(not state["capture_failed"], "Prior live receipt capture failed")
         campaign.check_slot_dispatch(*_campaign_args(state, ledger), call_id=call_id)
     except Exception as exc:
         raise bounded.BoundedDispatchDenied("Live campaign dispatch denied") from exc
@@ -391,15 +396,22 @@ def capture_live_receipt(call_id: str, raw: bytes, status: int) -> None:
     if state is None:
         return
     name = hashlib.sha256(call_id.encode()).hexdigest()
+    digest = hashlib.sha256(raw).hexdigest()
+    binding = state["binding"]
+    claim = (state["journal"], state["plan"], state["plan_sha256"],
+             binding["slot_id"], binding["sha256"])
     try:
         _write_once(state["directory"] / (name + ".response"), raw)
         _write_record(state["directory"] / (name + ".receipt.json"), {
             "call_id": call_id, "sha256": hashlib.sha256(raw).hexdigest(), "http_status": status,
         })
-        state["receipts"].append({"call_id": call_id, "raw": raw,
-                                  "sha256": hashlib.sha256(raw).hexdigest()})
-    except Exception:
+        campaign.capture_slot_receipt(
+            *claim, call_id=call_id, raw=raw, sha256=digest, http_status=status,
+        )
+        state["receipts"].append({"call_id": call_id, "raw": raw, "sha256": digest})
+    except BaseException:
         state["capture_failed"] = True
+        campaign.stop_claim(*claim)
         raise
 
 
@@ -553,6 +565,7 @@ async def run_unaided_slot(
             except BudgetExceeded:
                 _stop(state, ledger)
             _write_record(directory / "terminal-ledger.json", ledger)
+            campaign.observe_slot_ledger(*_campaign_args(state, ledger))
             accounting = _reconcile(state, ledger)
             result = {
                 "version": "rq-live-unaided-v1", "binding_sha256": binding["sha256"],
@@ -601,6 +614,7 @@ def observe_saved_live_budget(record: Record) -> None:
         return
     state = _active(marker)
     ledger = record["hard_budget_ledger"]
+    campaign.observe_slot_ledger(*_campaign_args(state, ledger))
     if (
         state["capture_failed"]
         or ledger.get("blocked_reason")

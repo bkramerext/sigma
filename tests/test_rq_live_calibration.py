@@ -43,7 +43,9 @@ class LiveAdmissionNegativeTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch.object(project_types, "_store_path", return_value=root / "types.json"),
-                patch.object(global_research_settings, "_path", return_value=root / "settings.json"),
+                patch.object(
+                    global_research_settings, "_path", return_value=root / "settings.json"
+                ),
                 deny_network(),
             ):
                 common = project_types.common_references()["research_standards_references"]

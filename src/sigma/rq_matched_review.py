@@ -84,7 +84,18 @@ def make_registered_fixture_packet(
     if type(reviewer_seed) is not int:
         raise ValueError("Expected independently frozen reviewer seed")
     run = bind_registered_run(admission=admission, result=result, **binding_inputs)
-    return _project_packet(run, reviewer_seed, admission, result)
+    # Retain a commitment to the complete validated run, not its operational
+    # accounting, call identifiers, or potentially sensitive diagnostics.
+    accounting = run["registered_accounting"]
+    commitment = {
+        "mode": "mock_fixture_only",
+        "sha256": run["sha256"],
+        "slot_sha256": rq.freeze(run["pilot_slot_id"]),
+        "run_id_sha256": rq.freeze(run["run_id"]),
+        "saved_output_sha256": accounting["saved_output_sha256"],
+        "usage": {"reported_total_tokens": accounting["usage"]["reported_total_tokens"]},
+    }
+    return _project_packet(commitment, reviewer_seed, admission, result)
 
 
 def _project_packet(
@@ -206,7 +217,7 @@ def _evaluate_bound_review(
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         raise ValueError("An independent human reviewer identity is required")
     run = expected["private_binding"]["run"]
-    usage = run["registered_accounting"]["usage"] if "registered_accounting" in run else run["usage"]
+    usage = run["usage"]
     packet = expected["packet"]
     findings = {row["id"] for row in packet["findings"]}
     evidence = findings | {row["id"] for row in packet["accepted_role_evidence"]}
@@ -248,7 +259,6 @@ def ordered_packets(envelopes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(visible, key=lambda row: row["blind_id"])
 
 
-
 def registered_fixture_export(
     trials: list[dict[str, Any]], *, reviewer_seed: int
 ) -> list[dict[str, Any]]:
@@ -269,9 +279,9 @@ def registered_fixture_export(
         if rebuilt != trial["envelope"]:
             raise ValueError("Changed registered fixture packet")
         run = rebuilt["private_binding"]["run"]
-        slot = run["pilot_slot_id"]
-        run_id = run["run_id"]
-        output = run["registered_accounting"]["saved_output_sha256"]
+        slot = run["slot_sha256"]
+        run_id = run["run_id_sha256"]
+        output = run["saved_output_sha256"]
         if slot in slots or run_id in runs or output in outputs:
             raise ValueError("Duplicate registered fixture trial")
         slots.add(slot)

@@ -22,8 +22,10 @@ def _require(condition: bool) -> None:
 
 
 def _digest(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(
-        ch in "0123456789abcdef" for ch in value
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
     )
 
 
@@ -38,7 +40,9 @@ def private_root(path: Path, checkout: Path) -> Path:
 def read_artifact(root: Path, name: str, expected_sha256: str) -> bytes:
     _require(isinstance(name, str) and Path(name).name == name and name not in ("", ".", ".."))
     _require(_digest(expected_sha256))
-    with os.fdopen(os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    with os.fdopen(
+        os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
         info = os.fstat(stream.fileno())
         _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid())
         _require(not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= MAX_BYTES)
@@ -87,11 +91,24 @@ def load_authorization(
     root = private_root(root, checkout)
     manifest = _json(read_artifact(root, manifest_name, expected_sha256))
     _require(isinstance(manifest, dict))
-    _require(set(manifest) == {
-        "version", "mode", "checkout_sha", "lock_sha256", "operator", "custodian",
-        "approved_at", "credential_mode", "fallback", "retry_unknown",
-        "protocol_sha256", "campaign_sha256", "artifacts",
-    })
+    _require(
+        set(manifest)
+        == {
+            "version",
+            "mode",
+            "checkout_sha",
+            "lock_sha256",
+            "operator",
+            "custodian",
+            "approved_at",
+            "credential_mode",
+            "fallback",
+            "retry_unknown",
+            "protocol_sha256",
+            "campaign_sha256",
+            "artifacts",
+        }
+    )
     _require(manifest["version"] == VERSION and manifest["mode"] == "bounded_live")
     _require(manifest["credential_mode"] == "api_key")
     _require(manifest["fallback"] is False and manifest["retry_unknown"] is False)
@@ -106,11 +123,23 @@ def load_authorization(
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
     _require(head == manifest["checkout_sha"])
     _require(not subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout).strip())
-    _require(hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest() == manifest["lock_sha256"])
+    _require(
+        hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest() == manifest["lock_sha256"]
+    )
     references = manifest["artifacts"]
-    _require(isinstance(references, dict) and set(references) == {
-        "protocol", "cases", "snapshots", "campaign", "custody", "review_plan", "pricing",
-    })
+    _require(
+        isinstance(references, dict)
+        and set(references)
+        == {
+            "protocol",
+            "cases",
+            "snapshots",
+            "campaign",
+            "custody",
+            "review_plan",
+            "pricing",
+        }
+    )
     artifacts: dict[str, Any] = {}
     filenames: set[str] = set()
     for key, reference in references.items():
@@ -126,7 +155,9 @@ def validate_protocol(manifest: dict[str, Any], artifacts: dict[str, Any]) -> No
 
     protocol = artifacts["protocol"]
     expected = freeze_case_protocol(
-        protocol["phase"], artifacts["cases"], snapshots=artifacts["snapshots"],
+        protocol["phase"],
+        artifacts["cases"],
+        snapshots=artifacts["snapshots"],
         reviewer_seed=protocol["reviewer_seed"],
     )
     _require(expected == protocol and expected["sha256"] == manifest["protocol_sha256"])
@@ -180,7 +211,8 @@ async def preflight(root: Path, checkout: Path, name: str, digest: str) -> dict[
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--action", choices=("preflight", "fixture-export", "fixture-agreement"),
+        "--action",
+        choices=("preflight", "fixture-export", "fixture-agreement"),
         default="preflight",
     )
     parser.add_argument("--root", type=Path, required=True)
@@ -191,18 +223,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         checkout = Path(__file__).resolve().parents[2]
         if args.action == "preflight":
-            report = asyncio.run(preflight(args.root, checkout, args.manifest, args.expected_sha256))
+            report = asyncio.run(
+                preflight(args.root, checkout, args.manifest, args.expected_sha256)
+            )
         else:
             from sigma.rq_matched_review import fixture_agreement, registered_fixture_export
 
             root = private_root(args.root, checkout)
             spec = _json(read_artifact(root, args.manifest, args.expected_sha256))
             if args.action == "fixture-export":
-                report = registered_fixture_export(spec["trials"], reviewer_seed=spec["reviewer_seed"])
+                report = registered_fixture_export(
+                    spec["trials"], reviewer_seed=spec["reviewer_seed"]
+                )
             else:
                 report = fixture_agreement(**spec)
         write_new(args.root, args.out, report)
-    except Exception:
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError):
         parser.exit(2, "Private preflight rejected; no launch or provider request.\n")
     return 2 if args.action == "preflight" else 0
 

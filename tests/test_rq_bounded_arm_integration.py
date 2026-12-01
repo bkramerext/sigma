@@ -723,7 +723,14 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "binding_inputs": binding_inputs,
                     }
                     envelope = make_registered_fixture_packet(**review_inputs)
-                    self.assertEqual(envelope["private_binding"]["run"], bound)
+                    commitment = envelope["private_binding"]["run"]
+                    self.assertEqual(commitment["sha256"], bound["sha256"])
+                    self.assertEqual(
+                        commitment["saved_output_sha256"], account["saved_output_sha256"]
+                    )
+                    self.assertNotIn("registered_accounting", commitment)
+                    self.assertNotIn("run_id", commitment)
+                    self.assertNotIn("pilot_slot_id", commitment)
                     packet = envelope["packet"]
                     packet_digest = rq_benchmarks.freeze(packet)
                     self.assertEqual(envelope["private_binding"]["packet_sha256"], packet_digest)

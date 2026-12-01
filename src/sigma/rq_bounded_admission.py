@@ -393,20 +393,28 @@ def admission_controls_digest(record: dict[str, Any]) -> str:
 
 def live_history_controls_digest(record: dict[str, Any]) -> str:
     """Bind complete history extraction and original question provenance for live arms."""
-    return freeze({
-        **{key: record.get(key) for key in (
-            "prior_session_findings_omitted", "prior_session_findings_omitted_source_ids",
-            "prior_session_obligations_omitted", "prior_session_obligation_omitted_ids",
-            "prior_session_obligation_omitted_by_strategy",
-            "prior_session_obligation_omitted_ids_by_strategy",
-            "prior_session_failures_omitted", "prior_session_failure_omitted_attempt_ids",
-            "initial_question_source",
-        )},
-        "strategy_question_sources": [
-            {"strategy_id": row.get("strategy_id"), "source": row.get("initial_question_source")}
-            for row in record.get("strategy_runs", [])
-        ],
-    })
+    return freeze(
+        {
+            **{
+                key: record.get(key)
+                for key in (
+                    "prior_session_findings_omitted",
+                    "prior_session_findings_omitted_source_ids",
+                    "prior_session_obligations_omitted",
+                    "prior_session_obligation_omitted_ids",
+                    "prior_session_obligation_omitted_by_strategy",
+                    "prior_session_obligation_omitted_ids_by_strategy",
+                    "prior_session_failures_omitted",
+                    "prior_session_failure_omitted_attempt_ids",
+                    "initial_question_source",
+                )
+            },
+            "strategy_question_sources": [
+                {"strategy_id": row.get("strategy_id"), "source": row.get("initial_question_source")}
+                for row in record.get("strategy_runs", [])
+            ],
+        }
+    )
 
 
 def validate_credential(
