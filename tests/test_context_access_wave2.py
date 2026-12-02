@@ -20,6 +20,7 @@ from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    ledger_history_requests,
     pool_dispatch_notes,
     reconcile_retrieval_results,
     resolve_dispatch_source_excerpt,
@@ -182,6 +183,110 @@ def run() -> None:
     following = role_retrieval_requests(causal, "investigator", 2)
     assert following[0]["request_id"] != first[0]["request_id"]
     assert not role_retrieval_requests(causal, "investigator", 3)
+    carried = [row for row in first if row.get("paired_replay")]
+    assert len(carried) == 1
+    assert carried[0]["request_id"] == following[0]["request_id"]
+    assert carried[0]["destination_role"] == "skeptic"
+
+    late = (
+        "distinctive "
+        + "generic arithmetic " * 1750
+        + "boundary "
+        + "generic arithmetic " * 1750
+        + "witness "
+        + "generic arithmetic " * 3500
+        + "distinctive λ boundary witness"
+    )
+    history = {
+        "id": "late",
+        "strategy_id": "s",
+        "session_id": "session",
+        "method": "Generic arithmetic",
+        "investigator_output": {
+            "claim": "A finite check",
+            "reasoning_steps": [{"argument": late}],
+        },
+    }
+    query = {"kind": "historical_query", "target": "distinctive boundary witness"}
+    rows, outcomes = select_requested_history(
+        [query], [("own", history)], unavailable_history=False
+    )
+    assert outcomes[0]["status"] == "selected_for_dispatch"
+    assert outcomes[0]["representation"] == "bounded_saved_extract"
+    span = outcomes[0]["span"]
+    assert span["source_path"] == ["investigator_output", "reasoning_steps", 0, "argument"]
+    assert span["start_character"] > 16000
+    extract = rows[0][1]["investigator_output"]["reasoning_steps"][0]["argument"]
+    assert extract == late[span["start_character"] : span["end_character"]]
+    assert "distinctive λ boundary witness" in extract
+    shared, shared_outcomes = select_requested_history(
+        [
+            {"kind": "historical_artifact", "target": "late"},
+            {"kind": "historical_artifact", "target": "absent"},
+            query,
+            query,
+        ],
+        [("own", history)],
+        unavailable_history=False,
+    )
+    assert len(shared) == 1
+    assert [row["status"] for row in shared_outcomes] == [
+        "selected_for_dispatch",
+        "not_found_or_inaccessible",
+        "selected_for_dispatch",
+        "selected_for_dispatch",
+    ]
+    assert shared_outcomes[2]["span"] == span
+    assert shared_outcomes[3]["span"] == span
+    assert shared[0][1]["investigator_output"]["reasoning_steps"][0]["argument"] == extract
+    # A later query match cannot silently replace the source previously
+    # bound to this causal request on the Investigator wire.
+    competitor = {**history, "id": "earlier-sorting-competitor"}
+    _, bound_outcomes = select_requested_history(
+        [{**query, "_bound_artifact_id": "late"}],
+        [("own", competitor), ("own", history)],
+        unavailable_history=False,
+    )
+    assert bound_outcomes[0]["artifact_id"] == "late"
+    assert "_bound_artifact_id" not in bound_outcomes[0]
+    supplied = {"prior_artifacts": [rows[0][1]], "context_retrieval_results": outcomes}
+    reconcile_retrieval_results(supplied)
+    assert outcomes[0]["status"] == "selected_for_dispatch"
+    supplied["prior_artifacts"][0]["investigator_output"]["reasoning_steps"][0]["argument"] = (
+        extract.replace("witness", "changed")
+    )
+    reconcile_retrieval_results(supplied)
+    assert outcomes[0]["status"] == "omitted_dispatch_budget"
+
+    authority = {
+        "research_context_version": 3,
+        "project_id": "p",
+        "strategy_id": "s",
+        "id": "session",
+    }
+    obligation = {
+        "obligation_id": "obligation",
+        "status": "unresolved",
+        "source_artifact_availability": "pointer_only_original_not_supplied",
+        "source_artifact_ids": ["late", "foreign"],
+        "source_refs": [
+            {
+                "project_id": "p",
+                "strategy_id": owner,
+                "session_id": "session",
+                "artifact_id": identifier,
+            }
+            for owner, identifier in (("s", "late"), ("other", "foreign"))
+        ],
+    }
+    ledger_context = {"obligation_ledger": [obligation]}
+    left = ledger_history_requests(authority, ledger_context, [], "investigator", 2)
+    right = ledger_history_requests(authority, ledger_context, [], "skeptic", 2)
+    assert len(left) == len(right) == 1
+    assert left[0]["target"] == "late"
+    assert right[0]["request_id"] == left[0]["request_id"]
+    assert right[0]["paired_replay"] is True
+    assert not ledger_history_requests(authority, ledger_context, left, "skeptic", 2)
 
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})
@@ -535,6 +640,7 @@ def run() -> None:
         {"context_requests": [{"kind": "historical_query", "target": "one"}] * 2},
         context_version=3,
     )
+    _test_parked_history_recheck(live)
     _test_peer_restoration(live)
     _test_final_note_pool()
     if find_spec("sigma.research_source_quality") is not None:
@@ -543,6 +649,188 @@ def run() -> None:
     _run_paired_acceptance()
     asyncio.run(_test_optional_preflight(live))
     print("PASS Wave 2 context peer protection, relevance, retrieval and wire guard")
+
+
+def _test_parked_history_recheck(live: dict[str, Any]) -> None:
+    """A silent pair must retain every exact earlier blocked causal dependency."""
+    record = deepcopy(live)
+    record["project_id"] = "project"
+    record["adaptive_schedule_version"] = "adaptive-schedule-v1"
+    record["turns_per_round"] = 3
+    record["research_round_limit"] = 9
+    targets = ["newly-available", "second-available"]
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+        {"kind": "historical_artifact", "target": target} for target in targets
+    ]
+    basis_context = sessions._agent_context(record, "investigator", 20)
+    blocked = basis_context["context_retrieval_results"]
+    assert len(blocked) == 2
+    assert all(row["status"] == "not_found_or_inaccessible" for row in blocked)
+    assert all(row["dependency_outcome"] == "absent_or_inaccessible" for row in blocked)
+    audit = sessions._role_input_audit(record, "investigator", basis_context, None)
+    audit["status"] = "provider_response_received"
+    skeptic_context = sessions._agent_context(record, "skeptic", 20)
+    skeptic_audit = sessions._role_input_audit(record, "skeptic", skeptic_context, None)
+    skeptic_audit["status"] = "provider_response_received"
+    record["steps"] = [
+        {
+            "id": f"{prefix}20",
+            "role": role,
+            "cycle": 20,
+            "strategy_id": "s",
+            "status": "completed",
+            "provider_input_audit": saved,
+        }
+        for prefix, role, saved in (
+            ("i", "investigator", audit),
+            ("s", "skeptic", skeptic_audit),
+        )
+    ]
+    record["artifacts"].append(
+        {
+            "id": "pair20",
+            "strategy_id": "s",
+            "project_id": "project",
+            "session_id": record["id"],
+            "strategy_cycle": 20,
+            "sequence": 20,
+            "skeptic_output": {"response": "The required evidence is still absent."},
+            "iteration_checkpoint": {
+                "investigator_step_id": "i20",
+                "skeptic_step_id": "s20",
+            },
+        }
+    )
+    for prefix, role in (("i", "investigator"), ("s", "skeptic")):
+        silent = sessions._agent_context(record, role, 21)
+        assert not silent.get("context_retrieval_results")
+        saved = sessions._role_input_audit(record, role, silent, None)
+        saved["status"] = "provider_response_received"
+        record["steps"].append(
+            {
+                "id": f"{prefix}21",
+                "role": role,
+                "cycle": 21,
+                "strategy_id": "s",
+                "status": "completed",
+                "provider_input_audit": saved,
+            }
+        )
+    record["artifacts"].append(
+        {
+            "id": "pair21",
+            "strategy_id": "s",
+            "sequence": 21,
+            "skeptic_output": {"response": "The old prerequisites remain unresolved."},
+        }
+    )
+    conditions = sorted(
+        (
+            {
+                "dependency_id": row["dependency_key"],
+                "condition_fingerprint": row["condition_fingerprint"],
+                "description": "Changed saved evidence",
+            }
+            for row in blocked
+        ),
+        key=lambda row: row["dependency_id"],
+    )
+    record["strategy_runs"] = [
+        {
+            "strategy_id": "s",
+            "adaptive_schedule": {
+                "state": "parked",
+                "cycle": 21,
+                "basis_step_ids": ["i21", "s21"],
+                "reopening": conditions[0],
+                "reopening_dependencies": conditions,
+            },
+        }
+    ]
+    missing = sessions._agent_context(record, "investigator", 22)
+    outcomes = missing["context_retrieval_results"]
+    assert len(outcomes) == 2
+    assert all(row["dependency_recheck"] is True and row["origin_cycle"] == 19 for row in outcomes)
+    assert {row["request_id"] for row in outcomes} == {row["request_id"] for row in blocked}
+    assert {row["condition_fingerprint"] for row in outcomes} == {
+        row["condition_fingerprint"] for row in blocked
+    }
+    for target in targets:
+        record["artifacts"].insert(
+            0,
+            {
+                "id": target,
+                "strategy_id": "s",
+                "project_id": "project",
+                "session_id": record["id"],
+                "sequence": 0,
+                "method": f"An exact saved finite arithmetic witness: {target}.",
+            },
+        )
+    recovered = sessions._agent_context(record, "investigator", 22)
+    delivered = recovered["context_retrieval_results"]
+    assert len(delivered) == 2
+    assert all(row["status"] == "selected_for_dispatch" for row in delivered)
+    assert {row["dependency_key"] for row in delivered} == {
+        row["dependency_key"] for row in blocked
+    }
+    assert not {row["condition_fingerprint"] for row in delivered}.intersection(
+        row["condition_fingerprint"] for row in blocked
+    )
+    assert {
+        row["id"] for row in recovered["prior_artifacts"] if row.get("retrieval_requested")
+    } == set(targets)
+    restarted = json.loads(json.dumps(record))
+    assert sessions._agent_context(restarted, "investigator", 22) == recovered
+    record["strategy_runs"][0]["adaptive_schedule"]["state"] = "reopened"
+    wire = sessions._agent_context(record, "investigator", 22)
+    assert wire["context_retrieval_results"] == delivered
+    receipt = sessions._role_input_audit(record, "investigator", wire, None)
+    receipt["status"] = "provider_response_received"
+    sessions._expand_role_input_audit(receipt)
+    serialized = receipt["request_body"]["input"]
+    if isinstance(serialized, list):
+        serialized = serialized[0]["content"]
+    assert json.loads(serialized)["context_retrieval_results"] == delivered
+    record["steps"].append(
+        {
+            "id": "i22",
+            "role": "investigator",
+            "cycle": 22,
+            "strategy_id": "s",
+            "status": "completed",
+            "provider_input_audit": receipt,
+        }
+    )
+    paired = sessions._agent_context(record, "skeptic", 22)
+    assert {
+        (row["dependency_key"], row["source_digest"], row["condition_fingerprint"])
+        for row in paired["context_retrieval_results"]
+    } == {
+        (row["dependency_key"], row["source_digest"], row["condition_fingerprint"])
+        for row in delivered
+    }
+    with patch("sigma.research_context_access.MAX_HISTORY_REQUESTS", 1):
+        constrained = sessions._agent_context(record, "investigator", 22)
+    assert [row["status"] for row in constrained["context_retrieval_results"]] == [
+        "selected_for_dispatch",
+        "omitted_request_budget",
+    ]
+    corrupt = deepcopy(record)
+    for step in corrupt["steps"][:2]:
+        step["provider_input_audit"]["request_body_compressed"] = "invalid"
+    assert not role_retrieval_requests(
+        corrupt, "investigator", 22, decode_audit=sessions._expand_role_input_audit
+    )
+    corrupt_context = sessions._agent_context(corrupt, "investigator", 22)
+    unavailable = corrupt_context["context_manifest"]["historical_dependency_recheck"]
+    assert unavailable["status"] == "no_authorized_saved_historical_request"
+    assert unavailable["unresolved_count"] == 2
+    foreign = deepcopy(record)
+    foreign["project_id"] = "foreign"
+    assert not role_retrieval_requests(
+        foreign, "investigator", 22, decode_audit=sessions._expand_role_input_audit
+    )
 
 
 def _test_peer_restoration(live: dict[str, Any]) -> None:
@@ -608,6 +896,41 @@ def _test_peer_restoration(live: dict[str, Any]) -> None:
         assert "peer-older" not in result["context_artifact_ids"]
         resumed = sessions._portfolio_context(deepcopy(original), branch, "investigator", 20)
         assert resumed == result
+        # The paired Skeptic independently receives the same exact peer
+        # argument even if its Investigator makes no new retrieval request.
+        paired_record = deepcopy(original)
+        investigator_audit = sessions._role_input_audit(paired_record, "investigator", result, None)
+        investigator_audit["status"] = "provider_response_received"
+        paired_record["steps"].append(
+            {
+                "id": "paired-investigator",
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "status": "completed",
+                "provider_input_audit": investigator_audit,
+            }
+        )
+        paired_branch = {**branch, "pending_investigation": live["pending_investigation"]}
+        paired_context = sessions._portfolio_context(paired_record, paired_branch, "skeptic", 20)
+        paired_result = paired_context["context_retrieval_results"][0]
+        assert paired_result["status"] == "selected_for_dispatch"
+        assert paired_result["request_id"] == result["context_retrieval_results"][0]["request_id"]
+        paired_peer = next(
+            row
+            for row in paired_context["other_strategy_evidence"]
+            if row["artifact_id"] == "peer-older"
+        )
+        assert paired_peer["investigator_output"] == peer["investigator_output"]
+        assert paired_peer["skeptic_output"] == peer["skeptic_output"]
+        # The exact historical dependency can be unavailable to only one role.
+        with patch("sigma.research_context_access.MAX_HISTORY_RESULT_BYTES", 1):
+            constrained = sessions._portfolio_context(paired_record, paired_branch, "skeptic", 20)
+        assert constrained["context_retrieval_results"][0]["status"] == "omitted_result_budget"
+        assert not any(
+            row.get("retrieval_requested") and row.get("artifact_id") == "peer-older"
+            for row in constrained["other_strategy_evidence"]
+        )
         changed = deepcopy(original)
         changed["artifacts"][-2]["investigator_output"]["method"] = "Changed source version."
         stale = sessions._portfolio_context(changed, branch, "investigator", 20)
@@ -1114,6 +1437,20 @@ async def _paired_acceptance(path: Path) -> None:
                 expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
                 assert statuses == expected, statuses
                 assert results[0]["artifact_id"] == first_artifact
+                carried = [row for row in retrieval(context, "skeptic") if row.get("paired_replay")]
+                assert [row["status"] for row in carried] == expected
+                investigator_requests = retrieval(contexts[2, "investigator"], "skeptic")
+                assert [row["request_id"] for row in carried] == [
+                    row["request_id"] for row in investigator_requests
+                ]
+                assert carried[0]["source_digest"] == investigator_requests[0]["source_digest"]
+                paired_original = next(
+                    row for row in context["prior_artifacts"] if row["id"] == first_artifact
+                )
+                assert paired_original["investigator_output"]["reasoning_steps"][0]["argument"] == (
+                    argument
+                )
+                assert paired_original["skeptic_output"]["response"] == review
                 assert context["peer_input_access"]["retrieval_status_counts"] == {
                     "selected_for_dispatch": 1,
                     "not_found_or_inaccessible": 1,
@@ -1244,6 +1581,84 @@ async def _paired_acceptance(path: Path) -> None:
     print(
         "PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping"
     )
+
+    # Export the actual finished synthetic project, import under an independent
+    # identity, and exercise both real role wires against the copied original.
+    from sigma import project_bundle
+
+    destination = path.with_name("paired-import.json")
+    bundle = json.loads(project_bundle.encode(path))
+    project_bundle.import_independent_bundle(bundle, destination)
+    imported_records, unavailable = sessions.read_session_snapshot(str(destination))
+    assert unavailable == 0 and len(imported_records) == 1
+    imported = imported_records[0]
+    assert imported["project_id"] != final["project_id"]
+    assert imported["id"] != final["id"]
+    copied = imported["artifacts"][0]
+    assert copied["id"] == first_artifact
+    assert copied["session_id"] == imported["id"]
+    assert copied["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+    assert copied["skeptic_output"]["response"] == review
+    sessions.save_limits(
+        str(destination),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 2,
+            "model_calls": 4,
+        },
+    )
+    receipts: dict[tuple[int, str], tuple[dict[str, Any], bytes]] = {}
+
+    async def imported_response(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        receipts[cycle, role] = (context, request.content)
+        if role == "investigator":
+            output = investigation(cycle)
+        else:
+            output = skeptic(cycle)
+            if cycle == 1:
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact}
+                ]
+        return httpx.Response(200, json=provider_response(output))
+
+    with synthetic_transport(credential, config, imported_response):
+        started = await sessions.start_session(
+            str(destination),
+            strategy.id,
+            str(uuid4()),
+            imported["project_id"],
+            credential["identity"],
+        )
+        await wait_for(destination, started["id"])
+    copied_run = sessions._read(str(destination), started["id"])
+    assert copied_run["status"] == "ended", copied_run["message"]
+    assert len(receipts) == 4
+    observed = []
+    for role in ("investigator", "skeptic"):
+        context, body = receipts[2, role]
+        result = next(
+            row for row in context["context_retrieval_results"] if row["target"] == first_artifact
+        )
+        assert result["status"] == "selected_for_dispatch"
+        assert result["source_session_id"] == imported["id"]
+        restored = next(
+            row for row in context["prior_session_findings"] if row["id"] == first_artifact
+        )
+        assert restored["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+        assert restored["skeptic_output"]["response"] == review
+        step = next(row for row in copied_run["steps"] if row["cycle"] == 2 and row["role"] == role)
+        assert (
+            step["provider_input_audit"]["request_body_sha256"] == hashlib.sha256(body).hexdigest()
+        )
+        observed.append((result["request_id"], result["source_digest"]))
+    assert observed[0] == observed[1]
+    assert sessions._read(str(path), session_id)["artifacts"] == final["artifacts"]
+    print("PASS historical evidence export/import and independently captured paired role wires")
 
 
 def _run_paired_acceptance() -> None:

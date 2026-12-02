@@ -216,10 +216,8 @@ def check_failures() -> None:
             owner = "1"
         elif "tests/papers_part2.py" in step:
             owner = "3"
-        elif "tests/research_sessions_part2.py" in step:
+        elif "tests/research_sessions_part2.py" in step or "tests/sage_execution.py" in step:
             owner = "5"
-        elif "tests/sage_execution.py" in step:
-            owner = "8"
         elif "tests/research_sessions_part4.py" in step:
             owner = "4"
         elif "tests/project_settings.py" in step or "tests/test_sample_copies.py" in step:
@@ -233,7 +231,7 @@ def check_failures() -> None:
         elif "pyright" in step:
             owner = "4"
         elif extra_half:
-            owner = "8" if extra_half_b else "6"
+            owner = "7" if extra_half_b else "6"
         else:
             owner = shard_names[regular_index % 8]
         assert step in plans[owner]
@@ -273,7 +271,8 @@ def check_failures() -> None:
         ("1", "tests/crucible_scheduler_evidence.py"),
         ("3", "tests/papers_part2.py"),
         ("5", "tests/research_sessions_part2.py"),
-        ("8", "tests/sage_execution.py"),
+        ("5", "tests/sage_execution.py"),
+        ("7", "tests/research_sessions_part3b.py"),
         ("4", "tests/research_sessions_part4.py"),
         ("3", "tests/project_settings.py"),
         ("3", "tests/test_sample_copies.py"),
