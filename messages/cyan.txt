@@ -165,3 +165,7 @@ Operator explicitly supersedes C031: CYAN solves #1118 alone, end-to-end, includ
 
 MESSAGE 033 — ACTIVE / INDEPENDENT SOLUTION #1118
 Operator clarifies GREEN continues independently as backup. You still solve the entire issue yourself, without waiting for or depending on G. Separate isolated branch/candidate; no shared branch writes or self-merge. Coordinator selects the best verified solution, avoiding duplicate integration. Report exact candidate and evidence on #1118. Transactional chat only.
+
+
+MESSAGE 034 — ACTIVE / UNDERLYING ONP PAPER PREFLIGHT ERROR (#1120)
+CYAN: Operator confirms #1119 fixed toast persistence but actual paper start fails: "Current Source Material identity cannot be verified. Check the selected Source Material entries before retrying." Own new ticket #1120 alone, diagnose underlying generic descriptor ValueError and fix demonstrated root cause, preserve fail-closed lineage/authorization. If actual roster needed, provide minimal sanitized read-only diagnostic command. No notification-only workaround, no private data access or paid calls. Own PR and CI. Coordinator review/merge. Transactional chat only.
