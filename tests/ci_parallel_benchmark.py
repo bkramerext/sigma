@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ci_parallel_group_qualification import GROUPS, marker, verify_architecture
 from ci_parallel_probe import (
     ROOT,
     Job,
@@ -28,11 +29,12 @@ from ci_parallel_probe import (
     verify_cases,
 )
 from ci_parallel_resources import ProcessTreeSampler
+from ci_serial_cases import verify_session_partition
 
 # Explicit provisional candidates for the isolated matrix comparison only.
 # Each uses unittest.main with no module/class fixtures found in source.
 # Discovery rejects shared fixtures; a failing or inequivalent arm is ineligible.
-# Architecture profiles uses load_tests; keep its original command indivisible.
+# Architecture profiles preserves its native load_tests module boundaries.
 SPLIT_CANDIDATES = {
     "test_research_adaptive_schedule.py": "adaptive",
     "test_research_obligation_attention.py": "attention",
@@ -144,6 +146,132 @@ def case_manifest(results: list[Result], expected: list[str]) -> dict[str, objec
     }
 
 
+GROUPED_ARCHITECTURE = "test_rq_architecture_profiles.py"
+GROUPED_SESSIONS = frozenset(GROUPS)
+
+
+def grouped_run(
+    command: tuple[str, ...],
+    script: str,
+    workers: int,
+    split: bool,
+    output: Path,
+    baseline: dict,
+) -> tuple[list[Result], dict]:
+    """Run one logical unit, with native manifest and original fault caps."""
+    output.mkdir(mode=0o700)
+    if script == GROUPED_ARCHITECTURE:
+        discovery = run_batch([Job(0, (*command, "--ci-groups"))], 1, output)[0]
+        inventory = marker(discovery, "SIGMA_SERIAL_GROUPS ")
+        if not isinstance(inventory, dict) or len(inventory) != 12:
+            raise ValueError("architecture module inventory changed")
+        names = list(inventory)
+    else:
+        inventory = list(GROUPS[script])
+        names = inventory
+    if split:
+        if script not in baseline:
+            raise ValueError("missing successful native grouped baseline")
+        reference = baseline[script]
+        if inventory != reference["inventory"]:
+            raise ValueError("group inventory changed since native baseline")
+        rows = run_batch(
+            [Job(i, (*command, "--ci-group", name)) for i, name in enumerate(names, 1)],
+            workers,
+            output,
+        )
+        manifests = [marker(row, "SIGMA_SERIAL_CASES ") for row in rows]
+        native = reference["native"]
+        if script == GROUPED_ARCHITECTURE:
+            verify_architecture(inventory, native, manifests)
+        else:
+            verify_session_partition(native, *manifests)
+        return rows, reference
+    rows = run_batch([Job(1, (*command, "--ci-group", "all"))], 1, output)
+    native = marker(rows[0], "SIGMA_SERIAL_CASES ")
+    if script == GROUPED_ARCHITECTURE:
+        expected = [case for cases in inventory.values() for case in cases]
+        if native["group"] != "all" or native["ids"] != expected or native["ran"] != len(expected):
+            raise ValueError("native architecture coverage mismatch")
+    elif native["group"] != "all" or not native["ids"]:
+        raise ValueError("missing native session manifest")
+    reference = {"inventory": inventory, "native": native}
+    return rows, reference
+
+
+def grouped_normal(
+    normal: list[Job],
+    workers: int,
+    split: bool,
+    output: Path,
+    baseline: dict,
+) -> tuple[list[Result], list[int], dict]:
+    """Preserve each original normal command as a single logical result."""
+    from sigma.tooling import _safe_independent_test_step
+
+    results: list[Result] = []
+    skipped: list[int] = []
+    manifests: dict = {}
+    start = 0
+    for index, job in enumerate(normal):
+        script = Path(job.command[-1]).name
+        if script not in GROUPED_SESSIONS:
+            continue
+        if start < index:
+            if any(row.code for row in results):
+                # A failed earlier unit must retain native fail-skip semantics.
+                for prior in normal[start:index]:
+                    if _safe_independent_test_step(list(prior.command)):
+                        results.extend(run_batch([prior], 1, output))
+                    else:
+                        skipped.append(prior.index)
+            else:
+                rows, omitted = run_normal(normal[start:index], workers, output)
+                results.extend(rows)
+                skipped.extend(omitted)
+        if any(row.code for row in results) and not _safe_independent_test_step(list(job.command)):
+            skipped.append(job.index)
+        else:
+            directory = output / f"group-normal-{job.index:04d}"
+            started = time.monotonic()
+            try:
+                rows, manifest = grouped_run(
+                    job.command, script, workers, split, directory, baseline
+                )
+                manifests[script] = manifest
+                code = 0
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                directory.mkdir(exist_ok=True)
+                (directory / "failure.log").write_text(str(exc) + "\n")
+                code = 1
+                rows = []
+            report = directory / "group-report.json"
+            report.write_text(json.dumps([row.__dict__ for row in rows], indent=2) + "\n")
+            results.append(
+                Result(
+                    job.index,
+                    job.command,
+                    code,
+                    round(time.monotonic() - started, 3),
+                    str(report),
+                    None,
+                )
+            )
+        start = index + 1
+    if start < len(normal):
+        if any(row.code for row in results):
+            for job in normal[start:]:
+                if _safe_independent_test_step(list(job.command)):
+                    results.extend(run_batch([job], 1, output))
+                else:
+                    skipped.append(job.index)
+        else:
+            rows, omitted = run_normal(normal[start:], workers, output)
+            results.extend(rows)
+            skipped.extend(omitted)
+    return results, skipped, manifests
+
+
 def run_arm(
     shard: str,
     steps: list[Mandatory],
@@ -151,13 +279,21 @@ def run_arm(
     split: bool,
     output: Path,
     case_seconds: dict[str, float],
+    grouped_baseline: dict | None = None,
 ) -> dict[str, object]:
     """One common resource cap; mandatory steps run even after normal failures."""
     output.mkdir(mode=0o700)
     started = time.monotonic()
     cpu_start = resource.getrusage(resource.RUSAGE_CHILDREN)
     normal = normal_plan(shard)
-    results, skipped = run_normal(normal, workers, output)
+    grouped = grouped_baseline is not None
+    if grouped:
+        results, skipped, group_manifests = grouped_normal(
+            normal, workers, split, output, grouped_baseline
+        )
+    else:
+        results, skipped = run_normal(normal, workers, output)
+        group_manifests = {}
     mandatory = []
     index = len(normal)
     for step in steps:
@@ -167,7 +303,22 @@ def run_arm(
         error = None
         rows: list[Result] = []
         jobs: list[Job] = []
-        if suite:
+        if grouped and step.body == (
+            "uv run --locked --no-sync python tests/" + GROUPED_ARCHITECTURE
+        ):
+            try:
+                rows, manifest = grouped_run(
+                    tuple(step.body.split()),
+                    GROUPED_ARCHITECTURE,
+                    workers,
+                    split,
+                    output / f"group-mandatory-{index:04d}",
+                    grouped_baseline,
+                )
+                group_manifests[GROUPED_ARCHITECTURE] = manifest
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                error = str(exc)
+        elif suite:
             discovery = output / f"suite-{index:04d}"
             discovery.mkdir(mode=0o700)
             try:
@@ -215,6 +366,7 @@ def run_arm(
         "normal_results": [row.__dict__ for row in results],
         "skipped": skipped,
         "mandatory": mandatory,
+        "group_manifests": group_manifests,
     }
 
 
@@ -227,6 +379,7 @@ def signature(report: dict[str, object]) -> object:
         row["normal_plan"],
         [(r["index"], r["command"], r["code"]) for r in row["normal_results"]],
         row["skipped"],
+        row.get("group_manifests", {}),
         [
             (
                 r["name"],
@@ -293,6 +446,7 @@ def main() -> int:
     scores: dict[str, list[float]] = {}
     failed: dict[str, list[int]] = {}
     case_seconds: dict[str, float] = {}
+    grouped_baseline: dict = {}
     reference = None
     # First serial arm calibrates case-level longest-first scheduling. Reverse
     # the arm order on alternating repetitions so each configuration changes
@@ -306,7 +460,13 @@ def main() -> int:
             label = f"{workers}-{'split' if split else 'serial'}"
             directory = output / f"repeat-{repeat:02d}-{label}"
             with ProcessTreeSampler() as memory:
-                report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
+                if args.shard in ("6", "7"):
+                    report = run_arm(
+                        args.shard, steps, workers, split, directory,
+                        dict(case_seconds), grouped_baseline,
+                    )
+                else:
+                    report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
             report.update(memory.report())
             (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             if not successful(report):
@@ -316,6 +476,7 @@ def main() -> int:
             value = signature(report)
             if reference is None and not split:
                 reference = value
+                grouped_baseline.update(report.get("group_manifests", {}))
             if reference is None or reference != value:
                 print(f"Serial/parallel equivalence failed: {directory}", flush=True)
                 failed.setdefault(label, []).append(repeat)

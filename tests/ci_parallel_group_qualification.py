@@ -12,13 +12,10 @@ from ci_parallel_probe import Job, Result, capacity, run_batch
 from ci_serial_cases import verify_session_partition
 
 SUITES = {
-    "1": ("make_sample.py", "crucible_scheduler_evidence.py"),
     "6": ("research_sessions_part3c.py", "test_rq_architecture_profiles.py"),
     "7": ("research_sessions_part3b.py",),
 }
 GROUPS = {
-    "make_sample.py": ("export", "reliability"),
-    "crucible_scheduler_evidence.py": ("legacy", "54-call"),
     "research_sessions_part3b.py": ("heavy", "remaining"),
     "research_sessions_part3c.py": ("heavy", "remaining"),
 }
@@ -98,17 +95,10 @@ def qualify(script: str, workers: int, output: Path) -> dict:
             marker(baseline, "SIGMA_SERIAL_CASES "),
             *(marker(row, "SIGMA_SERIAL_CASES ") for row in rows),
         )
-    # Other scripts are explicit source-reviewed groups; successful exit
-    # status alone is not a case-level manifest.
-    coverage = (
-        "manifest"
-        if architecture or script.startswith("research_sessions_")
-        else "source-reviewed-groups"
-    )
     return {
         "script": script,
         "groups": groups,
-        "coverage": coverage,
+        "coverage": "manifest",
         "workers": workers,
         "serial_seconds": round(serial_seconds, 3),
         "parallel_seconds": round(parallel_seconds, 3),

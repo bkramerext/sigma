@@ -327,3 +327,24 @@ are unqualified until their new pilot jobs succeed. Group qualification
 runs separately from core comparison; group times must not be attributed
 to the unchanged core timing arm. Both temporary pilot workflows are
 one-shot, and neither replaces a required gate.
+
+## Round 6 outcome and Round 7 selection
+
+Exact e47f73d4: 24/27 green; required Ruff and required/pilot Part4 failed.
+ORANGE's exact format-only patch f381b016 and CYAN's RecordingRunner fix
+92473cd7 are combined without weakening checks. Browser run 46965518358
+all four groups passed concurrent isolation and both counterbalanced
+comparisons; fixture wall medians (serial/auto) 80.554/76.569,
+94.876/60.055, 81.885/39.123, 125.998/56.092. Critical-path reduction
+39.2%, excluding setup. Browser pilot artifacts by group:
+15652821540, 15653685761, 15652971194, 15652391822. Core run 46965518114:
+Part8 249.972/157.827/124.1465; Part4 six arms ineligible solely due
+Pyright. Group qualification: make_sample 23.239/23.545 and Crucible
+17.958/18.610, so revert their experimental partitions; keep original
+independent whole-script scheduling. Sessions 3c 50.025/35.430,
+architecture 31.968/27.139, sessions 3b 40.037/32.514 all passed
+manifest qualification. Round 7 integrates only these three selected
+partitions into the timed comparison; native-all controls, exact module
+and direct-call inventories, outcome IDs and aggregate session fault caps
+must match before eligible. Original required commands remain unchanged.
+No additional browser pilot rerun until browser implementation changes.

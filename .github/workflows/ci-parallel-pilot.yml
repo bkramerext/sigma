@@ -17,7 +17,7 @@ jobs:
       github.event.pull_request.number == 1110 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
-      github.event.before == '893dc67a71c3d4f0734ea9286137e2ac55c01e1c'
+      github.event.before == 'e47f73d45bcee33ce6f1ed536370e7497b8efedf'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -86,12 +86,6 @@ jobs:
             "$1/.venv/bin/python" "$1/tests/ci_parallel_benchmark.py" \
               --shard "$3" --repeats 2 --execute-isolated-offline \
               --output "$2/results"
-            case "$3" in
-              1|6|7)
-                "$1/.venv/bin/python" "$1/tests/ci_parallel_group_qualification.py" \
-                  --shard "$3" --output "$2/results/group-qualification"
-                ;;
-            esac
           ' "$SHARD" "$RUNNER_TEMP/sigma-pilot-uv-cache" || status=$?
           if [[ -d "$pilot_root/results" ]]; then
             python - "$pilot_root/results/identity.json" "$PILOT_HEAD_SHA" "$(git rev-parse HEAD)" \
