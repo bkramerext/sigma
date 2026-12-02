@@ -12,6 +12,7 @@ on:
       - 'frontend/src/ResearchDiagnostics.tsx'
       - 'tests/test_context_optimization*.py'
       - 'scripts/benchmark_context_optimization.py'
+      - 'scripts/benchmark_context_compression.py'
       - '.github/workflows/context-optimization.yml'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -33,6 +34,10 @@ jobs:
       SIGMA_CLOUD_AUTH_ENABLED: "false"
       SIGMA_REFERENCE_COMPILATION_ENABLED: "false"
       PYTHONPATH: src
+      HEADROOM_OFFLINE: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      OTEL_SDK_DISABLED: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,21 +54,25 @@ jobs:
         run: |
           .venv/bin/python -m unittest discover -s tests -p test_context_optimization.py -v
           .venv/bin/python -m unittest discover -s tests -p test_context_optimization_integration.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_context_optimization_v3.py -v
       - name: Install isolated candidate evaluation dependencies
         run: |
-          uv pip install --python .venv/bin/python toon-format==1.2.0 tiktoken==0.14.0
+          uv pip install --python .venv/bin/python toon-format==1.2.0 tiktoken==0.14.0 headroom-ai==0.45.0
           .venv/bin/python -c 'import toon_format, tiktoken; assert toon_format.__version__ == "1.2.0"; assert tiktoken.__version__ == "0.14.0"; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")'
       - name: Test official codec and measurement contracts
         run: .venv/bin/python -m unittest discover -s tests -p 'test_context_optimization*.py' -v
-      - name: Benchmark all four configurations on historical requests
+      - name: Replay legacy configurations for backward compatibility
         run: |
           mkdir -p "$RUNNER_TEMP/context-optimization"
           .venv/bin/python scripts/benchmark_context_optimization.py docs/evaluations/increment_7/exports/provider-requests.jsonl --encoding o200k_base > "$RUNNER_TEMP/context-optimization/replay.json"
           .venv/bin/python scripts/verify_context_optimization_replay.py "$RUNNER_TEMP/context-optimization/replay.json"
+      - name: Qualify version 3 on historical requests
+        run: |
+          .venv/bin/python scripts/benchmark_context_compression.py --require-headroom docs/evaluations/increment_7/exports/provider-requests.jsonl > "$RUNNER_TEMP/context-optimization/compression-v3.json"
       - name: Upload numeric replay evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: context-optimization-replay-${{ github.sha }}
-          path: ${{ runner.temp }}/context-optimization/replay.json
+          path: ${{ runner.temp }}/context-optimization/*.json
           if-no-files-found: ignore
