@@ -1321,7 +1321,11 @@ def _resume_turn_watermark(record: dict[str, Any]) -> bool:
     settings = _session_configuration(record.get("session_settings"), default_turn_limit=old_limit)
     if settings["unlimited_turns"]:
         return False
-    cursor = max(int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0)))
+    cursor = max(
+        int(record.get("cycle", 0)),
+        int(record.get("protocol_resolved_cycle", 0)),
+        max((int(branch.get("cycle", 0)) for branch in record.get("strategy_runs", [])), default=0),
+    )
     # Older settings edits could lower the effective ceiling below admitted
     # history. Restore the historical roster before deciding which turn is next.
     progress = research_slot_progress.project({**record, "cycle_limit": max(old_limit, cursor)})
@@ -6991,15 +6995,26 @@ async def update_session_configuration(
                     ]
                 )
                 watermark = new_settings["turn_limit"]
+                same_watermark = (
+                    watermark == current["turn_limit"]
+                    and new_settings["unlimited_turns"] == current["unlimited_turns"]
+                )
                 new_cycles = max(
-                    watermark, executed_turns, int(record.get("protocol_resolved_cycle", 0))
+                    watermark,
+                    executed_turns,
+                    int(record.get("protocol_resolved_cycle", 0)),
+                    old_cycles if same_watermark else 0,
                 )
                 # A lowered finite limit is a graceful stop request once the
                 # session has reached it. Preserve accepted work and let
                 # already-started pairs settle; never start another pair.
-                if new_settings["unlimited_turns"] or watermark > executed_turns:
+                if not same_watermark and (
+                    new_settings["unlimited_turns"] or watermark > executed_turns
+                ):
                     record.pop("turn_limit_stop_requested", None)
-                elif active and (watermark < old_cycles or current["unlimited_turns"]):
+                elif not same_watermark and active and (
+                    watermark < old_cycles or current["unlimited_turns"]
+                ):
                     record["turn_limit_stop_requested"] = True
                 if (
                     new_settings["unlimited_turns"]
@@ -19179,6 +19194,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     record["updated_at"] = _now()
                     record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
                     record["terminal_reason"] = record["message"]
+                    _record_resolved_portfolio_cursor(record)
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
                     record["portfolio_decision"] = _portfolio_decision(record)
