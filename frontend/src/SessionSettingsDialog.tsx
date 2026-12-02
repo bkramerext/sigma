@@ -119,9 +119,9 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
           <label htmlFor="session-settings-supervisor" tabIndex={0} data-tooltip={getHoverText('steeringLevel')}>Steering level</label>
           <SigmaSelect id="session-settings-supervisor" ariaLabel="Steering level"
             value={draft.supervisor_mode}
-            options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'heavy', label: mode === 'edit' && !settings.supervisor_steering_policy_version ? 'Heavy (legacy)' : 'Heavy' }]}
+            options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'heavy', label: 'Heavy' }]}
             onChange={value => setDraft(current => ({ ...current, supervisor_mode: value as SupervisorMode }))}/>
-          <small className="session-settings-supervisor-help">None observes. Light gently prompts clarity. Medium offers earlier, evidence-qualified nudges; Heavy actively examines progress.{mode === 'edit' && !settings.supervisor_steering_policy_version && ' Save Medium, then reopen to unlock strengthened Heavy.'}</small>
+          <small className="session-settings-supervisor-help">None observes. Light gently prompts clarity. Medium offers earlier, evidence-qualified nudges; Heavy actively examines progress.</small>
         </div>
         <label className="session-settings-check session-settings-brainstorm">
           <span data-tooltip={getHoverText('brainstormMode')}><input type="checkbox" data-tooltip={getHoverText('brainstormMode')} checked={draft.brainstorm_mode}
