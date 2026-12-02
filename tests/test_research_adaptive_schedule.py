@@ -788,7 +788,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 return original_select(
                     requests,
                     [*candidates, *(source_rows[:1] if omit_on_final else source_rows)],
-                    unavailable_history=unavailable_history
+                    unavailable_history=unavailable_history,
                 )
 
             def save_then_interrupt(project_path, record):
