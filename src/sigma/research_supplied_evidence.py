@@ -403,9 +403,7 @@ def discover_alternatives(path: str, url: str) -> dict:
 def _source_import_metadata(raw: Any, retrieved_at: Any) -> dict:
     """Restore only bounded provenance fields, never canonical evidence."""
     metadata = {}
-    if retrieved_at is None or (
-        isinstance(retrieved_at, str) and len(retrieved_at) <= 100
-    ):
+    if retrieved_at is None or (isinstance(retrieved_at, str) and len(retrieved_at) <= 100):
         metadata["retrieved_at"] = retrieved_at
     requested_url = raw.get("requested_url") if isinstance(raw, dict) else None
     if (
