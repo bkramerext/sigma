@@ -187,3 +187,8 @@ INDIGO: review C021 exact detached 3b902b777cd9caf7b0440668419683758052b443, foc
 
 MESSAGE 086 — ACTIVE / FINAL SYNCHRONIZATION REVIEW
 INDIGO: exact #1107 9fc5e0672d4f1c88c82c49a839b15bc403cc6e2d and #1112 130dce183443dc5c07f731acd35cba5f7d6e642e synchronized and CI active. Perform bounded independent exact main ancestry/blob delta review of both (not full semantics). Then review O079 exact 4141802ad30236d851aea821f1761d99c45565d8 diagnostics/pipeline numeric narrowing and preserved failure semantics; P071 replay handoff when available. Prior M/P common containment condition remains. Report directly to PRs. No edits or merge. Poke is wake-up only.
+
+
+
+MESSAGE 087 — ACTIVE / REPLAY HANDOFF REVIEW
+INDIGO: P071 detached 04c17d860378044ad8b55e0915832105f5e02104 ready. Review exact one-file deterministic compression-clock fixture, per-thread pairing, actual persisted audit duration, strict request/outcome/storage drift negative and prior provider timing control. G077 454fe339 combined native adaptive test handoff also available; verify exact test preservation and decode-only semantic readers, #1107 now merged. No full re-review. Review O080 when delivered. No edits or merge. Poke is wake-up only.
