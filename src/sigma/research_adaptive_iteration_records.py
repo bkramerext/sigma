@@ -142,7 +142,8 @@ def _committed_pairs(record: Mapping[str, Any], pair: PairObservation) -> list[C
         checkpoint = artifact.get("iteration_checkpoint") or {}
         accepted = []
         for role in ("investigator", "skeptic"):
-            matches = steps.get(checkpoint.get(f"{role}_step_id"), [])
+            identifier = checkpoint.get(f"{role}_step_id")
+            matches = steps.get(identifier, []) if isinstance(identifier, str) else []
             if len(matches) != 1:
                 break
             step = matches[0]
@@ -238,14 +239,11 @@ def _retrieval_dependencies(
     return known, blocked, evidence
 
 
-def _historical_dependency(
+def _historical_dependencies(
     history: list[CommittedPair],
     blocked: tuple[ReopeningCondition, ...],
     question: str,
-    *,
-    mode: str | None = None,
-    expected_progress: str | None = None,
-) -> ReopeningCondition | None:
+) -> tuple[ReopeningCondition, ...]:
     """Carry an exact blocked question binding, never infer semantic similarity."""
     by_key = {dep.dependency_id: dep for dep in blocked}
     matches: set[ReopeningCondition] = set()
@@ -268,19 +266,15 @@ def _historical_dependency(
                 or not isinstance(previous_question, str)
                 or question_equivalence_key(previous_question) != question_equivalence_key(question)
                 or not isinstance(dependency, dict)
-                or (mode is not None and candidate.get("mode") != mode)
-                or (
-                    expected_progress is not None
-                    and candidate.get("expected_progress") != expected_progress
-                )
             ):
                 continue
-            dep = by_key.get(dependency.get("dependency_id"))
+            identifier = dependency.get("dependency_id")
+            dep = by_key.get(identifier) if isinstance(identifier, str) else None
             if dep is not None:
                 matches.add(dep)
-    # A question with multiple distinct possible prerequisites needs an
-    # explicit current binding. Never guess which one an agent meant.
-    return next(iter(matches)) if len(matches) == 1 else None
+    # Retain separate bindings for the same proposition. Never erase all
+    # dependencies because an unstructured question is ambiguous.
+    return tuple(sorted(matches, key=lambda dep: dep.dependency_id))
 
 
 def _attempts(
@@ -443,6 +437,21 @@ def build_checkpoint(
         seen.add(candidate.identity)
         candidates.append(candidate)
 
+    def add_with_history(
+        mode: Any,
+        question: str,
+        reason: str,
+        expected: str,
+        source: str,
+        dependency: ReopeningCondition | None = None,
+    ) -> None:
+        if dependency is not None:
+            add(mode, question, reason, expected, source, dependency)
+            return
+        carried = _historical_dependencies(history, blocked, question) if history else ()
+        for bound in carried or (None,):
+            add(mode, question, reason, expected, source, bound)
+
     # Do not let an unstructured fallback erase an explicit evidence dependency.
     structured_questions = {
         suggestion.question.strip()
@@ -463,7 +472,7 @@ def build_checkpoint(
         and feedback.get("next_test") == output.get("next_question")
         and not requires_dependency(str(feedback.get("next_test", "")))
     ):
-        add(
+        add_with_history(
             "discriminate",
             feedback["next_test"],
             "Evidence-linked computational follow-up",
@@ -483,15 +492,7 @@ def build_checkpoint(
                 continue
             if revised and dependency is None and requires_dependency(suggestion.question):
                 continue
-            if dependency is None and history:
-                dependency = _historical_dependency(
-                    history,
-                    blocked,
-                    suggestion.question,
-                    mode=suggestion.mode,
-                    expected_progress=suggestion.expected_progress,
-                )
-            add(
+            add_with_history(
                 suggestion.mode,
                 suggestion.question,
                 suggestion.reason,
@@ -501,7 +502,7 @@ def build_checkpoint(
             )
     question = output.get("next_question", "")
     carried = (
-        _historical_dependency(history, blocked, question) if history and question.strip() else None
+        _historical_dependencies(history, blocked, question) if history and question.strip() else ()
     )
     # An explicit no-progress stop may contain an administrative next_question
     # (e.g. defer until evidence arrives). It is not a new scientific action.
@@ -516,13 +517,12 @@ def build_checkpoint(
         and not requires_dependency(question)
         and (carried or not administrative_stop)
     ):
-        add(
+        add_with_history(
             "deepen",
             question,
             "Skeptic's existing next-question recommendation",
             "Address the specific outstanding research step",
             pair.skeptic.step_id,
-            carried,
         )
     redirect = output.get("stop_reason") == "no_progress"
     supervisor_redirect = any(

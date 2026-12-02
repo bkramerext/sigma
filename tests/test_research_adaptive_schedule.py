@@ -657,7 +657,7 @@ class ScheduleTests(unittest.TestCase):
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_longitudinal_blocker_does_not_become_feasible_when_retrieval_is_silent(self):
-        for scenario in ("unchanged", "changed", "administrative", "negative"):
+        for scenario in ("unchanged", "changed", "administrative", "negative", "post_park"):
             with self.subTest(scenario=scenario):
                 await self._exercise_longitudinal_blocker(scenario)
 
@@ -677,6 +677,30 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             second_alternative = "Calculate the second local recurrence value"
             new_test = "Test the distinct revised recurrence"
             calls = []
+            source_rows = []
+            crash_images = []
+            original_select = sessions.select_requested_history
+            original_save = sessions._save
+
+            def select_history(requests, candidates, *, unavailable_history):
+                # Exercise the real exact resolver and final wire; the test
+                # fixture represents an authorized source becoming available.
+                return original_select(
+                    requests, [*candidates, *source_rows], unavailable_history=unavailable_history
+                )
+
+            def save_then_interrupt(project_path, record):
+                original_save(project_path, record)
+                if (
+                    scenario == "post_park"
+                    and not crash_images
+                    and source_rows
+                    and record["status"] in {"running", "queued"}
+                    and record["strategy_runs"][0].get("adaptive_schedule", {}).get("state")
+                    == "reopened"
+                ):
+                    crash_images.append(sessions._read(str(path), record["id"]))
+                    raise asyncio.CancelledError
 
             async def handler(request):
                 if str(request.url) != "https://api.openai.com/v1/responses":
@@ -750,9 +774,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                 stop_reason="no_progress",
                                 next_question="Defer until additional evidence is available",
                             )
+                        elif scenario == "post_park":
+                            # Explicitly renew the exact request for the next slot.
+                            # Carry-forward without a renewal belongs to #1090.
+                            output["context_requests"] = [missing]
                         elif scenario == "negative":
                             output["solution_claim"] = "The local equality fails at n=2."
                             output["argument_summary"] = "Substitution yields 4 rather than 2."
+                            output["negative_target"] = "strategy_claim"
+                            output["negative_rationale"] = "The claimed equality fails at n=2."
                             output["next_opportunities"] = [
                                 {
                                     "mode": "challenge",
@@ -778,6 +808,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 synthetic_transport(credential, config, handler),
+                patch.object(sessions, "select_requested_history", side_effect=select_history),
+                patch.object(sessions, "_save", side_effect=save_then_interrupt),
             ):
                 session = await sessions.start_session(
                     str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
@@ -829,9 +861,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(third["adaptive_schedule"]["state"], "parked")
                     self.assertEqual(adaptive["terminal_reason"], "evidence_unavailable")
                     self.assertEqual(third["adaptive_schedule"]["blocked_question"], equivalent)
-                    initial = final["artifacts"][0]["iteration_checkpoint"]["proposal"][
-                        "adaptive"
-                    ]
+                    initial = final["artifacts"][0]["iteration_checkpoint"]["proposal"]["adaptive"]
                     original = next(
                         row for row in initial["candidates"] if row["question"] == blocked
                     )
@@ -850,24 +880,75 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         resumed["hard_budget_ledger"]["calls"], final["hard_budget_ledger"]["calls"]
                     )
-                    await sessions.submit_intervention(
-                        str(path),
-                        session_id,
-                        "priority",
-                        "Test a different finite recurrence without the missing original.",
-                        [strategy.id],
-                        ["investigator"],
-                    )
+                    if scenario == "post_park":
+                        # Make a benign, exact synthetic original available at
+                        # the authorized candidate boundary, not a fake delivered row.
+                        source = deepcopy(resumed["artifacts"][0])
+                        source["id"] = missing["target"]
+                        source["session_id"] = str(uuid4())
+                        source["source_session_id"] = source["session_id"]
+                        source_rows.append(("prior", source))
+                        await sessions.control_session(str(path), session_id, "resume")
+                        await wait_for(path, session_id)
+                        self.assertEqual(len(crash_images), 1)
+                        self.assertEqual(len(calls), 6)
+                        crash = crash_images[0]
+                        self.assertEqual(crash["artifacts"], resumed["artifacts"])
+                        self.assertEqual(crash["steps"], resumed["steps"])
+                        self.assertEqual(
+                            crash["hard_budget_ledger"]["calls"],
+                            resumed["hard_budget_ledger"]["calls"],
+                        )
+                        original_save(str(path), crash)
+                        recovered = sessions._recover(sessions._read(str(path), session_id))
+                        self.assertEqual(recovered["status"], "paused")
+                        self.assertEqual(
+                            recovered["strategy_runs"][0]["adaptive_schedule"]["state"],
+                            "reopened",
+                        )
+                    else:
+                        await sessions.submit_intervention(
+                            str(path),
+                            session_id,
+                            "priority",
+                            "Test a different finite recurrence without the missing original.",
+                            [strategy.id],
+                            ["investigator"],
+                        )
                     await sessions.control_session(str(path), session_id, "resume")
                     await wait_for(path, session_id)
                     final = sessions._read(str(path), session_id)
                     self.assertEqual(len(calls), 8)
                     self.assertEqual(final["calls_used"], 8)
                     self.assertEqual(final["artifacts"][:3], resumed["artifacts"])
-                    self.assertTrue(calls[6][2]["human_guidance"])
+                    if scenario == "post_park":
+                        wire = calls[6][2]
+                        self.assertEqual(wire["question"], equivalent)
+                        delivered = [
+                            row
+                            for row in wire["context_retrieval_results"]
+                            if row["target"] == missing["target"]
+                        ]
+                        self.assertTrue(delivered)
+                        self.assertTrue(
+                            all(
+                                row["dependency_outcome"] == "delivered"
+                                and row.get("artifact_id") == missing["target"]
+                                and row.get("source_digest")
+                                for row in delivered
+                            )
+                        )
+                        self.assertTrue(
+                            any(
+                                row["id"] == missing["target"]
+                                for row in wire["prior_session_findings"]
+                            )
+                        )
+                    else:
+                        self.assertTrue(calls[6][2]["human_guidance"])
                 self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
                 progress = research_slot_progress.project(final)
-                self.assertIsNotNone(progress)
+                assert progress is not None
                 self.assertEqual(progress["accepted"], final["calls_used"])
                 self.assertEqual(progress["skipped"], progress["target"] - progress["accepted"])
 
