@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from provider_replay import ReplayMismatch, synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
-from sigma import project_evidence, research_sessions as sessions, research_supplied_evidence
+from sigma import project_evidence, research_supplied_evidence
+from sigma import research_sessions as sessions
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_source_versions import current_receipt, wire_reference
 from sigma.rq_architecture_profiles import profiles
@@ -240,7 +241,8 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
             or role not in {"investigator", "skeptic"}
             or lane not in lanes
             or cycle not in {1, 2, 3}
-            or role == "skeptic" and (lane, cycle, "investigator") not in seen
+            or role == "skeptic"
+            and (lane, cycle, "investigator") not in seen
         ):
             raise ReplayMismatch(f"Unexpected or duplicate actual provider slot: {key}")
         if stopped is None:
@@ -339,9 +341,12 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
             await sessions.control_session(str(path), session_id, "stop", acknowledge_only=True)
             await asyncio.wait_for(releasing.wait(), WAIT)
             web_id = "uploaded-link:" + project_evidence.add_link(str(path), NEW)["id"]
-            pdf_id = "uploaded-pdf:" + project_evidence.add_evidence(
-                str(path), "resume-premise.pdf", PDF.read_bytes()
-            )["id"]
+            pdf_id = (
+                "uploaded-pdf:"
+                + project_evidence.add_evidence(str(path), "resume-premise.pdf", PDF.read_bytes())[
+                    "id"
+                ]
+            )
             added.update((web_id, pdf_id))
             fenced = _saved(path, session_id)
             try:
@@ -388,9 +393,8 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         for step in _steps(final).values():
             assert _audit_body(step) == seen[_slot(step)]
             if step["id"] not in prior_ids:
-                assert (
-                    step["provider_input_audit"]["source_material_generation"]
-                    == wire_reference(final)
+                assert step["provider_input_audit"]["source_material_generation"] == wire_reference(
+                    final
                 )
         assert sum(row["input_tokens"] for row in final["hard_budget_ledger"]["calls"]) == (
             120 * len(expected_slots)
@@ -586,7 +590,8 @@ async def _legacy_import_equivalence(path: Path) -> None:
             or cycle != phase
             or role not in {"investigator", "skeptic"}
             or key in seen
-            or role == "skeptic" and (lane, cycle, "investigator") not in seen
+            or role == "skeptic"
+            and (lane, cycle, "investigator") not in seen
         ):
             raise ReplayMismatch(f"Unexpected legacy trajectory slot: {key}")
         rows = {row["id"]: row for row in context["uploaded_project_evidence"]}
@@ -692,9 +697,9 @@ async def _legacy_import_equivalence(path: Path) -> None:
         assert "source_material_versions" not in unchanged
         assert "pending_source_material" not in unchanged
         assert unchanged["uploaded_project_evidence"] == [legacy]
-        assert unchanged["supplied_evidence_compilation"] == initial[
-            "supplied_evidence_compilation"
-        ]
+        assert (
+            unchanged["supplied_evidence_compilation"] == initial["supplied_evidence_compilation"]
+        )
         assert fetched == [url, url]
 
         phase = 3
@@ -754,8 +759,26 @@ async def _legacy_import_equivalence(path: Path) -> None:
             assert _audit_body(step) == seen[_slot(step)]
 
 
+def _fixture_domain_status(url: str) -> str:
+    if url not in {
+        OLD,
+        NEW,
+        STALE,
+        "https://example.org/legacy-import.txt",
+        "https://example.org/independent-addition.txt",
+    }:
+        raise ReplayMismatch("Unexpected source validation URL in offline fixture")
+    return "valid"
+
+
 async def run() -> None:
-    with TemporaryDirectory(prefix="sigma-sm-resume-") as directory:
+    # The real editor validates DNS before writing a Source Material entry.
+    # Substitute only that external resolver for these exact synthetic URLs.
+    # synthetic_transport retains its strict socket/DNS prohibition.
+    with (
+        patch("sigma.reference_titles.domain_status", side_effect=_fixture_domain_status),
+        TemporaryDirectory(prefix="sigma-sm-resume-") as directory,
+    ):
         root = Path(directory)
         await _trajectory(root / "two-pairs.sigma", pending=False)
         print("PASS three-strategy 12 to 18 accepted role calls, exact SM history")
