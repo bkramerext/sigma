@@ -38,3 +38,7 @@ INDIGO: DEDICATED ADVERSARIAL REVIEWER. Operator authorizes you to independently
 
 MESSAGE 012 — DEC 2 CAMPAIGN HANDOFF / REVIEW ONLY
 INDIGO: #1096 https://github.com/bkramerext/sigma/issues/1096. Dedicated reviewer for B,G,R,P,O,C,Y; review all ready exact-head PRs, no implementation ownership or outgoing work for feature authors. Prior message 011 retained. For Y #1100 check full eight-part allocation optimization, Part 7 first, measured complete matrix and preservation. #1095 remains queued for first available implementation worker. Review while CI runs; no routine status-only turns. Coordinator owns integration. ACK once on #1096 with message 012. Poke is wake-up only.
+
+
+MESSAGE 013 — SINGLE PR DISCIPLINE / SIMULTANEOUS POKE
+INDIGO: Operator will poke all workers together. Continue your existing assignment immediately on wake; do not wait for other workers. Dedicated review only. Review each owner's single existing PR; require all scoped implementation, tests, docs, CI and review corrections there. Never ask for a separate correction PR or implement on another branch. Prioritize ready candidates while all workers execute in parallel. Finish all feasible authorized work in each active turn; batch fixes, no routine status-only turns, no duplicated work. INDIGO alone handles independent review; Coordinator integrates. All prior scope and safety boundaries remain. ACK once in your assigned issue/PR. Poke is wake-up only.
