@@ -203,3 +203,61 @@ rather than guessed. Mac host memory discovery is not implemented and
 falls back to a conservative cap of two, so a native Mac run is not yet
 a valid higher-concurrency benchmark. No simulated or extrapolated
 eight-worker timing is claimed.
+
+## Round 4 evidence and Round 5 corrections
+
+Hosted matrix run 46957602584, head `d3bfd800430d1b6b02c154e3407dc00a40c91d82`.
+All 15 required gates passed. Five experimental shards passed all six
+arms; three failed even in the isolated serial baseline.
+
+| Shard | Serial median | Two-worker median | Four-worker median | Artifact |
+|---|---:|---:|---:|---:|
+| 1 | 121.053s | 121.833s | 120.182s | 15646619348 |
+| 2 | ineligible | ineligible | ineligible | 15646363823 |
+| 3 | 82.408s | 73.347s | 69.822s | 15645239974 |
+| 4 | 86.807s | 80.172s | 79.297s | 15648146638 |
+| 5 | ineligible | ineligible | ineligible | 15645939806 |
+| 6 | 93.809s | 92.361s | 91.819s | 15649090384 |
+| 7 | 99.834s | 89.001s | 82.813s | 15648151416 |
+| 8 | ineligible | ineligible | ineligible | 15646469346 |
+
+Part 8's only failure in all six actual report manifests is normal check
+index 8, deployment_package.py. Its offline wheel build cannot resolve
+Hatchling because the new HOME lacks the warmed UV cache. The adaptive
+suite itself passed. Use a disposable explicit UV_CACHE_DIR initialized
+during locked setup, validate its offline wheel build before Part 8's
+experiment, and forward only that directory into the sanitized offline
+environment. No network access, assertions, required CI or build check
+is removed. The cache is shared within one isolated runner, with UV's
+normal locking; it is not user credentials or a live checkout.
+
+ORANGE and GREEN supplied independently scoped fixture corrections from
+the actual failed artifacts, integrated verbatim after inspecting their
+detached changes: ORANGE 740552e2b30126c7c2c948f1d27d2cd482ab5f4d
+(reference compiler deterministic verified catalog), GREEN
+6e2eb788481eeb3b98a808cfb9afb37cdcf90416 (synthetic HTTP 401 and
+deterministic OAuth rediscovery). No production behavior changed.
+Native validation of all three corrections is still required.
+
+Part 1 is the next long pole: the first serial sample spends 39.810s
+in make_sample.py and 29.582s in crucible_scheduler_evidence.py.
+The former patches the samples catalog and project/state roots to its
+own temporary tree; the latter uses separate temporary projects,
+mocked provider transport and an explicit transcript flush. The
+intervening research_ethos, model_connection, agentic, research_batch,
+and preceding lifecycle/project_bundle checks use temporary roots or
+pure fixture checks. Treat the contiguous first block as provisional
+independent subprocess candidates (no concurrency within a check).
+Unknown checks, build and deployment steps remain barriers. Repeated
+manifest, outcome and exit-status parity is required before selection;
+source inspection alone is not proof of contention safety.
+
+Measured serial arm durations exclude checkout, setup, host safety,
+artifact handling and teardown. Some normal commands also run materially
+faster than the corresponding required CI commands, despite matching
+inventory; runner variability and isolated-network behavior are not
+yet disentangled. Do not equate these raw arm medians with production
+commit-to-green. On the prior exact head, longest regular job was 223s
+while other core jobs took up to 187s. Current 20–25% overall estimate
+and roughly 39% test-execution estimate are projections contingent on
+successful corrected comparisons and actual critical-path adoption.

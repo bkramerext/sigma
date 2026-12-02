@@ -16,6 +16,7 @@ from ci_parallel_probe import (
     case_jobs,
     collect_cases,
     independent,
+    isolated_env,
     run_batch,
     run_cases,
     run_normal,
@@ -54,12 +55,29 @@ def check_parallel_probe() -> None:
     assert capacity(1, 1024) == 1
     prefix = ("uv", "run", "--locked", "--no-sync", "python")
     assert independent(Job(0, (*prefix, "tests/example_math.py")))
+    assert independent(Job(0, (*prefix, "tests/make_sample.py")))
+    assert independent(Job(0, (*prefix, "tests/crucible_scheduler_evidence.py")))
+    assert not independent(Job(0, (*prefix, "tests/deployment_package.py")))
     assert not independent(Job(0, (*prefix, "tests/storage.py")))
     assert not independent(Job(0, (*prefix, "tests/example_math.py", "--extra")))
     if os.name != "posix":
         return
     with TemporaryDirectory(prefix="sigma-parallel-regression-") as directory:
         root = Path(directory)
+        cache = root / "uv-cache"
+        cache.mkdir()
+        with patch.dict(os.environ, {"UV_CACHE_DIR": str(cache), "UV_INDEX_URL": "fixture"}):
+            env = isolated_env(root / "cache-check")
+            assert env["UV_CACHE_DIR"] == str(cache)
+            assert env["UV_OFFLINE"] == "1"
+            assert "UV_INDEX_URL" not in env
+        with patch.dict(os.environ, {"UV_CACHE_DIR": "relative"}):
+            try:
+                isolated_env(root / "invalid-cache")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("relative cache accepted")
         # The first job finishes after the second one. Results still retain plan order.
         jobs = [
             Job(0, (sys.executable, "-c", "import time; time.sleep(.08); raise SystemExit(7)")),

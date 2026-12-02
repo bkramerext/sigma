@@ -26,7 +26,9 @@ SUITES = {
     "combined": "test_rq_combined_architecture",
     "finite": "test_rq_interval_production",
 }
-# An intentionally narrow first allowlist. Other checks remain serial barriers.
+# Explicit provisional offline candidates; unknown checks remain serial barriers.
+# Part 1's first block uses private project/state/auth roots and mocked providers.
+# Concurrent safety must still be established by successful repeated pilot arms.
 INDEPENDENT = frozenset(
     {
         "tests/example_math.py",
@@ -41,6 +43,14 @@ INDEPENDENT = frozenset(
         "tests/test_paper_math_typesetting.py",
         "tests/research_feedback.py",
         "tests/cloud_acceptance.py",
+        "tests/lifecycle.py",
+        "tests/project_bundle.py",
+        "tests/make_sample.py",
+        "tests/research_ethos.py",
+        "tests/model_connection.py",
+        "tests/agentic.py",
+        "tests/crucible_scheduler_evidence.py",
+        "tests/research_batch.py",
     }
 )
 
@@ -140,6 +150,14 @@ def isolated_env(directory: Path) -> dict[str, str]:
         path = directory / name
         path.mkdir(mode=0o700, parents=True)
         env[variable] = str(path)
+    # UV build isolation needs its prewarmed dependency cache. Do not derive
+    # this from the original HOME or inherit unrelated UV configuration.
+    cache = os.environ.get("UV_CACHE_DIR")
+    if cache:
+        cache_path = Path(cache)
+        if not cache_path.is_absolute() or not cache_path.is_dir():
+            raise ValueError("UV_CACHE_DIR must identify a prewarmed absolute directory")
+        env["UV_CACHE_DIR"] = str(cache_path)
     env.update(SIGMA_CLOUD_AUTH_ENABLED="false", UV_OFFLINE="1", PIP_NO_INDEX="1")
     return env
 

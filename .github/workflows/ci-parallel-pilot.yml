@@ -17,7 +17,7 @@ jobs:
       github.event.pull_request.number == 1110 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
-      github.event.before == 'ecf8c579cb965448bbb872c4a1112639f2ba972c'
+      github.event.before == 'd3bfd800430d1b6b02c154e3407dc00a40c91d82'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -43,10 +43,17 @@ jobs:
           node-version: '22'
       - name: Install locked dependencies
         run: |
+          export UV_CACHE_DIR="$RUNNER_TEMP/sigma-pilot-uv-cache"
+          mkdir -p "$UV_CACHE_DIR"
           if [[ "$SHARD" == "1" || "$SHARD" == "7" ]]; then
             ./sigma setup
           else
             SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+          fi
+          # Validate the same build backend cache needed by deployment_package.
+          # No network is permitted during this wheel build or benchmark.
+          if [[ "$SHARD" == "8" ]]; then
+            uv build --wheel --offline --out-dir "$RUNNER_TEMP/sigma-pilot-wheel-warmup"
           fi
       - name: Run two counterbalanced isolated comparisons
         shell: bash
@@ -65,7 +72,7 @@ jobs:
             /usr/bin/mount -t tmpfs -o mode=1777,size=1024m tmpfs /tmp
             exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
               /usr/bin/env -i PATH="$3" HOME="$4/home" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
-              UV_OFFLINE=1 PIP_NO_INDEX=1 PYTHONUNBUFFERED=1 \
+              UV_OFFLINE=1 PIP_NO_INDEX=1 PYTHONUNBUFFERED=1 UV_CACHE_DIR="$8" \
               /usr/bin/timeout --signal=TERM --kill-after=15s 38m \
               /bin/bash -euc "$6" bash "$5" "$4" "$7"
           ' bash "$(id -u)" "$(id -g)" "$PATH" "$pilot_root" "$PWD" '
@@ -75,7 +82,7 @@ jobs:
             "$1/.venv/bin/python" "$1/tests/ci_parallel_benchmark.py" \
               --shard "$3" --repeats 2 --execute-isolated-offline \
               --output "$2/results"
-          ' "$SHARD"
+          ' "$SHARD" "$RUNNER_TEMP/sigma-pilot-uv-cache"
       - name: Preserve pilot evidence
         if: always()
         uses: actions/upload-artifact@v4

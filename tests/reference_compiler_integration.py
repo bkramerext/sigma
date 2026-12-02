@@ -721,12 +721,33 @@ async def verify_compiler_allows_account_change_before_dispatch(path: Path) -> N
         status=original["status"],
         identity="other-account",
     )
+    # This scenario requires a verified source to reach pending compilation.
+    # Freeze an offline catalog just as the other compiler fixtures do.
+    catalog = {
+        "version": "methodology-catalog-v2",
+        "status": "selected",
+        "mode": "mathematical",
+        "branch": None,
+        "selection_key": "fixture-account-change",
+        "sources": [
+            {
+                "id": "proof",
+                "tier": "discipline",
+                "title": "Proof checks",
+                "url": "https://example.org/proof",
+                "notes": "Check base cases.",
+                "project_type_id": "mathematical",
+            }
+        ],
+    }
+    attach_verified_excerpts(catalog)
     with (
         patch.dict(os.environ, {"SIGMA_REFERENCE_COMPILATION_ENABLED": "true"}),
         patch.object(
             research_sessions, "auth_context", new=AsyncMock(return_value=original_context)
         ),
         patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "select_method_sources", return_value=catalog),
         patch.object(research_sessions, "_worker", new=AsyncMock()),
     ):
         started = await research_sessions.start_session(
@@ -739,6 +760,7 @@ async def verify_compiler_allows_account_change_before_dispatch(path: Path) -> N
             strategy_ids=[strategy.id],
         )
         assert started["reference_compilation"]["status"] == "pending"
+        assert started["reference_compilation"]["verified_source_count"] == 1
         with (
             patch.object(
                 research_sessions, "auth_context", new=AsyncMock(return_value=changed_context)

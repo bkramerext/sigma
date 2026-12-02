@@ -182,17 +182,25 @@ class CloudAuthTests(CloudAuthFixture):
             self.assertEqual(personal.json()["account_label"], "sponsor@example.test")
             self.assertEqual(observed_tokens[-1], personal_token)
             personal_account_id = personal.json()["active_account"]
-            reauthorize = restarted.post(
-                "/api/ai/auth/begin",
-                json={"account_id": personal_account_id},
-                headers={"Origin": local_origin},
-            )
-            self.assertEqual(reauthorize.status_code, 200, reauthorize.text)
-            restarted.post(
-                f"/api/ai/auth/cancel/{reauthorize.json()['id']}",
-                json={},
-                headers={"Origin": local_origin},
-            )
+            with patch.object(
+                chatgpt_auth,
+                "discovery",
+                AsyncMock(
+                    return_value={"authorization_endpoint": "https://auth.openai.com/authorize"}
+                ),
+            ) as rediscover:
+                reauthorize = restarted.post(
+                    "/api/ai/auth/begin",
+                    json={"account_id": personal_account_id},
+                    headers={"Origin": local_origin},
+                )
+                self.assertEqual(reauthorize.status_code, 200, reauthorize.text)
+                restarted.post(
+                    f"/api/ai/auth/cancel/{reauthorize.json()['id']}",
+                    json={},
+                    headers={"Origin": local_origin},
+                )
+                rediscover.assert_awaited_once()
 
             with patch.object(openai_connection, "_check", AsyncMock(side_effect=checked_catalog)):
                 sponsored_mode = restarted.post(
