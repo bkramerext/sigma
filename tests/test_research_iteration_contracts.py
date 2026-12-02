@@ -113,8 +113,14 @@ class SupervisorParserTests(unittest.TestCase):
         ):
             with self.assertRaises(projects.ProjectError):
                 normalize(invalid)
-        with self.assertRaises(projects.ProjectError):
-            edit({**heavy, key: "steering-v2"}, heavy, default_turn_limit=20)
+        direct = edit({**heavy, key: "steering-v2"}, heavy, default_turn_limit=20)
+        self.assertEqual(direct[key], "steering-v2")
+        historical = {"session_settings": heavy, "supervisor_ceiling_calls": 4}
+        self.assertTrue(research_sessions._effective_steering_v2(historical))
+        self.assertEqual(
+            research_sessions._steering_execution_settings(historical)[key], "steering-v2"
+        )
+        self.assertNotIn(key, historical["session_settings"])
 
     def test_malformed_assessment_rejected_with_fixed_code(self):
         original = json.loads(SUPERVISOR_RESPONSE)
@@ -680,10 +686,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 first = research_sessions._read(str(path), identifier)
                 cap = first["call_limit"]
                 first_settings = first["supervisor_reviews"][0]["execution_settings"]
-                if historical:
-                    self.assertNotIn(key, first_settings)
-                else:
-                    self.assertEqual(first_settings[key], "steering-v2")
+                self.assertEqual(first_settings[key], "steering-v2")
                 await research_sessions.update_session_configuration(
                     str(path), identifier, {"turn_limit": 4, "supervisor_mode": "medium"}
                 )
@@ -711,14 +714,15 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 list(modes),
             )
             self.assertEqual(reviews[0]["execution_settings"], first_settings)
+            if historical:
+                self.assertIn("HEAVY PROCESS SUPERVISION: Deliberately", role_wires[0][2])
             self.assertTrue(
                 all(review["execution_settings"][key] == "steering-v2" for review in reviews[1:])
             )
-            for index, (payload, mode) in enumerate(zip(received, modes, strict=True)):
-                versioned = not historical or index > 0
+            for payload, mode in zip(received, modes, strict=True):
                 self.assertTrue(
                     payload["input"][0]["content"].startswith(
-                        session_supervisor.steering_prompt(mode, versioned) + "\n\n"
+                        session_supervisor.steering_prompt(mode, True) + "\n\n"
                     )
                 )
                 self.assertEqual(payload["model"], config["model"])
