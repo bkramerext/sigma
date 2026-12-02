@@ -14927,8 +14927,7 @@ def _restore_requested_peers(
             if (
                 paired is not None
                 and any(
-                    paired.get(key) != result.get(key)
-                    for key in ("artifact_id", "source_digest")
+                    paired.get(key) != result.get(key) for key in ("artifact_id", "source_digest")
                 )
             ) or any(
                 result.get("recheck_" + key) not in (None, result.get(key))

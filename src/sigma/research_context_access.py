@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from importlib import import_module
@@ -583,12 +584,10 @@ def role_retrieval_requests(
             if entry not in result:
                 result.append(entry)
     if decode_audit is not None:
-        recheck = _parked_history_recheck(record, role, cycle, decode_audit)
-        if recheck is not None:
-            result = [
-                recheck,
-                *(row for row in result if row["request_id"] != recheck["request_id"]),
-            ]
+        rechecks = _parked_history_recheck(record, role, cycle, decode_audit)
+        if rechecks:
+            rechecked = {row["request_id"] for row in rechecks}
+            result = [*rechecks, *(row for row in result if row["request_id"] not in rechecked)]
     return result
 
 
@@ -631,31 +630,31 @@ def _parked_history_recheck(
     role: str,
     cycle: int,
     decode_audit: Callable[[dict[str, Any]], None],
-) -> dict[str, Any] | None:
-    """Restore only the specific blocked dependency named by the saved schedule.
-
-    The accepted basis wire supplies the causal request even if the original
-    requesting role was several pairs ago. Current retrieval still performs
-    ordinary scope, source-version and byte-budget checks.
-    """
+) -> list[dict[str, Any]]:
+    """Recover only saved blocked conditions, including older committed pairs."""
     from sigma.research_evidence_dependencies import blocked_outcome, dependency_key
 
     if record.get("adaptive_schedule_version") != "adaptive-schedule-v1":
-        return None
-    project, session, strategy = (
-        record.get("project_id"),
-        record.get("id"),
-        record.get("strategy_id"),
-    )
-    if not all(isinstance(value, str) and value for value in (project, session, strategy)):
-        return None
+        return []
+    project = record.get("project_id")
+    session = record.get("id")
+    strategy = record.get("strategy_id")
+    if not (
+        isinstance(project, str)
+        and project
+        and isinstance(session, str)
+        and session
+        and isinstance(strategy, str)
+        and strategy
+    ):
+        return []
     branches = [
         branch
         for branch in record.get("strategy_runs", [])
         if isinstance(branch, dict) and branch.get("strategy_id") == strategy
     ]
     if len(branches) != 1:
-        return None
+        return []
     decision = branches[0].get("adaptive_schedule")
     if (
         not isinstance(decision, dict)
@@ -663,82 +662,152 @@ def _parked_history_recheck(
         or type(decision.get("cycle")) is not int
         or decision["cycle"] >= cycle
     ):
-        return None
-    condition = decision.get("reopening")
-    basis = decision.get("basis_step_ids")
+        return []
+    primary = decision.get("reopening")
+    conditions = decision.get("reopening_dependencies", [primary])
     if (
-        not isinstance(condition, dict)
-        or not isinstance(condition.get("dependency_id"), str)
-        or not isinstance(condition.get("condition_fingerprint"), str)
-        or not isinstance(basis, list)
-        or len(basis) != 2
-        or not all(isinstance(identifier, str) for identifier in basis)
-        or len(set(basis)) != 2
+        not isinstance(conditions, list)
+        or not conditions
+        or conditions[0] != primary
+        or any(
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("dependency_id"), str)
+            or not isinstance(condition.get("condition_fingerprint"), str)
+            for condition in conditions
+        )
     ):
-        return None
-    steps = [
-        step
-        for step in record.get("steps", [])
-        if isinstance(step, dict)
-        and step.get("id") in basis
-        and step.get("strategy_id") == strategy
-        and step.get("cycle") == decision["cycle"]
-        and step.get("status") == "completed"
-    ]
-    if len(steps) != 2 or {step.get("role") for step in steps} != {"investigator", "skeptic"}:
-        return None
-    matches = []
-    for step in steps:
-        supplied = _accepted_history_wire(record, step, decode_audit)
-        if supplied is None:
-            continue
-        for row in supplied.get("context_retrieval_results", []):
-            if not isinstance(row, dict):
-                continue
-            kind, target = row.get("kind"), row.get("target")
+        return []
+    keys = [condition["dependency_id"] for condition in conditions]
+    if len(set(keys)) != len(keys) or ("reopening_dependencies" in decision and keys != sorted(keys)):
+        return []
+    required = {condition["dependency_id"]: condition for condition in conditions}
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    for step in record.get("steps", []):
+        if isinstance(step, dict) and isinstance(step.get("id"), str):
+            by_id.setdefault(step["id"], []).append(step)
+
+    def accepted_pair(basis: Any, pair_cycle: int) -> list[dict[str, Any]]:
+        if (
+            not isinstance(basis, list)
+            or len(basis) != 2
+            or not all(isinstance(identifier, str) for identifier in basis)
+            or len(set(basis)) != 2
+        ):
+            return []
+        accepted = []
+        for name, identifier in zip(("investigator", "skeptic"), basis):
+            matches = by_id.get(identifier, [])
+            if len(matches) != 1:
+                return []
+            step = matches[0]
             if (
-                kind not in {"historical_artifact", "historical_query", "peer_artifact"}
-                or not isinstance(target, str)
-                or not 1 <= len(target) <= 256
-                or not target.strip()
-                or not isinstance(row.get("request_id"), str)
-                or row.get("requested_by") not in {"investigator", "skeptic", "obligation_ledger"}
-                or type(row.get("origin_cycle")) is not int
-                or row["origin_cycle"] > decision["cycle"]
-                or row.get("destination_role") != step.get("role")
-                or row.get("destination_cycle") != decision["cycle"]
-                or row.get("dependency_key") != condition["dependency_id"]
-                or row.get("condition_fingerprint") != condition["condition_fingerprint"]
-                or not blocked_outcome(row)
-                or dependency_key(project, session, strategy, kind, target)
-                != condition["dependency_id"]
+                step.get("strategy_id") != strategy
+                or step.get("cycle") != pair_cycle
+                or step.get("role") != name
+                or step.get("status") != "completed"
+                or step.get("attempt_status") == "not_dispatched"
             ):
+                return []
+            accepted.append(step)
+        return accepted
+
+    basis_steps = accepted_pair(decision.get("basis_step_ids"), decision["cycle"])
+    if not basis_steps:
+        return []
+    # Only unique earlier committed artifacts can establish historical authority.
+    # The current parked basis is already bound by its persisted checkpoint.
+    pairs: dict[int, list[dict[str, Any]]] = {}
+    for artifact in record.get("artifacts", []):
+        if not isinstance(artifact, dict):
+            continue
+        pair_cycle = artifact.get("strategy_cycle")
+        if (
+            type(pair_cycle) is int
+            and 0 < pair_cycle < decision["cycle"]
+            and artifact.get("strategy_id") == strategy
+            and artifact.get("project_id") == project
+            and artifact.get("session_id") == session
+        ):
+            pairs.setdefault(pair_cycle, []).append(artifact)
+    observations = [(decision["cycle"], basis_steps)]
+    for pair_cycle, artifacts in sorted(pairs.items(), reverse=True):
+        if len(artifacts) != 1:
+            continue
+        checkpoint = artifacts[0].get("iteration_checkpoint")
+        if not isinstance(checkpoint, dict):
+            continue
+        accepted = accepted_pair(
+            [checkpoint.get("investigator_step_id"), checkpoint.get("skeptic_step_id")],
+            pair_cycle,
+        )
+        if accepted and all(
+            isinstance(step.get("provider_input_audit"), dict)
+            and step["provider_input_audit"].get("status") == "provider_response_received"
+            for step in accepted
+        ):
+            observations.append((pair_cycle, accepted))
+
+    found: dict[str, dict[str, Any]] = {}
+    for pair_cycle, steps in observations:
+        if len(found) == len(required):
+            break
+        for step in steps:
+            supplied = _accepted_history_wire(record, step, decode_audit)
+            if supplied is None:
                 continue
-            matches.append(row)
-    if not matches:
-        return None
-    # Prefer the most recent accepted causal observation of this exact condition.
-    row = max(matches, key=lambda item: (item["origin_cycle"], item["request_id"]))
-    result = {
-        key: row[key]
-        for key in ("request_id", "requested_by", "origin_cycle", "kind", "target")
-    }
-    result.update(
-        destination_role=role,
-        destination_cycle=cycle,
-        dependency_recheck=True,
-        recheck_condition_fingerprint=condition["condition_fingerprint"],
-    )
-    if isinstance(row.get("artifact_id"), str):
-        result["recheck_artifact_id"] = row["artifact_id"]
-        result["_bound_artifact_id"] = row["artifact_id"]
-    if isinstance(row.get("source_digest"), str):
-        result["recheck_source_digest"] = row["source_digest"]
-    if isinstance(row.get("source_session_id"), str) and row["kind"] != "peer_artifact":
-        result["required_source_session_id"] = row["source_session_id"]
-    if role == "skeptic":
-        result["paired_replay"] = True
-    return result
+            for row in supplied.get("context_retrieval_results", []):
+                if not isinstance(row, dict):
+                    continue
+                kind, target = row.get("kind"), row.get("target")
+                key = row.get("dependency_key")
+                if (
+                    not isinstance(key, str)
+                    or key in found
+                    or key not in required
+                    or kind not in {"historical_artifact", "historical_query", "peer_artifact"}
+                    or not isinstance(target, str)
+                    or not 1 <= len(target) <= 256
+                    or not target.strip()
+                    or not isinstance(row.get("request_id"), str)
+                    or row.get("requested_by") not in {"investigator", "skeptic", "obligation_ledger"}
+                    or type(row.get("origin_cycle")) is not int
+                    or row["origin_cycle"] > pair_cycle
+                    or row.get("destination_role") != step.get("role")
+                    or row.get("destination_cycle") != pair_cycle
+                    or row.get("condition_fingerprint") != required[key]["condition_fingerprint"]
+                    or not blocked_outcome(row)
+                    or dependency_key(project, session, strategy, kind, target) != key
+                ):
+                    continue
+                found[key] = row
+    results = []
+    for key in keys:
+        row = found.get(key)
+        if row is None:
+            # No invented target or authority. The scheduler requires every
+            # condition on the final wire, so missing provenance stays blocked.
+            continue
+        result = {
+            field: row[field]
+            for field in ("request_id", "requested_by", "origin_cycle", "kind", "target")
+        }
+        result.update(
+            destination_role=role,
+            destination_cycle=cycle,
+            dependency_recheck=True,
+            recheck_condition_fingerprint=required[key]["condition_fingerprint"],
+        )
+        if isinstance(row.get("artifact_id"), str):
+            result["recheck_artifact_id"] = row["artifact_id"]
+            result["_bound_artifact_id"] = row["artifact_id"]
+        if isinstance(row.get("source_digest"), str):
+            result["recheck_source_digest"] = row["source_digest"]
+        if isinstance(row.get("source_session_id"), str) and row["kind"] != "peer_artifact":
+            result["required_source_session_id"] = row["source_session_id"]
+        if role == "skeptic":
+            result["paired_replay"] = True
+        results.append(result)
+    return results
 
 
 def paired_investigator_binding(
@@ -888,19 +957,27 @@ def _history_query_span(
                 and step["argument"].strip()
             )
     for path, text in fields:
-        # One bounded window per matching term, not per repeated occurrence.
-        # Original character offsets are preserved, including Unicode.
-        starts: dict[str, int] = {}
+        # Linear sliding window over every matching occurrence. Only retain
+        # matches within a 2500-character window; allow 500 characters of lead-in.
+        matches: deque[tuple[int, int, str]] = deque()
+        counts: Counter[str] = Counter()
         for match in re.finditer(r"[^\W_]{3,}", text):
             token = match.group().casefold()
-            if token in terms:
-                starts.setdefault(token, max(0, match.start() - 500))
-        for start in starts.values():
-            end = min(len(text), start + 3000)
-            excerpt = text[start:end]
-            rank = (len(terms & relevance_terms(excerpt)), int("reasoning_steps" in path))
+            if token not in terms or match.end() - match.start() > 2500:
+                continue
+            while matches and match.end() - matches[0][0] > 2500:
+                _, _, removed = matches.popleft()
+                counts[removed] -= 1
+                if not counts[removed]:
+                    del counts[removed]
+            matches.append((match.start(), match.end(), token))
+            counts[token] += 1
+            rank = (len(counts), int("reasoning_steps" in path))
             if rank <= best_rank:
                 continue
+            start = max(0, matches[0][0] - 500)
+            end = min(len(text), start + 3000)
+            excerpt = text[start:end]
             best_rank = rank
             best = (
                 rank[0],
