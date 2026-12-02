@@ -299,3 +299,8 @@ Poke is wake-up only. Preserve all acceptance gates.
 
 MESSAGE 074 — ACTIVE / COMPLETE HANDOFF
 GREEN: You are reported idle, but no G073 final detached parked-history correction handoff is visible on #1111. Immediately report exact commit/files/native regression and any blocker directly on #1111, deliver to M. If correction not complete finish it now; coordinate with M on common decoder RuntimeError-to-ValueError normalization, preserve fail-closed passive authority. No duplicate branch or scope. Poke is wake-up only.
+
+
+
+MESSAGE 075 — ACTIVE / INDEPENDENT COMBINED REVIEW
+GREEN: G073 complete/cleared. Review C021 detached publication+SM 3b902b777cd9caf7b0440668419683758052b443, focusing actual supplied-evidence authorization, source as-of/raw/hash/receipt integrity, mid-session lineage preservation, and combined native test changes. O078 verified publication scope; do not duplicate that. Report #1112/#1113 concrete source findings or clearance, no code edits. No live calls. Poke is wake-up only.
