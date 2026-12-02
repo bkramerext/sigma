@@ -13,7 +13,14 @@ from sigma.context_optimization import TokenCounter, mixed, toon
 class ToonCandidateTests(unittest.TestCase):
     def test_eligibility(self):
         self.assertTrue(toon.eligible([{"a": 1, "b": None}, {"a": 2, "b": True}]))
-        for value in ([], [{"x": 1}], [{"a": 1}, {"b": 2}], [{"a": []}, {"a": []}]):
+        self.assertTrue(toon.eligible([{"a": [{"ref": "s1"}]}, {"a": [{"ref": "s2"}]}]))
+        for value in (
+            [],
+            [{"x": 1}],
+            [{"a": 1}, {"b": 2}],
+            [{"a": (1,)}, {"a": (2,)}],
+            [{"a": float("nan")}, {"a": 1}],
+        ):
             self.assertFalse(toon.eligible(value))
 
     def test_optional_dependency_is_not_loaded_on_disabled_path(self):
@@ -204,6 +211,27 @@ class ToonCandidateTests(unittest.TestCase):
                 self.assertEqual(result.blocks, ("records",))
                 self.assertEqual(mixed.decode(result.text, module), original)
                 self.assertLess(len(result.text.encode()), len(source.encode()))
+
+    def test_real_codec_nested_record_round_trip(self):
+        try:
+            module = toon.codec()
+        except toon.CodecUnavailable as exc:
+            if str(exc) != "toon_unavailable":
+                raise
+            self.skipTest("Install toon-format==1.2.0 to exercise the real optional codec")
+        rows = [
+            {
+                "id": f"obligation-{i}",
+                "source_refs": [
+                    {"source_id": "s1", "excerpt": "α  β\nline two"},
+                    {"source_id": "s2", "excerpt": "x² + y² = z²"},
+                ],
+                "status": "open",
+            }
+            for i in range(4)
+        ]
+        encoded = toon.encode_block("obligation_ledger", rows, module)
+        self.assertEqual(module.loads(encoded, strict=True), {"obligation_ledger": rows})
 
     def test_mixed_decoder_rejects_duplicate_field(self):
         value = mixed.HEADER + '{"json_context":{"a":1},"toon_blocks":{"a":"anything"}}'

@@ -57,25 +57,30 @@ def _typed_signature(value: Any) -> str:
 
 
 def eligible(value: Any) -> bool:
-    """Only repeated uniform primitive-valued records; irregular data stays JSON."""
-    if not isinstance(value, list) or len(value) < 2:
+    """Repeated uniform records, including nested JSON values.
+
+    The official codec chooses its own native tabular or nested representation.
+    Actual round-trip and net-benefit gates decide whether a block is used.
+    """
+    if type(value) is not list or len(value) < 2:
         return False
     first = value[0]
-    if not isinstance(first, dict) or not first:
+    if type(first) is not dict or not first:
         return False
     keys = set(first)
-    return all(
-        isinstance(row, dict)
-        and set(row) == keys
-        and all(type(item) in (str, int, float, bool, type(None)) for item in row.values())
-        for row in value
-    )
+    if not all(type(row) is dict and set(row) == keys for row in value):
+        return False
+    try:
+        _validate_json_domain(value)
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def encode_block(key: str, value: Any, module: Any) -> str:
     """Encode a named record array and verify the actual third-party decoder."""
     if not eligible(value):
-        raise ValueError("Not a uniform primitive record collection")
+        raise ValueError("Not a uniform JSON record collection")
     original = {key: value}
     encoded = module.dumps(original)
     if not isinstance(encoded, str):

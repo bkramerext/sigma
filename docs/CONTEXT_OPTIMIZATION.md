@@ -135,3 +135,11 @@ not a verified encoding for SIGMA's GPT-6 model IDs or a provider bill. Zero
 measured savings is a valid result; no candidate is qualified simply because its
 code exists. This separate validation workflow avoids disturbing Yellow's existing
 CI shard assignments. No paid provider calls are made.
+
+The historical structural screen found 17 primitive-only top-level groups
+(34 rows, approximately 16 KB of compact JSON) in the 21 archived requests;
+32 additional nested source-reference groups were present. Candidate eligibility
+now allows uniform top-level records with arbitrary valid nested JSON values.
+The official encoder selects its native nested or tabular representation. This
+is eligibility expansion, not evidence of token savings; strict domain,
+round-trip, exact numeric and full-prompt net-benefit gates remain unchanged.
