@@ -199,3 +199,7 @@ ORANGE: Fully communicate back to Coordinator through durable GitHub issue/PR co
 
 MESSAGE 058 — ACTIVE / JOINT NATIVE BUDGET GATE
 ORANGE: Read #1094 comment 7353022704 and INDIGO #1101 review 7353009516. Current #1101 e836416f combined source review conditionally cleared; actual HTTP short and long near-limit simultaneous multibyte commissioning/evidence, maximum authorized domain and exact editorial guidance, restart, reservation/quote and safe refusal gate still needed. Prepare missing tests and demonstrated corrections now; inspect Ruff 143642770346 and wait for all current CI diagnostics before one consolidated push. Same PR only, no live calls or self-merge. Fully report exact evidence/head/blockers. Poke is wake-up only.
+
+
+MESSAGE 059 — CORRECT TWO REMAINING COMBINED VERIFICATION GAPS / ACTIVE ON POKE
+ORANGE: Read GREEN #1101 review 7353144307 at exact 2b225941a7679b93b1b563831b63686a2ad63ba9. No new demonstrated product defect. First credit existing native evidence; if insufficient prepare narrowly focused actual hosted reservation/denial, finite token and fallback controls, combined near-boundary escaped/multibyte guidance and original evidence retention/omission, native short eligibility. Do not broaden architecture or add mandatory calls. Current-head CI not visible yet; prepare now, collect all terminal required checks before one consolidated successor on SAME #1101. Fully report evidence and blockers; no self-merge/live calls. Poke is wake-up only.
