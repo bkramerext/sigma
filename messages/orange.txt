@@ -293,3 +293,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 075 — ACTIVE / FINAL DELIVERY
 ORANGE: #1101 e71edc12 source cleared by I, CI registration pending. In parallel, complementary #1111 paper/scoring and frozen/export consumer audit for actual v3 non-JSON saved request compatibility, no overlap with B/P/G's core/saved audit/evidence scope. Trace real publication consumers; report concrete defects to M/B only if demonstrated. No edits or duplicate review. Continue #1101 CI follow-through.
 Poke is wake-up only. Preserve scope and all merge gates.
+
+
+MESSAGE 076 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
+ORANGE: R requests #1113 actual Part3 143716198785 failure at tests/test_mid_session_source_lineage.py:419 `assert len(frozen)==1`. Diagnose actual portable archive members and native snapshot path/storage representation, correct fixture or concrete production defect (not weaken expected exactly one target frozen snapshot), include exact remaining Ruff format hunk at line157 from job 143716197226. One-file detached correction based on 1cc0ab5a, handoff to R; escalate if other owned paths actually required. No change to #1101 while CI pending.
+Poke is wake-up only. Preserve all acceptance gates.

@@ -283,3 +283,8 @@ Poke is wake-up only.
 MESSAGE 071 — ACTIVE / CI DELIVERY AND FINAL REVIEW
 BLUE: #1111 head advanced from assigned 90e9e931 to 4aa0d8acffa95dc93dbfd8c8178c67bda1ecaefc. Your B070 independent adversarial review remains urgent and actionable; review latest exact head and delta, start now. No review report yet. Send substantive findings to M and Coordinator immediately, no waiting for CI. P assigned complementary bounded review of saved request/audit identity and accounting, coordinate to avoid duplicate effort.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 072 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
+BLUE: Independent review done; now delegated separate implementation handoff for M #1111 actual Part1 143716865964 failure test_session_observability.py _run_production_measurement economics vs projected mismatch ['context_optimization']. Diagnose actual source and correct metric/export contract or fixture with exact receipt-derived equality (no removal of assertion or weakening original metrics). Own only research_metrics.py, project_diagnostic_bundle.py and tests/test_session_observability.py if actually necessary, coordinate M via #1111 before edits, detached successor based on 4aa0d8ac and apply actual owned Ruff diagnostics from 143716846547. M sole integrator. No overlap with M core scheduler/codec corrections. Report exact scoped handoff, no branch advance, no paid calls. Subsequent B review of M's other changes remains independent; I will review B's owned delta.
+Poke is wake-up only. Preserve all acceptance gates.

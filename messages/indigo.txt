@@ -162,3 +162,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 081 — ACTIVE / CI DELIVERY AND FINAL REVIEW
 INDIGO: R published #1113 exact 1cc0ab5aad81b1dae340d54cb02bef94a77aee2b; CI registered. Perform final bounded integration review of previously cleared five owner corrective commits, exact final blobs/ancestry and workflow guard, no full redundant review; report directly to R and Coordinator. O #1101 correction delta when available. B is primary M reviewer, no duplicate M review.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 082 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
+INDIGO: #1107 current 28038b21 after terminal 14/15 pass + actual two Ruff fixes; review exact formatting-only delta now, report clearance. #1113 actual O correction pending; review when handed off. Independently review delegated B/G/P M implementation deltas when available (authors cannot clear own work); no duplicate main review or code edits. No speculative changes.
+Poke is wake-up only. Preserve all acceptance gates.
