@@ -1,7 +1,10 @@
 """Official-codec round trips and fail-safe mixed context candidate tests."""
 
 import json
+import runpy
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sigma.context_optimization import TokenCounter, mixed, toon
@@ -120,6 +123,58 @@ class ToonCandidateTests(unittest.TestCase):
         self.assertEqual(result.toon_status, "toon_token_count_unavailable")
         self.assertEqual(result.block_counts["token_count_unavailable"], 1)
         self.assertEqual(result.block_counts["no_marginal_benefit"], 0)
+
+    def test_benchmark_uses_matched_coverage_and_actual_stage_deltas(self):
+        from sigma.context_optimization import compact_json
+
+        benchmark = runpy.run_path(
+            str(Path(__file__).resolve().parents[1] / "scripts/benchmark_context_optimization.py")
+        )["benchmark"]
+        first = '{"x": 1, "y": 2}'
+        second = '{"x": 3, "y": 4}'
+        first_compact = compact_json.encode(first)
+        second_compact = compact_json.encode(second)
+
+        def count(text):
+            if text == second_compact:
+                raise RuntimeError("unmeasured")
+            return len(text)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "requests.jsonl"
+            path.write_text(
+                "\n".join(json.dumps({"body": {"input": value}}) for value in (first, second)),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(
+                    compact_json,
+                    "encode",
+                    side_effect=[
+                        ValueError("transient"),
+                        first_compact,
+                        second_compact,
+                        second_compact,
+                    ],
+                ),
+                patch.object(toon, "codec", side_effect=ImportError("absent")),
+            ):
+                report = benchmark(path, TokenCounter("test", count))
+        arms = report["configurations"]
+        baseline = arms["000-baseline"]
+        combined = arms["110-json-toon"]
+        self.assertEqual(baseline["measured_requests"], 2)
+        self.assertEqual(combined["measured_requests"], 1)
+        self.assertEqual(report["comparative_token_coverage"]["matched_requests"], 1)
+        self.assertEqual(baseline["matched_baseline_tokens"], combined["matched_baseline_tokens"])
+        self.assertEqual(arms["100-json"]["rows"][0]["json_status"], "fallback")
+        row = combined["rows"][0]
+        self.assertGreater(row["json_stage_saved_tokens"], 0)
+        self.assertEqual(row["toon_stage_saved_tokens"], 0)
+        self.assertEqual(
+            combined["matched_json_stage_saved_tokens"] + combined["matched_toon_stage_saved_tokens"],
+            combined["matched_saved_tokens"],
+        )
 
     def test_real_codec_mixed_round_trip(self):
         try:
