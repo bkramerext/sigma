@@ -2161,13 +2161,51 @@ def test_three_papers_reach_compilation_together_and_hold_capacity() -> None:
 
 def test_eight_research_sessions_overlap_three_paper_generators() -> None:
     """Cross-feature smoke: 8 live mock research calls + 3 paper model calls."""
+    from contextlib import ExitStack
     from contextvars import ContextVar
+    from functools import wraps
     from uuid import uuid4
 
     import research_sessions as research_fixture
 
-    from sigma import research_sessions
+    from sigma import research_metrics, research_sessions
+    from sigma.context_optimization import diagnostics
     from sigma.projects import create_strategy
+
+    # Measure only synchronous work on the event-loop thread. Nested measured
+    # calls are subtracted from their parent, so exclusive times can be added.
+    # No prompt, provider input, or fixture credentials enter the report.
+    timing_thread = threading.get_ident()
+    timing_stack: list[float] = []
+    timings: dict[tuple[str, str], tuple[int, float, float]] = {}
+    phase = "before_release"
+
+    def profile_sync(module, name):
+        original = getattr(module, name)
+        label = f"{module.__name__}.{name}"
+
+        @wraps(original)
+        def timed(*args, **kwargs):
+            if threading.get_ident() != timing_thread:
+                return original(*args, **kwargs)
+            key = (phase, label)
+            timing_stack.append(0.0)
+            started_at = perf_counter()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                elapsed = perf_counter() - started_at
+                child_seconds = timing_stack.pop()
+                if timing_stack:
+                    timing_stack[-1] += elapsed
+                count, inclusive, exclusive = timings.get(key, (0, 0.0, 0.0))
+                timings[key] = (
+                    count + 1,
+                    inclusive + elapsed,
+                    exclusive + max(0.0, elapsed - child_seconds),
+                )
+
+        return patch.object(module, name, new=timed)
 
     subject: ContextVar[str] = ContextVar("test-concurrency-subject", default="fixture")
     research_ids: set[str] = set()
@@ -2220,6 +2258,7 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
         return draft(source), "fixture-model"
 
     async def check(root: Path):
+        nonlocal phase
         research_projects = []
         for index in range(8):
             path = root / f"research-{index}.sigma"
@@ -2272,7 +2311,27 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             patch.object(papers, "_provider", new=paper_provider),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-mock"),
             mock_pdf_inspection(),
+            ExitStack() as profile,
         ):
+            for module, names in (
+                (
+                    research_sessions,
+                    (
+                        "_read",
+                        "_save",
+                        "_public",
+                        "_expand_role_input_audit",
+                        "_outcome_metrics",
+                        "_portfolio_dispatch_context",
+                        "_role_input_audit",
+                        "_role_request_payload",
+                    ),
+                ),
+                (research_metrics, ("project", "_units", "passage_development")),
+                (diagnostics, ("verified_measurement",)),
+            ):
+                for name in names:
+                    profile.enter_context(profile_sync(module, name))
             starts = await asyncio.gather(
                 *(
                     start_research(i, path, view, strategy)
@@ -2293,6 +2352,7 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
                 assert all(not research_sessions._tasks[row["id"]].done() for row in starts)
                 assert paper_count == 1
             finally:
+                phase = "after_release"
                 release.set()
             await asyncio.wait_for(asyncio.gather(*paper_tasks), 15)
             assert paper_count == len(paper_projects)
@@ -2357,8 +2417,29 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             assert all(len(papers.list_papers(str(path))) == 1 for path, _ in paper_projects)
             assert not papers._generating_paper_projects
 
-    with TemporaryDirectory() as temporary:
-        asyncio.run(check(Path(temporary)))
+    try:
+        with TemporaryDirectory() as temporary:
+            asyncio.run(check(Path(temporary)))
+    finally:
+        print(
+            "OVERLAP_RESEARCH_PROFILE "
+            + json.dumps(
+                [
+                    {
+                        "phase": measured_phase,
+                        "function": label,
+                        "calls": count,
+                        "inclusive_seconds": round(inclusive, 4),
+                        "exclusive_seconds": round(exclusive, 4),
+                    }
+                    for (measured_phase, label), (count, inclusive, exclusive) in sorted(
+                        timings.items()
+                    )
+                ],
+                sort_keys=True,
+            ),
+            flush=True,
+        )
 
 
 def test_fast_long_draft_cancellation_keeps_completed_sections() -> None:
