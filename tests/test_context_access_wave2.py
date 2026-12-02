@@ -771,7 +771,9 @@ def _test_parked_history_recheck(live: dict[str, Any]) -> None:
     delivered = recovered["context_retrieval_results"]
     assert len(delivered) == 2
     assert all(row["status"] == "selected_for_dispatch" for row in delivered)
-    assert {row["dependency_key"] for row in delivered} == {row["dependency_key"] for row in blocked}
+    assert {row["dependency_key"] for row in delivered} == {
+        row["dependency_key"] for row in blocked
+    }
     assert not {row["condition_fingerprint"] for row in delivered}.intersection(
         row["condition_fingerprint"] for row in blocked
     )

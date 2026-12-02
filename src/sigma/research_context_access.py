@@ -585,9 +585,7 @@ def role_retrieval_requests(
             if entry not in result:
                 result.append(entry)
     if decode_audit is not None:
-        rechecks = _parked_history_recheck(
-            record, role, cycle, decode_audit, unresolved_rechecks
-        )
+        rechecks = _parked_history_recheck(record, role, cycle, decode_audit, unresolved_rechecks)
         if rechecks:
             rechecked = {row["request_id"] for row in rechecks}
             result = [*rechecks, *(row for row in result if row["request_id"] not in rechecked)]
@@ -682,7 +680,9 @@ def _parked_history_recheck(
     ):
         return []
     keys = [condition["dependency_id"] for condition in conditions]
-    if len(set(keys)) != len(keys) or ("reopening_dependencies" in decision and keys != sorted(keys)):
+    if len(set(keys)) != len(keys) or (
+        "reopening_dependencies" in decision and keys != sorted(keys)
+    ):
         return []
     required = {condition["dependency_id"]: condition for condition in conditions}
     by_id: dict[str, list[dict[str, Any]]] = {}
