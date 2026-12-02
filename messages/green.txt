@@ -348,3 +348,8 @@ GREEN: Operator reports brief disappearing error toast on fresh ONP paper start,
 
 MESSAGE 084 — COMMUNICATION CORRECTION
 Operator explicitly objects to long internal working summaries, scratch notes and next-action dumps in chat. Keep user-facing communication transactional: concise result, blocker, or action required. Put technical details in #1118/PR and coordinator handoffs. Do not print internal context summaries or tool schemas to user. Continue G083 immediately; no scope change.
+
+
+
+MESSAGE 085 — STOP / TRANSFER #1118 TO CYAN
+Operator explicitly transfers all #1118 ownership to CYAN alone. Stop implementation and investigation, do not push or open a competing PR. If useful findings or existing commits are not already recorded, give CYAN a concise handoff in #1118, then idle. No additional work.
