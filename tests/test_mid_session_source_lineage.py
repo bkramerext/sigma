@@ -9,8 +9,8 @@ import zlib
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 from unittest.mock import patch
+from uuid import uuid4
 
 from sigma import (
     project_evidence,
@@ -200,7 +200,12 @@ def test_mid_session_source_lineage_transfer() -> None:
             "source_material_generation": research_source_versions.wire_reference(record),
         }
         assert old_passage not in research_source_quality.passage_permissions(forged, record=record)
-        assert old_passage in research_source_quality.passage_permissions(old_context, record=record)
+        assert old_passage not in research_source_quality.passage_permissions(
+            old_context, record=record
+        )
+        assert old_passage in research_source_quality.passage_permissions(
+            old_context, record=record, historical=True
+        )
         view = research_source_projection.source_quality_view([record])
         historic_rows = [
             row for row in view["rows"] if row["content_sha256"] == first["content_sha256"]
@@ -239,9 +244,7 @@ def test_mid_session_source_lineage_transfer() -> None:
         assert decoded[second["snapshot_path"] + ".bin"] == raw_b
         assert json.loads(decoded[member])["steps"][0]["provider_input_audit"] == audit
         restored = root / "restore.sigma"
-        project_transfer.import_project(
-            payload, restored, independent=False, preserve_identity=True
-        )
+        project_transfer.import_project(payload, restored, independent=False)
         restored_record = json.loads((restored / member).read_text(encoding="utf-8"))
         assert restored_record["id"] == record["id"]
         assert restored_record["source_material_versions"] == record["source_material_versions"]
@@ -264,6 +267,29 @@ def test_mid_session_source_lineage_transfer() -> None:
         assert raw_a in copied_raw and raw_b in copied_raw
         assert research_source_versions.current_rows(copied) == []
         assert research_source_versions.as_of_rows(copied, old_context) == [first]
+        assert old_passage not in research_source_quality.passage_permissions(
+            old_context, record=copied
+        )
+        assert old_passage in research_source_quality.passage_permissions(
+            old_context, record=copied, historical=True
+        )
+        # As-of receipt paths remain immutable; reusable material must point
+        # at the copy's local snapshot and pass the actual receipt verifier.
+        copied_reuse = research_source_versions.reuse_rows(copied, old)
+        assert len(copied_reuse) == 1
+        local = copied_reuse[0]
+        assert local["snapshot_path"] != first["snapshot_path"]
+        assert copied["id"] in local["snapshot_path"]
+        assert local["excerpt"] == first["excerpt"]
+        assert local["excerpt_sha256"] == first["excerpt_sha256"]
+        assert local["content_sha256"] == first["content_sha256"]
+        assert _raw(independent, local) == raw_a
+        assert research_supplied_evidence.verify_compiled_source(
+            str(independent),
+            copied["id"],
+            research_source_versions.descriptor(first),
+            local,
+        )
         assert (path / member).read_bytes() == decoded[member]
 
 
@@ -360,9 +386,9 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
         research_source_versions.initialize(legacy)
         assert not _verify(path, legacy, old[0], legacy_row)
         rows = research_source_versions.current_rows(legacy)
-        if rows:
-            assert rows[0].get("snapshot_path") is None
-            assert rows[0]["excerpt_sha256"] == legacy_row["excerpt_sha256"]
+        assert rows
+        assert rows[0].get("snapshot_path") is None
+        assert rows[0]["excerpt_sha256"] == legacy_row["excerpt_sha256"]
         assert not legacy["steps"]
 
 

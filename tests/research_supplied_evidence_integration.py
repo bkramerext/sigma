@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import hashlib
 import sys
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -487,7 +487,7 @@ async def check_role_dispatch_freezes_sources() -> None:
     """Resume stages a new selection without rewriting historical role inputs."""
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "past-research.sigma"
-        view, strategy, _, _ = await setup(path)
+        view, _, _, _ = await setup(path)
         link = project_evidence.add_link(str(path), "https://example.org/old.txt")
         selected = project_evidence.evidence_context(str(path), limit=6000)
         session_id = str(uuid4())

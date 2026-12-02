@@ -11956,7 +11956,9 @@ def _agent_context(
         reference = research_source_versions.wire_reference(record)
         receipt = research_source_versions.current_receipt(record)
         if reference is None or receipt is None or record.get("pending_source_material"):
-            raise ProjectError("Source Material generation is not settled or failed integrity checks.")
+            raise ProjectError(
+                "Source Material generation is not settled or failed integrity checks."
+            )
         context["source_material_generation"] = reference
         context["source_material_delta"] = deepcopy(
             receipt["boundary"].get(
@@ -23475,7 +23477,11 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     candidates = research_source_versions.reuse_rows(record, inputs)
     pending = record.get("pending_source_material")
     if isinstance(pending, dict):
-        candidates.extend(pending.get("sources", []))
+        # Keyless candidates may only originate in the validated registry,
+        # never in the mutable pending compilation journal.
+        candidates.extend(
+            row for row in pending.get("sources", []) if row.get("source_version_key")
+        )
     by_key = {
         research_source_versions.descriptor_key(row): row
         for row in candidates
@@ -23627,6 +23633,11 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
             if source is None:
                 assembled = [by_key[research_source_versions.descriptor_key(row)] for row in inputs]
                 try:
+                    legacy = {
+                        research_source_versions.descriptor_key(row): row
+                        for row in research_source_versions.reuse_rows(record, inputs)
+                        if not row.get("source_version_key")
+                    }
                     if research_source_versions.selection_digest(
                         _capture_source_material_inputs(path)
                     ) != selection:
@@ -23636,6 +23647,10 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                             raise ProjectError("Saved Source Material compilation is invalid.")
                         if item.get("reason") in integrity_reasons:
                             raise ProjectError("Source Material acquisition failed integrity checks.")
+                        if not item.get("source_version_key") and item != legacy.get(
+                            research_source_versions.descriptor_key(entry)
+                        ):
+                            raise ProjectError("Unverified legacy Source Material candidate.")
                         if (
                             item.get("status") == "retrieved"
                             and item.get("source_version_key")
@@ -23721,6 +23736,10 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                     return _pause_source_material_candidate(
                         path, latest, "Source Material acquisition failed integrity checks."
                     )
+            if not _source_material_checkpoint_valid(compiled, source):
+                return _pause_source_material_candidate(
+                    path, latest, "Source Material acquisition returned an invalid extract."
+                )
             if not any(
                 research_source_versions.descriptor_key(row) == key for row in stage["sources"]
             ):
@@ -24087,6 +24106,27 @@ def _extension_has_native_admission(record: dict[str, Any]) -> bool:
     return False
 
 
+def _verify_active_source_material(path: str, record: dict[str, Any]) -> None:
+    """A restarted worker must not dispatch against corrupt saved versions."""
+    from sigma import research_supplied_evidence
+
+    if research_source_versions.FIELD not in record:
+        return
+    reference = research_source_versions.wire_reference(record)
+    if reference is None or record.get("pending_source_material"):
+        raise ProjectError("Saved Source Material generation is not settled.")
+    rows = record["uploaded_project_evidence"]
+    _bounded_supplied_evidence(rows)
+    for row in rows:
+        if not _source_material_checkpoint_valid(row, row):
+            raise ProjectError("Saved Source Material extract failed integrity checks.")
+        if row.get("source_version_key") and row.get("status") == "retrieved":
+            if not research_supplied_evidence.verify_compiled_source(
+                path, record["id"], research_source_versions.descriptor(row), row
+            ):
+                raise ProjectError("Saved Source Material snapshot failed integrity checks.")
+
+
 async def _prepare_worker_external_work(
     session_id: str, path: str
 ) -> Literal["blocked", "portfolio", "legacy"]:
@@ -24123,6 +24163,17 @@ async def _prepare_worker_external_work(
             _save(path, initial)
             return "blocked"
         bounded_external = _bounded_arm_external_guard(initial)
+        try:
+            _verify_active_source_material(path, initial)
+        except (ProjectError, ValueError) as exc:
+            initial["status"] = "paused"
+            initial["current_action"] = "Paused · source material checkpoint invalid"
+            initial["message"] = str(exc)
+            initial["stopped_at"] = initial.get("stopped_at") or _now()
+            initial["updated_at"] = _now()
+            _event(initial, "source_material.compilation.blocked", str(exc))
+            _save(path, initial)
+            return "blocked"
         if _all_scientifically_exhausted(initial):
             # No scientific direction remains; go directly to native terminal
             # classification, without any Source Material or reference compiler.
