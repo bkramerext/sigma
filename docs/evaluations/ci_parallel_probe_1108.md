@@ -273,3 +273,21 @@ and this is neither a cgroup peak nor a hard memory bound. No extra
 monitor subprocesses are spawned. Synthetic fixtures cover nested
 descendants, unrelated processes, disappearing proc entries, peak
 aggregation and unavailable measurements. No production gate changes.
+
+## Matrix comparison and evidence identity
+
+`tests/ci_parallel_matrix.py` reads private ZIP evidence without extraction,
+reconciles raw paired reports against summaries and rejects missing arms,
+failed outcomes, altered inventories, incorrect labels and inconsistent
+statistics. Future hosted artifacts include the PR head, actual checkout
+SHA, workflow run/attempt and shard. Do not mix runs or treat an older
+archive as identified: legacy evidence requires explicit opt-in and external
+provenance verification. A matrix is complete only when all eight serial
+baselines are eligible; parallel configurations are compared only if every
+required shard has eligible evidence for that configuration. The output
+reports the maximum per-shard median, sum of shard medians, CPU and sampled
+RSS when available, plus the fastest eligible configuration per shard.
+This is a test-execution projection across independently timed jobs, not
+measured commit-to-green latency; fixed overhead and queue time are excluded.
+Synthetic controls cover partial matrices, rejected arms, missing reports
+and mixed workflow runs. No required workflow is changed.

@@ -14,7 +14,8 @@ from ci_parallel_benchmark import signature, successful
 
 def positive(value: object) -> bool:
     return (
-        type(value) in (int, float)
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
         and math.isfinite(value)
         and value > 0
     )
@@ -26,7 +27,7 @@ def complete_normal_plan(report: dict) -> bool:
     return bool(plan) and [(r["index"], r["command"]) for r in rows] == list(enumerate(plan))
 
 
-def read_shard(archive: Path, repeats: int) -> dict:
+def read_shard(archive: Path, repeats: int, *, allow_legacy: bool = False) -> dict:
     """Reconcile actual arm reports with summary; never promote failed arms."""
     with ZipFile(archive) as z:
         names = z.namelist()
@@ -36,6 +37,24 @@ def read_shard(archive: Path, repeats: int) -> dict:
         if len(summaries) != 1:
             raise ValueError("expected one comparison summary")
         root = PurePosixPath(summaries[0]).parent
+        identity_path = str(root / "identity.json")
+        identity = json.loads(z.read(identity_path)) if identity_path in names else None
+        if identity is None and not allow_legacy:
+            raise ValueError("missing run identity; verify legacy artifact provenance explicitly")
+        if identity is not None:
+            if set(identity) != {"head_sha", "checkout_sha", "run_id", "attempt", "shard"}:
+                raise ValueError("incomplete run identity")
+            for key in ("head_sha", "checkout_sha"):
+                value = identity[key]
+                if not isinstance(value, str) or len(value) != 40 or any(
+                    ch not in "0123456789abcdef" for ch in value
+                ):
+                    raise ValueError("invalid commit identity")
+            for key in ("run_id", "attempt"):
+                if type(identity[key]) is not int or identity[key] < 1:
+                    raise ValueError("invalid run identity")
+            if type(identity["shard"]) is not int or identity["shard"] not in range(1, 9):
+                raise ValueError("invalid shard identity")
         summary = json.loads(z.read(summaries[0]))
         if not summary or "1-serial" not in summary:
             raise ValueError("missing serial arm")
@@ -99,15 +118,32 @@ def read_shard(archive: Path, repeats: int) -> dict:
             "median_child_cpu_seconds": statistics.median(cpu) if all(map(positive, cpu)) else None,
             "max_sampled_tree_rss_bytes": max(rss) if all(map(positive, rss)) else None,
         }
-    return {"eligible": eligible, "rejected": rejected}
+    return {"identity": identity, "eligible": eligible, "rejected": rejected}
 
 
 def matrix(shards: dict[int, dict]) -> dict:
     """Compare complete uniform and per-shard plans; exclude fixed overhead."""
+    identities = [r["identity"] for r in shards.values()]
+    if any(row is not None for row in identities):
+        if any(row is None for row in identities):
+            raise ValueError("cannot mix legacy and identified artifacts")
+        runs = {
+            (row["head_sha"], row["checkout_sha"], row["run_id"], row["attempt"])
+            for row in identities
+        }
+        if len(runs) != 1 or any(r["identity"]["shard"] != i for i, r in shards.items()):
+            raise ValueError("artifacts are not from the same run and assigned shards")
+    provenance_verified = bool(identities) and all(row is not None for row in identities)
     missing = sorted(set(range(1, 9)) - shards.keys())
     invalid = sorted(i for i, r in shards.items() if "1-serial" not in r["eligible"])
     if missing or invalid or set(shards) != set(range(1, 9)):
-        return {"complete": False, "missing": missing, "invalid_serial": invalid, "uniform": {}}
+        return {
+            "complete": False,
+            "provenance_verified": provenance_verified,
+            "missing": missing,
+            "invalid_serial": invalid,
+            "uniform": {},
+        }
 
     def aggregate(selection: dict[int, str]) -> dict:
         selected = [shards[i]["eligible"][arm] for i, arm in sorted(selection.items())]
@@ -136,13 +172,23 @@ def matrix(shards: dict[int, dict]) -> dict:
     baseline = uniform["1-serial"]["critical_path_seconds"]
     for row in [*uniform.values(), mixed]:
         row["critical_path_reduction"] = 1 - row["critical_path_seconds"] / baseline
-    return {"complete": True, "uniform": uniform, "fastest_per_shard": mixed}
+    return {
+        "complete": True,
+        "provenance_verified": provenance_verified,
+        "uniform": uniform,
+        "fastest_per_shard": mixed,
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", action="append", required=True, help="SHARD=ZIP")
     parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument(
+        "--allow-legacy",
+        action="store_true",
+        help="allow older artifacts only after externally verifying same-run provenance",
+    )
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
@@ -152,7 +198,7 @@ def main() -> int:
         index = int(shard)
         if index not in range(1, 9) or index in shards:
             parser.error("invalid or duplicate shard")
-        shards[index] = read_shard(Path(archive), args.repeats)
+        shards[index] = read_shard(Path(archive), args.repeats, allow_legacy=args.allow_legacy)
     result = matrix(shards)
     print(json.dumps({"shards": shards, "matrix": result}, indent=2))
     return 0 if result["complete"] else 1

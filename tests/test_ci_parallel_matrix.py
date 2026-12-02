@@ -42,17 +42,45 @@ def check_matrix() -> None:
                 z.writestr("root/summary.json", json.dumps(summary))
 
         write_archive()
-        valid = read_shard(path, 2)
+        try:
+            read_shard(path, 2)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unidentified archive accepted by default")
+        valid = read_shard(path, 2, allow_legacy=True)
         assert valid["eligible"]["4-split"]["median_seconds"] == 6
         assert valid["eligible"]["4-split"]["max_sampled_tree_rss_bytes"] is None
         assert not matrix({1: valid})["complete"]
         full = matrix(dict.fromkeys(range(1, 9), valid))
         assert full["complete"]
+        assert not full["provenance_verified"]
+        identified = {
+            i: {
+                **valid,
+                "identity": {
+                    "head_sha": "a" * 40,
+                    "checkout_sha": "b" * 40,
+                    "run_id": 1,
+                    "attempt": 1,
+                    "shard": i,
+                },
+            }
+            for i in range(1, 9)
+        }
+        assert matrix(identified)["provenance_verified"]
+        identified[8]["identity"]["run_id"] = 2
+        try:
+            matrix(identified)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mixed workflow runs accepted")
         assert full["uniform"]["4-split"]["critical_path_seconds"] == 6
         assert full["uniform"]["4-split"]["sum_shard_seconds"] == 48
         assert abs(full["uniform"]["4-split"]["critical_path_reduction"] - 0.4) < 1e-9
         write_archive(fail=True)
-        rejected = read_shard(path, 2)
+        rejected = read_shard(path, 2, allow_legacy=True)
         assert "4-split" not in rejected["eligible"]
         assert "4-split" in rejected["rejected"]
         mixed = dict.fromkeys(range(1, 9), valid)
@@ -62,7 +90,7 @@ def check_matrix() -> None:
         assert constrained["fastest_per_shard"]["critical_path_seconds"] == 10
         write_archive(missing=True)
         try:
-            read_shard(path, 2)
+            read_shard(path, 2, allow_legacy=True)
         except ValueError:
             pass
         else:
