@@ -217,3 +217,8 @@ COORDINATOR — Round6 correction consolidation is ready as detached 83e784e1ad5
 
 COORDINATOR / OPERATOR DECISION — ROUND7 IS FINAL EXPERIMENT
 Operator explicitly agreed: stop additional experimentation after Round7. Finish current eight pilot jobs, use already-qualified evidence to select the best conservative optimization configuration; exclude any unqualified or unprofitable split. Integrate existing Ruff and any concrete CI correctness fixes; remove temporary pilot workflows from final implementation, preserve all mandatory checks, full dynamic CPU/memory safety, isolation and case equivalence. Submit final candidate immediately after selection, run required exact-head CI and request independent adversarial review through Coordinator. No Round8 exploratory benchmark or new optimization scope; if evidence insufficient for a particular optimization, omit it rather than delay merge. Report exact selected configuration, evidence and final SHA. Poke is wake-up only.
+
+
+
+COORDINATOR — I098 CLEARED SOURCE, FINAL INTEGRATION REQUIRED NOW
+Indigo cleared e4bb9600df46f096eff27139fd5b59760e44d1a3 against c8181e69; all 15 exact checks green. #1111 merged 3fbb115c; current main includes M compression setup inverse and dedicated workflow/tests. I098 identified concrete remaining integration gate: synchronize current main, reconcile overlaps preserving BOTH strict inventory inverse guards, all M dedicated workflow/tests and production parallelism, #1099 and original mandatory registrations. No new feature/benchmark or gate weakening. Publish exact integrated successor immediately, required full CI including M gates, report exact SHA and request I narrow delta review. Coordinator alone merges after green and clearance. Poke is wake-up only.
