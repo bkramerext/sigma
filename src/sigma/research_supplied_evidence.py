@@ -521,6 +521,58 @@ def source_version_key(descriptor: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def verify_legacy_link_snapshot(path: str, session_id: str, compiled: dict) -> str:
+    """Verify trusted legacy extract against its original frozen link bytes.
+
+    Return "verified" or "missing" (no raw verification is possible).
+    A claimed wrong path, partial pair, invalid metadata, digest mismatch
+    or storage error raises a typed integrity error. Never retrieve,
+    extract, publish or manufacture a version receipt.
+    """
+    try:
+        descriptor = _descriptor_from_entry(compiled)
+        if (
+            "url" not in descriptor
+            or compiled.get("source_version_key") is not None
+            or not isinstance(session_id, str)
+            or not re.fullmatch(r"[0-9a-f-]{36}", session_id)
+        ):
+            raise ValueError("invalid_source_identity")
+        source_id = descriptor["id"].split(":", 1)[1]
+        expected = f"artifacts/source_material/snapshots/{session_id}/{source_id}"
+        claimed = compiled.get("snapshot_path")
+        if claimed is not None and claimed != expected:
+            raise ValueError("invalid_source_snapshot")
+        with project_write_lock(path, advance_revision=False):
+            frozen = _read_frozen_link(path, expected, descriptor["url"])
+        if frozen is None:
+            return "missing"
+        raw, media, resolved = frozen[0]
+        excerpt = compiled.get("excerpt")
+        if (
+            compiled.get("status") != "retrieved"
+            or compiled.get("incomplete_extract")
+            or not isinstance(excerpt, str)
+            or not excerpt.strip()
+            or hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+            != compiled.get("excerpt_sha256")
+            or hashlib.sha256(raw).hexdigest() != compiled.get("content_sha256")
+            or media != compiled.get("content_type")
+            or resolved != compiled.get("resolved_url")
+        ):
+            raise ValueError("invalid_source_snapshot")
+        return "verified"
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+        project_evidence.ProjectError,
+    ) as exc:
+        raise ValueError("source_snapshot_integrity_failed") from exc
+
+
 def _version_snapshot(session_id: str, descriptor: dict, version_key: str) -> str:
     if (
         not isinstance(session_id, str)
