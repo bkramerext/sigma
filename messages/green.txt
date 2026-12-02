@@ -339,3 +339,8 @@ GREEN: You are active, no additional poke required yet. M published exact 23675b
 
 MESSAGE 082 — ACTIVE / #1111 EVIDENCE FIX
 Exact edad160d Part3 143770978902 evidence_dependencies.py:903 .as_row() called on already serialized dict, nine errors + Pyright. Own narrow correction to actual expected row equality and retain all corruption negatives. Check actual logs; detached handoff M, no branch advance.
+
+
+
+MESSAGE 083 — ACTIVE / PAPER START SOURCE VERIFICATION TOAST (#1118)
+GREEN: Operator reports brief disappearing error toast on fresh ONP paper start, approximate text 'Source Material could not be verified'. Own #1118 end-to-end now; read full issue, diagnose real cause across source material verification and notification lifecycle, reproduce using synthetic fixtures, fix and regressions, exact CI. Do not suppress genuine errors or relax verification/authorization; distinguish stale/cancelled requests or UI state from actual backend failure. No private exports, paid provider calls, deployment or unrelated work. INDIGO independent review, Coordinator merges. Poke is wake-up only.
