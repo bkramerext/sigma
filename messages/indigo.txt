@@ -202,3 +202,8 @@ INDIGO: #1112 merged a6d3927b, R076 detached 1633a6143 ready, R077 authorized ac
 
 MESSAGE 089 — ACTIVE / EXACT SM INTEGRATION REVIEW
 INDIGO: R077 actual #1113 exact 4142b9b406ce2c8c6ceb736828822bcff2dee65c published, review immediately against cleared 1633a6143 and actual main 0773b42c (17 SM blobs, four intentional overlap reconciliations). Actual Ruff only three lineage test equality formatting hunks; R preparing. No duplicate semantics review. Report exact source clearance/blockers. Poke is wake-up only.
+
+
+
+MESSAGE 090 — ACTIVE / FINAL FORMAT DELTA REVIEW
+INDIGO: I089 integration clearance received. Review R detached 2b5ad59e8baa72c216a21382a9bbc5ae466f0104 against exact 4142b9b4; all functional workflows now terminal success. R authorized one corrective advance. Verify exact three Ruff-only equality formatting edits; report source clearance. Then assist M with final exact integrated review once candidate available, avoid duplicate review of already-cleared handoffs. No edits/merge. Poke is wake-up only.
