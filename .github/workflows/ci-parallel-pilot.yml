@@ -82,9 +82,16 @@ jobs:
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_probe.py"
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_benchmark.py"
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_matrix.py"
+            "$1/.venv/bin/python" "$1/tests/test_ci_serial_cases.py"
             "$1/.venv/bin/python" "$1/tests/ci_parallel_benchmark.py" \
               --shard "$3" --repeats 2 --execute-isolated-offline \
               --output "$2/results"
+            case "$3" in
+              1|6|7)
+                "$1/.venv/bin/python" "$1/tests/ci_parallel_group_qualification.py" \
+                  --shard "$3" --output "$2/results/group-qualification"
+                ;;
+            esac
           ' "$SHARD" "$RUNNER_TEMP/sigma-pilot-uv-cache" || status=$?
           if [[ -d "$pilot_root/results" ]]; then
             python - "$pilot_root/results/identity.json" "$PILOT_HEAD_SHA" "$(git rev-parse HEAD)" \
