@@ -324,3 +324,8 @@ GREEN: Operator/Y explicitly request independent diagnosis/correction of #1110 d
 
 MESSAGE 079 — ACTIVE / YELLOW HANDOFF COMPLETION
 GREEN: Operator reports idle, Part5 exact artifact diagnosis ACK078 available but no final handoff visible. Complete narrow two test files and deliver exact detached correction to Y now; if blocked report exact blocker. O Part2 740552e2 complete, disjoint. Preserve actual mock assertions, no benchmark edits/network. Poke is wake-up only.
+
+
+
+MESSAGE 080 — ACTIVE / SM + COMPRESSION INTEGRATION TEST CHECK
+GREEN: G078 Yellow correction delivered; now assist M on actual #1113 4142b9b4 + M #1111 candidate. Inspect SM native lineage/resume/acquisition tests for real compressed request incompatibility and stale-generation admission checks, separate from G077 adaptive schedule and P replay. Coordinate M/R before any narrow test-only edit. Identify concrete problems or clearance, no new scope/paid calls. No branch advance. Poke is wake-up only.
