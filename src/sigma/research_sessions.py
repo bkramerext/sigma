@@ -23489,10 +23489,9 @@ def _source_material_selection_matches(
     path: str, record: dict[str, Any], pending: dict[str, Any]
 ) -> bool:
     inputs, equivalences = _capture_source_material_inputs(path, record)
-    return (
-        research_source_versions.selection_digest(inputs) == pending["selection_sha256"]
-        and equivalences == pending.get("legacy_import_equivalences", [])
-    )
+    return research_source_versions.selection_digest(inputs) == pending[
+        "selection_sha256"
+    ] and equivalences == pending.get("legacy_import_equivalences", [])
 
 
 def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> bool:
@@ -23505,9 +23504,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     attempted = bool(
         record.get("calls_used")
         or record.get("artifacts")
-        or any(
-            step.get("role") in {"investigator", "skeptic"} for step in record.get("steps", [])
-        )
+        or any(step.get("role") in {"investigator", "skeptic"} for step in record.get("steps", []))
         or any(branch.get("pending_investigation") for branch in record.get("strategy_runs", []))
         or record.get("pending_investigation")
     )
@@ -23788,10 +23785,10 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
         )
         async with _session_state_lock(session_id):
             latest = _read(path, session_id)
-            if (
-                latest["status"] not in {"queued", "running"}
-                or not _source_material_candidate_matches(latest, attempt, selection, parent)
-            ):
+            if latest["status"] not in {
+                "queued",
+                "running",
+            } or not _source_material_candidate_matches(latest, attempt, selection, parent):
                 return False
             stage = latest["pending_source_material"]
             try:
@@ -24200,97 +24197,101 @@ def _verify_active_source_material(path: str, record: dict[str, Any]) -> None:
     for row in rows:
         if not _source_material_checkpoint_valid(row, row):
             raise ProjectError("Saved Source Material extract failed integrity checks.")
-        if row.get("source_version_key") and row.get("status") == "retrieved":
-            if not research_supplied_evidence.verify_compiled_source(
+        if (
+            row.get("source_version_key")
+            and row.get("status") == "retrieved"
+            and not research_supplied_evidence.verify_compiled_source(
                 path, record["id"], research_source_versions.descriptor(row), row
-            ):
-                raise ProjectError("Saved Source Material snapshot failed integrity checks.")
+            )
+        ):
+            raise ProjectError("Saved Source Material snapshot failed integrity checks.")
 
 
 async def _prepare_worker_external_work(
     session_id: str, path: str
 ) -> Literal["blocked", "portfolio", "legacy"]:
     """Preserve compiler checks while fencing unsupported marked-arm IO."""
-    # Settle pending supplied evidence before any admission preview constructs
-    # a role context; bounded arms cannot have a pending activation.
-    if _read(path, session_id).get("pending_source_material"):
-        initial = _read(path, session_id)
-        if _bounded_arm_external_guard(initial):
-            raise ProjectError("Bounded research cannot change frozen Source Material.")
+    # Validate the first durable read under the session lock. Only an
+    # ordinary, admitted session may settle pending Source Material. Release
+    # the lock during extraction and validate the newly saved record again
+    # before constructing any preflight context.
+    while True:
+        async with _session_state_lock(session_id):
+            initial = _read(path, session_id)
+            rq_bounded_admission.validate_execution_record(initial, path)
+            if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+                return "blocked"
+            if initial.get("pending_source_material"):
+                if _bounded_arm_external_guard(initial):
+                    raise ProjectError("Bounded research cannot change frozen Source Material.")
+            else:
+                external_block = _bounded_arm_compiler_block_reason(initial)
+                if external_block:
+                    initial["status"] = "paused"
+                    initial["current_action"] = "Paused · bounded arm external work"
+                    initial["message"] = external_block
+                    initial["stopped_at"] = initial.get("stopped_at") or _now()
+                    initial["updated_at"] = _now()
+                    for branch in initial.get("strategy_runs", []):
+                        if branch.get("status") in {"queued", "running"}:
+                            branch["status"] = "paused"
+                            branch["current_action"] = "Paused"
+                            branch["reason"] = external_block
+                    _event(initial, "research.bounded_arm_external_work_denied", external_block)
+                    _save(path, initial)
+                    return "blocked"
+                bounded_external = _bounded_arm_external_guard(initial)
+                try:
+                    _verify_active_source_material(path, initial)
+                except (ProjectError, ValueError) as exc:
+                    initial["status"] = "paused"
+                    initial["current_action"] = "Paused · source material checkpoint invalid"
+                    initial["message"] = str(exc)
+                    initial["stopped_at"] = initial.get("stopped_at") or _now()
+                    initial["updated_at"] = _now()
+                    _event(initial, "source_material.compilation.blocked", str(exc))
+                    _save(path, initial)
+                    return "blocked"
+                if _all_scientifically_exhausted(initial):
+                    # No scientific direction remains; go directly to native terminal
+                    # classification, without any Source Material or reference compiler.
+                    return "portfolio"
+                extension_pending = any(
+                    isinstance(run.get("adaptive_schedule"), dict)
+                    and run["adaptive_schedule"].get("extension_basis_artifact_id")
+                    and run.get("status") in {"queued", "running"}
+                    for run in initial.get("strategy_runs", [])
+                ) or any(
+                    isinstance(decision := adaptive_reassess_budget_stop(initial, run), dict)
+                    and decision.get("state") == "continue"
+                    for run in initial.get("strategy_runs", [])
+                )
+                if extension_pending:
+                    # A stale budget stop is not authority to perform paid auxiliary
+                    # work. Preview exact next-role and native minimum pair liability
+                    # on a detached ledger before either compiler can execute.
+                    denied = not _extension_has_native_admission(initial)
+                    if denied:
+                        initial["status"] = "paused"
+                        initial["current_action"] = "Paused · extension admission"
+                        initial["termination_reason_code"] = "session_limit_reached"
+                        initial["message"] = (
+                            "The saved continuation cannot be admitted within the current limits. "
+                            "No auxiliary or research provider request was dispatched."
+                        )
+                        initial["terminal_reason"] = initial["message"]
+                        initial["stopped_at"] = _now()
+                        initial["updated_at"] = _now()
+                        for run in initial.get("strategy_runs", []):
+                            if run.get("status") in {"queued", "running"}:
+                                run["status"] = "paused"
+                                run["current_action"] = "Paused · extension admission"
+                        _event(initial, "iteration.extension_admission_blocked", initial["message"])
+                        _save(path, initial)
+                        return "blocked"
+                break
         if not await _settle_pending_source_material(session_id, path):
             return "blocked"
-    # Decide from the saved record after waiting for admission. Marked
-    # arms skip both compiler services entirely, never granting IO from
-    # a status string. Ordinary sessions retain their original routes.
-    async with _session_state_lock(session_id):
-        initial = _read(path, session_id)
-        rq_bounded_admission.validate_execution_record(initial, path)
-        if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
-            return "blocked"
-        external_block = _bounded_arm_compiler_block_reason(initial)
-        if external_block:
-            initial["status"] = "paused"
-            initial["current_action"] = "Paused · bounded arm external work"
-            initial["message"] = external_block
-            initial["stopped_at"] = initial.get("stopped_at") or _now()
-            initial["updated_at"] = _now()
-            for branch in initial.get("strategy_runs", []):
-                if branch.get("status") in {"queued", "running"}:
-                    branch["status"] = "paused"
-                    branch["current_action"] = "Paused"
-                    branch["reason"] = external_block
-            _event(initial, "research.bounded_arm_external_work_denied", external_block)
-            _save(path, initial)
-            return "blocked"
-        bounded_external = _bounded_arm_external_guard(initial)
-        try:
-            _verify_active_source_material(path, initial)
-        except (ProjectError, ValueError) as exc:
-            initial["status"] = "paused"
-            initial["current_action"] = "Paused · source material checkpoint invalid"
-            initial["message"] = str(exc)
-            initial["stopped_at"] = initial.get("stopped_at") or _now()
-            initial["updated_at"] = _now()
-            _event(initial, "source_material.compilation.blocked", str(exc))
-            _save(path, initial)
-            return "blocked"
-        if _all_scientifically_exhausted(initial):
-            # No scientific direction remains; go directly to native terminal
-            # classification, without any Source Material or reference compiler.
-            return "portfolio"
-        extension_pending = any(
-            isinstance(run.get("adaptive_schedule"), dict)
-            and run["adaptive_schedule"].get("extension_basis_artifact_id")
-            and run.get("status") in {"queued", "running"}
-            for run in initial.get("strategy_runs", [])
-        ) or any(
-            isinstance(decision := adaptive_reassess_budget_stop(initial, run), dict)
-            and decision.get("state") == "continue"
-            for run in initial.get("strategy_runs", [])
-        )
-        if extension_pending:
-            # A stale budget stop is not authority to perform paid auxiliary
-            # work. Preview exact next-role and native minimum pair liability
-            # on a detached ledger before either compiler can execute.
-            denied = not _extension_has_native_admission(initial)
-            if denied:
-                initial["status"] = "paused"
-                initial["current_action"] = "Paused · extension admission"
-                initial["termination_reason_code"] = "session_limit_reached"
-                initial["message"] = (
-                    "The saved continuation cannot be admitted within the current limits. "
-                    "No auxiliary or research provider request was dispatched."
-                )
-                initial["terminal_reason"] = initial["message"]
-                initial["stopped_at"] = _now()
-                initial["updated_at"] = _now()
-                for run in initial.get("strategy_runs", []):
-                    if run.get("status") in {"queued", "running"}:
-                        run["status"] = "paused"
-                        run["current_action"] = "Paused · extension admission"
-                _event(initial, "iteration.extension_admission_blocked", initial["message"])
-                _save(path, initial)
-                return "blocked"
     # All newly started sessions use the branch-aware path, including a
     # one-strategy session. The legacy worker below remains only for
     # persisted records created before per-strategy state existed.
