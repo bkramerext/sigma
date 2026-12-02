@@ -1229,7 +1229,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(progress["resolved"], progress["target"])
 
     async def test_fresh_eight_and_imported_historical_extension(self):
-        for scenario in ("fresh", "productive", "scientific_exhaustion"):
+        for scenario in ("fresh", "productive", "scientific_exhaustion", "all_exhausted"):
             with self.subTest(scenario=scenario):
                 await self._exercise_historical_extension(scenario)
 
@@ -1256,6 +1256,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             ids = [first.id, second.id, third.id]
             fresh = scenario == "fresh"
             exhausted = scenario == "scientific_exhaustion"
+            all_exhausted = scenario == "all_exhausted"
             cap = 8 if fresh else 6
             configure_role_only(path, cap=cap)
             seen = []
@@ -1302,7 +1303,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 if role == "skeptic":
                     output["prior_opportunity_outcome"] = None
                     output["next_question"] = (
-                        "" if exhausted and sid == third.id and cycle >= 6 else questions[cycle - 1]
+                        ""
+                        if cycle >= 6 and (all_exhausted or (exhausted and sid == third.id))
+                        else questions[cycle - 1]
                     )
                 return httpx.Response(200, json=provider_response(output))
 
@@ -1348,18 +1351,6 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(supervisors), 3 * cap)
                 self.assertEqual(len(before["artifacts"]), 3 * cap)
                 if not fresh:
-                    seven = await sessions.update_session_configuration(
-                        str(path),
-                        identifier,
-                        {**before["session_settings"], "turn_limit": 7},
-                    )
-                    self.assertEqual(seven["call_limit"], 63)
-                    eight = await sessions.update_session_configuration(
-                        str(path),
-                        identifier,
-                        {**seven["session_settings"], "turn_limit": 8},
-                    )
-                    self.assertEqual(eight["call_limit"], 72)
                     history = sessions._read(str(path), identifier)
                     # Reconstruct a previously authorized 90-attempt ceiling
                     # and three metered earlier rejections. No live path is
@@ -1369,9 +1360,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     history["supervisor_ceiling_calls"] = 30
                     history["call_limit_adjustments"].append(
                         {
-                            "from": 72,
+                            "from": 54,
                             "to": 90,
-                            "additional_calls": 18,
+                            "additional_calls": 36,
                             "purpose": "synthetic historical authorization",
                         }
                     )
@@ -1409,6 +1400,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(history["calls_used"], 57)
                     self.assertEqual(len(history["steps"]), 39)
                     self.assertEqual(len(history["supervisor_reviews"]), 18)
+                    print(f"HISTORICAL_EXTENSION {scenario} turn=6 accepted=36 attempts=57")
                     # Actual portable bundle import into a new project; the
                     # saved historical session has no running worker to replay.
                     imported = Path(directory) / "restored.sigma"
@@ -1420,22 +1412,91 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     identifier = restored["id"]
                     snapshot = sessions.get_session(str(path), identifier)
                     progress = snapshot["protocol_slot_progress"]
-                    self.assertEqual((progress["accepted"], progress["unstarted"]), (36, 12))
+                    self.assertEqual((progress["accepted"], progress["unstarted"]), (36, 0))
+                    self.assertEqual(progress["target"], 36)
+                    self.assertEqual(snapshot["calls_used"], 57)
                     attempts = snapshot["protocol_attempt_progress"]
                     self.assertEqual(attempts["role_attempts"], 39)
                     self.assertEqual(attempts["failed_role_attempts"], 3)
                     self.assertEqual(attempts["supervisor_attempts"], 18)
-                    saved_ids = [step["id"] for step in restored["steps"]]
-                    saved_artifacts = deepcopy(restored["artifacts"])
-                    saved_ledger = deepcopy(restored["hard_budget_ledger"]["calls"])
-                    self.assertEqual(len(saved_ledger), 57)
-                    await sessions.control_session(str(path), identifier, "resume")
-                    await wait_for(path, identifier, timeout_seconds=30)
-                    final = sessions._read(str(path), identifier)
-                    self.assertEqual([step["id"] for step in final["steps"][:39]], saved_ids)
-                    self.assertEqual(final["artifacts"][:18], saved_artifacts)
-                    self.assertEqual(final["hard_budget_ledger"]["calls"][:57], saved_ledger)
-                    self.assertEqual(final["call_limit"], 90)
+                    self.assertEqual(len(restored["hard_budget_ledger"]["calls"]), 57)
+                    final = restored
+                    for turn in (7, 8):
+                        previous = deepcopy(final)
+                        saved_ids = [step["id"] for step in previous["steps"]]
+                        saved_artifacts = deepcopy(previous["artifacts"])
+                        saved_ledger = deepcopy(previous["hard_budget_ledger"]["calls"])
+                        updated = await sessions.update_session_configuration(
+                            str(path),
+                            identifier,
+                            {**previous["session_settings"], "turn_limit": turn},
+                        )
+                        self.assertEqual(updated["cycle_limit"], turn)
+                        self.assertEqual(updated["call_limit"], 90)
+                        await sessions.control_session(str(path), identifier, "resume")
+                        await wait_for(path, identifier, timeout_seconds=45)
+                        final = sessions._read(str(path), identifier)
+                        checkpoint = sessions.get_session(str(path), identifier)
+                        progress = checkpoint["protocol_slot_progress"]
+                        continuing = 0 if all_exhausted else (2 if exhausted else 3)
+                        expected_roles = 36 + 2 * continuing * (turn - 6)
+                        expected_supervisors = expected_roles // 2
+                        expected_attempts = expected_roles + expected_supervisors + 3
+                        self.assertEqual(progress["accepted"], expected_roles)
+                        self.assertEqual(progress["target"], 6 * turn)
+                        self.assertEqual(progress["skipped"], 6 * turn - expected_roles)
+                        self.assertEqual(progress["resolved"], 6 * turn)
+                        for key in ("unstarted", "failed", "cancelled", "in_progress", "unknown"):
+                            self.assertEqual(progress[key], 0, key)
+                        self.assertEqual(final["calls_used"], expected_attempts)
+                        self.assertEqual(len(seen), expected_roles)
+                        self.assertEqual(len(set(seen)), expected_roles)
+                        self.assertEqual(len(supervisors), expected_supervisors)
+                        self.assertEqual(
+                            [step["id"] for step in final["steps"][: len(saved_ids)]],
+                            saved_ids,
+                        )
+                        self.assertEqual(final["artifacts"][: len(saved_artifacts)], saved_artifacts)
+                        self.assertEqual(
+                            final["hard_budget_ledger"]["calls"][: len(saved_ledger)],
+                            saved_ledger,
+                        )
+                        self.assertEqual(final["call_limit"], 90)
+                        accepted = [
+                            step for step in final["steps"] if step["status"] == "completed"
+                        ]
+                        accepted_slots = {
+                            (step["strategy_id"], step["role"], step["cycle"])
+                            for step in accepted
+                        }
+                        self.assertEqual(len(accepted_slots), expected_roles)
+                        self.assertEqual(len(accepted), expected_roles)
+                        for role in ("investigator", "skeptic"):
+                            self.assertEqual(
+                                sum(step["role"] == role for step in accepted),
+                                expected_roles // 2,
+                            )
+                        inventory = checkpoint["protocol_attempt_progress"]
+                        self.assertEqual(inventory["role_attempts"], expected_roles + 3)
+                        self.assertEqual(inventory["supervisor_attempts"], expected_supervisors)
+                        self.assertEqual(inventory["failed_role_attempts"], 3)
+                        self.assertEqual(inventory["unknown_role_attempts"], 0)
+                        call_ids = [
+                            row["call_id"] for row in final["hard_budget_ledger"]["calls"]
+                        ]
+                        self.assertEqual(len(call_ids), expected_attempts)
+                        self.assertEqual(len(set(call_ids)), expected_attempts)
+                        if all_exhausted:
+                            self.assertEqual(final["status"], "ended")
+                            self.assertNotIn(
+                                final.get("termination_reason_code"),
+                                {"round_limit_reached", "protocol_complete"},
+                            )
+                        print(
+                            f"HISTORICAL_EXTENSION {scenario} turn={turn} "
+                            f"accepted={expected_roles} attempts={expected_attempts} "
+                            f"skipped={progress['skipped']}"
+                        )
                     # Repeated Resume cannot replay accepted slots or
                     # manufacture a new direction for the exhausted sibling.
                     calls_before = len(seen) + len(supervisors)
@@ -1451,7 +1512,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
 
                 snapshot = sessions.get_session(str(path), identifier)
                 progress = snapshot["protocol_slot_progress"]
-                target = 44 if exhausted else 48
+                target = 36 if all_exhausted else (44 if exhausted else 48)
                 self.assertEqual(progress["accepted"], target)
                 self.assertEqual(progress["skipped"], 48 - target)
                 self.assertEqual(progress["resolved"], 48)
@@ -1462,7 +1523,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(supervisors), target // 2)
                 self.assertEqual(
                     [run["cycle"] for run in final["strategy_runs"]],
-                    [8, 8, 6] if exhausted else [8, 8, 8],
+                    [6, 6, 6] if all_exhausted else ([8, 8, 6] if exhausted else [8, 8, 8]),
                 )
                 self.assertEqual(final["calls_used"], target + target // 2 + (0 if fresh else 3))
                 self.assertEqual(
@@ -1477,11 +1538,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     for event in final["events"]
                     if "scientific_exhaustion" in event
                 ]
-                self.assertEqual(len(warnings), int(exhausted))
-                if exhausted:
-                    self.assertEqual(warnings[0]["strategy_id"], third.id)
-                    self.assertEqual(warnings[0]["completed_turns"], 6)
-                    self.assertEqual(warnings[0]["configured_turn_limit"], 8)
+                self.assertEqual(len(warnings), 3 if all_exhausted else int(exhausted))
+                if exhausted or all_exhausted:
+                    self.assertEqual(
+                        {warning["strategy_id"] for warning in warnings},
+                        set(ids) if all_exhausted else {third.id},
+                    )
+                    for warning in warnings:
+                        self.assertEqual(warning["completed_turns"], 6)
+                        self.assertEqual(warning["configured_turn_limit"], 7)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
