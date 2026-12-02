@@ -225,6 +225,88 @@ def test_link_snapshot_survives_resume() -> None:
         assert source["data"]["content_sha256"] == first["content_sha256"]
 
 
+def test_damaged_frozen_link_snapshot_is_not_refetched() -> None:
+    from sigma import research_source_quality
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "damaged.sigma"
+        initialize_project(path, "Damaged snapshot", "Inspect the supplied claim")
+        link = project_evidence.add_link(str(path), "https://example.org/evidence.txt")
+        entry = {"id": "uploaded-link:" + link["id"], "url": link["url"]}
+        for index, suffix in enumerate((".bin", ".json"), 1):
+            session_id = f"11111111-1111-4111-8111-{index:012d}"
+            with patch.object(
+                research_supplied_evidence,
+                "_fetch_url",
+                return_value=(b"Original premise", "text/plain", link["url"]),
+            ) as fetch:
+                first = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+                assert first["status"] == "retrieved"
+                member = first["snapshot_path"] + suffix
+                # One missing member or mismatched bytes is a damaged checkpoint.
+                replacement = b"Changed bytes" if suffix == ".bin" else None
+                project_evidence._write(str(path), {member: replacement})
+                failed = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+                fetch.assert_called_once()
+            assert failed["status"] == failed["retrieval_status"] == "unavailable"
+            assert failed["reason"] == "source_snapshot_integrity_failed"
+            assert failed["excerpt"] == ""
+            assert project_evidence._read(str(path), member) == replacement
+            stage: dict = {}
+            research_source_quality.record_source_failure(stage, failed, recorded_at="recorded")
+            assert stage["failure_history"][0]["cause"] == "source_snapshot_integrity_failed"
+
+
+def test_concurrent_link_compilation_preserves_first_committed_snapshot() -> None:
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "concurrent.sigma"
+        initialize_project(path, "Concurrent snapshot", "Inspect the supplied claim")
+        link = project_evidence.add_link(str(path), "https://example.org/evidence.txt")
+        entry = {"id": "uploaded-link:" + link["id"], "url": link["url"]}
+        session_id = "11111111-1111-4111-8111-111111111111"
+
+        def interleaved_fetch(_url: str):
+            # Simulate a second caller completing after the first cache miss
+            # but before the first caller returns from transport.
+            with patch.object(
+                research_supplied_evidence,
+                "_fetch_url",
+                return_value=(b"First committed premise", "text/plain", link["url"]),
+            ):
+                winner = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            assert winner["excerpt"] == "First committed premise"
+            return b"Competing premise", "text/plain", link["url"]
+
+        with patch.object(research_supplied_evidence, "_fetch_url", side_effect=interleaved_fetch):
+            result = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+        assert result["excerpt"] == "First committed premise"
+        assert result["content_sha256"] == hashlib.sha256(b"First committed premise").hexdigest()
+        member = result["snapshot_path"] + ".json"
+        raw = project_evidence._read(str(path), member)
+        assert raw is not None
+        saved = json.loads(raw)
+        saved["import_metadata"] = {
+            "status": "unavailable",
+            "excerpt": "Injected text",
+            "excerpt_sha256": "injected",
+            "content_sha256": "injected",
+            "resolved_url": "https://example.org/wrong.txt",
+            "extraction_quality": {"state": "inadequate"},
+            "requested_url": link["url"],
+        }
+        project_evidence._write(str(path), {member: json.dumps(saved).encode()})
+        with patch.object(research_supplied_evidence, "_fetch_url") as fetch:
+            restored = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            fetch.assert_not_called()
+        assert restored["status"] == "retrieved"
+        assert restored["excerpt"] == result["excerpt"]
+        assert restored["excerpt_sha256"] == result["excerpt_sha256"]
+        assert restored["content_sha256"] == result["content_sha256"]
+        assert restored["resolved_url"] == link["url"]
+        assert restored["requested_url"] == link["url"]
+        assert restored["extraction_quality"]["state"] == "adequate"
+
+
 def test_unreadable_link_is_retried_without_caching_failure() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "retry.sigma"
@@ -546,6 +628,34 @@ def test_extraction_quality_and_passages() -> None:
     assert legacy["material_gaps"] == ["legacy"]
     assert legacy["sources"][0]["quality"] == "unknown"
     assert legacy["advisory_only"]
+    readiness = research_source_quality.source_readiness(
+        [
+            {"id": "ready", "status": "retrieved", "extraction_quality": {"state": "adequate"}},
+            {
+                "id": "denied",
+                "status": "unavailable",
+                "retrieval_status": "unavailable",
+                "reason": "http_403",
+            },
+            {
+                "id": "partial",
+                "status": "retrieved",
+                "incomplete_extract": True,
+                "extraction_quality": {"state": "adequate"},
+            },
+            {
+                "id": "failed-save",
+                "status": "unavailable",
+                "retrieval_status": "retrieved",
+                "extraction_quality": {"state": "adequate"},
+            },
+        ]
+    )
+    assert readiness["ready_count"] == 1
+    assert readiness["gap_count"] == 3
+    assert readiness["material_gaps"] == ["denied", "partial", "failed-save"]
+    assert readiness["sources"][1]["acquisition_failure_reason"] == "http_403"
+    assert readiness["status"] == "advisory_gaps"
     advisory = research_source_quality.evidence_gap_advisory({})
     assert advisory["optional"]["status"] == "no_external_prerequisite_declared"
     assert advisory["optional"]["material_gaps"] == []
@@ -1486,6 +1596,8 @@ if __name__ == "__main__":
     test_pdf_extraction_covers_every_page()
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
+    test_damaged_frozen_link_snapshot_is_not_refetched()
+    test_concurrent_link_compilation_preserves_first_committed_snapshot()
     test_unreadable_link_is_retried_without_caching_failure()
     test_denied_link_retains_failure_cause_without_caching()
     test_link_rejects_invalid_utf8()
