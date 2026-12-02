@@ -234,6 +234,19 @@ class SavedPaperRewindTests(TestCase):
         self.assertEqual(papers.get_paper(self.path, legacy_id)["snapshot"], legacy)
         self.assertEqual(papers.get_pdf(self.path, legacy_id), self.pdf)
 
+        # Round-trip the actual archived paper through the supported bundle import.
+        from sigma.project_bundle import import_bundle, snapshot
+
+        destination = Path(self.path).parent / "imported.json"
+        import_bundle(snapshot(Path(self.path)), destination)
+        restored = papers.get_paper(str(destination), self.paper_id, include_tex=False)
+        self.assertEqual(restored["snapshot"], original["snapshot"])
+        self.assertEqual(restored["snapshot_sha256"], original["snapshot_sha256"])
+        self.assertEqual(papers.get_pdf(str(destination), self.paper_id), self.pdf)
+        self.assertEqual(
+            papers.get_paper(str(destination), legacy_id)["snapshot"], legacy
+        )
+
     def test_validation_restart_rechecks_draft_without_ai_dispatch(self) -> None:
         with papers.paper_run_scope(uuid4().hex):
             result = self._new("validation")

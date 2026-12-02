@@ -3195,6 +3195,113 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         assert "Open obligations" not in extracted
 
 
+def test_editorial_guide_legacy_extraction_reduction_native_wire() -> None:
+    from sigma import editorial_guide
+
+    package, plan = fast_package()
+    package["editorial_guide"] = editorial_guide.frozen_snapshot()
+    guide = package["editorial_guide"]["markdown"]
+    binding = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+    config = {"model": "fixture-model", "reasoning_effort": "high"}
+    calls: list[str] = []
+    project_ref = package["sources"][0]["id"]
+    session_ref = package["sources"][1]["id"]
+    real_client = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        data = json.loads(payload["input"])
+        stage = payload["text"]["format"]["name"]
+        calls.append(stage)
+        assert guide in payload["instructions"]
+        result: papers.EvidenceBatchResult | papers.LongPaperPlan | papers.LongSectionDraft
+        if stage == "sigma_paper_evidence_batch":
+            result = papers.EvidenceBatchResult(
+                notes=[
+                    papers.EvidenceNote(
+                        statement="A candidate mathematical bound is recorded.",
+                        kind="result",
+                        evidence_refs=[project_ref],
+                    ),
+                    papers.EvidenceNote(
+                        statement="The exact proof construction remains conditional.",
+                        kind="limitation",
+                        evidence_refs=[session_ref],
+                    ),
+                    papers.EvidenceNote(
+                        statement="Independent proof verification has not been performed.",
+                        kind="negative",
+                        evidence_refs=[session_ref],
+                    ),
+                ],
+                conflicts_or_gaps=[],
+                covered_field_refs=[field["field_ref"] for field in data["fields"]],
+            )
+        elif stage == "sigma_paper_evidence_reduction":
+            result = papers.EvidenceBatchResult(
+                notes=[
+                    papers.EvidenceNote(
+                        statement="The recorded candidate remains conditional.",
+                        kind="limitation",
+                        evidence_refs=[project_ref, session_ref],
+                    )
+                ],
+                conflicts_or_gaps=[],
+            )
+        elif stage == "sigma_long_paper_plan":
+            result = plan
+        else:
+            assert stage == "sigma_long_paper_section"
+            result = papers.LongSectionDraft(
+                paragraphs=["The recorded candidate remains conditional."]
+            )
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "model": config["model"],
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": result.model_dump_json()}],
+                    }
+                ],
+            },
+        )
+
+    async def exercise():
+        _, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
+        state = papers._new_work(digest, "fast-fixture", "b" * 64, config["model"], "high")
+        with (
+            patch(
+                "sigma.papers.httpx.AsyncClient",
+                side_effect=lambda **kwargs: real_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+            patch.object(papers, "MAX_PLANNER_INDEX_BYTES", 250),
+        ):
+            return await papers._generate_long_draft(
+                package,
+                binding,
+                config,
+                state,
+                lambda _state: None,
+                structured_fast_path=False,
+            )
+
+    result, count, batches = asyncio.run(exercise())
+    assert batches == 1
+    assert calls == [
+        "sigma_paper_evidence_batch",
+        "sigma_paper_evidence_reduction",
+        "sigma_long_paper_plan",
+        *(["sigma_long_paper_section"] * len(plan.sections)),
+    ]
+    assert count == len(calls)
+    assert result.sections and result.claims
+
+
 def test_frozen_snapshot_generation_gate_checks_identity_hash_and_source_uniqueness() -> None:
     package = {
         "schema": "sigma-paper-evidence-v2",

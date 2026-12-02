@@ -6092,12 +6092,19 @@ def _annotate_research_completion(draft: PaperDraft, package: dict[str, Any]) ->
     notes = _research_completion_limitations(package)
     if "editorial_guide" in package and notes:
         # Exact session/step details stay in the frozen evidence. Reader-facing
-        # prose communicates the material boundary, not the scheduler trace.
-        notes = [
-            "Some planned research directions remain unresolved or did not receive "
-            "their planned adversarial review; earlier findings do not establish "
-            "resolution of those gaps."
-        ]
+        # prose communicates each material boundary, not the scheduler trace.
+        boundaries = []
+        if any("required evidence was unavailable" in note for note in notes):
+            boundaries.append(
+                "Some proposed research directions remain unresolved because required "
+                "evidence was unavailable."
+            )
+        if any("incomplete review" in note for note in notes):
+            boundaries.append(
+                "The planned adversarial review was incomplete; surviving findings "
+                "must not be treated as having undergone the full planned review."
+            )
+        notes = boundaries
     missing = [
         note
         for note in notes
