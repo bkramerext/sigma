@@ -146,18 +146,18 @@ def check_ci_rebalance_inventory() -> None:
     # #1109: reverse only the exact approved local codec provisioning block.
     # Keep the original baseline digest and all other command guards unchanged.
     compression_setup = (
-        "        if os.environ.get(\"CI\") != \"true\":\n"
+        '        if os.environ.get("CI") != "true":\n'
         "            steps.extend(\n"
         "                [\n"
-        "                    [\"uv\", \"sync\", \"--locked\", \"--group\", \"dev\", \"--extra\", \"context-compression\"],\n"
+        '                    ["uv", "sync", "--locked", "--group", "dev", "--extra", "context-compression"],\n'
         "                    [\n"
-        "                        \"uv\",\n"
-        "                        \"run\",\n"
-        "                        \"--locked\",\n"
-        "                        \"--no-sync\",\n"
-        "                        \"python\",\n"
-        "                        \"-c\",\n"
-        "                        'import tiktoken; assert tiktoken.get_encoding(\"o200k_base\").encode_ordinary(\"test\")',\n"
+        '                        "uv",\n'
+        '                        "run",\n'
+        '                        "--locked",\n'
+        '                        "--no-sync",\n'
+        '                        "python",\n'
+        '                        "-c",\n'
+        '                        \'import tiktoken; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")\',\n'
         "                    ],\n"
         "                ]\n"
         "            )\n"

@@ -272,6 +272,7 @@ class BoundedPreparationTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await asyncio.wait_for(asyncio.gather(*(event.wait() for event in finished)), 5)
         # Done callbacks release slots after the callable exits, not at timeout.
+        value = None
         for _ in range(100):
             value = await background.prepare_bounded(lambda: "available")
             if value == "available":

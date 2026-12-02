@@ -531,6 +531,7 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             }
             with patch.dict("os.environ", env):
+
                 async def exercise(action):
                     path = root / "projects" / f"{action}.sigma"
                     view, strategy, credential, config = await setup(path)
@@ -627,6 +628,7 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             }
             with patch.dict("os.environ", env):
+
                 async def exercise(legacy):
                     with self.subTest(legacy=legacy):
                         path = root / "projects" / f"legacy-{legacy}.sigma"
@@ -716,7 +718,9 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(finished["steps"], [])
                         if legacy:
                             self.assertEqual(finished["status"], "paused")
-                            self.assertIn("duration reached before reservation", finished["message"])
+                            self.assertIn(
+                                "duration reached before reservation", finished["message"]
+                            )
                         else:
                             self.assertEqual(
                                 finished["strategy_runs"][0]["termination_reason_code"],

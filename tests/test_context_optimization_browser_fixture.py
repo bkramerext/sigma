@@ -13,7 +13,7 @@ class BrowserProviderCompressionTests(unittest.TestCase):
         # The browser fixture intentionally installs process-global fake
         # credentials, HTTP transport and application state. Never import it
         # into the test runner process or share its temporary workspace.
-        script = r'''
+        script = r"""
 import asyncio
 import json
 import tempfile
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as directory:
                 raise AssertionError("Non-role schema accepted a research codec frame")
 
     asyncio.run(verify())
-'''
+"""
         subprocess.run(
             [sys.executable, "-c", script],
             cwd=ROOT,

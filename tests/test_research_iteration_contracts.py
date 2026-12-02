@@ -472,9 +472,7 @@ class IterationContractTests(unittest.TestCase):
                     else [root / f"{module}.py"]
                 )
                 self.assertTrue(paths)
-                imports = (
-                    node for path in paths for node in ast.walk(ast.parse(path.read_text()))
-                )
+                imports = (node for path in paths for node in ast.walk(ast.parse(path.read_text())))
                 actual = set()
                 for node in imports:
                     if isinstance(node, ast.ImportFrom):
