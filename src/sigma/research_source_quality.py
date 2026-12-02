@@ -347,14 +347,19 @@ def _frozen_rows(
             for url in (row.get("url"), row.get("resolved_url"))
             if isinstance(url, str) and url not in active_urls
         }
-        active_versions = {(row.get("url"), row.get("content_sha256")) for row in sources}
-        retired_versions = {
-            (row.get("url"), row.get("content_sha256"))
-            for row in history
-            if (row.get("url"), row.get("content_sha256")) not in active_versions
-            and isinstance(row.get("url"), str)
-            and isinstance(row.get("content_sha256"), str)
-        }
+        # A redirect alias is the same retired content, not fresh evidence.
+        # Match the alias AND raw digest, rather than banning a URL that can
+        # independently serve genuinely changed content.
+        def alias_versions(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+            return {
+                (url, digest)
+                for row in rows
+                for url in (row.get("url"), row.get("resolved_url"))
+                if isinstance(url, str)
+                and isinstance(digest := row.get("content_sha256"), str)
+            }
+
+        retired_versions = alias_versions(history) - alias_versions(sources)
         if isinstance(optional, list):
             optional = [
                 row
@@ -367,7 +372,9 @@ def _frozen_rows(
                 )
                 and not any(
                     (row.get(key), row.get("content_sha256")) in retired_versions
-                    for key in ("url", "resolved_url")
+                    for key in ("url", "resolved_url", "acquisition_parent_url")
+                    if isinstance(row.get(key), str)
+                    and isinstance(row.get("content_sha256"), str)
                 )
             ]
     sources = sources if isinstance(sources, list) else []

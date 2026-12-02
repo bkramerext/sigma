@@ -227,12 +227,14 @@ def test_versioned_archive_receipt() -> None:
         "A mathematical premise.",
         id="uploaded-link:" + "b" * 32,
         url="https://example.test/receipt",
+        resolved_url="https://example.test/receipt",
+        content_type="text/plain",
         import_sha256=None,
     )
     key = versions.descriptor_key(row)
     stem = (
         f"artifacts/source_material/snapshots/{session_id}/"
-        f"{'b' * 32}/versions/{key}"
+        f"{'b' * 32}/versions/{key}/source"
     )
     row.update(source_version_key=key, snapshot_path=stem)
     record: dict[str, Any] = {"id": session_id, "project_id": project_id}
@@ -249,13 +251,15 @@ def test_versioned_archive_receipt() -> None:
         stem + ".json": json.dumps(receipt).encode(),
     }
     versions.validate_archive(members, project_id)
-    for damage in ("missing", "tamper", "foreign"):
+    for damage in ("missing", "tamper", "foreign", "oversized"):
         altered = dict(members)
         scope = project_id
         if damage == "missing":
             altered.pop(stem + ".json")
         elif damage == "tamper":
             altered[stem + ".bin"] = b"wrong bytes"
+        elif damage == "oversized":
+            altered[stem + ".bin"] = b"x" * (12 * 1024 * 1024 + 1)
         else:
             scope = str(uuid4())
         try:
@@ -266,7 +270,70 @@ def test_versioned_archive_receipt() -> None:
             raise AssertionError(f"Accepted invalid source archive: {damage}")
 
 
+def test_redirect_alias_retirement() -> None:
+    requested = "https://example.test/requested"
+    resolved = "https://example.test/resolved"
+    old = source(
+        "Old mathematical premise.",
+        id="uploaded-link:" + "c" * 32,
+        url=requested,
+        resolved_url=resolved,
+    )
+    old_alias = {
+        **old,
+        "id": "external:old-alias",
+        "url": resolved,
+    }
+    record = saved_session("session-a", old)
+    record["project_id"] = "project-a"
+    record["uploaded_project_evidence"] = [old]
+    record["supplied_evidence_compilation"]["status"] = "completed"
+    record["optional_external_evidence"] = [old_alias]
+    versions.initialize(record)
+    old_passage = quality.query_passages(old_alias, "mathematical")[0]
+    historical_context = {
+        versions.WIRE_FIELD: versions.wire_reference(record),
+        "retrieved_source_passages": [old_passage],
+    }
+    assert quality.passage_permissions(historical_context, record=record) == {old_passage["id"]}
+    replacement = source(
+        "New mathematical premise.",
+        id=old["id"],
+        url=requested,
+        resolved_url=resolved,
+        import_sha256=_sha("New mathematical premise."),
+        content_type="text/plain",
+    )
+    replacement["source_version_key"] = versions.descriptor_key(replacement)
+    versions.activate(record, [replacement], [replacement], {"kind": "explicit_resume"})
+    fresh_alias = {**replacement, "id": "external:fresh-alias", "url": resolved}
+    unrelated = source(
+        "Independent mathematical premise.",
+        id="external:independent",
+        url="https://example.test/independent",
+    )
+    record["optional_external_evidence"].extend([fresh_alias, unrelated])
+    fresh = quality.query_passages(fresh_alias, "mathematical")[0]
+    independent = quality.query_passages(unrelated, "mathematical")[0]
+    current = {
+        versions.WIRE_FIELD: versions.wire_reference(record),
+        "retrieved_source_passages": [old_passage, fresh, independent],
+    }
+    assert quality.passage_permissions(current, record=record) == {
+        fresh["id"],
+        independent["id"],
+    }
+    lookup = quality.lookup_saved_passages(record, query=resolved)
+    assert old_passage["id"] not in {row["id"] for row in lookup["passages"]}
+    assert fresh["id"] in {row["id"] for row in lookup["passages"]}
+    assert quality.passage_permissions(historical_context, record=record, historical=True) == {
+        old_passage["id"]
+    }
+    assert not quality.passage_permissions(historical_context, record=record)
+
+
 if __name__ == "__main__":
     test_source_quality_view()
     test_versioned_source_permissions()
     test_versioned_archive_receipt()
+    test_redirect_alias_retirement()
