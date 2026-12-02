@@ -438,6 +438,64 @@ def test_versioned_pdf_and_failed_link_retry() -> None:
         assert sm.verify_compiled_source(path, session, descriptor, ready)
 
 
+def test_versioned_publication_interruption_and_corrupt_pairs() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        for extension in (".sigma", ".json"):
+            path = str(Path(temporary) / ("atomic" + extension))
+            initialize_project(Path(path), "Atomic source", "Inspect supplied evidence")
+            url = "https://example.org/atomic.txt"
+            link = project_evidence.add_link(path, url)
+            descriptor = sm.source_descriptor(
+                path, {"id": "uploaded-link:" + link["id"], "url": url}
+            )
+            key = sm.source_version_key(descriptor)
+            stem = sm._version_snapshot(session, descriptor, key)
+            response = (b"Atomic verified premise.", "text/plain", url)
+            if extension == ".sigma":
+                # Fail exactly at the publish boundary, after both staged
+                # files have been written; no canonical member may appear.
+                interruption = patch.object(sm.os, "rename", side_effect=OSError("interrupted"))
+            else:
+                from sigma import project_bundle
+
+                interruption = patch.object(
+                    project_bundle, "_publish_members", side_effect=OSError("interrupted")
+                )
+            with patch.object(sm, "_fetch_url", return_value=response), interruption:
+                failed = sm.compile_entry(path, descriptor, session, version_key=key)
+            assert failed["reason"] == "source_snapshot_integrity_failed", failed
+            assert project_evidence._read(path, stem + ".bin") is None
+            assert project_evidence._read(path, stem + ".json") is None
+            # Explicit Resume can retry an uncommitted version normally.
+            with patch.object(sm, "_fetch_url", return_value=response) as fetch:
+                ready = sm.compile_entry(path, descriptor, session, version_key=key)
+                fetch.assert_called_once()
+            assert sm.verify_compiled_source(path, session, descriptor, ready)
+            with patch.object(sm, "_fetch_url") as fetch, patch.object(sm, "read_link") as extract:
+                assert sm.compile_entry(path, descriptor, session, version_key=key) == ready
+                fetch.assert_not_called()
+                extract.assert_not_called()
+            # A committed pair with either member missing is a genuine
+            # integrity failure, not an interrupted unpublished acquisition.
+            for suffix in (".bin", ".json"):
+                saved = project_evidence._read(path, stem + suffix)
+                assert saved is not None
+                project_evidence._write(path, {stem + suffix: None})
+                with (
+                    patch.object(sm, "_fetch_url") as fetch,
+                    patch.object(sm, "read_link") as extract,
+                ):
+                    blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                    fetch.assert_not_called()
+                    extract.assert_not_called()
+                assert blocked["reason"] == "source_snapshot_integrity_failed"
+                assert not sm.verify_compiled_source(path, session, descriptor, ready)
+                project_evidence._write(path, {stem + suffix: saved})
+                assert sm.verify_compiled_source(path, session, descriptor, ready)
+
+
 def test_unreadable_link_is_retried_without_caching_failure() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "retry.sigma"
@@ -1731,6 +1789,7 @@ if __name__ == "__main__":
     test_concurrent_link_compilation_preserves_first_committed_snapshot()
     test_versioned_source_reuse_replacement_and_integrity()
     test_versioned_pdf_and_failed_link_retry()
+    test_versioned_publication_interruption_and_corrupt_pairs()
     test_unreadable_link_is_retried_without_caching_failure()
     test_denied_link_retains_failure_cause_without_caching()
     test_link_rejects_invalid_utf8()
