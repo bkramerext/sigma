@@ -36,13 +36,15 @@ def check_editorial_guide_wheel() -> None:
                 sys.executable,
                 "-I",
                 "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); "
-                "from sigma import editorial_guide; "
-                "guide = editorial_guide.frozen_snapshot(); "
-                "assert sys.argv[1] in editorial_guide.__file__; "
-                "assert guide['version'] == '1.0'; "
-                "assert editorial_guide.instructions({'editorial_guide': guide}).endswith("
-                "guide['markdown'])",
+                (
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from sigma import editorial_guide; "
+                    "guide = editorial_guide.frozen_snapshot(); "
+                    "assert sys.argv[1] in editorial_guide.__file__; "
+                    "assert guide['version'] == '1.0'; "
+                    "assert editorial_guide.instructions({'editorial_guide': guide}).endswith("
+                    "guide['markdown'])"
+                ),
                 str(wheel),
             ],
             cwd=directory,

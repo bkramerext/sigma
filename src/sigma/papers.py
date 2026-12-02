@@ -652,6 +652,7 @@ class PaperIntentItem(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_field: Literal["problem", "desired_outcomes", "paper_requirements"]
     excerpt: str = Field(min_length=1, max_length=2000)
+    start_offset: int | None = Field(default=None, ge=0, le=20_000)
     status: Literal["supported", "conditional", "partial", "unanswered"]
     section_numbers: list[int] = Field(min_length=1, max_length=MAX_LONG_PAPER_SECTIONS)
 
@@ -915,7 +916,10 @@ Set publication_layout for a genre that does not call for the legacy academic st
 Populate intent_coverage with one item per material question or deliverable, quoting an exact
 contiguous excerpt from problem, desired_outcomes or paper_requirements. Give supported,
 conditional, partial or unanswered status and the one-based section_numbers containing its
-answer or explicit gap. This author mapping is not independent verification of fulfillment.
+answer or explicit gap. Set start_offset to the zero-based character offset for repeated wording,
+otherwise null. Include distinct requests, including late requests; do not reuse trivial snippets
+or overlapping spans to claim coverage. Unmapped text and the 48-item bound are recorded for
+review. This author mapping is not independent verification of fulfillment.
 Choose whether an academic abstract is appropriate, and supply reader-facing headings or null
 for untitled prose. With an explicit layout, framing, methods, limitations and conclusions
 may be empty only when unnecessary or when the substantive content is already presented
@@ -967,7 +971,8 @@ the guides as evidence for a scientific claim, and never claim to have inspected
 sources that were not actually supplied and readable.
 Return the requested structured draft."""
 
-MATHEMATICS_INSTRUCTIONS = """Write a mathematics research paper, not a laboratory report.
+MATHEMATICS_INSTRUCTIONS = """When mathematical reasoning is relevant, preserve its rigor
+in the commissioned deliverable rather than forcing a laboratory or journal article format.
 Choose the form appropriate to the actual mathematical result: theorem, equivalence,
 constructive result, counterexample, algorithm, certified numerical method or
 unresolved conjecture. Do not impose one proof technique on every branch of mathematics.
@@ -984,12 +989,12 @@ formula inside $...$ for inline mathematics or \\[...\\] for displayed equations
 Use displayed equations for long derivations rather than cramming them into prose;
 do not leave LaTeX commands as ordinary text. Use standard LaTeX math commands
 and \\operatorname{...} for unfamiliar named operators; do not define macros.
-Use consistent notation, explanatory mathematical prose and a readable theorem-level
-abstract. Treat diagrams as aids whose meaning is explained in text, never as proofs
+Use consistent notation and explanatory mathematical prose; use a theorem-level abstract
+when appropriate to the requested deliverable. Treat diagrams as aids whose meaning is explained in text, never as proofs
 on their own. Identify precise unresolved proof gaps rather than a generic caveat."""
 
-PHYSICS_INSTRUCTIONS = """Write a physical-science paper suited to the evidence actually
-present: theoretical derivation, experimental observation, numerical simulation,
+PHYSICS_INSTRUCTIONS = """Present physical-science reasoning in the commissioned genre,
+suited to the evidence actually present: theoretical derivation, experimental observation, numerical simulation,
 instrument/method, comparative framework or speculative testable hypothesis.
 Do not force a laboratory Methods/Results narrative on a theoretical paper.
 Separate governing assumptions, model equations, mathematical consequences,
@@ -1010,8 +1015,8 @@ validated phenomena. State unresolved falsification and physical feasibility
 obligations precisely; preserve meaningful negative results and objections."""
 
 
-LITERATURE_INSTRUCTIONS = """Write a literary-critical essay, not a proof, legal brief,
-laboratory report, or research audit. Develop a sustained, nuanced interpretation of
+LITERATURE_INSTRUCTIONS = """When literary criticism is the commissioned deliverable,
+write a literary-critical essay rather than a research audit. Develop a sustained, nuanced interpretation of
 the work in readable scholarly prose. Organize the argument around an interpretive
 question, a persuasive thesis, close readings of relevant passages or scenes, and
 an ending that explains what the reading illuminates. Use thematic or interpretive
@@ -5810,25 +5815,53 @@ async def restart_work(
 def _intent_coverage_warnings(
     paper: PaperDraft | LongPaperPlan, project: Mapping[str, Any]
 ) -> list[str]:
-    """Check mapping locators, not semantic completeness or research truth."""
+    """Account for literal commissioned text, never certify semantic fulfillment.
+
+    A unique excerpt can be located without offsets. Repeated wording requires
+    an exact offset; duplicate or overlapping excerpts do not increase coverage.
+    Unmapped background can be legitimate, but it is not silently certified.
+    """
     fields = ("problem", "desired_outcomes", "paper_requirements")
-    remaining = {field for field in fields if str(project.get(field, "")).strip()}
+    covered = {field: set() for field in fields}
     invalid = False
+    overlapping = False
     for item in paper.intent_coverage:
         original = str(project.get(item.source_field, ""))
-        if not item.excerpt.strip() or item.excerpt not in original or any(
-            not 1 <= number <= len(paper.sections) for number in item.section_numbers
+        start = item.start_offset
+        if start is None:
+            start = original.find(item.excerpt)
+            if start >= 0 and original.find(item.excerpt, start + 1) >= 0:
+                start = -1
+        if (
+            not item.excerpt.strip()
+            or start < 0
+            or not original.startswith(item.excerpt, start)
+            or any(not 1 <= number <= len(paper.sections) for number in item.section_numbers)
         ):
             invalid = True
             continue
-        remaining.discard(item.source_field)
+        positions = set(range(start, start + len(item.excerpt)))
+        if positions & covered[item.source_field]:
+            overlapping = True
+        covered[item.source_field].update(positions)
     warnings = []
     if invalid:
         warnings.append("Author intent mapping contains an invalid excerpt or section locator.")
-    if remaining:
-        warnings.append(
-            "Author intent mapping is incomplete for: " + ", ".join(sorted(remaining)) + "."
+    if overlapping:
+        warnings.append("Author intent mapping contains duplicate or overlapping source spans.")
+    for field in fields:
+        original = str(project.get(field, ""))
+        count = sum(
+            not char.isspace() and index not in covered[field]
+            for index, char in enumerate(original)
         )
+        if count:
+            warnings.append(
+                f"Author intent mapping leaves {count} non-whitespace characters of {field} "
+                "unmapped; review those exact original spans for material requests."
+            )
+    if len(paper.intent_coverage) == 48:
+        warnings.append("Author intent mapping reached its 48-item bound; review for omitted requests.")
     return warnings
 
 
@@ -5839,7 +5872,7 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
         project = next(
             (source["data"] for source in package["sources"] if source["kind"] == "project"), {}
         )
-        warnings.extend(_intent_coverage_warnings(draft, project))
+        warnings = _intent_coverage_warnings(draft, project) + warnings
     claim_ids = {claim.id for claim in draft.claims}
     source_map = {item["id"]: item["data"] for item in package["sources"]}
     source_text = json.dumps(package["sources"], ensure_ascii=False).casefold()
@@ -6010,7 +6043,9 @@ def _revalidate_rewind_manuscript(
     return checked, warnings
 
 
-def _research_completion_limitations(package: dict[str, Any]) -> list[str]:
+def _research_completion_limitations(
+    package: dict[str, Any], *, all_sessions: bool = False
+) -> list[str]:
     """Surface consequential saved research-session incompleteness, not failure noise.
 
     This is a source-status note for paper readers. A failed final review does
@@ -6084,27 +6119,16 @@ def _research_completion_limitations(package: dict[str, Any]) -> list[str]:
             "available, but this process limitation prevents claiming that the "
             "planned adversarial review was fully performed."
         )
-    return notes[:3]
+    return notes if all_sessions else notes[:3]
 
 
 def _annotate_research_completion(draft: PaperDraft, package: dict[str, Any]) -> PaperDraft:
     """Retain frozen session status in the published limitations section."""
     notes = _research_completion_limitations(package)
-    if "editorial_guide" in package and notes:
-        # Exact session/step details stay in the frozen evidence. Reader-facing
-        # prose communicates each material boundary, not the scheduler trace.
-        boundaries = []
-        if any("required evidence was unavailable" in note for note in notes):
-            boundaries.append(
-                "Some proposed research directions remain unresolved because required "
-                "evidence was unavailable."
-            )
-        if any("incomplete review" in note for note in notes):
-            boundaries.append(
-                "The planned adversarial review was incomplete; surviving findings "
-                "must not be treated as having undergone the full planned review."
-            )
-        notes = boundaries
+    if "editorial_guide" in package:
+        # The renderer derives mandatory material boundaries independently of
+        # the author's limited narrative fields, even on validation/rewind.
+        return draft
     missing = [
         note
         for note in notes
@@ -6127,6 +6151,78 @@ def _annotate_research_completion(draft: PaperDraft, package: dict[str, Any]) ->
             )
         )[:12]
     return draft.model_copy(update=updated)
+
+
+def _reader_research_boundaries(
+    draft: PaperDraft, package: dict[str, Any]
+) -> list[str]:
+    """Retain omitted saved caveats as attributed, not newly established, facts.
+
+    Existing author prose is not altered. Exact duplicates are suppressed;
+    semantic equivalence and current relevance require editorial review.
+    """
+    if "editorial_guide" not in package:
+        return []
+    notes = _research_completion_limitations(package, all_sessions=True)
+    boundaries: list[str] = []
+    if any("required evidence was unavailable" in note for note in notes):
+        boundaries.append(
+            "Some proposed research directions remain unresolved because required "
+            "evidence was unavailable."
+        )
+    if any("incomplete review" in note for note in notes):
+        boundaries.append(
+            "The planned adversarial review was incomplete; surviving findings "
+            "must not be treated as having undergone the full planned review."
+        )
+    narrative = [
+        draft.abstract,
+        *draft.problem_framing,
+        *draft.methods,
+        *(paragraph for section in draft.sections for paragraph in section.paragraphs),
+        *draft.limitations,
+        *draft.open_obligations,
+        *draft.conclusions,
+    ]
+    seen = {" ".join(text.split()) for text in narrative}
+    records = _research_integrity_records(package)
+    keys = {
+        "limitations",
+        "caveats",
+        "open_obligations",
+        "proof_obligations",
+        "remaining_obligations",
+        "negative_findings",
+        "contradictory_findings",
+        "unresolved_objections",
+    }
+    omitted = 0
+    for record in records:
+        if record["field"].rsplit("/", 1)[-1] not in keys:
+            continue
+        values = record["content"]
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        for text in values:
+            if not isinstance(text, str):
+                continue
+            normalized = " ".join(text.split())
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            if len(boundaries) >= 24 or len(normalized) > 1200:
+                omitted += 1
+                continue
+            boundaries.append("Saved evidence also records: " + normalized)
+    if omitted:
+        boundaries.append(
+            f"{omitted} additional distinct saved caveat(s), negative findings or unresolved "
+            "questions exceed this bounded presentation; their resolution is not established. "
+            "Review the complete archived evidence before relying on affected conclusions."
+        )
+    return boundaries
 
 
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -6905,6 +7001,7 @@ def _tex(
     obligation_reconciliation: list[dict[str, Any]] | None = None,
     integrity_records: list[dict[str, Any]] | None = None,
     material_omissions: list[dict[str, Any]] | None = None,
+    reader_research_boundaries: list[str] | None = None,
     integrity_excerpts: bool = False,
     include_research_details: bool = True,
     include_claim_details: bool = False,
@@ -7654,6 +7751,9 @@ def _tex(
         if draft.conclusions:
             narrative_heading(layout.conclusion_heading)
             parts += [article_paragraph(item) + "\n" for item in draft.conclusions]
+    if reader_research_boundaries:
+        parts.append(r"\section{Additional evidence boundaries}")
+        parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
     parts.append(r"\appendix")
     if include_claim_details:
         claim_register()
@@ -9162,8 +9262,10 @@ conclusions and a substantive section outline. Map each commissioned question an
 the specific section(s) delivering supported findings, qualified answers or explicit gaps.
 Use intent_coverage: one item per material question or deliverable, an exact contiguous excerpt
 from problem, desired_outcomes or paper_requirements, status supported/conditional/partial/unanswered,
-and one-based section_numbers where the answer or gap will appear. This is an author plan, not
-proof of fulfillment. Do not omit unanswered requests or invent user intent. Preserve
+and one-based section_numbers where the answer or gap will appear. Set start_offset to the
+zero-based character offset for repeated wording, otherwise null. This is an author plan, not
+proof of fulfillment. Map distinct requests without trivial snippets or duplicate spans.
+Do not omit unanswered requests or invent user intent. Preserve
 material open obligations separately for traceability; do not require a process-oriented section.
 Use a separate reader_guide only when it helps without repeating the opening. Assign each section
 exact evidence_refs from the index and claim_ids
@@ -10837,7 +10939,7 @@ def _publication_compiler_has_writing_headroom(
         # Quoting only 80 KB allowed optional compilation to use funds needed
         # by the first real writing request.
         writing_bytes = (
-            MAX_PROVIDER_INPUT_BYTES + 16_384 + guide_bytes
+            220_000 + 16_384 + guide_bytes
             if long_form
             else max(len(_json(package)) + 32_768, MAX_PROVIDER_INPUT_BYTES)
         )
@@ -11218,9 +11320,7 @@ async def _generate_impl(
             elif checkpoint is None and "editorial_guide" not in package:
                 # New authorship from archived legacy research is a new input,
                 # not retroactive attribution of the guide to that old paper.
-                package, snapshot_hash = _freeze_guide_for_new_authorship(
-                    package, view.project.id
-                )
+                package, snapshot_hash = _freeze_guide_for_new_authorship(package, view.project.id)
         elif (
             isinstance(frozen, dict)
             and checkpoint is not None
@@ -12117,6 +12217,7 @@ async def _generate_impl(
                 "obligation_reconciliation": obligation_reconciliation,
                 "integrity_records": integrity_records,
                 "material_omissions": material_omissions,
+                "reader_research_boundaries": _reader_research_boundaries(draft, package),
                 "integrity_excerpts": work.get("evidence_strategy") == "structured_v1",
                 "include_research_details": include_research_details,
                 "include_claim_details": include_claim_details,
