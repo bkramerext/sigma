@@ -3262,6 +3262,11 @@ def test_protocol_completion_rejects_invalid_or_duplicate_accepted_slots() -> No
     assert plan is None and error is not None and "unknown strategy" in error
 
     record["steps"][-1]["strategy_id"] = strategy
+    record["steps"][-1]["attempt_status"] = "not_dispatched"
+    plan, error = research_sessions._protocol_completion_recovery_plan(record)
+    assert plan is None and error is not None and "dispatch" in error
+    del record["steps"][-1]["attempt_status"]
+
     record["strategy_runs"].append({**record["strategy_runs"][0]})
     plan, error = research_sessions._protocol_completion_recovery_plan(record)
     assert plan is None and error is not None and "duplicate strategy" in error
@@ -4831,6 +4836,9 @@ def test_paired_round_protocol_requires_every_accepted_role() -> None:
     record = {
         "status": "ended",
         "strategy_ids": ["a", "b", "c"],
+        "strategy_runs": [
+            {"strategy_id": sid, "cycle": 9, "status": "ended"} for sid in ("a", "b", "c")
+        ],
         "cycle_limit": 9,
         "research_round_limit": 3,
         "turns_per_round": 3,

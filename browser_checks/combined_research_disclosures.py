@@ -566,12 +566,59 @@ def main():
                         "status": "completed",
                         "sources": warning_sources,
                     },
+                    scheduler_version=2,
+                    cycle=6,
+                    cycle_limit=8,
+                    calls_used=59,
+                    protocol_completed_calls=39,
+                    protocol_slot_progress={
+                        "accepted": 36,
+                        "skipped": 4,
+                        "failed": 0,
+                        "cancelled": 0,
+                        "in_progress": 0,
+                        "unstarted": 8,
+                        "unknown": 0,
+                        "target": 48,
+                        "resolved": 40,
+                    },
+                    protocol_attempt_progress={
+                        "role_attempts": 39,
+                        "failed_role_attempts": 2,
+                        "interrupted_role_attempts": 1,
+                        "unknown_role_attempts": 1,
+                        "supervisor_attempts": 18,
+                        "auxiliary_attempts": 2,
+                        "reference_compiler_attempts": 1,
+                        "unrecorded_attempts": 0,
+                        "inventory_complete": True,
+                    },
                 )
                 page.route(
                     "**/api/projects/research-sessions?*",
                     lambda route: route.fulfill(json={"sessions": [warning_session]}),
                 )
                 page.goto(url)
+                # The finite role roster is authoritative even when a legacy
+                # attempt-derived completed count disagrees.
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "40/48 resolved role slots · 36 completed agent calls · 4 skipped · 8 unstarted"
+                )
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "39 role attempts · 18 Supervisor attempts · 2 other auxiliary attempts"
+                )
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "1 reference compiler attempts (outside session call count)"
+                )
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "Role attempt status: 2 failed, 1 interrupted"
+                )
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "Role dispatch knowledge: 1 unknown (may overlap status)"
+                )
+                expect(row.locator(".session-progress-inline").first).not_to_contain_text(
+                    "Attempt inventory incomplete"
+                )
                 warnings = row.locator(".session-source-warning-group")
                 toggle = warnings.get_by_role("button", name="Source Material Warnings (3)")
                 expect(toggle).to_be_visible()
@@ -659,6 +706,23 @@ def main():
                     ],
                     session_number=saved_view["session_number"] + 1,
                     status="running",
+                    scheduler_version=2,
+                    cycle=6,
+                    cycle_limit=8,
+                    calls_used=57,
+                    protocol_completed_calls=None,
+                    protocol_slot_progress=None,
+                    protocol_attempt_progress={
+                        "role_attempts": 37,
+                        "failed_role_attempts": 1,
+                        "interrupted_role_attempts": 1,
+                        "unknown_role_attempts": 1,
+                        "supervisor_attempts": 17,
+                        "auxiliary_attempts": 0,
+                        "reference_compiler_attempts": 1,
+                        "unrecorded_attempts": 3,
+                        "inventory_complete": False,
+                    },
                     supplied_evidence_compilation={"status": "retrieving"},
                     events=[first_failure, second_failure, first_failure],
                 )
@@ -675,6 +739,23 @@ def main():
                 )
                 page.goto(url)
                 active_row = page.locator(f'li[data-session-id="{active_id}"]')
+                active_progress = active_row.locator(".session-progress-inline").first
+                expect(active_progress).to_contain_text("Role-slot accounting unavailable")
+                expect(active_progress).to_contain_text("Attempt inventory incomplete")
+                expect(active_progress).to_contain_text(
+                    "Recorded: 37 role attempts · 17 Supervisor attempts · 0 other auxiliary attempts"
+                )
+                expect(active_progress).to_contain_text(
+                    "1 reference compiler attempts (outside session call count)"
+                )
+                expect(active_progress).to_contain_text(
+                    "Recorded role attempt status: 1 failed, 1 interrupted"
+                )
+                expect(active_progress).to_contain_text(
+                    "Recorded role dispatch knowledge: 1 unknown (may overlap status)"
+                )
+                expect(active_progress).to_contain_text("3 unrecorded session attempts")
+                expect(active_progress).not_to_contain_text("completed agent calls")
                 active_warnings = active_row.locator(".session-source-warning-group")
                 active_toggle = active_warnings.get_by_role(
                     "button", name="Source Material Warnings (2)"

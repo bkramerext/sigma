@@ -7,6 +7,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,6 +33,7 @@ from sigma import (
     research_batch,
     research_context_access,
     research_curation_service,
+    research_slot_progress,
     research_supplied_evidence,
     session_log,
 )
@@ -65,12 +67,14 @@ from sigma.research_budget import (
     abandon_unknown_curation,
     authorize_reference_compiler_recovery_after_unknown,
     authorize_supervisor_recovery_after_unknown,
+    increase_call_limit,
     mark_unknown,
     new_ledger,
     reserve_before_dispatch,
     settle_after_response,
     settle_rejected,
 )
+from sigma.research_budget_extension import reassess_budget_stop
 from sigma.rq_architecture_profiles import profiles
 
 
@@ -102,6 +106,52 @@ def configure_role_only(path, *, cap=3):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_slot_accounting_rejects_false_completion(self):
+        rows = [
+            {"id": role, "role": role, "strategy_id": "a", "cycle": 1, "status": "completed"}
+            for role in ("investigator", "skeptic")
+        ]
+        record = {
+            "scheduler_version": 2,
+            "status": "ended",
+            "cycle_limit": 1,
+            "call_ceiling_cycles": 2,
+            "strategy_ids": ["a"],
+            "strategy_runs": [{"strategy_id": "a", "cycle": 1, "status": "ended"}],
+            "steps": rows,
+        }
+        progress = research_slot_progress.project(record)
+        assert progress is not None
+        self.assertEqual(progress["accepted"], 2)
+        contradictory = deepcopy(record)
+        contradictory["steps"][1]["attempt_status"] = "not_dispatched"
+        progress = research_slot_progress.project(contradictory)
+        assert progress is not None
+        self.assertEqual(progress["unknown"], 1)
+        self.assertFalse(sessions._mark_protocol_complete(contradictory))
+        self.assertIsNone(sessions._protocol_completion_recovery_plan(contradictory)[0])
+        historical = deepcopy(record)
+        historical["steps"].append({**rows[0], "id": "i2", "cycle": 2})
+        progress = research_slot_progress.project(historical)
+        assert progress is not None
+        self.assertEqual(progress["accepted"], 2)
+        self.assertEqual(progress["historical_accepted"], 1)
+        foreign = deepcopy(record)
+        foreign["steps"].append({**rows[0], "id": "foreign", "strategy_id": "b"})
+        self.assertIsNone(research_slot_progress.project(foreign))
+        self.assertFalse(sessions._mark_protocol_complete(foreign))
+        stale = {
+            "status": "ended",
+            "last_decision": "stop_budget_exhausted",
+            "cycle": 6,
+            "strategy_title": "Stranded",
+        }
+        at_limit = {**stale, "cycle": 8, "strategy_title": "Reached limit"}
+        terminal = {"cycle": 8, "cycle_limit": 8, "calls_used": 57, "call_limit": 90}
+        code, message = sessions._portfolio_termination(terminal, [stale, at_limit])
+        self.assertEqual(code, "strategy_continuation_unavailable")
+        self.assertIn("Stranded", message)
+
     def test_park_fresh_direction_and_hard_guards(self):
         decision = after_pair(
             checkpoint(),
@@ -1009,6 +1059,808 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 9)
             self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
 
+    async def test_extended_budget_stop_recovers_saved_opportunity(self):
+        # Real native paired worker, settings and explicit Resume, with an
+        # ended branch alongside a genuine scientifically exhausted sibling.
+        for stopped, boundary in (
+            (False, "normal"),
+            (True, "normal"),
+            (True, "interrupted"),
+            (True, "cost"),
+            (True, "input"),
+            (True, "slots"),
+        ):
+            with self.subTest(stopped=stopped, boundary=boundary):
+                await self._exercise_extended_budget_stop(stopped, boundary)
+
+    async def _exercise_extended_budget_stop(self, stopped, boundary):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "extension.sigma"
+            with patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ):
+                view, first, credential, config = await setup(path)
+                second = create_strategy(
+                    path, "Second", "Test a separate construction."
+                ).project.strategies[-1]
+                configure_role_only(path, cap=2)
+                seen = []
+                supervisor_calls = []
+                crash_images = []
+                uncertain_id = ""
+                unknown = None
+                replacement = None
+                needed = 0
+
+                async def handler(request):
+                    payload = json.loads(request.content)
+                    if "text" not in payload:
+                        supervisor_calls.append(True)
+                        return httpx.Response(
+                            200,
+                            json={
+                                "model": config["model"],
+                                "status": "completed",
+                                "output": [
+                                    {
+                                        "type": "message",
+                                        "content": [
+                                            {"type": "output_text", "text": SUPERVISOR_RESPONSE}
+                                        ],
+                                    }
+                                ],
+                                "usage": {"input_tokens": 120, "output_tokens": 80},
+                            },
+                        )
+                    context = json.loads(payload["input"])
+                    role = payload["text"]["format"]["name"].removeprefix("research_")
+                    sid, cycle = context["strategy"]["id"], context["cycle"]
+                    seen.append((sid, role, cycle))
+                    if (
+                        boundary == "interrupted"
+                        and (sid, role, cycle) == (first.id, "investigator", 3)
+                        and not crash_images
+                    ):
+                        crash_images.append(sessions._read(str(path), identifier))
+                        raise asyncio.CancelledError
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                    output["next_opportunities"] = []
+                    if role == "skeptic":
+                        output["prior_opportunity_outcome"] = None
+                        output["next_question"] = (
+                            "Compare a finite recurrence with its distinct dual construction."
+                            if sid == first.id and cycle == 1
+                            else "Check the inverse mapping for a boundary counterexample."
+                            if sid == first.id and cycle == 2
+                            else "Check an independent finite parity invariant."
+                            if sid == first.id and cycle == 3 and boundary == "interrupted"
+                            else ""
+                        )
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                            "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                            "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                            "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                            "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                        },
+                    ),
+                    patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                    patch.object(
+                        chat,
+                        "models",
+                        new=AsyncMock(
+                            return_value={
+                                "connection": {"status": "connected"},
+                                "models": [{"id": config["model"], "availability": "available"}],
+                            }
+                        ),
+                    ),
+                    synthetic_transport(credential, config, handler),
+                ):
+                    started = await sessions.start_session(
+                        str(path),
+                        first.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        strategy_ids=[first.id, second.id],
+                    )
+                    identifier = started["id"]
+                    await wait_for(path, identifier)
+                    before = sessions._read(str(path), identifier)
+                    self.assertEqual(before["strategy_runs"][0]["cycle"], 2)
+                    self.assertEqual(
+                        before["strategy_runs"][0]["adaptive_schedule"]["state"],
+                        "budget_exhausted",
+                    )
+                    self.assertEqual(
+                        before["strategy_runs"][1]["adaptive_schedule"]["state"], "exhausted"
+                    )
+                    if stopped:
+                        # Reconstruct a sanitized legacy stopped checkpoint:
+                        # completed pairs and terminal sibling metadata are unchanged.
+                        sessions._save(str(path), {**before, "status": "stopped"})
+                    updated = await sessions.update_session_configuration(
+                        str(path),
+                        identifier,
+                        {**sessions._public(before)["session_settings"], "turn_limit": 3},
+                    )
+                    self.assertEqual(updated["cycle_limit"], 3)
+                    self.assertEqual(updated["protocol_slot_progress"]["accepted"], 6)
+                    self.assertEqual(updated["protocol_slot_progress"]["skipped"], 4)
+                    checkpoint = sessions._read(str(path), identifier)
+                    branch = checkpoint["strategy_runs"][0]
+                    decision = reassess_budget_stop(checkpoint, branch)
+                    assert decision is not None
+                    self.assertEqual(decision["state"], "continue")
+                    denied = {
+                        "id": str(uuid4()),
+                        "strategy_id": first.id,
+                        "role": "investigator",
+                        "cycle": 3,
+                        "status": "failed",
+                        "failure_kind": "budget_denied",
+                        "attempt_status": "not_dispatched",
+                        "provider_input_audit": {"status": "prepared_before_dispatch"},
+                    }
+                    checkpoint["steps"].append(denied)
+                    decision = reassess_budget_stop(checkpoint, branch)
+                    assert decision is not None
+                    self.assertFalse(decision["requires_protocol_recovery"])
+                    plan, error = sessions._protocol_completion_recovery_plan(checkpoint)
+                    self.assertIsNone(error)
+                    assert plan is not None
+                    self.assertEqual(
+                        plan["branches"][0]["budget_extension"]["question"], decision["question"]
+                    )
+                    uncertain = deepcopy(checkpoint)
+                    uncertain["steps"][-1].update(
+                        status="interrupted",
+                        failure_kind="transport_interrupted",
+                        attempt_status="unknown",
+                        provider_input_audit={"status": "call_interrupted_dispatch_unknown"},
+                    )
+                    plan, error = sessions._protocol_completion_recovery_plan(uncertain)
+                    self.assertIsNone(error)
+                    assert plan is not None
+                    self.assertEqual(
+                        plan["branches"][0]["recovery_context"]["prior_attempt_ids"], [denied["id"]]
+                    )
+                    self.assertTrue(
+                        plan["branches"][0]["budget_extension"]["requires_protocol_recovery"]
+                    )
+                    if boundary in {"cost", "input", "slots"}:
+                        # A saved historical extension is not permission to
+                        # run auxiliary compilation when no full pair can fit.
+                        denied_record = sessions._read(str(path), identifier)
+                        ledger = denied_record["hard_budget_ledger"]
+                        budget = diagnostics(denied_record)["hard_budget"]
+                        if boundary == "cost":
+                            ledger["cost_limit_usd"] = (
+                                budget["cost_usd_used_or_reserved"] + 0.000001
+                            )
+                        elif boundary == "input":
+                            ledger["input_token_limit"] = (
+                                budget["input_tokens_used_or_reserved"] + 8193
+                            )
+                        else:
+                            ledger["call_limit"] = budget["calls_including_unknown"] + 1
+                            denied_record["call_limit"] = denied_record["calls_used"] + 1
+                        sessions._save(str(path), denied_record)
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        with (
+                            patch.object(
+                                sessions,
+                                "_ensure_supplied_evidence_compilation",
+                                new=AsyncMock(return_value=True),
+                            ) as supplied,
+                            patch.object(
+                                sessions,
+                                "_ensure_reference_compilation",
+                                new=AsyncMock(return_value=True),
+                            ) as reference,
+                        ):
+                            try:
+                                await sessions.control_session(str(path), identifier, "resume")
+                            except ProjectError:
+                                pass
+                            else:
+                                await wait_for(path, identifier)
+                            supplied.assert_not_awaited()
+                            reference.assert_not_awaited()
+                        denied_final = sessions._read(str(path), identifier)
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                        self.assertEqual(denied_final["artifacts"], before["artifacts"])
+                        self.assertEqual(
+                            denied_final["hard_budget_ledger"]["calls"], ledger["calls"]
+                        )
+                        return
+
+                    await sessions.control_session(str(path), identifier, "resume")
+                    await wait_for(path, identifier)
+                    if boundary == "interrupted":
+                        self.assertEqual(len(crash_images), 1)
+                        crash = crash_images[0]
+                        uncertain_step = crash["steps"][-1]
+                        self.assertEqual(uncertain_step["status"], "running")
+                        self.assertEqual(uncertain_step["role"], "investigator")
+                        self.assertEqual(uncertain_step["cycle"], 3)
+                        sessions._save(str(path), crash)
+                        recovered = sessions._recover(sessions._read(str(path), identifier))
+                        uncertain_id = uncertain_step["id"]
+                        unknown = next(
+                            item
+                            for item in recovered["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(unknown["status"], "unknown")
+                        self.assertEqual(recovered["artifacts"], before["artifacts"])
+                        self.assertEqual(
+                            recovered["hard_budget_ledger"]["blocked_reason"],
+                            "Provider call outcome or usage is unknown",
+                        )
+                        plan, error = sessions._protocol_completion_recovery_plan(recovered)
+                        self.assertIsNone(error)
+                        assert plan is not None
+                        self.assertIn(
+                            uncertain_id,
+                            plan["branches"][0]["recovery_context"]["prior_attempt_ids"],
+                        )
+                        needed = max(
+                            0,
+                            plan["required_calls"]
+                            - (recovered["call_limit"] - recovered["calls_used"]),
+                        )
+                        incorrect = 1 if needed == 0 else 0
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        with self.assertRaises(ProjectError):
+                            await sessions.control_session(
+                                str(path), identifier, "repair", additional_calls=incorrect
+                            )
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                        self.assertEqual(
+                            sessions._read(str(path), identifier)["hard_budget_ledger"],
+                            recovered["hard_budget_ledger"],
+                        )
+                        await sessions.control_session(
+                            str(path), identifier, "repair", additional_calls=needed
+                        )
+                        await wait_for(path, identifier)
+                    final = sessions._read(str(path), identifier)
+                    if boundary == "interrupted":
+                        final_unknown = next(
+                            item
+                            for item in final["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(final_unknown, unknown)
+                        replacement = next(
+                            step
+                            for step in final["steps"]
+                            if step["strategy_id"] == first.id
+                            and step["role"] == "investigator"
+                            and step["cycle"] == 3
+                            and step["status"] == "completed"
+                        )
+                        self.assertNotEqual(replacement["id"], uncertain_id)
+                        self.assertEqual(final["calls_used"], len(seen) + len(supervisor_calls))
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        try:
+                            await sessions.control_session(str(path), identifier, "resume")
+                        except ProjectError:
+                            pass
+                        else:
+                            await wait_for(path, identifier)
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                    self.assertEqual(
+                        seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
+                    )
+                    self.assertEqual(len(seen), 9 if boundary == "interrupted" else 8)
+                    self.assertEqual(len(set(seen)), 8)
+                    self.assertEqual(final["artifacts"][:3], before["artifacts"])
+                    self.assertEqual(final["steps"][:6], before["steps"])
+                    self.assertEqual(
+                        final["call_limit"],
+                        updated["call_limit"] + (needed if boundary == "interrupted" else 0),
+                    )
+                    self.assertEqual(
+                        final["strategy_runs"][1]["adaptive_schedule"],
+                        before["strategy_runs"][1]["adaptive_schedule"],
+                    )
+                    self.assertEqual(
+                        final["strategy_runs"][1]["artifacts"],
+                        before["strategy_runs"][1]["artifacts"],
+                    )
+                    progress = sessions.get_session(str(path), identifier)["protocol_slot_progress"]
+                    self.assertEqual(
+                        (progress["accepted"], progress["skipped"], progress["unstarted"]),
+                        (8, 4, 0),
+                    )
+                    self.assertEqual(progress["resolved"], progress["target"])
+
+                    if boundary == "interrupted":
+                        # A successfully authorized replacement must not make
+                        # its historical unknown liability disappear, nor
+                        # permanently block subsequent authorized new work.
+                        at_three = sessions._read(str(path), identifier)
+                        self.assertEqual(
+                            sessions._reconciled_unknown_role_ids(at_three), {uncertain_id}
+                        )
+                        without_proof = deepcopy(at_three)
+                        for step in without_proof["steps"]:
+                            step.pop("protocol_recovery_authorized_unknown_ids", None)
+                        self.assertEqual(
+                            sessions._reconciled_unknown_role_ids(without_proof), set()
+                        )
+                        old_steps = deepcopy(at_three["steps"])
+                        old_artifacts = deepcopy(at_three["artifacts"])
+                        old_calls = deepcopy(at_three["hard_budget_ledger"]["calls"])
+                        old_requests = list(seen)
+                        old_supervisors = len(supervisor_calls)
+                        old_call_count = at_three["calls_used"]
+                        self.assertEqual(
+                            at_three["strategy_runs"][0]["adaptive_schedule"]["state"],
+                            "budget_exhausted",
+                        )
+                        # A recipient clone is a different billing boundary:
+                        # independent import forces a provider rebind, even
+                        # for the same nominal API-key transport. Unknown
+                        # reservations must never transfer to that recipient.
+                        bundle = json.loads(project_transfer.export_project(path))
+                        imported = Path(directory) / "reconciled-unknown.sigma"
+                        project_transfer.import_project(bundle, imported)
+                        cloned = sessions._all(str(imported))[0]
+                        self.assertNotEqual(cloned["id"], identifier)
+                        self.assertTrue(cloned["imported_via_bundle"])
+                        self.assertEqual(cloned["hard_budget_ledger"]["calls"], old_calls)
+                        await sessions.update_session_configuration(
+                            str(imported),
+                            cloned["id"],
+                            {**cloned["session_settings"], "turn_limit": 4},
+                        )
+                        with self.assertRaisesRegex(
+                            ProjectError, "Cannot change provider transport"
+                        ):
+                            await sessions.control_session(str(imported), cloned["id"], "resume")
+                        self.assertEqual(seen, old_requests)
+                        self.assertEqual(len(supervisor_calls), old_supervisors)
+                        self.assertEqual(
+                            sessions._read(str(imported), cloned["id"])["hard_budget_ledger"][
+                                "calls"
+                            ],
+                            old_calls,
+                        )
+                        # Restore the original project at its original path
+                        # from the same portable checkpoint. This is not a
+                        # recipient clone or a rebind. Retain the synthetic
+                        # source directory as a separate backup.
+                        path.rename(Path(directory) / "extension-original.backup")
+                        project_transfer.import_project(bundle, path, independent=False)
+                        restored = sessions._read(str(path), identifier)
+                        self.assertEqual(restored["id"], at_three["id"])
+                        self.assertEqual(restored["project_id"], at_three["project_id"])
+                        self.assertEqual(restored["identity_hash"], at_three["identity_hash"])
+                        self.assertFalse(restored.get("imported_via_bundle", False))
+                        self.assertEqual(restored["hard_budget_ledger"]["calls"], old_calls)
+                        restored_steps = deepcopy(restored["steps"])
+                        restored_artifacts = deepcopy(restored["artifacts"])
+                        self.assertEqual(
+                            [step["id"] for step in restored_steps],
+                            [step["id"] for step in old_steps],
+                        )
+                        self.assertEqual(
+                            [artifact["id"] for artifact in restored_artifacts],
+                            [artifact["id"] for artifact in old_artifacts],
+                        )
+                        fourth = await sessions.update_session_configuration(
+                            str(path),
+                            identifier,
+                            {**restored["session_settings"], "turn_limit": 4},
+                        )
+                        self.assertEqual(fourth["cycle_limit"], 4)
+                        with (
+                            patch.object(
+                                sessions,
+                                "auth_context",
+                                new=AsyncMock(
+                                    return_value={
+                                        **credential,
+                                        "identity": "different-fixture-account",
+                                    }
+                                ),
+                            ),
+                            self.assertRaisesRegex(
+                                ProjectError, "Cannot change provider transport"
+                            ),
+                        ):
+                            await sessions.control_session(str(path), identifier, "resume")
+                        self.assertEqual(seen, old_requests)
+                        self.assertEqual(len(supervisor_calls), old_supervisors)
+                        self.assertEqual(
+                            sessions._read(str(path), identifier)["hard_budget_ledger"]["calls"],
+                            old_calls,
+                        )
+                        # Ordinary Resume: no new repair or replacement
+                        # authorization for the previously reconciled call.
+                        await sessions.control_session(str(path), identifier, "resume")
+                        await wait_for(path, identifier)
+                        continued = sessions._read(str(path), identifier)
+                        self.assertEqual(
+                            seen[len(old_requests) :],
+                            [(first.id, "investigator", 4), (first.id, "skeptic", 4)],
+                        )
+                        self.assertEqual(seen[: len(old_requests)], old_requests)
+                        self.assertEqual(
+                            continued["calls_used"],
+                            old_call_count + 2 + len(supervisor_calls) - old_supervisors,
+                        )
+                        self.assertEqual(continued["call_limit"], fourth["call_limit"])
+                        self.assertEqual(continued["steps"][: len(restored_steps)], restored_steps)
+                        self.assertEqual(
+                            continued["artifacts"][: len(restored_artifacts)], restored_artifacts
+                        )
+                        self.assertEqual(
+                            continued["hard_budget_ledger"]["calls"][: len(old_calls)],
+                            old_calls,
+                        )
+                        retained_unknown = next(
+                            item
+                            for item in continued["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(retained_unknown, unknown)
+                        self.assertEqual(retained_unknown["status"], "unknown")
+                        progress = sessions.get_session(str(path), identifier)[
+                            "protocol_slot_progress"
+                        ]
+                        self.assertEqual(
+                            (progress["accepted"], progress["skipped"], progress["unstarted"]),
+                            (10, 6, 0),
+                        )
+                        self.assertEqual(progress["resolved"], 16)
+                        self.assertEqual(progress["unknown"], 0)
+                        accepted_ids = [
+                            step["id"]
+                            for step in continued["steps"]
+                            if step["status"] == "completed"
+                        ]
+                        assert replacement is not None
+                        self.assertIn(replacement["id"], accepted_ids)
+                        self.assertNotIn(uncertain_id, accepted_ids)
+                        self.assertEqual(len(set(accepted_ids)), 10)
+                        self.assertEqual(len(accepted_ids), 10)
+                        self.assertEqual(diagnostics(continued)["hard_budget"]["unknown_calls"], 1)
+
+    async def test_fresh_eight_and_imported_historical_extension(self):
+        for scenario in ("fresh", "productive", "scientific_exhaustion", "all_exhausted"):
+            with self.subTest(scenario=scenario):
+                await self._exercise_historical_extension(scenario)
+
+    async def _exercise_historical_extension(self, scenario):
+        # All accepted pairs and Supervisor reviews are generated by the real
+        # worker against a benign provider-free transport. The three earlier
+        # known rejections and historical 90-attempt high-water mark are
+        # explicitly reconstructed fixture metadata, not private export data.
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+        ):
+            path = Path(directory) / "history.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(
+                path, "Second", "Inspect a finite mapping."
+            ).project.strategies[-1]
+            third = create_strategy(
+                path, "Third", "Compare a different finite construction."
+            ).project.strategies[-1]
+            ids = [first.id, second.id, third.id]
+            fresh = scenario == "fresh"
+            exhausted = scenario == "scientific_exhaustion"
+            all_exhausted = scenario == "all_exhausted"
+            cap = 8 if fresh else 6
+            configure_role_only(path, cap=cap)
+            seen = []
+            supervisors = []
+            questions = [
+                "Test the inverse mapping.",
+                "Compare the finite recurrence to a dual construction.",
+                "Check the boundary counterexample.",
+                "Inspect the independent parity invariant.",
+                "Derive the alternate finite enumeration.",
+                "Test a nontrivial composition of the two maps.",
+                "Check the exceptional degenerate input.",
+                "Examine the remaining coefficient identity.",
+            ]
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                if "text" not in payload:
+                    supervisors.append(True)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": config["model"],
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {"type": "output_text", "text": SUPERVISOR_RESPONSE}
+                                    ],
+                                }
+                            ],
+                            "usage": {"input_tokens": 120, "output_tokens": 80},
+                        },
+                    )
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                sid, cycle = context["strategy"]["id"], context["cycle"]
+                slot = (sid, role, cycle)
+                self.assertNotIn(slot, seen, "Accepted role was replayed")
+                seen.append(slot)
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = (
+                        ""
+                        if cycle >= 6 and (all_exhausted or (exhausted and sid == third.id))
+                        else questions[cycle - 1]
+                    )
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=ids,
+                    session_settings={"turn_limit": cap, "supervisor_mode": "none"},
+                )
+                identifier = started["id"]
+                await wait_for(path, identifier, timeout_seconds=30)
+                before = sessions._read(str(path), identifier)
+                self.assertEqual(before["calls_used"], 9 * cap)
+                self.assertEqual(before["call_limit"], 9 * cap)
+                self.assertEqual(len(seen), 6 * cap)
+                self.assertEqual(len(supervisors), 3 * cap)
+                self.assertEqual(len(before["artifacts"]), 3 * cap)
+                if not fresh:
+                    history = sessions._read(str(path), identifier)
+                    # Reconstruct a previously authorized 90-attempt ceiling
+                    # and three metered earlier rejections. No live path is
+                    # permitted to invent that authorization or those calls.
+                    history["call_limit"] = 90
+                    history["call_ceiling_cycles"] = 10
+                    history["supervisor_ceiling_calls"] = 30
+                    history.setdefault("call_limit_adjustments", []).append(
+                        {
+                            "from": 54,
+                            "to": 90,
+                            "additional_calls": 36,
+                            "purpose": "synthetic historical authorization",
+                        }
+                    )
+                    ledger = history["hard_budget_ledger"]
+                    increase_call_limit(ledger, 90)
+                    for sid in ids:
+                        rejected = {
+                            "id": str(uuid4()),
+                            "strategy_id": sid,
+                            "role": "skeptic",
+                            "cycle": 1,
+                            "status": "failed",
+                            "failure_kind": "response_invalid",
+                            "attempt_status": "usage_estimated",
+                            "hard_budget_status": "settled",
+                            "token_usage_status": "reported",
+                            "token_usage": {"input_tokens": 120, "output_tokens": 80},
+                            "provider_input_audit": {"status": "provider_response_invalid"},
+                        }
+                        reserve_before_dispatch(
+                            ledger, call_id=rejected["id"], request_body=b"synthetic rejection"
+                        )
+                        settle_after_response(
+                            ledger, call_id=rejected["id"], input_tokens=120, output_tokens=80
+                        )
+                        history["steps"].insert(0, rejected)
+                        history["calls_used"] += 1
+                        next(run for run in history["strategy_runs"] if run["strategy_id"] == sid)[
+                            "calls_used"
+                        ] += 1
+                    sessions._refresh_token_accounting(history)
+                    history["status"] = "stopped"
+                    history["termination_reason_code"] = "round_limit_reached"
+                    sessions._save(str(path), history)
+                    self.assertEqual(history["calls_used"], 57)
+                    self.assertEqual(len(history["steps"]), 39)
+                    self.assertEqual(len(history["supervisor_reviews"]), 18)
+                    print(f"HISTORICAL_EXTENSION {scenario} turn=6 accepted=36 attempts=57")
+                    # Actual portable bundle import into a new project; the
+                    # saved historical session has no running worker to replay.
+                    imported = Path(directory) / "restored.sigma"
+                    project_transfer.import_project(
+                        json.loads(project_transfer.export_project(path)), imported
+                    )
+                    path = imported
+                    restored = sessions._all(str(path))[0]
+                    identifier = restored["id"]
+                    snapshot = sessions.get_session(str(path), identifier)
+                    progress = snapshot["protocol_slot_progress"]
+                    self.assertEqual((progress["accepted"], progress["unstarted"]), (36, 0))
+                    self.assertEqual(progress["target"], 36)
+                    self.assertEqual(snapshot["calls_used"], 57)
+                    attempts = snapshot["protocol_attempt_progress"]
+                    self.assertEqual(attempts["role_attempts"], 39)
+                    self.assertEqual(attempts["failed_role_attempts"], 3)
+                    self.assertEqual(attempts["supervisor_attempts"], 18)
+                    self.assertEqual(len(restored["hard_budget_ledger"]["calls"]), 57)
+                    final = restored
+                    for turn in (7, 8):
+                        previous = deepcopy(final)
+                        saved_ids = [step["id"] for step in previous["steps"]]
+                        saved_artifacts = deepcopy(previous["artifacts"])
+                        saved_ledger = deepcopy(previous["hard_budget_ledger"]["calls"])
+                        updated = await sessions.update_session_configuration(
+                            str(path),
+                            identifier,
+                            {**previous["session_settings"], "turn_limit": turn},
+                        )
+                        self.assertEqual(updated["cycle_limit"], turn)
+                        self.assertEqual(updated["call_limit"], 90)
+                        try:
+                            await sessions.control_session(str(path), identifier, "resume")
+                        except ProjectError:
+                            if not (all_exhausted and turn == 8):
+                                raise
+                        else:
+                            await wait_for(path, identifier, timeout_seconds=45)
+                        final = sessions._read(str(path), identifier)
+                        checkpoint = sessions.get_session(str(path), identifier)
+                        progress = checkpoint["protocol_slot_progress"]
+                        continuing = 0 if all_exhausted else (2 if exhausted else 3)
+                        expected_roles = 36 + 2 * continuing * (turn - 6)
+                        expected_supervisors = expected_roles // 2
+                        expected_attempts = expected_roles + expected_supervisors + 3
+                        self.assertEqual(progress["accepted"], expected_roles)
+                        self.assertEqual(progress["target"], 6 * turn)
+                        self.assertEqual(progress["skipped"], 6 * turn - expected_roles)
+                        self.assertEqual(progress["resolved"], 6 * turn)
+                        for key in ("unstarted", "failed", "cancelled", "in_progress", "unknown"):
+                            self.assertEqual(progress[key], 0, key)
+                        self.assertEqual(final["calls_used"], expected_attempts)
+                        self.assertEqual(len(seen), expected_roles)
+                        self.assertEqual(len(set(seen)), expected_roles)
+                        self.assertEqual(len(supervisors), expected_supervisors)
+                        self.assertEqual(
+                            [step["id"] for step in final["steps"][: len(saved_ids)]],
+                            saved_ids,
+                        )
+                        self.assertEqual(
+                            final["artifacts"][: len(saved_artifacts)], saved_artifacts
+                        )
+                        self.assertEqual(
+                            final["hard_budget_ledger"]["calls"][: len(saved_ledger)],
+                            saved_ledger,
+                        )
+                        self.assertEqual(final["call_limit"], 90)
+                        accepted = [
+                            step for step in final["steps"] if step["status"] == "completed"
+                        ]
+                        accepted_slots = {
+                            (step["strategy_id"], step["role"], step["cycle"]) for step in accepted
+                        }
+                        self.assertEqual(len(accepted_slots), expected_roles)
+                        self.assertEqual(len(accepted), expected_roles)
+                        for role in ("investigator", "skeptic"):
+                            self.assertEqual(
+                                sum(step["role"] == role for step in accepted),
+                                expected_roles // 2,
+                            )
+                        inventory = checkpoint["protocol_attempt_progress"]
+                        self.assertEqual(inventory["role_attempts"], expected_roles + 3)
+                        self.assertEqual(inventory["supervisor_attempts"], expected_supervisors)
+                        self.assertEqual(inventory["failed_role_attempts"], 3)
+                        self.assertEqual(inventory["unknown_role_attempts"], 0)
+                        call_ids = [row["call_id"] for row in final["hard_budget_ledger"]["calls"]]
+                        self.assertEqual(len(call_ids), expected_attempts)
+                        self.assertEqual(len(set(call_ids)), expected_attempts)
+                        if all_exhausted:
+                            self.assertEqual(final["status"], "ended")
+                            self.assertNotIn(
+                                final.get("termination_reason_code"),
+                                {"round_limit_reached", "protocol_complete"},
+                            )
+                        print(
+                            f"HISTORICAL_EXTENSION {scenario} turn={turn} "
+                            f"accepted={expected_roles} attempts={expected_attempts} "
+                            f"skipped={progress['skipped']}"
+                        )
+                    # Repeated Resume cannot replay accepted slots or
+                    # manufacture a new direction for the exhausted sibling.
+                    calls_before = len(seen) + len(supervisors)
+                    try:
+                        await sessions.control_session(str(path), identifier, "resume")
+                    except ProjectError:
+                        pass
+                    else:
+                        await wait_for(path, identifier, timeout_seconds=30)
+                    self.assertEqual(len(seen) + len(supervisors), calls_before)
+                else:
+                    final = before
+
+                snapshot = sessions.get_session(str(path), identifier)
+                progress = snapshot["protocol_slot_progress"]
+                target = 36 if all_exhausted else (44 if exhausted else 48)
+                self.assertEqual(progress["accepted"], target)
+                self.assertEqual(progress["skipped"], 48 - target)
+                self.assertEqual(progress["resolved"], 48)
+                for key in ("unstarted", "failed", "cancelled", "in_progress", "unknown"):
+                    self.assertEqual(progress[key], 0, key)
+                self.assertEqual(len(seen), target)
+                self.assertEqual(len(set(seen)), target)
+                self.assertEqual(len(supervisors), target // 2)
+                self.assertEqual(
+                    [run["cycle"] for run in final["strategy_runs"]],
+                    [6, 6, 6] if all_exhausted else ([8, 8, 6] if exhausted else [8, 8, 8]),
+                )
+                self.assertEqual(final["calls_used"], target + target // 2 + (0 if fresh else 3))
+                self.assertEqual(
+                    snapshot["protocol_attempt_progress"]["failed_role_attempts"],
+                    0 if fresh else 3,
+                )
+                self.assertEqual(
+                    snapshot["protocol_attempt_progress"]["supervisor_attempts"], target // 2
+                )
+                warnings = [
+                    event["scientific_exhaustion"]
+                    for event in final["events"]
+                    if "scientific_exhaustion" in event
+                ]
+                self.assertEqual(len(warnings), 3 if all_exhausted else int(exhausted))
+                if exhausted or all_exhausted:
+                    self.assertEqual(
+                        {warning["strategy_id"] for warning in warnings},
+                        set(ids) if all_exhausted else {third.id},
+                    )
+                    for warning in warnings:
+                        self.assertEqual(warning["completed_turns"], 6)
+                        self.assertEqual(warning["configured_turn_limit"], 7)
+
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.sigma"
@@ -1080,6 +1932,16 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             branch = next(row for row in saved["strategy_runs"] if row["strategy_id"] == first.id)
             self.assertEqual(branch["adaptive_schedule"]["state"], "exhausted")
             self.assertNotEqual(saved.get("termination_reason_code"), "protocol_complete")
+            exhausted = [
+                event["scientific_exhaustion"]
+                for event in saved["events"]
+                if "scientific_exhaustion" in event
+            ]
+            self.assertEqual(len(exhausted), 1)
+            self.assertEqual(exhausted[0]["strategy_id"], first.id)
+            self.assertEqual(exhausted[0]["completed_turns"], 1)
+            self.assertEqual(exhausted[0]["configured_turn_limit"], 2)
+            self.assertEqual(exhausted[0]["reason_code"], "exhausted")
 
 
 class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
