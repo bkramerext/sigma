@@ -118,10 +118,11 @@ def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
             return None
         weighted_sum += earned * weight
     expected_total = normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values()))
-    if version == RUBRIC_VERSION and score["editorial_assessment"]["disposition"] == (
-        "material_failure"
-    ):
-        expected_total = min(expected_total, 69)
+    if version == RUBRIC_VERSION:
+        if type(score.get("weighted_total")) is not int or score["weighted_total"] != expected_total:
+            return None
+        if score["editorial_assessment"]["disposition"] == "material_failure":
+            expected_total = min(expected_total, 69)
     if type(score.get("total")) is not int or score["total"] != expected_total:
         return None
     return score
@@ -341,6 +342,12 @@ def _project_context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     # Predecessor integration must supply the canonical frozen guide through
     # its validated instruction contract, never a second resource/loader.
     packet["guidance_status"] = "not_recorded"
+    packet["canonical_guide_compliance"] = "unverified"
+    for key in ("publication_requirement_reconciliation", "editorial_overlap_warnings"):
+        rows = record.get(key)
+        if isinstance(rows, list):
+            packet[key] = rows[:20]
+            packet[key + "_omitted"] = max(0, len(rows) - 20)
     return paper_acceptance.fit_packet(packet)
 
 
@@ -386,6 +393,7 @@ def _make_project_score(
     score["rubric_version"] = RUBRIC_VERSION
     assessment = paper_acceptance.assessment_result(judgment.reader_assessment, packet)
     score["editorial_assessment"] = assessment
+    score["weighted_total"] = score["total"]
     if assessment["disposition"] == "material_failure":
         # A known material editorial failure cannot receive the existing
         # high-quality star (70). The six category scores remain inspectable.

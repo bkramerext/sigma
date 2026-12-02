@@ -15,7 +15,14 @@ MAX_SCORE_INPUT_BYTES = 180_000
 MAX_QUESTION_ROWS = 64
 CheckStatus = Literal["met", "unmet", "unverified"]
 AnswerStatus = Literal[
-    "direct", "conditional", "partial", "explicit_gap", "evasive", "unsupported", "unverified"
+    "direct",
+    "conditional",
+    "partial",
+    "explicit_gap",
+    "evasive",
+    "unsupported",
+    "unverified",
+    "background",
 ]
 
 
@@ -69,8 +76,11 @@ its status (direct, conditional, partial, explicit_gap, evasive, unsupported, un
 sampled PDF page numbers where you observed its treatment, and a concrete explanation. A gap can
 be an excellent answer when it explicitly identifies why the evidence cannot settle the question
 and supplies the useful supported findings. Do not confuse omission or a process summary with a gap.
-Distinguish relevant background from material requests; if you cannot assess every material request,
-mark objective_coverage unverified rather than pretending completeness. Never infer an answer
+Distinguish relevant background from material requests. Account for every non-whitespace part of
+the original fields with nonoverlapping exact spans; classify genuinely non-requesting background
+as background (no page required), explain why, and never classify a request as background.
+If you cannot assess every material request, mark objective_coverage unverified rather than
+pretending completeness. Never infer an answer
 from an author's intent mapping. Mark a materially unanswered or unsupported question unmet.
 Independently evaluate reasoning and evidence fidelity, indispensable reasoning, exact assumptions,
 quantifiers, units and scope, uncertainty near the affected findings, domain/audience fit,
@@ -127,6 +137,8 @@ def fit_packet(packet: dict[str, Any]) -> dict[str, Any]:
         "claim_register",
         "recorded_author_review_warnings",
         "recorded_validation_warnings",
+        "publication_requirement_reconciliation",
+        "editorial_overlap_warnings",
     ):
         rows = packet.get(field)
         if isinstance(rows, list):
@@ -144,6 +156,13 @@ def fit_packet(packet: dict[str, Any]) -> dict[str, Any]:
             else:
                 rows.pop()
             omitted[field] = omitted.get(field, 0) + 1
+    if isinstance(pdf, dict):
+        pdf["additional_pages_omitted"] = max(
+            0, int(pdf.get("page_count", 0)) - len(pdf.get("pages", []))
+        )
+    samples = packet.get("saved_research_excerpts")
+    if isinstance(samples, list):
+        packet["saved_sources_sampled"] = len(samples)
     if size() > MAX_SCORE_INPUT_BYTES:
         raise ProjectError(
             "Exact commissioned intent and mandatory evaluation context exceed the scoring bound; "
@@ -178,9 +197,7 @@ def assessment_result(
             and original.startswith(question.excerpt, start)
             and len(set(question.pages)) == len(question.pages)
             and all(page in available_pages for page in question.pages)
-            and (
-                question.status in {"evasive", "unverified"} or bool(question.pages)
-            )
+            and (question.status in {"background", "evasive", "unverified"} or bool(question.pages))
             and not any(
                 start < prior_end and prior_start < end
                 for prior_start, prior_end in covered.get(question.source_field, [])
@@ -192,15 +209,24 @@ def assessment_result(
             value["status"] = "unverified"
             warnings.append("Question assessment has an invalid, duplicate or unsampled locator.")
         questions.append(value)
-    if any(
-        isinstance(intent.get(field), str)
-        and intent[field].strip()
-        and field not in covered
-        for field in INTENT_FIELDS
-    ):
-        warnings.append("At least one nonblank commissioned field has no assessed material span.")
-    if not questions or len(questions) == MAX_QUESTION_ROWS:
-        warnings.append("Material-question coverage is absent or reached its bounded capacity.")
+    for field in INTENT_FIELDS:
+        original = intent.get(field, "")
+        if not isinstance(original, str):
+            continue
+        cursor = 0
+        unaccounted = 0
+        for start, end in sorted(covered.get(field, [])):
+            unaccounted += sum(not char.isspace() for char in original[cursor:start])
+            cursor = end
+        unaccounted += sum(not char.isspace() for char in original[cursor:])
+        if unaccounted:
+            warnings.append(
+                f"{field}: {unaccounted} non-whitespace characters were not assessed."
+            )
+    if not any(row["status"] != "background" for row in questions):
+        warnings.append("No material question was assessed.")
+    if len(questions) == MAX_QUESTION_ROWS:
+        warnings.append("Material-question coverage reached its bounded capacity.")
     checks = {field: getattr(judgment, field).model_dump() for field in CHECK_FIELDS}
     statuses = {row["status"] for row in questions}
     if {"evasive", "unsupported"} & statuses or any(
@@ -225,6 +251,7 @@ def assessment_result(
         "checks": checks,
         "locator_warnings": list(dict.fromkeys(warnings)),
         "guidance_status": packet.get("guidance_status", "not_recorded"),
+        "evaluation_budget_omissions": dict(packet.get("evaluation_budget_omissions", {})),
         "provisional": True,
     }
 
@@ -238,13 +265,19 @@ def valid_assessment(value: Any) -> bool:
         "checks",
         "locator_warnings",
         "guidance_status",
+        "evaluation_budget_omissions",
         "provisional",
     }:
         return False
     if (
-        value["disposition"] not in {"material_failure", "unverified", "useful_partial", "useful"}
+        value["disposition"] not in ("material_failure", "unverified", "useful_partial", "useful")
         or value["provisional"] is not True
         or not isinstance(value["guidance_status"], str)
+        or not isinstance(value["evaluation_budget_omissions"], dict)
+        or any(
+            not isinstance(key, str) or type(count) is not int or count < 1
+            for key, count in value["evaluation_budget_omissions"].items()
+        )
         or not isinstance(value["checks"], dict)
         or set(value["checks"]) != set(CHECK_FIELDS)
         or not isinstance(value["locator_warnings"], list)
@@ -266,7 +299,7 @@ def valid_assessment(value: Any) -> bool:
         getattr(parsed, field).status == "unmet" for field in CHECK_FIELDS
     )
     unknown = (
-        not parsed.questions
+        not any(row.status != "background" for row in parsed.questions)
         or bool(value["locator_warnings"])
         or "unverified" in statuses
         or any(getattr(parsed, field).status == "unverified" for field in CHECK_FIELDS)

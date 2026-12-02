@@ -36,7 +36,11 @@ def judgment() -> paper_scores.PaperJudgment:
 
 
 def project_judgment(
-    *, status: str = "unverified", check: str = "met", completeness: str = "partial"
+    *,
+    status: str = "unverified",
+    check: str = "met",
+    completeness: str = "partial",
+    problem: str = "Compare two methods.",
 ) -> paper_scores.ProjectPaperJudgment:
     value = judgment().model_dump()
     assessment: dict[str, Any] = {
@@ -52,7 +56,7 @@ def project_judgment(
             {
                 "source_field": "problem",
                 "start_offset": 0,
-                "excerpt": "Compare two methods.",
+                "excerpt": problem,
                 "status": status,
                 "pages": [1],
                 "explanation": "The sampled first page records the reader-facing treatment.",
@@ -500,17 +504,46 @@ def test_score_write_preserves_archived_paper_snapshot() -> None:
         assert papers.get_pdf(str(path), paper_id) == b"%PDF-score-archive"
 
 
+def _fixture_pdf(lines: list[str]) -> bytes:
+    """Minimal real one-page PDF with selectable, positioned ASCII manuscript text."""
+    stream = b"BT /F1 11 Tf 48 740 Td 16 TL\n"
+    for line in lines:
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream += f"({escaped}) Tj T*\n".encode("ascii")
+    stream += b"ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n"
+    pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    pdf += f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return pdf
+
+
 def test_native_reader_disposition_and_transfer() -> None:
-    """Real scoring route, immutable saved PDF, mocked existing provider only."""
+    """Real scoring route, distinct rendered PDF content, one mocked response per case."""
     from sigma import project_transfer
 
-    async def exercise(status: str, check: str, expected: str) -> None:
+    async def exercise(
+        kind: str, problem: str, lines: list[str], status: str, check: str, expected: str
+    ) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reader.sigma"
-            view = initialize_project(path, "Compare methods", "Compare two methods.")
+            view = initialize_project(path, "Reader assessment", problem, research_mode=kind)
             paper_id = "a" * 32
             snapshot, digest = papers._snapshot(str(path))
-            pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+            pdf = _fixture_pdf(lines)
             papers._save(
                 str(path),
                 {
@@ -520,7 +553,7 @@ def test_native_reader_disposition_and_transfer() -> None:
                     "created_at": "2026-11-01T00:00:00+00:00",
                     "snapshot_sha256": digest,
                     "snapshot": snapshot,
-                    "draft": {"title": "Saved comparison"},
+                    "draft": {"title": "Saved assessment"},
                     "generation": {},
                     "validation_warnings": [],
                 },
@@ -532,14 +565,20 @@ def test_native_reader_disposition_and_transfer() -> None:
                 nonlocal calls
                 calls += 1
                 packet = json.loads(
-                    papers._provider_input_text(value, kwargs["schema_name"], kwargs["max_input_bytes"])
+                    papers._provider_input_text(
+                        value, kwargs["schema_name"], kwargs["max_input_bytes"]
+                    )
                 )
-                assert packet["commissioned_intent"]["problem"] == "Compare two methods."
+                assert packet["commissioned_intent"]["problem"] == problem
+                assert packet["commissioned_intent"]["investigation_type"] == kind
                 assert packet["guidance_status"] == "not_recorded"
-                assert packet["pdf"]["pages"][0]["page"] == 1
+                assert packet["canonical_guide_compliance"] == "unverified"
+                page = packet["pdf"]["pages"][0]
+                assert page["page"] == 1
+                assert lines[0] in page["text"]
                 assert paper_acceptance.INSTRUCTIONS in kwargs["instructions"]
                 assert kwargs["schema_name"] == "sigma_paper_score_v4"
-                return project_judgment(status=status, check=check), "mock"
+                return project_judgment(status=status, check=check, problem=problem), "mock"
 
             auth = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
             with (
@@ -561,6 +600,7 @@ def test_native_reader_disposition_and_transfer() -> None:
                 )
                 assert score["editorial_assessment"]["disposition"] == expected
                 assert score["editorial_assessment"]["research_completeness"] == "partial"
+                assert score["weighted_total"] == 76
                 assert score["total"] == (69 if expected == "material_failure" else 76)
                 assert calls == 1
                 again = await paper_scores.score_paper(
@@ -576,18 +616,98 @@ def test_native_reader_disposition_and_transfer() -> None:
             assert papers.get_pdf(str(destination), paper_id) == pdf
 
     for case in (
-        ("evasive", "met", "material_failure"),
-        ("partial", "met", "useful_partial"),
-        ("unsupported", "met", "material_failure"),
-        ("direct", "unmet", "material_failure"),
-        ("direct", "met", "useful"),
-        ("unverified", "met", "unverified"),
+        (
+            "engineering",
+            "Compare two methods.",
+            ["Both methods were investigated.", "The process followed three stages."],
+            "evasive", "met", "material_failure",
+        ),
+        (
+            "engineering",
+            "Compare two methods.",
+            ["Method A is cheaper in the measured cases.", "Durability remains unmeasured."],
+            "partial", "met", "useful_partial",
+        ),
+        (
+            "biology",
+            "Does treatment increase growth?",
+            ["Treatment always increases growth.", "No experimental observations were made."],
+            "unsupported", "met", "material_failure",
+        ),
+        (
+            "physics",
+            "Report measurement uncertainty.",
+            ["The observed speed was 3 metres per second.", "No uncertainty is stated."],
+            "direct", "unmet", "material_failure",
+        ),
+        (
+            "mathematical",
+            "Prove that the sum of two even integers is even.",
+            ["Let a = 2m and b = 2n, for integers m and n.", "a + b = 2(m + n), hence even."],
+            "direct", "met", "useful",
+        ),
+        (
+            "default",
+            "Describe the appropriate reporting convention.",
+            ["The requested guidance was unavailable.", "No convention is claimed."],
+            "unverified", "met", "unverified",
+        ),
     ):
         asyncio.run(exercise(*case))
 
 
+def test_reader_locators_late_intent_and_budget() -> None:
+    """No complete disposition from omitted, fabricated, or duplicate locators."""
+    original = "Compare two methods. Also report the cost."
+    packet: dict[str, Any] = {
+        "commissioned_intent": {"problem": original},
+        "pdf": {"page_count": 1, "pages": [{"page": 1, "text": "Comparison."}]},
+    }
+    result = project_judgment(status="direct").reader_assessment
+    assert paper_acceptance.assessment_result(result, packet)["disposition"] == "unverified"
+    value = result.model_dump()
+    value["questions"][0]["excerpt"] = original
+    value["questions"][0]["pages"] = [9]
+    invalid = paper_acceptance.ReaderAssessment.model_validate(value)
+    assert paper_acceptance.assessment_result(invalid, packet)["disposition"] == "unverified"
+    value["questions"][0]["pages"] = [1]
+    value["questions"].append(dict(value["questions"][0]))
+    duplicate = paper_acceptance.ReaderAssessment.model_validate(value)
+    assert paper_acceptance.assessment_result(duplicate, packet)["disposition"] == "unverified"
+    value["questions"].pop()
+    score = paper_scores._make_project_score(
+        paper_scores.ProjectPaperJudgment.model_validate(
+            {**judgment().model_dump(), "reader_assessment": value}
+        ),
+        "a" * 64,
+        packet,
+    )
+    assert score["editorial_assessment"]["disposition"] == "useful"
+    tampered = copy.deepcopy(score)
+    tampered["editorial_assessment"]["questions"][0]["status"] = "unsupported"
+    assert paper_scores.validate_score(tampered, "a" * 64) is None
+
+    long_intent = "a" * 19_000 + "late material question"
+    oversized: dict[str, Any] = {
+        "commissioned_intent": {"problem": long_intent},
+        "saved_research_excerpts": [{"text": "x" * 40_000} for _ in range(6)],
+        "pdf": {"page_count": 1, "pages": [{"page": 1, "text": "evidence"}]},
+    }
+    fitted = paper_acceptance.fit_packet(oversized)
+    assert fitted["commissioned_intent"]["problem"] == long_intent
+    assert fitted["evaluation_budget_omissions"]["saved_research_excerpts"] > 0
+    assert len(papers._provider_input_text(fitted, "sigma_paper_score_v4", 180_000)) <= 180_000
+    try:
+        paper_acceptance.fit_packet({"commissioned_intent": {"problem": "é" * 100_000}})
+    except ProjectError as exc:
+        assert "remains unverified" in str(exc)
+    else:
+        raise AssertionError("Mandatory intent was silently truncated")
+
+
 def main() -> None:
     test_native_reader_disposition_and_transfer()
+    test_reader_locators_late_intent_and_budget()
     test_scoring_weights_and_normalized_total()
     test_score_bounds_and_best_known_only()
     test_score_persists_per_version_and_deleted_highest_falls_back()
