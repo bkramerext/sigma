@@ -138,8 +138,13 @@ async def handler(request):
             },
         )
     body = json.loads(request.content)
-    context = json.loads(body["input"])
     schema_name = body["text"]["format"]["name"]
+    if schema_name in {"research_investigator", "research_skeptic"}:
+        from sigma.context_optimization.wire_context import decode_context
+
+        context = decode_context(body["input"])
+    else:
+        context = json.loads(body["input"])
     progress_delay = float(os.environ.get("SIGMA_PAPER_PROGRESS_FIXTURE_DELAY", "0"))
     if progress_delay > 0 and schema_name in {
         "sigma_paper_evidence_batch",
