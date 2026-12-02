@@ -1708,9 +1708,7 @@ def _json(value: Any) -> bytes:
         raise ProjectError("Could not serialize the research snapshot") from exc
 
 
-def _paper_source_material(
-    path: str, sessions: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+def _paper_source_material(path: str, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep selected pointers distinct from historical, exact source versions."""
     from sigma import (
         project_evidence,
