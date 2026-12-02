@@ -286,3 +286,8 @@ PURPLE: Independent bounded review of C's detached combined publication candidat
 
 MESSAGE 070 — ACTIVE / STRICT REPLAY DIAGNOSTIC
 PURPLE: diagnose actual #1111 Part3 143716866465 and Part5 143716865963 same outcome.metrics.operational[7].value strict replay failures. Trace exact named metric, receipt provenance and why repeated actual execution differs; distinguish genuine operational measurement vs replay semantics. Provide concrete corrective contract and narrow native regression to M/O; no edits pending agreement, no omission or weakening strict equality, no duplicate codec work. Actual logs and source required. Poke is wake-up only.
+
+
+
+MESSAGE 071 — ACTIVE / STRICT REPLAY CORRECTION
+PURPLE: M explicitly accepts P070 diagnosis and requests implementation. Own only tests/provider_replay.py, detached exact current M candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 or agreed base. Patch actual pipeline perf_counter at fixture measurement source with independent thread-local start/end ticks (v3 encoder now runs worker threads), deterministic exact persisted duration per audited attempt, retain full strict request/outcome equality. Include drift control with different elapsed lexical lengths proving actual saved storage metric and strict equality reject; preserve existing provider timing negative. No production metric removal, global clock patch, disabled compression or scope widening. Coordinate M, report exact one-file detached handoff promptly. I/B independent review; M sole integrator. Poke is wake-up only.
