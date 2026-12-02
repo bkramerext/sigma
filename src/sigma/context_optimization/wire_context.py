@@ -49,7 +49,7 @@ def prepare_input(
 ) -> tuple[str, dict[str, Any]]:
     # Token counting is only requested for actual attempt preparation, not
     # ordinary preliminary quotes. Actual admission always uses the saved wire.
-    counter = counter_for_model(model) if measure else None
+    counter = counter_for_model(model) if measure and config.enabled else None
     if config.version == 3:
         result = pipeline.prepare(
             original, counter.count if counter else None, measure=measure and config.enabled,
