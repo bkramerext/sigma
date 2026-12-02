@@ -43,8 +43,10 @@ def check_parallel_probe() -> None:
                 (
                     sys.executable,
                     "-c",
-                    "import os; print(os.environ['SIGMA_STATE_DIR']); "
-                    "assert 'OPENAI_API_KEY' not in os.environ",
+                    (
+                        "import os; print(os.environ['SIGMA_STATE_DIR']); "
+                        "assert 'OPENAI_API_KEY' not in os.environ"
+                    ),
                 ),
             ),
             Job(3, (str(root / "missing-command"),)),

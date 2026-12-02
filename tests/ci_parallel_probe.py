@@ -294,7 +294,7 @@ def collect_cases(suite: str) -> list[unittest.TestCase]:
             elif isinstance(item, unittest.TestCase):
                 cases.append(item)
             else:
-                raise ValueError("unsupported test node")
+                raise TypeError("unsupported test node")
         return cases
 
     loader = unittest.TestLoader()
@@ -324,9 +324,11 @@ def run_cases(suite: str, selected: str | None) -> int:
             actual_ids.append(test.id())
             super().startTest(test)
 
-    result = unittest.TextTestRunner(verbosity=2, resultclass=RecordingResult).run(
-        unittest.TestSuite(cases)
-    )
+    class RecordingRunner(unittest.TextTestRunner):
+        def _makeResult(self) -> RecordingResult:
+            return RecordingResult(self.stream, self.descriptions, self.verbosity)
+
+    result = RecordingRunner(verbosity=2).run(unittest.TestSuite(cases))
     print(
         "SIGMA_PROBE_CASES "
         + json.dumps(
