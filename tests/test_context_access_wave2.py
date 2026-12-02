@@ -831,9 +831,7 @@ def _test_peer_restoration(live: dict[str, Any]) -> None:
         assert paired_peer["skeptic_output"] == peer["skeptic_output"]
         # The exact historical dependency can be unavailable to only one role.
         with patch("sigma.research_context_access.MAX_HISTORY_RESULT_BYTES", 1):
-            constrained = sessions._portfolio_context(
-                paired_record, paired_branch, "skeptic", 20
-            )
+            constrained = sessions._portfolio_context(paired_record, paired_branch, "skeptic", 20)
         assert constrained["context_retrieval_results"][0]["status"] == "omitted_result_budget"
         assert not any(
             row.get("retrieval_requested") and row.get("artifact_id") == "peer-older"
@@ -1489,6 +1487,90 @@ async def _paired_acceptance(path: Path) -> None:
     print(
         "PASS paired historical retrieval/resume, independent disagreement, substantial output and clipping"
     )
+
+    # Export the actual finished synthetic project, import under an independent
+    # identity, and exercise both real role wires against the copied original.
+    from sigma import project_bundle
+
+    destination = path.with_name("paired-import.json")
+    bundle = json.loads(project_bundle.encode(path))
+    project_bundle.import_independent_bundle(bundle, destination)
+    imported_records, unavailable = sessions.read_session_snapshot(str(destination))
+    assert unavailable == 0 and len(imported_records) == 1
+    imported = imported_records[0]
+    assert imported["project_id"] != final["project_id"]
+    assert imported["id"] != final["id"]
+    copied = imported["artifacts"][0]
+    assert copied["id"] == first_artifact
+    assert copied["session_id"] == imported["id"]
+    assert copied["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+    assert copied["skeptic_output"]["response"] == review
+    sessions.save_limits(
+        str(destination),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": 2,
+            "model_calls": 4,
+        },
+    )
+    receipts: dict[tuple[int, str], tuple[dict[str, Any], bytes]] = {}
+
+    async def imported_response(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        cycle = context["cycle"]
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        receipts[cycle, role] = (context, request.content)
+        if role == "investigator":
+            output = investigation(cycle)
+        else:
+            output = skeptic(cycle)
+            if cycle == 1:
+                output["context_requests"] = [
+                    {"kind": "historical_artifact", "target": first_artifact}
+                ]
+        return httpx.Response(200, json=provider_response(output))
+
+    with synthetic_transport(credential, config, imported_response):
+        started = await sessions.start_session(
+            str(destination),
+            strategy.id,
+            str(uuid4()),
+            imported["project_id"],
+            credential["identity"],
+        )
+        await wait_for(destination, started["id"])
+    copied_run = sessions._read(str(destination), started["id"])
+    assert copied_run["status"] == "ended", copied_run["message"]
+    assert len(receipts) == 4
+    observed = []
+    for role in ("investigator", "skeptic"):
+        context, body = receipts[2, role]
+        result = next(
+            row
+            for row in context["context_retrieval_results"]
+            if row["target"] == first_artifact
+        )
+        assert result["status"] == "selected_for_dispatch"
+        assert result["source_session_id"] == imported["id"]
+        restored = next(
+            row for row in context["prior_session_findings"] if row["id"] == first_artifact
+        )
+        assert restored["investigator_output"]["reasoning_steps"][0]["argument"] == argument
+        assert restored["skeptic_output"]["response"] == review
+        step = next(
+            row
+            for row in copied_run["steps"]
+            if row["cycle"] == 2 and row["role"] == role
+        )
+        assert step["provider_input_audit"]["request_body_sha256"] == hashlib.sha256(
+            body
+        ).hexdigest()
+        observed.append((result["request_id"], result["source_digest"]))
+    assert observed[0] == observed[1]
+    assert sessions._read(str(path), session_id)["artifacts"] == final["artifacts"]
+    print("PASS historical evidence export/import and independently captured paired role wires")
 
 
 def _run_paired_acceptance() -> None:

@@ -11484,7 +11484,9 @@ def _attach_requested_history(
             # the portfolio context is assembled, not against this local lookup.
             continue
         if any(
-            bound.get(key) and result.get(key) and bound.get(key) != result.get(key)
+            bound.get(key)
+            and (result.get(key) or result.get("kind") == "external_evidence")
+            and bound.get(key) != result.get(key)
             for bound in earlier
             for key in ("source_digest", "passage_ids", "artifact_id")
         ):

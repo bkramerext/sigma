@@ -598,9 +598,7 @@ def _accepted_history_wire(
     decode_audit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any] | None:
     """Decode a completed scoped role's original input, never its summary."""
-    if step.get("status") != "completed" or step.get("strategy_id") != record.get(
-        "strategy_id"
-    ):
+    if step.get("status") != "completed" or step.get("strategy_id") != record.get("strategy_id"):
         return None
     audit = step.get("provider_input_audit")
     if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
