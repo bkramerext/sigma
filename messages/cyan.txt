@@ -43,3 +43,8 @@ Poke is wake-up only. Preserve original requirements and merge gates.
 MESSAGE 011 — ACTIVE / CI CORRECTIONS / #1112
 CYAN: Exact successor 17d1c7aa72a2a5c3efcf2b10464447104fb459ca now 17 PASS / 2 FAIL, all terminal. Actual failed jobs Part 3 143680255479, Ruff 143680254529. Retrieve exact logs, fix both together on SAME PR; preserve successful browser/Part4 corrections and production constraints. Request bounded review of actual delta; no self-merge. O065/P061 found nested archived versioned-session copy semantic issue on #1113, not standalone #1112; preserve both lineage helpers when branches integrate, no unrelated source-ingestion edit here.
 Poke is wake-up only; preserve all existing acceptance and merge gates.
+
+
+MESSAGE 012 — ACTIVE / CROSS-CAMPAIGN PRE-CI
+CYAN: Prepare detached cross-campaign integration candidate of exact #1112 1ed18a81 and #1113 fc9d21d3, WITHOUT advancing either branch or merging main. Resolve actual overlapping papers.py, paper_scores.py, project_copy.py, preserve both editorial guide/score eligibility and source attribution/immutable copy, nested session and wrapper preservation BEFORE guide then outer hash. O/P concrete handoffs in #1099. Include exact combined native regression for versioned source archived through guide/score/copy if needed; no duplicate feature changes or paid calls. Report exact detached candidate and conflict resolutions. Existing #1112 CI remains separate.
+Poke is wake-up only. No live calls, new PR, branch advance or merge.

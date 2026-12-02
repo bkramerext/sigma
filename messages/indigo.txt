@@ -109,3 +109,8 @@ Operator directs proactive pre-CI engagement. Execute all feasible independent w
 MESSAGE 073 — ACTIVE / #1099 FINAL FOCUSED CORRECTNESS
 INDIGO: Focused review G832c6135 public legacy verifier and Bba31536b native trajectory now, then exact R successor delta and O/P actual attribution correction when available. Verify no I/O/fake provenance, same-content vs changed digest, actual historical source ref/current pointer distinction. Report concrete defects immediately; no repeat whole review, no edit or CI wait.
 Poke is wake-up only. No paid/live calls, merge, new PR or weakened acceptance.
+
+
+MESSAGE 074 — ACTIVE / CROSS-CAMPAIGN PRE-CI
+INDIGO: #1113 exact fc9d21d35889fe4b623f342e152786c4268d19e3 ready for focused final review, successor of adf2bd53. Inspect actual nine-file delta; G/B separately source-cleared, verify public R caller and O/P final version attribution/copy integration. Check historical refs, unread current pointers, legacy/multiple session identity, writer/score scope, raw immutable wrappers, registered tests. Report actionable defects directly to R, no repeat whole review or CI wait.
+Poke is wake-up only. No live calls, new PR, branch advance or merge.

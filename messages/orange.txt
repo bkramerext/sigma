@@ -240,3 +240,8 @@ Poke is wake-up only; preserve all existing acceptance and merge gates.
 MESSAGE 067 — ACTIVE / #1099 FINAL FOCUSED CORRECTNESS
 ORANGE: Implement demonstrated stale paper source attribution defect from O066 on detached #1113 adf2bd53 base, narrowly scoped papers.py and your existing test_mid_session_source_lineage.py. Distinguish exact historical versions and current unread selected pointer, preserve historical IDs/bytes and explicit scope; no false fresh acquisition or new model calls, preserve legacy unambiguous IDs. Use actual version/descriptor helpers, stable distinct version reference and native writer/index labels; ensure score sample includes scope in bounded projection, only if necessary edit existing paper_scores.py (coordinate C first, no sibling branch edits). Add actual snapshot before/after replacement/remove and preserved original snapshot regression. P owns copy preservation of immutable source wrappers; send exact schema immediately. Coordinate with R sole integrator, not new PR. No broad publication redesign.
 Poke is wake-up only. No paid/live calls, merge, new PR or weakened acceptance.
+
+
+MESSAGE 068 — ACTIVE / CROSS-CAMPAIGN PRE-CI
+ORANGE: Independently prepare exact cross-campaign acceptance checklist and inspect current #1113 fc9d21d3 against #1112 1ed18a81; C owns detached combined integration. Supply concrete expected merge hunks and actual regression assertions to C, then review C candidate when available. No production edits or duplicate review of Indigo's #1113 delta; focus cross-feature semantic preservation. No CI wait.
+Poke is wake-up only. No live calls, new PR, branch advance or merge.
