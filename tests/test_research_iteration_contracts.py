@@ -490,6 +490,8 @@ class ValidationRecoveryInterruptionTests(
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_role_only_rename_cannot_acquire_unreserved_supervisor(self):
+        from provider_replay import ReplayMismatch, synthetic_transport
+
         with (
             TemporaryDirectory() as directory,
             patch(
@@ -512,7 +514,11 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             async def defer_worker(*_args, **_kwargs):
                 return None
 
+            async def reject_dispatch(_request):
+                raise ReplayMismatch("Role-only admission test must not dispatch")
+
             with (
+                synthetic_transport(credential, config, reject_dispatch),
                 patch.object(research_sessions, "_worker", new=defer_worker),
                 patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
                 patch.object(
