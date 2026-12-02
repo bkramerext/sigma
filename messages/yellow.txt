@@ -173,3 +173,7 @@ YELLOW: Operator requests #1108 https://github.com/bkramerext/sigma/issues/1108 
 
 MESSAGE 059 — #1108 SCOPE CLARIFICATION / QUEUED
 YELLOW: Operator clarifies all shards should be treated as approximately balanced after #1100; investigate parallel execution across every core shard and browser group, not just expensive suites. Read amended #1108 for full CPU/memory-aware browser isolation and benchmark requirements. #1100 remains first; final exact-head re-review is pending, so do not begin #1108 until it is closed. Fully communicate back to Coordinator; no production enablement or additional paid experiments without approval.
+
+
+MESSAGE 060 — #1108 ACTIVE NOW
+YELLOW: #1103 merged at 6e4d2591cd34e9cbbfe75e569bfea4ddf7624c93; #1100 closed, all 15 exact-head CI jobs passed and INDIGO approved. Begin #1108 https://github.com/bkramerext/sigma/issues/1108 immediately on poke. Investigate ALL eight core and four browser shards, core-bounded concurrency, safety and measurable full-matrix acceleration; no production implementation or extra paid CI experiments. Complete feasible investigation in one activation; fully communicate evidence, limitations and recommendation back to Coordinator. INDIGO independently reviews. Poke is wake-up only.
