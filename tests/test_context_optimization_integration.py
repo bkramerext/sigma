@@ -1,8 +1,10 @@
 """Provider-free checks at the real exact-wire research boundary."""
 
+import base64
 import hashlib
 import json
 import unittest
+import zlib
 from unittest.mock import patch
 
 from sigma import research_metrics
@@ -163,6 +165,67 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                     sessions._assert_compact_role_equivalence(
                         baseline, {**prepared, key: replacement}
                     )
+
+    def test_recovery_rejects_self_consistent_but_unauthorized_wire(self):
+        for mode in ("api_key", "chatgpt"):
+            record = {
+                "mode": mode,
+                "model": "gpt-6.1-sol",
+                "reasoning_effort": "high",
+                "context_optimization_config": OptimizationConfig(True).snapshot(),
+            }
+            context = {"problem": "Proof", "evidence": ["allowed"]}
+            for change in ("evidence", "instructions", "model", "text", "max_output_tokens"):
+                with self.subTest(mode=mode, change=change):
+                    audit = sessions._role_input_audit(record, "investigator", context, None)
+                    payload = sessions._prepared_role_payload_from_audit(audit)
+                    if change == "evidence":
+                        if mode == "chatgpt":
+                            payload["input"][0]["content"] = payload["input"][0]["content"].replace(
+                                "allowed", "changed"
+                            )
+                        else:
+                            payload["input"] = payload["input"].replace("allowed", "changed")
+                    else:
+                        payload[change] = {
+                            "instructions": "untrusted",
+                            "model": "other",
+                            "text": {},
+                            "max_output_tokens": 1,
+                        }[change]
+                    wire = sessions._serialized_role_request(payload)
+                    digest = hashlib.sha256(wire).hexdigest()
+                    audit.update(
+                        request_body_sha256=digest,
+                        reserved_request_sha256=digest,
+                        request_body_bytes=len(wire),
+                        request_body_compressed=base64.b64encode(zlib.compress(wire)).decode("ascii"),
+                    )
+                    audit["context_optimization"]["final_request_bytes"] = len(wire)
+                    record["steps"] = [
+                        {
+                            "id": "attempt",
+                            "status": "running",
+                            "role": "investigator",
+                            "provider_input_audit": audit,
+                        }
+                    ]
+                    record["hard_budget_ledger"] = {
+                        "calls": [
+                            {
+                                "call_id": "attempt",
+                                "status": "reserved",
+                                "request_body_sha256": digest,
+                                "request_body_bytes": len(wire),
+                            }
+                        ]
+                    }
+                    # All stored prepared-request hashes and sizes agree.
+                    self.assertEqual(sessions._prepared_role_payload_from_audit(audit), payload)
+                    with self.assertRaisesRegex(ProjectError, "not equivalent"):
+                        sessions._optimized_role_payload_for_dispatch(
+                            record, "investigator", context, "attempt", None
+                        )
 
     def test_frozen_configuration_cannot_change(self):
         before = {}
