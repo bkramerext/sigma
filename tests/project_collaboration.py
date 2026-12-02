@@ -678,6 +678,38 @@ class CollaborationTests(TestCase):
         finally:
             shared.release_lease(self.path, token)
 
+    def test_source_descriptor_reads_before_paper_reservation_without_write_authority(self) -> None:
+        """Fresh preflight may read imported identity, not write a checkpoint."""
+        from sigma import papers, research_supplied_evidence
+        from sigma.projects import project_read_lock, project_write_lock
+
+        entry = {"id": "uploaded-link:" + "a" * 32, "url": "https://example.org/source"}
+        run_id = uuid4().hex
+        with (
+            papers.paper_run_scope(run_id),
+            patch.object(research_supplied_evidence, "_imported_payload", return_value=None),
+        ):
+            # The native guard used to reject this read: no reservation yet.
+            with self.assertRaisesRegex(ProjectError, "another executor"):
+                with project_write_lock(self.path, advance_revision=False):
+                    pass
+            with project_read_lock(self.path):
+                self.assertEqual(
+                    research_supplied_evidence.source_descriptor(self.path, entry),
+                    {**entry, "import_sha256": None},
+                )
+                # Reentrant file access must never grant write authority.
+                with self.assertRaisesRegex(ProjectError, "another executor"):
+                    with project_write_lock(self.path):
+                        pass
+        with shared._db() as db:
+            self.assertIsNone(
+                db.execute(
+                    "SELECT 1 FROM shared_run_reservations WHERE path=? AND run_id=?",
+                    (self.path, run_id),
+                ).fetchone()
+            )
+
     def test_authored_project_edit_is_independent_of_active_paper_lease(self) -> None:
         """Human description edits serialize briefly but need not stop research."""
         token = shared.acquire_lease(self.path, "Paper generation")

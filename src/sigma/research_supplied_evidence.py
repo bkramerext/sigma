@@ -29,7 +29,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from uuid import UUID
 
 from sigma import project_evidence, research_reference_content, research_source_quality
-from sigma.projects import inspect_project, project_path, project_write_lock
+from sigma.projects import inspect_project, project_path, project_read_lock, project_write_lock
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
     acquisition_decision,
@@ -502,7 +502,7 @@ def source_descriptor(path: str, entry: dict) -> dict:
     """
     descriptor = _descriptor_from_entry(entry)
     if "url" in descriptor:
-        with project_write_lock(path, advance_revision=False):
+        with project_read_lock(path):
             imported = _imported_payload(path, descriptor["url"])
         descriptor["import_sha256"] = (
             hashlib.sha256(imported[0][0]).hexdigest() if imported is not None else None

@@ -1845,6 +1845,9 @@ def _paper_source_material(path: str, sessions: list[dict[str, Any]]) -> list[di
             entry["id"]: (entry, research_supplied_evidence.source_descriptor(path, entry))
             for entry in current
         }
+    except ProjectError:
+        # Authorization and storage errors are not malformed source metadata.
+        raise
     except ValueError as exc:
         # Do not expose untrusted source text or repair integrity by silently
         # dropping the selection. Explicit imports must still verify.

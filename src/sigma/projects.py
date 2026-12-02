@@ -293,17 +293,9 @@ def _file_lock_owner() -> tuple[int, int | None]:
 
 
 @contextmanager
-def project_write_lock(
-    value: str | Path, *, advance_revision: bool = True, allow_project_edit: bool = False
-):
-    """Serialize per-project writes before acquiring the global SQLite writer.
-
-    Nested checkpoints in one task reuse the lock; child tasks and worker
-    threads cannot inherit permission to bypass a held file lock.
-    """
+def _project_file_lock(value: str | Path):
+    """Serialize file access without granting authority to mutate project state."""
     path = project_path(value)
-    from sigma import project_collaboration
-
     held = _PROJECT_FILE_LOCK.get()
     if (
         held is not None
@@ -311,10 +303,7 @@ def project_write_lock(
         and held.path == str(path)
         and held.owner == _file_lock_owner()
     ):
-        with project_collaboration.write_guard(
-            str(path), advance_revision=advance_revision, allow_project_edit=allow_project_edit
-        ):
-            yield path
+        yield path
         return
 
     lock_path = (
@@ -331,18 +320,43 @@ def project_write_lock(
             state = _HeldFileLock(str(path), _file_lock_owner())
             token = _PROJECT_FILE_LOCK.set(state)
             try:
-                with project_collaboration.write_guard(
-                    str(path),
-                    advance_revision=advance_revision,
-                    allow_project_edit=allow_project_edit,
-                ):
-                    yield path
+                yield path
             finally:
                 state.active = False
                 _PROJECT_FILE_LOCK.reset(token)
                 fcntl.flock(lock, fcntl.LOCK_UN)
     except OSError as exc:
         raise ProjectError(f"Cannot lock project state: {exc}") from exc
+
+
+@contextmanager
+def project_read_lock(value: str | Path):
+    """Read a consistent file snapshot with path authorization, not a write lease.
+
+    Readers synchronize with import publication and rollback on the same file
+    mutex. A fresh Paper preflight has no reserved execution to authorize a
+    write. Any actual mutation still requires project_write_lock.
+    """
+    with _project_file_lock(value) as path:
+        yield path
+
+
+@contextmanager
+def project_write_lock(
+    value: str | Path, *, advance_revision: bool = True, allow_project_edit: bool = False
+):
+    """Serialize per-project writes before acquiring the global SQLite writer.
+
+    Nested checkpoints in one task reuse the lock; child tasks and worker
+    threads cannot inherit permission to bypass a held file lock.
+    """
+    from sigma import project_collaboration
+
+    with _project_file_lock(value) as path:
+        with project_collaboration.write_guard(
+            str(path), advance_revision=advance_revision, allow_project_edit=allow_project_edit
+        ):
+            yield path
 
 
 def _timestamp(value: Any) -> datetime:
