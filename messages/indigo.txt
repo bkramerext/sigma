@@ -152,3 +152,8 @@ OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test 
 MESSAGE 079 — ACTIVE / CI DELIVERY
 INDIGO: prioritize bounded #1112 12391174 formatting-only exact delta review now, then #1113 actual corrections as handoffs arrive; independently verify registration inventory guard and corrupt bounded denial not weakened. #1106 merged. Shelved runner no review. #1107/O current CI pending; check exact review tree identity after trigger.
 Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
+
+
+MESSAGE 080 — ACTIVE / CI DELIVERY
+INDIGO: All #1113 correction handoffs available: B314d42ea, G a49991d8, O f9ea39a8, P0f9b81f7. Review actual bounded deltas now, especially fixture DNS restriction, exact portable parsed-record equality vs byte persistence, valid native project fixture and reduced-limit refusal. R d3a8c7dc already cleared. Review final combined exact successor on same PR; send actionable defects immediately. No duplicate full review or edits.
+Poke is wake-up only. No live calls, gate weakening or self-merge.

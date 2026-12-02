@@ -86,3 +86,8 @@ OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test 
 MESSAGE 017 — ACTIVE / CI DELIVERY
 CYAN: #1112 12391174 CI queued/running, Ruff passed. Continue exact-head follow-through. Verify combined publication/source attribution candidate against incoming actual SM fixes only after R publishes, no speculative changes. No duplicate trigger.
 Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
+
+
+MESSAGE 018 — ACTIVE / CI DELIVERY
+CYAN: #1112 exact 12391174 latest 9 success, 1 fail (Part2 job 143709742324), 8 queued/running. Read actual Part2 log now and diagnose; prepare correction detached only if demonstrated, continue monitoring complete terminal failure set before single push. Preserve Part3 fix and exact scoring/guide/lineage gates. Green assigned independent Part2 diagnostic assistance; no speculative changes.
+Poke is wake-up only. No live calls, gate weakening or self-merge.
