@@ -400,6 +400,62 @@ def discover_alternatives(path: str, url: str) -> dict:
     return {"status": "candidates" if candidates else "no_candidates", "candidates": candidates}
 
 
+def _source_import_metadata(raw: Any, retrieved_at: Any) -> dict:
+    """Restore only bounded provenance fields, never canonical evidence."""
+    metadata = {}
+    if retrieved_at is None or (
+        isinstance(retrieved_at, str) and len(retrieved_at) <= 100
+    ):
+        metadata["retrieved_at"] = retrieved_at
+    requested_url = raw.get("requested_url") if isinstance(raw, dict) else None
+    if (
+        isinstance(requested_url, str)
+        and 0 < len(requested_url) <= 2048
+        and not any(ord(char) < 32 for char in requested_url)
+    ):
+        metadata["requested_url"] = requested_url
+    return metadata
+
+
+def _read_frozen_link(
+    path: str, snapshot: str, url: str
+) -> tuple[tuple[bytes, str, str], dict] | None:
+    """Read a coherent pair under the caller's project lock; fail closed."""
+    metadata = project_evidence._read(path, snapshot + ".json")
+    binary = project_evidence._read(path, snapshot + ".bin")
+    if metadata is None and binary is None:
+        return None
+    try:
+        if metadata is None or binary is None:
+            raise ValueError("incomplete_source_snapshot")
+        saved = json.loads(metadata)
+        if (
+            saved["url"] != url
+            or len(binary) > MAX_REMOTE_BYTES
+            or saved["sha256"] != hashlib.sha256(binary).hexdigest()
+            or saved["content_type"] not in _SUPPORTED_MEDIA_TYPES
+            or not isinstance(saved["resolved_url"], str)
+            or not saved["resolved_url"]
+        ):
+            raise ValueError("invalid_source_snapshot")
+        return (binary, saved["content_type"], saved["resolved_url"]), _source_import_metadata(
+            saved.get("import_metadata"), saved.get("retrieved_at")
+        )
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("source_snapshot_integrity_failed") from exc
+
+
+def _frozen_link_failure(entry: dict, exc: Exception) -> dict:
+    return {
+        **entry,
+        "status": "unavailable",
+        "retrieval_status": "unavailable",
+        "extraction_quality": research_source_quality.assess_extraction(None),
+        "reason": str(exc)[:160] or type(exc).__name__,
+        "excerpt": "",
+    }
+
+
 def compile_entry(
     path: str,
     entry: dict,
@@ -461,41 +517,12 @@ def compile_entry(
                 return {**entry, "status": "unavailable", "reason": "invalid_source_identity"}
             snapshot = f"artifacts/source_material/snapshots/{session_id}/{source_id}"
             try:
-                metadata = project_evidence._read(path, snapshot + ".json")
-                binary = project_evidence._read(path, snapshot + ".bin")
-            except (ValueError, OSError) as exc:
-                return {**entry, "status": "unavailable", "reason": str(exc)[:160]}
-            if metadata is not None or binary is not None:
-                # A damaged frozen snapshot is not a cache miss. Never replace
-                # historical evidence with a new network response on recovery.
-                try:
-                    if metadata is None or binary is None:
-                        raise ValueError("incomplete_source_snapshot")
-                    saved = json.loads(metadata)
-                    if (
-                        saved["url"] != entry["url"]
-                        or len(binary) > MAX_REMOTE_BYTES
-                        or saved["sha256"] != hashlib.sha256(binary).hexdigest()
-                        or saved["content_type"] not in _SUPPORTED_MEDIA_TYPES
-                        or not isinstance(saved["resolved_url"], str)
-                        or not saved["resolved_url"]
-                    ):
-                        raise ValueError("invalid_source_snapshot")
-                    fetched = (binary, saved["content_type"], saved["resolved_url"])
-                    import_metadata = {
-                        **saved.get("import_metadata", {}),
-                        # Old snapshots have no reliable retrieval timestamp.
-                        "retrieved_at": saved.get("retrieved_at"),
-                    }
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    return {
-                        **entry,
-                        "status": "unavailable",
-                        "retrieval_status": "unavailable",
-                        "extraction_quality": research_source_quality.assess_extraction(None),
-                        "reason": "source_snapshot_integrity_failed",
-                        "excerpt": "",
-                    }
+                with project_write_lock(path, advance_revision=False):
+                    frozen = _read_frozen_link(path, snapshot, entry["url"])
+                if frozen is not None:
+                    fetched, import_metadata = frozen
+            except (ValueError, OSError, project_evidence.ProjectError) as exc:
+                return _frozen_link_failure(entry, exc)
             if fetched is None:
                 try:
                     imported = _imported_payload(path, entry["url"])
@@ -531,7 +558,46 @@ def compile_entry(
                     "extraction_quality": research_source_quality.assess_extraction(None),
                     "reason": str(exc)[:160] or type(exc).__name__,
                 }
+        if import_metadata:
+            import_metadata = _source_import_metadata(
+                import_metadata, import_metadata.get("retrieved_at")
+            )
         result = read_link(entry["url"], fetched)
+        if result["status"] == "retrieved" and import_metadata:
+            result.update(import_metadata)
+        if new_fetch and snapshot is not None:
+            assert fetched is not None
+            binary, content_type, resolved = fetched
+            try:
+                with project_write_lock(path):
+                    # First committed snapshot wins. Do not publish or dispatch
+                    # different bytes if another compiler committed during I/O.
+                    frozen = _read_frozen_link(path, snapshot, entry["url"])
+                    if frozen is None and result["status"] == "retrieved":
+                        project_evidence._write(
+                            path,
+                            {
+                                snapshot + ".bin": binary,
+                                snapshot + ".json": json.dumps(
+                                    {
+                                        "url": entry["url"],
+                                        "resolved_url": resolved,
+                                        "content_type": content_type,
+                                        "sha256": hashlib.sha256(binary).hexdigest(),
+                                        "import_metadata": import_metadata,
+                                        "retrieved_at": result["retrieved_at"],
+                                    },
+                                    sort_keys=True,
+                                ).encode(),
+                            },
+                        )
+                if frozen is not None:
+                    fetched, import_metadata = frozen
+                    result = read_link(entry["url"], fetched)
+                    if result["status"] == "retrieved":
+                        result.update(import_metadata)
+            except (ValueError, OSError, project_evidence.ProjectError) as exc:
+                return _frozen_link_failure(entry, exc)
         if (
             session_id is not None
             and port is not None
@@ -546,32 +612,6 @@ def compile_entry(
             )
             if alternatives is not None:
                 result["approved_alternative_discovery"] = alternatives
-        if result["status"] == "retrieved" and import_metadata:
-            result.update(import_metadata)
-        if new_fetch and result["status"] == "retrieved" and snapshot is not None:
-            assert fetched is not None
-            binary, content_type, resolved = fetched
-            try:
-                with project_write_lock(path):
-                    project_evidence._write(
-                        path,
-                        {
-                            snapshot + ".bin": binary,
-                            snapshot + ".json": json.dumps(
-                                {
-                                    "url": entry["url"],
-                                    "resolved_url": resolved,
-                                    "content_type": content_type,
-                                    "sha256": hashlib.sha256(binary).hexdigest(),
-                                    "import_metadata": import_metadata,
-                                    "retrieved_at": result["retrieved_at"],
-                                },
-                                sort_keys=True,
-                            ).encode(),
-                        },
-                    )
-            except (ValueError, OSError) as exc:
-                result = {**result, "status": "unavailable", "reason": str(exc)[:160]}
         return {
             **entry,
             **result,

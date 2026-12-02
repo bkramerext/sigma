@@ -648,6 +648,20 @@ def check_robust_link_retrieval() -> None:
         assert fetch.call_count == 3
         assert sleep.call_count == 2
 
+    with (
+        patch.object(
+            research_supplied_evidence,
+            "_fetch_url_once",
+            side_effect=ValueError("incomplete_http_document"),
+        ) as fetch,
+        patch.object(research_supplied_evidence.time, "sleep") as sleep,
+    ):
+        failed = research_supplied_evidence.read_link(url)
+        assert failed["status"] == "unavailable"
+        assert failed["reason"] == "incomplete_http_document"
+        assert fetch.call_count == 3
+        assert sleep.call_count == 2
+
     with patch.object(
         research_supplied_evidence.project_evidence,
         "_extract",

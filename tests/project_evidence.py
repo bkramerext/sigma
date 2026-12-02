@@ -257,6 +257,56 @@ def test_damaged_frozen_link_snapshot_is_not_refetched() -> None:
             assert stage["failure_history"][0]["cause"] == "source_snapshot_integrity_failed"
 
 
+def test_concurrent_link_compilation_preserves_first_committed_snapshot() -> None:
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "concurrent.sigma"
+        initialize_project(path, "Concurrent snapshot", "Inspect the supplied claim")
+        link = project_evidence.add_link(str(path), "https://example.org/evidence.txt")
+        entry = {"id": "uploaded-link:" + link["id"], "url": link["url"]}
+        session_id = "11111111-1111-4111-8111-111111111111"
+
+        def interleaved_fetch(_url: str):
+            # Simulate a second caller completing after the first cache miss
+            # but before the first caller returns from transport.
+            with patch.object(
+                research_supplied_evidence,
+                "_fetch_url",
+                return_value=(b"First committed premise", "text/plain", link["url"]),
+            ):
+                winner = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            assert winner["excerpt"] == "First committed premise"
+            return b"Competing premise", "text/plain", link["url"]
+
+        with patch.object(research_supplied_evidence, "_fetch_url", side_effect=interleaved_fetch):
+            result = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+        assert result["excerpt"] == "First committed premise"
+        assert result["content_sha256"] == hashlib.sha256(b"First committed premise").hexdigest()
+        member = result["snapshot_path"] + ".json"
+        raw = project_evidence._read(str(path), member)
+        assert raw is not None
+        saved = json.loads(raw)
+        saved["import_metadata"] = {
+            "status": "unavailable",
+            "excerpt": "Injected text",
+            "excerpt_sha256": "injected",
+            "content_sha256": "injected",
+            "resolved_url": "https://example.org/wrong.txt",
+            "extraction_quality": {"state": "inadequate"},
+            "requested_url": link["url"],
+        }
+        project_evidence._write(str(path), {member: json.dumps(saved).encode()})
+        with patch.object(research_supplied_evidence, "_fetch_url") as fetch:
+            restored = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+            fetch.assert_not_called()
+        assert restored["status"] == "retrieved"
+        assert restored["excerpt"] == result["excerpt"]
+        assert restored["excerpt_sha256"] == result["excerpt_sha256"]
+        assert restored["content_sha256"] == result["content_sha256"]
+        assert restored["resolved_url"] == link["url"]
+        assert restored["requested_url"] == link["url"]
+        assert restored["extraction_quality"]["state"] == "adequate"
+
+
 def test_unreadable_link_is_retried_without_caching_failure() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "retry.sigma"
@@ -1547,6 +1597,7 @@ if __name__ == "__main__":
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
     test_damaged_frozen_link_snapshot_is_not_refetched()
+    test_concurrent_link_compilation_preserves_first_committed_snapshot()
     test_unreadable_link_is_retried_without_caching_failure()
     test_denied_link_retains_failure_cause_without_caching()
     test_link_rejects_invalid_utf8()
