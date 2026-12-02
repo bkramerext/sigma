@@ -440,9 +440,9 @@
   outline-offset: 3px;
 }
 
-/* The visible active turn uses the same heartbeat as Session and Project. */
+/* Each active agent uses the same heartbeat as Session and Project. */
 /* Override the generic Session-log link's 36px minimum and padding:
-   the dot must never increase the turn heading's line box. */
+   the dot must never increase the agent heading's line box. */
 .session-workspace .session-log-page .session-transcript-current-turn {
   display: inline-flex;
   box-sizing: border-box;

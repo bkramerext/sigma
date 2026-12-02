@@ -586,6 +586,8 @@
 .workspace-page .human-intervention-history { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
 .workspace-page .human-intervention-history > li { min-width: 0; padding: 8px 10px; border-left: 2px solid #b47c49; background: #0b1721; overflow-wrap: anywhere; }
 .workspace-page .human-intervention-history > li > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: 4px 12px; color: var(--sigma-copper-foreground); font-size: 11px; text-transform: capitalize; }
+.workspace-page .human-intervention-history > li > .human-intervention-card-heading { align-items: flex-start; flex-wrap: nowrap; }
+.workspace-page .human-intervention-card-heading > .session-notice-dismiss { margin-left: auto; }
 .workspace-page .human-intervention-history p { margin: 4px 0; color: #c4d0da; font-size: 12px; }
 .workspace-page .human-intervention-history small { display: block; color: #9eacb7; font-size: 10px; }
 .workspace-page .human-intervention-history ul { display: grid; gap: 4px; margin: 5px 0 0; padding: 0; list-style: none; }
@@ -735,12 +737,16 @@
 .workspace-page .outcome-conclusion { margin: 0; }
 
 .workspace-page .outcome-subsections { display: grid; gap: 7px; min-width: 0; }
+/* The parent grid owns the spacing between top-level Session subsections. */
+.workspace-page .outcome-subsections > .outcome-subsection { margin: 0; }
 .workspace-page .outcome-subsection { min-width: 0; border: 1px solid #344754; border-radius: 5px; background: #09141e; }
 .workspace-page .outcome-subsection > summary { display: flex; align-items: center; gap: 8px; padding: 9px 11px; color: var(--sigma-copper-foreground); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; overflow-wrap: anywhere; }
 .workspace-page .outcome-subsection > summary::-webkit-details-marker { display: none; }
 .workspace-page .outcome-subsection > summary:hover { color: var(--sigma-copper-foreground); }
 .workspace-page .outcome-subsection > summary:focus-visible { outline: 2px solid #edbc77; outline-offset: 2px; border-radius: 4px; }
 .workspace-page .outcome-subsection > summary .disclosure-chevron { width: 11px; height: 11px; flex-basis: 11px; }
+/* Multiline disclosure labels keep their arrow on the first text line. */
+.workspace-page .outcome-subsection > summary > .disclosure-chevron { align-self: flex-start; margin-top: calc((1lh - 11px) / 2); }
 .workspace-page .outcome-subsection[open] > summary { border-bottom: 1px solid #283c49; }
 .workspace-page .outcome-subsection[open] > summary .disclosure-chevron { transform: rotate(90deg); }
 .workspace-page .outcome-subsection-content { min-width: 0; padding: 10px 12px 12px; color: #c4d0da; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -767,9 +773,12 @@
 .workspace-page .outcome-label-value dt { margin: 0; color: #98aab8; }
 .workspace-page .outcome-label-value dd { min-width: 0; margin: 0; color: #d5dfe7; overflow-wrap: anywhere; }
 .workspace-page .outcome-label-value dd small { display: block; margin-top: 2px; color: #9eacb7; font-size: 11px; }
-.workspace-page .outcome-assessment-list,
 .workspace-page .outcome-metrics-groups { display: grid; gap: 12px; min-width: 0; }
-.workspace-page .outcome-assessment { min-width: 0; padding: 8px 10px; border: 1px solid #293d49; border-radius: 4px; background: #0b1721; }
+.workspace-page .outcome-assessment-list { display: grid; gap: 7px; min-width: 0; }
+/* Use the same disclosure box and header dimensions as Status and Provenance. */
+.workspace-page .outcome-strategy-assessments .outcome-subsection:is(.outcome-assessment, .coordinator-portfolio-review) { padding: 0; border: 1px solid #344754; border-radius: 5px; background: #09141e; }
+.workspace-page .outcome-strategy-assessments .coordinator-portfolio-review { margin: 7px 0 0; }
+.workspace-page .outcome-subsection > summary { line-height: normal; }
 .workspace-page .outcome-assessment h4 { margin: 0 0 4px; }
 .workspace-page .outcome-metric-group { min-width: 0; }
 .workspace-page .outcome-metric-group h5 { margin: 0 0 3px; color: var(--sigma-copper-foreground); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
@@ -797,7 +806,8 @@
 .workspace-page .outcome-evidence-subsection .research-artifacts h4 { margin: 0; color: var(--sigma-copper-foreground); }
 .workspace-page .outcome-evidence-subsection .research-artifacts > ol { padding-left: 22px; }
 .workspace-page .outcome-evidence-subsection .research-artifacts summary { padding: 9px 12px 9px 30px; }
-.workspace-page .outcome-evidence-subsection .solution-review { margin-top: 0; padding-top: 0; border-top: 0; }
+.workspace-page .outcome-evidence-subsection .solution-review,
+.workspace-page .outcome-reasoning-subsection .solution-review { margin-top: 0; padding-top: 0; border-top: 0; }
 .workspace-page .outcome-evidence-subsection .solution-review h4 { margin-top: 0; }
 .workspace-page .session-outcome .outcome-markdown { margin: 7px 0 12px; }
 @media (max-width: 700px) {
@@ -806,10 +816,13 @@
 }
 .workspace-page .sessions-pane .research-artifacts { padding: 14px 16px; border: 1px solid #6e583f; border-radius: 7px; background: linear-gradient(120deg,#17212a,#0b1620); }
 .workspace-page .sessions-pane .research-artifacts h3 { color: var(--sigma-copper-foreground); }
-.workspace-page .sessions-pane .research-artifacts details > summary::-webkit-details-marker { display: none; }
-.workspace-page .sessions-pane .research-artifacts details > summary { position: relative; padding-left: 30px; list-style: none; }
-.workspace-page .sessions-pane .research-artifacts details > summary::before { content: ''; position: absolute; left: 12px; top: 16px; width: 7px; height: 7px; border-top: 1.5px solid #c9a16f; border-right: 1.5px solid #c9a16f; transform: rotate(45deg); transition: transform .15s; }
-.workspace-page .sessions-pane .research-artifacts details[open] > summary::before { transform: rotate(135deg); }
+.workspace-page .research-artifacts details > summary::-webkit-details-marker { display: none; }
+.workspace-page .research-artifacts details > summary { position: relative; padding-left: 30px; list-style: none; }
+.workspace-page .research-artifacts details > summary:has(> .disclosure-chevron) { display: flex; align-items: flex-start; gap: 8px; padding-left: 11px; line-height: 1.4; }
+/* Pin the artifact arrow to the first label line, including nested outcome cards. */
+.workspace-page .research-artifacts details > summary > .disclosure-chevron { flex: 0 0 11px; width: 11px; height: 11px; align-self: flex-start; margin: calc((1lh - 11px) / 2) 0 0; }
+.workspace-page .research-artifacts details > summary:not(:has(> .disclosure-chevron))::before { content: ''; position: absolute; left: 12px; top: 16px; width: 7px; height: 7px; border-top: 1.5px solid #c9a16f; border-right: 1.5px solid #c9a16f; transform: rotate(45deg); transition: transform .15s; }
+.workspace-page .research-artifacts details[open] > summary:not(:has(> .disclosure-chevron))::before { transform: rotate(135deg); }
 .workspace-page .sessions-pane .research-activity h3 { margin-bottom: 7px; }
 .workspace-page .sessions-pane .research-activity h3 button { display: inline-flex; align-items: center; gap: 8px; padding: 2px 0; border: 0; background: transparent; box-shadow: none; color: var(--sigma-copper-foreground); font: 500 13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif; text-align: left; }
 .workspace-page .sessions-pane .research-activity .disclosure-chevron { width: 11px; height: 11px; flex-basis: 11px; }

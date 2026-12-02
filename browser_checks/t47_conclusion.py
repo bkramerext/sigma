@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 from research_economics import check_economics, install_economics_fixture
 
@@ -390,8 +391,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(advanced_diagnostics).to_be_visible()
             assert advanced_diagnostics.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             check_economics(page, session["id"])
             for session in sessions:
@@ -404,7 +406,20 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 conclusion = outcome.locator("details.outcome-conclusion")
                 expect(conclusion).to_be_visible()
                 assert conclusion.get_attribute("open") is not None
-                assert conclusion.locator("summary").inner_text().strip() == "Conclusion"
+                expect(conclusion.locator(":scope > summary")).to_have_text("Conclusions so far")
+                feedback = outcome.locator(".outcome-subsections > .human-interventions")
+                expect(feedback).to_be_visible()
+                assert feedback.evaluate(
+                    "el => el.previousElementSibling.matches('.outcome-conclusion')"
+                ), "Human feedback must immediately follow Conclusions so far"
+                gaps = outcome.locator(".outcome-subsections").evaluate(
+                    """el => {
+                        const boxes = [...el.children].filter(child => child.getClientRects().length)
+                            .map(child => child.getBoundingClientRect());
+                        return boxes.slice(1).map((box, i) => box.top - boxes[i].bottom);
+                    }"""
+                )
+                assert len(gaps) > 1 and all(abs(gap - 7) < 1 for gap in gaps), gaps
                 prelude = outcome.locator(".outcome-evidence-prelude")
                 expect(prelude).to_be_visible()
                 # A lifecycle notice appears only by the Session metadata.
@@ -535,7 +550,27 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                     )
                     == session["outcome"]["conclusion"]
                 )
-                expect(conclusion.locator(".outcome-conclusion-source")).not_to_contain_text("$$")
+                expect(conclusion.locator(".outcome-conclusion-source")).not_to_contain_text("$")
+                reasoning_plain = outcome.locator(".outcome-reasoning-subsection")
+                reasoning_plain.locator(":scope > summary").click()
+                plain_review = reasoning_plain.locator(".solution-review")
+                expect(plain_review).to_be_visible()
+                assert plain_review.evaluate(
+                    """el => {
+                        const css = getComputedStyle(el);
+                        return css.borderTopWidth === '0px' && css.paddingTop === '0px'
+                            && css.marginTop === '0px';
+                    }"""
+                )
+                proof_step = plain_review.locator(":scope > ol > li > details").first
+                proof_step.locator(":scope > summary").click()
+                proof_body = proof_step.locator(":scope > .outcome-subsection-content")
+                expect(proof_body).to_be_visible()
+                assert proof_body.evaluate(
+                    """el => getComputedStyle(el).paddingLeft ===
+                        getComputedStyle(el.closest('.solution-review').parentElement).paddingLeft"""
+                ), "Proof step content must have standard subsection padding"
+                reasoning_plain.locator(":scope > summary").click()
                 source_toggle.click()
                 expect(source_toggle).to_have_attribute("aria-pressed", "true")
                 expect(conclusion.locator(".outcome-markdown h3").first).to_have_text(
@@ -579,6 +614,59 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 assert font_sizes["h2"] <= 17, f"Outcome H2 too large: {font_sizes}"
                 outcome.locator(".outcome-evidence-subsection > summary").click()
                 expect(outcome.locator(".outcome-evidence-subsection")).to_be_visible()
+                artifact_summary = outcome.locator(
+                    ".research-artifacts > ol > li > details > summary"
+                ).first
+                expect(artifact_summary).to_be_visible()
+                expect(artifact_summary.locator(":scope > .disclosure-chevron")).to_have_count(1)
+                # Preference refresh can replace the entire session row. Measure
+                # one connected, laid-out snapshot, not an expired element handle.
+                artifact_alignment = """sessionId => {
+                    const row = document.querySelector(
+                        'li[data-session-id="' + sessionId + '"]'
+                    );
+                    const el = row?.querySelector(
+                        '.outcome-evidence-subsection .research-artifacts > ol > li'
+                        + ' > details > summary'
+                    );
+                    const arrows = el?.querySelectorAll(':scope > .disclosure-chevron');
+                    const arrow = arrows?.[0];
+                    if (!el?.isConnected || !arrow?.isConnected
+                            || !el.getClientRects().length || !arrow.getClientRects().length) {
+                        return null;
+                    }
+                    const style = getComputedStyle(el);
+                    const arrowStyle = getComputedStyle(arrow);
+                    const rect = arrow.getBoundingClientRect();
+                    const top = el.getBoundingClientRect().top
+                        + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+                    const lineHeight = parseFloat(style.lineHeight);
+                    const center = rect.top + rect.height / 2;
+                    const before = getComputedStyle(el, '::before').content;
+                    return {
+                        display: style.display, alignSelf: arrowStyle.alignSelf,
+                        top, center, lineHeight, width: rect.width, height: rect.height, before,
+                        count: arrows.length, arrowTop: rect.top,
+                        valid: arrows.length === 1 && style.display === 'flex'
+                            && ['flex-start', 'flow-start'].includes(arrowStyle.alignSelf)
+                            && rect.width > 0 && rect.height > 0
+                            && Number.isFinite(lineHeight) && rect.top >= top - 1
+                            && center <= top + lineHeight
+                            && ['none', 'normal'].includes(before),
+                    };
+                }"""
+                try:
+                    page.wait_for_function(
+                        f"sessionId => ({artifact_alignment})(sessionId)?.valid === true",
+                        arg=session["id"],
+                        timeout=5000,
+                    )
+                except PlaywrightTimeoutError as exc:
+                    layout = page.evaluate(artifact_alignment, session["id"])
+                    page.screenshot(path=str(SCREENSHOT_DIR / "artifact-chevron-failure.png"))
+                    raise AssertionError(
+                        f"Expected one chevron on the first text line; computed layout: {layout}"
+                    ) from exc
                 expect(outcome).to_contain_text("Bound the pieces made by the new line")
                 expect(outcome).to_contain_text("The intersection bound yields at most n pieces.")
                 page.screenshot(
@@ -652,8 +740,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(simple_diagnostics).to_be_visible()
             assert simple_diagnostics.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(row.locator(".session-summary .stopped-session-guidance")).to_be_visible()
             expect(row.locator(".session-outcome .research-pause-guidance")).to_have_count(0)
@@ -884,8 +973,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(diag).to_have_attribute("open", "")
             assert diag.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(chevron).not_to_have_css("transform", closed_transform)
             groups = diag.locator(".diagnostic-group")

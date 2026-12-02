@@ -33,6 +33,8 @@ export type TranscriptEntry = {
   id: string; timestamp: string; role: TranscriptRole; title: string;
   text: string; round?: number; strategyId?: string; sequence: number;
   request?: unknown; response?: unknown; pending?: boolean; brainstormMode?: boolean;
+  /** A uniquely identified saved agent step is running, not merely a raw request. */
+  running?: boolean;
   reconstructed?: boolean; historyNotice?: boolean; correlationUnknown?: boolean;
   claimedAttribution?: string; requestTimestamp?: string; requestSequence?: number;
   conversionDigest?: string;
@@ -291,6 +293,9 @@ export function projectTranscript(
   // Admission identifies the durable running step, not the raw request ID
   // allocated later inside the provider call. Never claim a definite binding.
   const active = sessionStatus === 'running' || sessionStatus === 'queued';
+  const runningStep = (step: TranscriptSavedStep | undefined) =>
+    sessionStatus === 'running' && step?.status === 'running'
+    && ['investigator', 'skeptic', 'supervisor'].includes(step.role);
   const possibleAttempts = new Map<string, number>();
   if (active) for (const event of events) {
     if (event.type !== 'provider_request' || !event.request_id || responded.has(event.request_id)
@@ -404,6 +409,7 @@ export function projectTranscript(
         role: roleOf(event.role ?? step?.role), title, text,
         round: event.round ?? step?.round, strategyId: event.strategy_id ?? step?.strategy_id,
         sequence: event.seq, request: event.request, pending,
+        ...(pending && bound && !unknown && runningStep(step) ? { running: true } : {}),
         brainstormMode: brainstormAtDispatch(event),
         correlationUnknown: unknown,
         claimedAttribution: unknown ? claimedAttribution(event) : undefined,
@@ -447,6 +453,7 @@ export function projectTranscript(
       role, title: 'Reconstructed from saved state' + (duplicate ? ' (duplicate step identity)' : ''),
       text: savedStepMessage(step), round: step.round, strategyId: step.strategy_id,
       sequence: 0, reconstructed: true, brainstormMode: step.brainstorm_mode,
+      ...(!duplicate && runningStep(step) ? { running: true } : {}),
       correlationUnknown: duplicate,
       claimedAttribution: duplicate ? [step.strategy_id, step.round, step.step_id].filter(Boolean).join(' · ') : undefined,
     });

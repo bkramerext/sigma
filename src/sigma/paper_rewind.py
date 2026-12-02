@@ -169,6 +169,9 @@ async def create(
                 choice = source["generation"].get("writing_source_selection")
                 if isinstance(choice, str):
                     work["writing_source_selection"] = choice
+                diagnostics = source["generation"].get("writing_source_diagnostics")
+                if isinstance(diagnostics, dict):
+                    work["writing_source_diagnostics"] = diagnostics
             previous_compilation = source["generation"].get("publication_compilation")
             if (
                 isinstance(previous_compilation, dict)

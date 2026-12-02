@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import api, paper_rewind, papers
+from sigma import api, paper_rewind, papers, project_transfer
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -74,6 +75,19 @@ class SavedPaperRewindTests(TestCase):
                     }
                 ],
                 "writing_source_selection": "saved-publication",
+                "writing_source_diagnostics": {
+                    "configured_count": 3,
+                    "snapshot_omitted_count": 0,
+                    "filtered_or_capped_count": 0,
+                    "references": [
+                        {
+                            "url": "https://example.org/publication-standards",
+                            "status": "selected_bounded_excerpt",
+                        },
+                        {"url": "https://example.org/denied", "status": "access_denied"},
+                        {"url": "https://example.org/omitted", "status": "omitted_selection_limit"},
+                    ],
+                },
             },
         }
         pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
@@ -134,6 +148,17 @@ class SavedPaperRewindTests(TestCase):
             self.assertFalse(saved["include_diagrams"])
             self.assertEqual(saved["writing_source_selection"], "saved-publication")
             self.assertEqual(saved["writing_sources"][0]["excerpt"], "Fixture editorial standards.")
+            self.assertEqual(
+                saved["writing_source_diagnostics"]["references"],
+                [
+                    {
+                        "url": "https://example.org/publication-standards",
+                        "status": "selected_bounded_excerpt",
+                    },
+                    {"url": "https://example.org/denied", "status": "access_denied"},
+                    {"url": "https://example.org/omitted", "status": "omitted_selection_limit"},
+                ],
+            )
             self.assertEqual(saved["progress"]["status"], "paused")
             self.assertIn("ready to resume", saved["progress"]["detail"])
             self.assertEqual(saved["progress"]["stage"], "proofreading")
@@ -152,6 +177,21 @@ class SavedPaperRewindTests(TestCase):
             self.record_bytes,
         )
         self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
+
+    def test_imported_paper_preserves_original_guidance_dispositions(self) -> None:
+        original = papers._read_one(self.path, self.paper_id)
+        exported = json.loads(project_transfer.export_project(self.path))
+        destination = Path(self.path).with_name("imported.sigma")
+        project_transfer.import_project(exported, destination)
+        imported = papers._read_one(str(destination), self.paper_id)
+        self.assertEqual(
+            imported["generation"]["writing_source_diagnostics"],
+            original["generation"]["writing_source_diagnostics"],
+        )
+        self.assertEqual(
+            imported["generation"]["writing_sources"],
+            original["generation"]["writing_sources"],
+        )
 
     def test_started_restart_reuses_frozen_evidence_without_downstream_work(self) -> None:
         with papers.paper_run_scope(uuid4().hex):

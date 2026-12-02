@@ -971,9 +971,9 @@ function sessionNoticeKey(session: ResearchSession): string {
   return `${session.id}:${(hash >>> 0).toString(16)}`;
 }
 
-function SessionNoticeDismiss({ number, onDismiss, label }: { number: number; onDismiss: () => void; label?: string }) {
+function SessionNoticeDismiss({ number, onDismiss, label, disabled }: { number: number; onDismiss: () => void; label?: string; disabled?: boolean }) {
   return <button type="button" className="session-notice-dismiss" aria-label={label ?? `Dismiss notices for Session ${number}`}
-    data-tooltip={label ?? `Dismiss Session ${number} notices`} onClick={onDismiss}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>;
+    data-tooltip={label ?? `Dismiss Session ${number} notices`} disabled={disabled} onClick={onDismiss}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>;
 }
 
 // An in-flow exit slot: the notice slides through its own bottom edge
@@ -1106,6 +1106,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const [targetAgentRole, setTargetAgentRole] = useState<'investigator' | 'skeptic'>('investigator');
   const [interventionBusy, setInterventionBusy] = useState(false);
   const [interventionError, setInterventionError] = useState('');
+  const [withdrawingPriority, setWithdrawingPriority] = useState<string | null>(null);
   useEffect(() => {
     setActivityExpanded(collapseGeneration === 0 && (session.status === 'queued' || session.status === 'running'));
   }, [session.status]);
@@ -1157,6 +1158,18 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const canIntervene = !guest && supportsIntervention && interventionWindowOpen
     && interventionCount.filter(item => item.status !== 'rejected').length < 24
     && interventionCount.length < 32;
+  const visibleInterventions = interventionCount.filter(item => item.status !== 'withdrawn');
+  const removablePriority = (item: ResearchIntervention) => !guest && item.kind === 'priority' && item.status === 'queued'
+    && item.deliveries.length > 0 && item.deliveries.every(delivery => delivery.status === 'queued' && !delivery.attempts.length);
+  async function withdrawPriority(item: ResearchIntervention) {
+    if (withdrawingPriority || busy || !removablePriority(item)) return;
+    setWithdrawingPriority(item.id);
+    try {
+      await post<ResearchSession>(`research-sessions/${session.id}/interventions/${item.id}/withdraw`, { path });
+      await onInterventionSaved(session.id);
+    } catch (cause) { reportRequestFailure(errorMessage(cause)); }
+    finally { setWithdrawingPriority(null); }
+  }
   async function submitIntervention(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const agentRoles = [targetAgentRole];
@@ -1347,11 +1360,11 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       {/* Keep the shared ledger mounted when an original-evidence reveal enables Advanced Outcome. */}
       <div className={advancedOutcomeDetails ? "outcome-subsections outcome-advanced" : undefined}>
         {advancedOutcomeDetails && <details className="outcome-subsection outcome-conclusion" open={collapseGeneration === 0}>
-          <summary data-tooltip={getHoverText('conclusionSection')}><DisclosureChevron expanded={false}/>Conclusion</summary>
+          <summary data-tooltip={getHoverText('conclusionSection')}><DisclosureChevron expanded={false}/>Conclusions so far</summary>
           <div className="outcome-subsection-content outcome-conclusion-content">
             {!session.outcome.conclusion && <span className="outcome-summary-kicker" tabIndex={0} data-tooltip={getHoverText('summaryKicker')}>{resultLabel}</span>}
             {session.outcome.conclusion && activeSections.has('conclusion')
-              ? <div className="outcome-markdown"><Suspense fallback={<p role="status">Preparing formatted Conclusion…</p>}><RenderedMarkdown body={renderSession.outcome.conclusion || session.outcome.conclusion}/></Suspense></div>
+              ? <div className="outcome-markdown"><Suspense fallback={<p role="status">Preparing formatted conclusions…</p>}><RenderedMarkdown body={renderSession.outcome.conclusion || session.outcome.conclusion}/></Suspense></div>
               : !session.outcome.conclusion && activeSections.has('conclusion') ? <div className="outcome-markdown"><Suspense fallback={<p>{resultText}</p>}><RenderedMarkdown body={researchOutcomeMarkdown(renderSession)}/></Suspense></div>
                 : <div className="outcome-conclusion-source">{resultText}</div>}
             {primaryEvidenceIds.length > 0 && <p className="outcome-primary-evidence"><strong tabIndex={0} data-tooltip={getHoverText('supportingEvidence')}>Supporting evidence:</strong> {outcomeArtifactReferences(primaryEvidenceIds, session)}</p>}
@@ -1359,6 +1372,29 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             {(session.outcome.caveats?.length || review?.open_obligations?.length || review?.unresolved_objections?.length) ? <div className="outcome-qualifications"><strong tabIndex={0} data-tooltip={getHoverText('qualifications')}>Qualifications and unresolved questions</strong>{!!session.outcome.caveats?.length && <ul>{session.outcome.caveats.map((item, index) => <li key={`caveat-${index}`}>{item}</li>)}</ul>}{!!review?.open_obligations?.length && <ul>{review.open_obligations.map((item, index) => <li key={`obligation-${index}`}>{item}</li>)}</ul>}{!!review?.unresolved_objections?.length && <ul>{review.unresolved_objections.map((item, index) => <li key={`objection-${index}`}>{item}</li>)}</ul>}</div> : null}
           </div>
         </details>}
+        {advancedOutcomeDetails && (canIntervene || !!session.interventions?.length || (interventionWindowOpen && !supportsIntervention)) && <details className="human-interventions outcome-subsection" aria-label="Human research feedback">
+        <summary data-tooltip={getHoverText('humanFeedback')}><DisclosureChevron expanded={false}/>Human feedback</summary>
+        <div className="human-interventions-content">
+        {!supportsIntervention && <p className="human-intervention-note">Feedback is unavailable for this legacy session because it has no strategy-bound execution steps.</p>}
+        {supportsIntervention && interventionWindowOpen && interventionCount.filter(item => item.status !== 'rejected').length >= 24 && <p className="human-intervention-note">This session reached its 24-feedback limit.</p>}
+        {canIntervene && <form className="human-intervention-form" onSubmit={submitIntervention}>
+          <fieldset className="human-intervention-type" aria-label="Feedback type"><label><input type="radio" name={`feedback-type-${session.id}`} value="priority" checked={interventionKind === 'priority'} onChange={() => setInterventionKind('priority')}/> Priority</label><label><input type="radio" name={`feedback-type-${session.id}`} value="objection" checked={interventionKind === 'objection'} onChange={() => setInterventionKind('objection')}/> Objection</label><label><input type="radio" name={`feedback-type-${session.id}`} value="evidence" checked={interventionKind === 'evidence'} onChange={() => setInterventionKind('evidence')}/> New Evidence</label></fieldset>
+          <fieldset className="human-intervention-target" aria-label="Feedback recipient"><label><input type="radio" name={`feedback-target-${session.id}`} value="investigator" checked={targetAgentRole === 'investigator'} onChange={() => setTargetAgentRole('investigator')}/> For investigator</label><label><input type="radio" name={`feedback-target-${session.id}`} value="skeptic" checked={targetAgentRole === 'skeptic'} onChange={() => setTargetAgentRole('skeptic')}/> For skeptic</label></fieldset>
+          <div className="human-intervention-strategy"><SigmaSelect ariaLabel="Strategy" value={interventionStrategy}
+            options={[{ value: '*', label: 'All strategies' }, ...targetStrategies.map(item => ({ value: item.strategy_id, label: item.strategy_title }))]}
+            onChange={setInterventionStrategy}/></div>
+          <label className="human-intervention-text">Feedback<textarea value={interventionText} rows={3} onChange={event => setInterventionText(event.target.value)} placeholder="Add a research instruction or evidence note."/></label>
+          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
+          {interventionError && <p className="error" role="alert">{interventionError}</p>}
+        </form>}
+        {!!visibleInterventions.length && <ol className="human-intervention-history">{visibleInterventions.slice(-8).reverse().map(item => <li key={item.id}>
+          <div className="human-intervention-card-heading"><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}{removablePriority(item) && <SessionNoticeDismiss number={session.session_number} label="Remove priority" disabled={busy || !!withdrawingPriority} onDismiss={() => void withdrawPriority(item)}/>}</div>
+          <p>{item.text}</p>
+          {item.rejection_reason && <small>{item.rejection_reason}</small>}
+          {!!item.deliveries.length && <ul>{item.deliveries.map((delivery, index) => <li key={`${delivery.strategy_id}:${delivery.role}:${index}`}><span>{targetStrategies.find(strategy => strategy.strategy_id === delivery.strategy_id)?.strategy_title ?? 'Strategy'} · {delivery.role}{delivery.target_cycle ? ` · cycle ${delivery.target_cycle === 'next_eligible' ? 'pending' : delivery.target_cycle}` : ''}</span>{delivery.status !== 'queued' && <span>{delivery.status}{delivery.uptake ? ` · ${delivery.uptake}` : ''}</span>}{delivery.rationale && <small>{delivery.rationale}</small>}{delivery.attempts.length > 1 && <small>{delivery.attempts.length} delivery attempts; interrupted attempts remain in the audit.</small>}</li>)}</ul>}
+        </li>)}</ol>}
+        </div>
+      </details>}
         {researchReferences}
         {researchLedger}
         <ResearchDiagnostics session={session} path={path} guest={guest}/>
@@ -1379,7 +1415,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             </details>)}
           </div>
         </details>}
-        {review && <details className="outcome-subsection outcome-reasoning-subsection"><summary data-tooltip={getHoverText('reasoning')}><DisclosureChevron expanded={false}/>Reasoning / proof</summary><div className="outcome-subsection-content">{activeSections.has('reasoning') ? <div className="outcome-markdown"><Suspense fallback={<p>{review.argument_summary || review.claim || 'No reasoning was saved.'}</p>}><RenderedMarkdown body={researchReasoningMarkdown(renderSession)}/></Suspense></div> : <div className="solution-review"><p><strong>Investigated:</strong> {session.problem || 'Project objective unavailable in this historical record.'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('boundedStrategy')}>Bounded strategy:</strong> {session.strategy_text || session.strategy_title || 'Strategy details unavailable.'}</p><p><strong>Claim:</strong> {review.claim || 'No claim recorded.'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticResponse')}>Skeptic response:</strong> {review.skeptic_response || 'No substantive Skeptic response recorded.'}</p>{!!review.skeptic_objections?.length && <p><strong>Skeptic objections:</strong> {review.skeptic_objections.join(' · ')}</p>}{review.argument_steps?.length ? <ol>{review.argument_steps.map(step => <li key={`${step.research_artifact_id ?? ''}:${step.number}`}><details className="outcome-subsection"><summary><DisclosureChevron expanded={false}/>{step.title} <span tabIndex={0} data-tooltip={getHoverText('epistemicStatus')}>({step.epistemic_status})</span></summary><p>{step.argument}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticReview')}>Skeptic review:</strong> {step.review?.disposition || 'Not recorded'} — {step.review?.rationale || 'No rationale recorded'}</p>{!!step.review?.objection && <p><strong>Objection:</strong> {step.review.objection}</p>}<p><strong tabIndex={0} data-tooltip={getHoverText('argumentSources')}>Sources:</strong> {outcomeArtifactReferences([...(step.basis_artifact_ids || []), ...(step.research_artifact_id ? [step.research_artifact_id] : [])], session)}</p></details></li>)}</ol> : <p>No step-by-step argument was preserved. See the saved research artifacts before relying on this claim.</p>}{(review.strategy_findings?.length ?? 0) > 0 && <details className="outcome-subsection"><summary data-tooltip={getHoverText('strategyAssessments')}><DisclosureChevron expanded={false}/>Findings by strategy</summary>{review.strategy_findings!.map(item => <details className="outcome-subsection" key={item.strategy_id}><summary data-tooltip={getHoverText('researchResult')}><DisclosureChevron expanded={false}/>{item.strategy_title} · {item.status}</summary><p>{item.claim}</p>{!!item.execution_status && <p><strong>Execution status:</strong> {item.execution_status}</p>}{!!item.failure_reason && <p><strong>Failure detail:</strong> {item.failure_reason}</p>}{item.reasoning_steps.length ? <ol>{item.reasoning_steps.map(step => <li key={step.number}><details className="outcome-subsection"><summary><DisclosureChevron expanded={false}/>{step.title} <span tabIndex={0} data-tooltip={getHoverText('epistemicStatus')}>({step.epistemic_status})</span></summary><p>{step.argument}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticReview')}>Review:</strong> {step.review?.disposition || 'Not recorded'} — {step.review?.rationale || item.skeptic_response}</p>{!!step.review?.objection && <p><strong>Objection:</strong> {step.review.objection}</p>}</details></li>)}</ol> : <p>No structured reasoning steps were preserved for this finding.</p>}{!!item.objections.length && <p><strong>Objections:</strong> {item.objections.join(' · ')}</p>}{!!item.open_obligations.length && <p><strong tabIndex={0} data-tooltip={getHoverText('openObligations')}>Open obligations:</strong> {item.open_obligations.join(' · ')}</p>}<p><strong tabIndex={0} data-tooltip={getHoverText('argumentSources')}>Sources:</strong> {outcomeArtifactReferences(item.research_artifact_ids?.length ? item.research_artifact_ids : (item.research_artifact_id ? [item.research_artifact_id] : []), session)}</p></details>)}</details>}<p><strong>Assumptions:</strong> {review.assumptions?.join(' · ') || 'None recorded'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('consideredObligations')}>Proof obligations considered:</strong> {review.proof_obligations?.join(' · ') || 'None recorded'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('openObligations')}>Still open:</strong> {review.open_obligations?.join(' · ') || 'None recorded'}</p>{!!review.unresolved_objections?.length && <p><strong>Unresolved objections:</strong> {review.unresolved_objections.join(' · ')}</p>}{!!review.resolved_objections?.length && <p><strong tabIndex={0} data-tooltip={getHoverText('addressedObjections')}>Objections addressed:</strong> {review.resolved_objections.join(' · ')}</p>}</div>}</div></details>}
+        {review && <details className="outcome-subsection outcome-reasoning-subsection"><summary data-tooltip={getHoverText('reasoning')}><DisclosureChevron expanded={false}/>Reasoning / proof</summary><div className="outcome-subsection-content">{activeSections.has('reasoning') ? <div className="outcome-markdown"><Suspense fallback={<p>{review.argument_summary || review.claim || 'No reasoning was saved.'}</p>}><RenderedMarkdown body={researchReasoningMarkdown(renderSession)}/></Suspense></div> : <div className="solution-review"><p><strong>Investigated:</strong> {session.problem || 'Project objective unavailable in this historical record.'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('boundedStrategy')}>Bounded strategy:</strong> {session.strategy_text || session.strategy_title || 'Strategy details unavailable.'}</p><p><strong>Claim:</strong> {review.claim || 'No claim recorded.'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticResponse')}>Skeptic response:</strong> {review.skeptic_response || 'No substantive Skeptic response recorded.'}</p>{!!review.skeptic_objections?.length && <p><strong>Skeptic objections:</strong> {review.skeptic_objections.join(' · ')}</p>}{review.argument_steps?.length ? <ol>{review.argument_steps.map(step => <li key={`${step.research_artifact_id ?? ''}:${step.number}`}><details className="outcome-subsection"><summary><DisclosureChevron expanded={false}/>{step.title} <span tabIndex={0} data-tooltip={getHoverText('epistemicStatus')}>({step.epistemic_status})</span></summary><div className="outcome-subsection-content"><p>{step.argument}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticReview')}>Skeptic review:</strong> {step.review?.disposition || 'Not recorded'} — {step.review?.rationale || 'No rationale recorded'}</p>{!!step.review?.objection && <p><strong>Objection:</strong> {step.review.objection}</p>}<p><strong tabIndex={0} data-tooltip={getHoverText('argumentSources')}>Sources:</strong> {outcomeArtifactReferences([...(step.basis_artifact_ids || []), ...(step.research_artifact_id ? [step.research_artifact_id] : [])], session)}</p></div></details></li>)}</ol> : <p>No step-by-step argument was preserved. See the saved research artifacts before relying on this claim.</p>}{(review.strategy_findings?.length ?? 0) > 0 && <details className="outcome-subsection"><summary data-tooltip={getHoverText('strategyAssessments')}><DisclosureChevron expanded={false}/>Findings by strategy</summary>{review.strategy_findings!.map(item => <details className="outcome-subsection" key={item.strategy_id}><summary data-tooltip={getHoverText('researchResult')}><DisclosureChevron expanded={false}/>{item.strategy_title} · {item.status}</summary><p>{item.claim}</p>{!!item.execution_status && <p><strong>Execution status:</strong> {item.execution_status}</p>}{!!item.failure_reason && <p><strong>Failure detail:</strong> {item.failure_reason}</p>}{item.reasoning_steps.length ? <ol>{item.reasoning_steps.map(step => <li key={step.number}><details className="outcome-subsection"><summary><DisclosureChevron expanded={false}/>{step.title} <span tabIndex={0} data-tooltip={getHoverText('epistemicStatus')}>({step.epistemic_status})</span></summary><div className="outcome-subsection-content"><p>{step.argument}</p><p><strong tabIndex={0} data-tooltip={getHoverText('skepticReview')}>Review:</strong> {step.review?.disposition || 'Not recorded'} — {step.review?.rationale || item.skeptic_response}</p>{!!step.review?.objection && <p><strong>Objection:</strong> {step.review.objection}</p>}</div></details></li>)}</ol> : <p>No structured reasoning steps were preserved for this finding.</p>}{!!item.objections.length && <p><strong>Objections:</strong> {item.objections.join(' · ')}</p>}{!!item.open_obligations.length && <p><strong tabIndex={0} data-tooltip={getHoverText('openObligations')}>Open obligations:</strong> {item.open_obligations.join(' · ')}</p>}<p><strong tabIndex={0} data-tooltip={getHoverText('argumentSources')}>Sources:</strong> {outcomeArtifactReferences(item.research_artifact_ids?.length ? item.research_artifact_ids : (item.research_artifact_id ? [item.research_artifact_id] : []), session)}</p></details>)}</details>}<p><strong>Assumptions:</strong> {review.assumptions?.join(' · ') || 'None recorded'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('consideredObligations')}>Proof obligations considered:</strong> {review.proof_obligations?.join(' · ') || 'None recorded'}</p><p><strong tabIndex={0} data-tooltip={getHoverText('openObligations')}>Still open:</strong> {review.open_obligations?.join(' · ') || 'None recorded'}</p>{!!review.unresolved_objections?.length && <p><strong>Unresolved objections:</strong> {review.unresolved_objections.join(' · ')}</p>}{!!review.resolved_objections?.length && <p><strong tabIndex={0} data-tooltip={getHoverText('addressedObjections')}>Objections addressed:</strong> {review.resolved_objections.join(' · ')}</p>}</div>}</div></details>}
         {hasEvidence && <details className="outcome-subsection outcome-evidence-subsection">
           <summary data-tooltip={getHoverText('citations')}><DisclosureChevron expanded={false}/>Citations, evidence &amp; obligations</summary>
           <div className="outcome-subsection-content">
@@ -1419,7 +1455,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             <div className="research-session-actions"><a className="text-view-link" data-tooltip={`View strategy: ${session.strategy_title}`} href={`#strategy-${session.strategy_id}`} onClick={event => { event.preventDefault(); onViewStrategy(session.strategy_id); }}>Go to strategy: {session.strategy_title}</a></div>
           </div>
         </details>
-          <details className="outcome-subsection">
+          <details className="outcome-subsection outcome-strategy-assessments">
           <summary data-tooltip={getHoverText('strategyAssessments')}><DisclosureChevron expanded={false}/>Strategy Assessments</summary>
           <div className="outcome-subsection-content">
             <p className="outcome-subsection-intro">Each assessment records a strategy’s contribution to the project objective in this session.</p>
@@ -1448,29 +1484,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             {!!session.events.length && <section className="research-activity" aria-label="Recent session activity"><h4><button type="button" data-tooltip={`${activityExpanded ? 'Collapse' : 'Expand'} recent activity`} aria-expanded={activityExpanded} aria-controls={`session-activity-${session.id}`} onClick={() => setActivityExpanded(value => !value)}><DisclosureChevron expanded={activityExpanded}/>Recent activity</button></h4><ol id={`session-activity-${session.id}`} hidden={!activityExpanded}>{session.events.slice(-8).map(event => <li key={event.sequence}><time dateTime={event.timestamp}>{dateLabel(event.timestamp)}</time><span>{event.message}</span></li>)}</ol></section>}
           </div>
         </details>
-          {(canIntervene || !!session.interventions?.length || (interventionWindowOpen && !supportsIntervention)) && <details className="human-interventions outcome-subsection" aria-label="Human research feedback">
-        <summary data-tooltip={getHoverText('humanFeedback')}><DisclosureChevron expanded={false}/>Human feedback</summary>
-        <div className="human-interventions-content">
-        {!supportsIntervention && <p className="human-intervention-note">Feedback is unavailable for this legacy session because it has no strategy-bound execution steps.</p>}
-        {supportsIntervention && interventionWindowOpen && interventionCount.filter(item => item.status !== 'rejected').length >= 24 && <p className="human-intervention-note">This session reached its 24-feedback limit.</p>}
-        {canIntervene && <form className="human-intervention-form" onSubmit={submitIntervention}>
-          <fieldset className="human-intervention-type" aria-label="Feedback type"><label><input type="radio" name={`feedback-type-${session.id}`} value="priority" checked={interventionKind === 'priority'} onChange={() => setInterventionKind('priority')}/> Priority</label><label><input type="radio" name={`feedback-type-${session.id}`} value="objection" checked={interventionKind === 'objection'} onChange={() => setInterventionKind('objection')}/> Objection</label><label><input type="radio" name={`feedback-type-${session.id}`} value="evidence" checked={interventionKind === 'evidence'} onChange={() => setInterventionKind('evidence')}/> New Evidence</label></fieldset>
-          <fieldset className="human-intervention-target" aria-label="Feedback recipient"><label><input type="radio" name={`feedback-target-${session.id}`} value="investigator" checked={targetAgentRole === 'investigator'} onChange={() => setTargetAgentRole('investigator')}/> For investigator</label><label><input type="radio" name={`feedback-target-${session.id}`} value="skeptic" checked={targetAgentRole === 'skeptic'} onChange={() => setTargetAgentRole('skeptic')}/> For skeptic</label></fieldset>
-          <div className="human-intervention-strategy"><SigmaSelect ariaLabel="Strategy" value={interventionStrategy}
-            options={[{ value: '*', label: 'All strategies' }, ...targetStrategies.map(item => ({ value: item.strategy_id, label: item.strategy_title }))]}
-            onChange={setInterventionStrategy}/></div>
-          <label className="human-intervention-text">Feedback<textarea value={interventionText} rows={3} onChange={event => setInterventionText(event.target.value)} placeholder="Add a research instruction or evidence note."/></label>
-          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
-          {interventionError && <p className="error" role="alert">{interventionError}</p>}
-        </form>}
-        {!!session.interventions?.length && <ol className="human-intervention-history">{session.interventions.slice(-8).reverse().map(item => <li key={item.id}>
-          <div><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}</div>
-          <p>{item.text}</p>
-          {item.rejection_reason && <small>{item.rejection_reason}</small>}
-          {!!item.deliveries.length && <ul>{item.deliveries.map((delivery, index) => <li key={`${delivery.strategy_id}:${delivery.role}:${index}`}><span>{targetStrategies.find(strategy => strategy.strategy_id === delivery.strategy_id)?.strategy_title ?? 'Strategy'} · {delivery.role}{delivery.target_cycle ? ` · cycle ${delivery.target_cycle === 'next_eligible' ? 'pending' : delivery.target_cycle}` : ''}</span>{delivery.status !== 'queued' && <span>{delivery.status}{delivery.uptake ? ` · ${delivery.uptake}` : ''}</span>}{delivery.rationale && <small>{delivery.rationale}</small>}{delivery.attempts.length > 1 && <small>{delivery.attempts.length} delivery attempts; interrupted attempts remain in the audit.</small>}</li>)}</ul>}
-        </li>)}</ol>}
-        </div>
-      </details>}
+
         </>}
       </div>
     </section>
@@ -2254,7 +2268,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   const interventionSaved = useCallback(async (sessionId: string) => {
     await load(sessionId);
-    setAnnouncement('Human feedback added for a later agent step. No provider call was made.');
+    setAnnouncement('Human feedback updated. No provider call was made.');
   }, [load]);
 
   function requestResume(target: ResearchSession, playButton: HTMLButtonElement) {
@@ -2565,11 +2579,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
-    {sessionsLoaded.current && !orderedSessions.length && <ResearchDisplayBoundary label="Research ledger">
+    {sessionsLoaded.current && !orderedSessions.length && <div className="outcome-subsections"><ResearchDisplayBoundary label="Research ledger">
       <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
         revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
         onEvidence={revealEvidence}/>
-    </ResearchDisplayBoundary>}
+    </ResearchDisplayBoundary></div>}
     <div className="session-table">
       {(sessions.length || admittingSession) ? <ol className="session-list" aria-label="Research sessions">
         {admittingSession && <li className="session-row session-admission-pending" aria-label="Session starting" role="status" aria-live="polite">

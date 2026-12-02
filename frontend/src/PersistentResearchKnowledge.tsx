@@ -57,10 +57,9 @@ function Chevron() {
 }
 
 export default function PersistentResearchKnowledge({ path, projectId, visible, revision, onEvidence }: Props) {
-  const [open, setOpen] = useState(false);
   const generation = useProjectDisclosureResetGeneration();
   const generationRef = useRef(generation);
-  useProjectDisclosureReset(() => { generationRef.current = generation; setOpen(false); });
+  useProjectDisclosureReset(() => { generationRef.current = generation; });
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -70,7 +69,7 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
   const requestSerial = useRef(0);
 
   useEffect(() => {
-    if (!open || !visible) return;
+    if (!visible) return;
     const abort = new AbortController();
     const serial = ++requestSerial.current;
     setLoading(true);
@@ -91,7 +90,7 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
       }
     })();
     return () => abort.abort();
-  }, [open, visible, path, projectId, revision, retry]);
+  }, [visible, path, projectId, revision, retry]);
 
   // The workspace keys this component by project ID. Also fence stale data by
   // response project, including when a delayed request is resolved on switch.
@@ -107,7 +106,7 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
       if (requestedGeneration !== generationRef.current) return;
       const row = rowRefs.current.get(id);
       if (!row) return;
-      const ancestor = row.closest<HTMLDetailsElement>('.knowledge-subsection');
+      const ancestor = row.closest<HTMLDetailsElement>('[data-testid="knowledge-obligations-disclosure"]');
       if (ancestor) ancestor.open = true;
       row.open = true;
       row.querySelector('summary')?.focus();
@@ -115,18 +114,18 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
     });
   }
 
-  return <details className="outcome-subsection persistent-research-knowledge" data-testid="project-knowledge-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary aria-label="Research ledger"><Chevron/><span><Term id="knowledge">Research ledger</Term>
-      {counts && <span className="knowledge-summary"> · <Term id="open">{counts.unresolved + counts.actionable + counts.blocked} open</Term> · <Term id="blocked">{counts.blocked} blocked</Term> · <Term id="addressed">{counts.addressed} addressed</Term></span>}
-      {ledger && ledger.coverage_status !== 'complete' && <span className="knowledge-summary"> · <Term id="historyCoverage">{label(ledger.coverage_status)} history</Term></span>}
-    </span></summary>
-    {open && <div className="knowledge-content">
-      {loading && <p role="status">{current ? 'Refreshing saved knowledge…' : 'Loading saved knowledge…'}</p>}
-      {error && <p role="alert">Saved knowledge is unavailable. {current && 'Showing the last saved view. '}<button type="button" className="text-view-link" data-tooltip={getKnowledgeHoverText('retry')} onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
-      {ledger && <>
-        <details className="knowledge-subsection" data-testid="knowledge-obligations-disclosure">
-          <summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="obligations">Obligations</Term>{counts && <span className="knowledge-summary"> · <Term id="open">{counts.unresolved + counts.actionable + counts.blocked} open</Term> · <Term id="addressed">{counts.addressed} addressed</Term></span>}</span></summary>
-          <section aria-label="Obligations">
+  const readState = <>
+    {loading && <p role="status">{current ? 'Refreshing saved knowledge…' : 'Loading saved knowledge…'}</p>}
+    {error && <p role="alert">Saved knowledge is unavailable. {current && 'Showing the last saved view. '}<button type="button" className="text-view-link" data-tooltip={getKnowledgeHoverText('retry')} onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
+  </>;
+  return <>
+    <details className="outcome-subsection persistent-research-knowledge" data-testid="knowledge-obligations-disclosure">
+      <summary aria-label="Research ledger: Obligations"><Chevron/><span className="knowledge-heading-text">
+        <span><Term id="knowledge">Research ledger</Term>: <Term id="obligations">Obligations</Term></span>
+        <span className="knowledge-summary">{counts ? <><Term id="open">{counts.unresolved + counts.actionable + counts.blocked} open</Term> · <Term id="blocked">{counts.blocked} blocked</Term> · <Term id="addressed">{counts.addressed} addressed</Term></> : error ? 'Counts unavailable' : loading ? 'Loading saved counts…' : 'Counts unavailable'}{ledger && ledger.coverage_status !== 'complete' && <> · <Term id="historyCoverage">{label(ledger.coverage_status)} history</Term></>}</span>
+      </span></summary>
+      <div className="knowledge-content">{readState}
+        {ledger &&           <section aria-label="Obligations">
           {ledger.coverage_status !== 'complete' && <p><Term id="historyCoverage">History {label(ledger.coverage_status).toLowerCase()}; totals may be incomplete.</Term></p>}
           {counts ? <dl className="knowledge-counts">{statuses.map(status => <div key={status}><dt {...knowledgeTip(status)}>{label(status)}</dt><dd>{counts[status] ?? 0}</dd></div>)}</dl> : <p>Obligation counts unavailable.</p>}
           {ledger.reported_counts && <p><Term id="reportedAddressed">Reported addressed:</Term> {ledger.reported_counts.addressed ?? 0}. <Term id="supportedAddressed">Currently supported addressed:</Term> {counts?.addressed ?? 'unknown'}. Recorded closure is not independent scientific proof.</p>}
@@ -176,13 +175,17 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
                 </div>
             </details>
           </li>)}</ul>
-          </section>
-        </details>
-        <details className="knowledge-subsection" data-testid="knowledge-source-disclosure">
-          <summary className="knowledge-disclosure-heading"><Chevron/><span><Term id="sourceQuality">Source quality</Term>{sourceAvailable && <span className="knowledge-summary"> · <Term id="sourceInventory">{(current!.source_quality as { rows?: unknown[] }).rows?.length ?? 'Unknown'} recorded sources</Term></span>}</span></summary>
-          {SourceQuality && sourceAvailable ? <Suspense fallback={<p role="status">Loading source quality…</p>}><SourceQuality value={current?.source_quality}/></Suspense> : <section aria-label="Source quality"><p>Source quality projection unavailable.</p></section>}
-        </details>
-      </>}
-    </div>}
-  </details>;
+          </section>}
+      </div>
+    </details>
+    <details className="outcome-subsection persistent-research-knowledge" data-testid="knowledge-source-disclosure">
+      <summary aria-label="Research ledger: Source quality"><Chevron/><span className="knowledge-heading-text">
+        <span><Term id="knowledge">Research ledger</Term>: <Term id="sourceQuality">Source quality</Term></span>
+        <span className="knowledge-summary">{sourceAvailable ? <Term id="sourceInventory">{(current!.source_quality as { rows?: unknown[] }).rows?.length ?? 'Unknown'} recorded sources</Term> : error ? 'Source inventory unavailable' : loading ? 'Loading saved sources…' : 'Source inventory unavailable'}</span>
+      </span></summary>
+      <div className="knowledge-content">{readState}
+        {SourceQuality && sourceAvailable ? <Suspense fallback={<p role="status">Loading source quality…</p>}><SourceQuality value={current?.source_quality}/></Suspense> : current && <section aria-label="Source quality"><p>Source quality projection unavailable.</p></section>}
+      </div>
+    </details>
+  </>;
 }

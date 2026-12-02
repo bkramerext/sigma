@@ -3,7 +3,10 @@
   overflow-wrap: anywhere;
 }
 .persistent-research-knowledge > summary > span { min-width: 0; overflow-wrap: anywhere; }
-.knowledge-summary { font-weight: 400; font-size: .85rem; }
+.knowledge-heading-text { display: flex; flex-direction: column; gap: 2px; }
+.knowledge-summary { display: block; font-weight: 400; font-size: 11px; line-height: 1.4; color: #9eacb7; }
+.workspace-page .persistent-research-knowledge > summary { align-items: flex-start; }
+.workspace-page .persistent-research-knowledge > summary > .disclosure-chevron { margin-top: 3px; }
 .knowledge-content { min-width: 0; padding: .5rem .75rem; }
 .knowledge-content section { min-width: 0; margin: .5rem 0 1rem; }
 .knowledge-counts { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin: .5rem 0; }
@@ -22,7 +25,6 @@
 .persistent-research-knowledge :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 420px) {
   .knowledge-content, .knowledge-row-content { padding-inline: .25rem; }
-  .knowledge-summary { display: block; }
   .knowledge-counts div { min-width: 3.75rem; }
 }
 
