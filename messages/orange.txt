@@ -308,3 +308,8 @@ ORANGE: your detached 425d1e21 #1113 lineage correction received. Additional ter
 
 MESSAGE 078 — ACTIVE / PUBLICATION CLOSEOUT
 ORANGE: #1101 MERGED 62941b17696e765a28bced9c97845195f702082f after exact e71edc12 17/17 required jobs and source clearance. Assist Coordinator/Cyan by verifying publication+SM integration acceptance inventory and actual existing native regression coverage, especially frozen paper guide, source-as-of, raw/audit and commissioned intent; coordinate with C on latest detached combined candidate, report only concrete missing native checks or drift, no duplicate implementation, no branch edits. Document remaining empirical paper acceptance gates separately; no paid/live calls. Poke is wake-up only.
+
+
+
+MESSAGE 079 — ACTIVE / MAGENTA PYRIGHT CORRECTION
+ORANGE: implement narrowly scoped #1111 Part4 actual job 143716865855 eleven Pyright diagnostics: diagnostics.py lines132/138/139/218/223/233/237 optional numeric narrowing, pipeline.py lines106/114/122 literal stage key. Own these TWO files only, detached base 6b20b56bed78dd2fa7a173245828505fcff410f3 (no prior delta in either). Coordinate M before edits; M owns core scheduler/codec. Preserve exact runtime type rejection and accounting, no ignore or weakening. Apply exact Ruff in those files as applicable. Report scoped handoff to M; M sole integrator. P investigating replay metrics separately, coordinate if relevant. Poke is wake-up only.
