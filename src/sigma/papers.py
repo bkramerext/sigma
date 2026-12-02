@@ -11125,22 +11125,36 @@ def _publication_compiler_has_writing_headroom(
         }
         domain_bytes = len(_json(domain_packet))
         fallback_bytes = len(
-            _json(paper_writing_sources.prompt_material(list(source_state.get("writing_sources", []))))
+            _json(
+                paper_writing_sources.prompt_material(list(source_state.get("writing_sources", [])))
+            )
         )
+        # The reservation meters the outer JSON, where the already serialized
+        # input is a string and quotes/backslashes can expand a second time.
+        # Bound that expansion, schema, and instructions conservatively; exact
+        # dispatch admission still measures the actual billable request.
+        compiler_schema_bytes = len(_json(_paper_response_schema(PublicationChecklist)))
         compiler_cost, compiler_tokens = cloud_research.standalone_call_reservation(
-            model, 33_000 + guide_bytes, 4_000
+            model, 2 * 24_000 + 2 * guide_bytes + compiler_schema_bytes + 4_096, 4_000
         )
-        # A first writing request can be a 220 KB evidence/section stage.
-        # Quoting only 80 KB allowed optional compilation to use funds needed
-        # by the first real writing request.
-        writing_bytes = (
-            220_000 + 16_384 + guide_bytes + domain_instruction_bytes
+        writer_schema_bytes = max(
+            len(_json(_paper_response_schema(schema, include_diagrams=True)))
+            for schema in (PaperDraft, FastLongPaperPlan, LongPaperPlan, LongSectionDraft)
+        )
+        ethos_bytes = len(_paper_ethos_instructions(package).encode("utf-8"))
+        writing_input_bytes = (
+            220_000
             if long_form
             else max(
-                len(_json(package)) + 32_768 + domain_bytes + fallback_bytes
-                + domain_instruction_bytes,
+                len(_json(package)) + domain_bytes + fallback_bytes + 4_096,
                 MAX_PROVIDER_INPUT_BYTES,
             )
+        )
+        writing_bytes = (
+            2 * writing_input_bytes
+            + writer_schema_bytes
+            + 2 * (guide_bytes + domain_instruction_bytes + ethos_bytes)
+            + 32_768
         )
         writer_cost, writer_tokens = cloud_research.standalone_call_reservation(
             model, writing_bytes, 12_000

@@ -1041,7 +1041,10 @@ def test_combined_proofreader_preflights_escaped_context() -> None:
             assert packet["exact_tex_chunk"] == tex
             assert packet["chunk_sha256"] == hashlib.sha256(tex.encode()).hexdigest()
             assert packet["publication_guidance_delivery"]["selected_count"] == 3
-            assert packet["publication_guidance_delivery"]["selection_status_counts"]["access_denied"] == 3
+            assert (
+                packet["publication_guidance_delivery"]["selection_status_counts"]["access_denied"]
+                == 3
+            )
             assert (
                 packet["diagnostics_omitted"]
                 + packet["editorial_checklist_omitted"]
@@ -1053,7 +1056,11 @@ def test_combined_proofreader_preflights_escaped_context() -> None:
         with (
             patch.object(papers, "_save_work"),
             patch.object(papers, "_compile_pdf"),
-            patch.object(papers, "_tex_static_diagnostics", return_value=["d" * 1000 + str(i) for i in range(20)]),
+            patch.object(
+                papers,
+                "_tex_static_diagnostics",
+                return_value=["d" * 1000 + str(i) for i in range(20)],
+            ),
             patch.object(papers, "_provider_structured", new=dispatch),
             patch.object(papers, "MAX_PROVIDER_INPUT_BYTES", limit),
         ):
@@ -1067,9 +1074,10 @@ def test_combined_proofreader_preflights_escaped_context() -> None:
                 report=report,
             )
         assert final == tex
-        assert json.dumps(
-            {key: state[key] for key in json.loads(original)}, sort_keys=True
-        ) == original
+        assert (
+            json.dumps({key: state[key] for key in json.loads(original)}, sort_keys=True)
+            == original
+        )
         return checkpoint, len(sent)
 
     successful, calls = asyncio.run(exercise(papers.MAX_PROVIDER_INPUT_BYTES))

@@ -3213,11 +3213,14 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
 
 
 def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
-    from sigma import editorial_guide
+    import hashlib
+
+    from sigma import editorial_guide, paper_writing_sources, research_method_sources
+    from sigma import publication_reference_compiler as compiler
 
     guide = editorial_guide.frozen_snapshot()
     binding = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
-    config = {"model": "fixture-model", "reasoning_effort": "high"}
+    config = {"model": "gpt-6.1-sol", "reasoning_effort": "high"}
     cases = [
         ("engineering", "Decision brief", "cost per useful outcome"),
         ("mathematical", "Proof exposition", "lemmas by logical dependency"),
@@ -3232,12 +3235,87 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         project.update(
             {
                 "investigation_type": domain,
-                "problem": "a" * 19_977 + " Final question matters",
-                "desired_outcomes": "b" * 19_985 + " Final outcome.",
-                "paper_requirements": "c" * 19_970 + f" Write {deliverable}.",
+                "problem": "é" * 2_000 + "a" * 17_977 + " Final question matters",
+                "desired_outcomes": "é" * 2_000 + "b" * 17_985 + " Final outcome.",
+                "paper_requirements": "é" * 2_000 + "c" * 17_970 + f" Write {deliverable}.",
             }
         )
         package["editorial_guide"] = guide
+        session = package["sources"][1]["data"]
+        session["investigation_type"] = domain
+        session["reasoning_steps"].append("Measured sample: " + "é" * 5_000)
+        method_rows = []
+        writing_sources = []
+        references = []
+        for index in range(paper_writing_sources.MAX_SELECTED):
+            url = f"https://example.org/editorial/{index}/" + "a" * 400
+            excerpt = f"Editorial convention {index}: ".ljust(
+                paper_writing_sources.MAX_EXCERPT_CHARS, "x"
+            )
+            sha = hashlib.sha256(excerpt.encode()).hexdigest()
+            writing_sources.append(
+                {
+                    "title": f"Editorial convention {index}",
+                    "url": url,
+                    "tier": "discipline",
+                    "excerpt": excerpt,
+                    "sha256": sha,
+                    "reference_set_sha256": "b" * 64,
+                }
+            )
+            references.extend(
+                [
+                    {"url": url, "status": "selected_bounded_excerpt"},
+                    {"url": url + "/denied", "status": "access_denied"},
+                ]
+            )
+            method_text = f"Method convention {index}: ".ljust(3_500, "m")
+            method_sha = hashlib.sha256(method_text.encode()).hexdigest()
+            method_rows.append(
+                {
+                    "id": f"method-{index}",
+                    "url": f"https://example.org/method/{index}",
+                    "method_candidate": "selected",
+                    "retrieval": {
+                        "status": "retrieved",
+                        "excerpt": method_text,
+                        "excerpt_sha256": method_sha,
+                        "content_sha256": method_sha,
+                        "excerpt_truncated": True,
+                    },
+                }
+            )
+        methodology = {"sources": method_rows}
+        methodology["sha256"] = research_method_sources.methodology_digest(methodology)
+        session["research_method_sources"] = methodology
+        guidance_state = {
+            "writing_sources": writing_sources,
+            "writing_source_selection": "selected",
+            "writing_source_diagnostics": {
+                "configured_count": len(references),
+                "snapshot_omitted_count": 0,
+                "filtered_or_capped_count": 0,
+                "references": references,
+            },
+            "publication_compilation": {"status": "fallback"},
+        }
+        domain_delivery = {
+            "publication": paper_writing_sources.publication_delivery(guidance_state),
+            "research_methodology": paper_writing_sources.frozen_research_guidance(package),
+        }
+        assert domain_delivery["research_methodology"]["status"] == "bounded_excerpts"
+        assert domain_delivery["research_methodology"]["eligible_excerpts_omitted"] > 0
+        assert domain_delivery["publication"]["selection_status_counts"]["access_denied"] == 3
+        writing_methodology = compiler.guidance(
+            guidance_state["publication_compilation"], writing_sources
+        )
+        assert len(writing_methodology) == paper_writing_sources.MAX_SELECTED
+        short_package = {
+            **package,
+            "paper_writing_methodology": writing_methodology,
+            "domain_guidance_delivery": domain_delivery,
+        }
+        frozen_bytes = papers._json(package)
         coverage = papers.PaperIntentItem(
             source_field="problem",
             excerpt="Final question matters",
@@ -3248,13 +3326,24 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         short = draft(package["sources"][0]["id"])
         short = short.model_copy(update={"intent_coverage": [coverage]})
         seen: list[str] = []
+        billable: dict[str, int] = {}
 
         async def handler(request: httpx.Request) -> httpx.Response:
             payload = json.loads(request.content)
             stage = payload["text"]["format"]["name"]
             input_value = json.loads(payload["input"])
             seen.append(stage)
-            assert guide["markdown"] in payload["instructions"]
+            assert payload["instructions"].count(guide["markdown"]) == 1
+            assert paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS in payload["instructions"]
+            assert "editorial_guide" not in input_value
+            assert input_value["domain_guidance_delivery"] == domain_delivery
+            assert input_value["paper_writing_methodology"] == writing_methodology
+            billable[stage] = papers.cloud_research.provider_request_input_bytes(payload)
+            assert len(payload["input"].encode()) > 100_000
+            amount, tokens = papers.cloud_research.standalone_call_reservation(
+                config["model"], billable[stage], 12_000
+            )
+            assert amount > 0 and tokens == billable[stage] + 12_000
             assert marker in payload["instructions"]
             assert papers.cloud_research.provider_request_input_bytes(payload) > len(
                 payload["input"].encode()
@@ -3293,13 +3382,14 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         async def exercise():
             _, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
             state = papers._new_work(digest, "fast-fixture", "b" * 64, config["model"], "high")
+            state.update(copy.deepcopy(guidance_state))
             with patch(
                 "sigma.papers.httpx.AsyncClient",
                 side_effect=lambda **kwargs: real_client(
                     transport=httpx.MockTransport(handler), **kwargs
                 ),
             ):
-                short_draft, _ = await papers._provider(package, binding, config)
+                short_draft, _ = await papers._provider(short_package, binding, config)
                 long_draft, calls, batches = await papers._generate_long_draft(
                     package,
                     binding,
@@ -3308,6 +3398,44 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     lambda _state: None,
                     structured_fast_path=True,
                 )
+                restored = json.loads(json.dumps(state))
+                restored_package = json.loads(frozen_bytes)
+                _, resumed_calls, _ = await papers._generate_long_draft(
+                    restored_package,
+                    binding,
+                    config,
+                    restored,
+                    lambda _state: None,
+                    structured_fast_path=True,
+                )
+                assert resumed_calls == calls
+                assert restored["provider_calls_total"] == state["provider_calls_total"]
+                assert papers._json(restored_package) == frozen_bytes
+                # Real authoring preflight: valid character counts can still
+                # exceed the stage byte cap. No HTTP request or counter change.
+                oversized = copy.deepcopy(package)
+                for field in ("problem", "desired_outcomes", "paper_requirements"):
+                    oversized["sources"][0]["data"][field] = "🧪" * 20_000
+                _, oversized_digest = papers._validate_frozen_snapshot(oversized, "fast-fixture")
+                denied_state = papers._new_work(
+                    oversized_digest, "fast-fixture", "b" * 64, config["model"], "high"
+                )
+                denied_state.update(copy.deepcopy(guidance_state))
+                try:
+                    await papers._generate_long_draft(
+                        oversized,
+                        binding,
+                        config,
+                        denied_state,
+                        lambda _state: None,
+                        structured_fast_path=True,
+                    )
+                except ProjectError as exc:
+                    assert "exceeds" in str(exc)
+                else:
+                    raise AssertionError("Oversized commission was dispatched")
+                assert denied_state.get("provider_calls_total", 0) == 0
+            assert papers._json(package) == frozen_bytes
             return short_draft, long_draft, calls, batches
 
         short_result, long_result, calls, batches = asyncio.run(exercise())
@@ -3319,6 +3447,34 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         assert calls == 2 and batches == 0
         assert short_result.intent_coverage == long_result.intent_coverage == [coverage]
         assert papers._intent_coverage_warnings(long_result, project)
+        funding = {
+            "remaining_usd": 100.0,
+            "global_remaining_usd": 100.0,
+            "user_reserved_or_observed_tokens": 0,
+        }
+        actual_reservation = papers.cloud_research.standalone_call_reservation
+        with (
+            patch.object(papers.cloud_research, "billing_enabled", return_value=True),
+            patch.object(papers.cloud_research, "snapshot", return_value=funding),
+            patch.object(papers.cloud_research, "_admin_has_unlimited_spend", return_value=True),
+            patch.object(
+                papers.cloud_research, "standalone_call_reservation", wraps=actual_reservation
+            ) as quote,
+        ):
+            for long_form in (False, True):
+                assert papers._publication_compiler_has_writing_headroom(
+                    config["model"], package, long_form=long_form, writing_state=guidance_state
+                )
+                stage_bytes = (
+                    max(billable["sigma_long_paper_plan"], billable["sigma_long_paper_section"])
+                    if long_form
+                    else billable["sigma_research_paper"]
+                )
+                assert quote.call_args.args[1] >= stage_bytes
+            funding["remaining_usd"] = 0.0
+            assert not papers._publication_compiler_has_writing_headroom(
+                config["model"], package, long_form=True, writing_state=guidance_state
+            )
 
     for domain, deliverable, marker in cases:
         check_case(domain, deliverable, marker)
