@@ -109,7 +109,35 @@ def run():
 
             with patch.object(adapter, "run", side_effect=fail_push):
                 rejected(lambda: adapter.upload(plan, receipt))
-            assert adapter.upload(plan, receipt)
+            tip = adapter.upload(plan, receipt)
+            # Inject a competing non-result commit immediately before push.
+            # The receipt must retain its old tested SHA and attach only to
+            # the newest ancestor-compatible branch, without overwriting code.
+            race = local.new_receipt(plan, raw)
+            raced = False
+
+            def race_push(*args, **kwargs):
+                nonlocal raced
+                if args[0] == "push" and not raced:
+                    raced = True
+                    git(clone, "stash", "push", "-m", "fixture only")
+                    git(clone, "checkout", "-b", "racing-worker", tip)
+                    (clone / "race-code").write_text("unrelated newer code")
+                    git(clone, "add", "race-code")
+                    git(clone, "commit", "-m", "competing worker")
+                    git(clone, "push", "origin", f"HEAD:refs/heads/{branch}")
+                    git(clone, "checkout", "main")
+                    git(clone, "stash", "pop", "--index")
+                return original_run(*args, **kwargs)
+
+            with patch.object(adapter, "run", side_effect=race_push):
+                raced_tip = adapter.upload(plan, race)
+            assert raced
+            assert git(clone, "show", f"{raced_tip}:race-code") == "unrelated newer code"
+            race_path = f"local-tests/results/{sha}/{race['run_id']}.json"
+            assert json.loads(git(clone, "show", f"{raced_tip}:{race_path}"))["tested_sha"] == sha
+            assert git(clone, "status", "--porcelain") == initial
+            assert git(clone, "diff", "--cached") == initial_index
             # Same plan prefix with a second matching filename must fail closed.
             git(clone, "stash", "push", "-m", "fixture only")
             git(clone, "checkout", "plans")
@@ -134,7 +162,10 @@ def run():
         )
         assert diagnostics == ["AssertionError", "tests/test_session_observability.py:12"]
         assert local.execute([sys.executable, "-c", "pass"], clone, env)["status"] == "PASS"
-        assert local.execute([sys.executable, "-c", "raise AssertionError"], clone, env)["status"] == "FAIL"
+        assert (
+            local.execute([sys.executable, "-c", "raise AssertionError"], clone, env)["status"]
+            == "FAIL"
+        )
         assert local.execute(["/nonexistent/fixture"], clone, env)["status"] == "BLOCKED"
         test_dir = clone / "tests"
         test_dir.mkdir(exist_ok=True)

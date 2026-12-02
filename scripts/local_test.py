@@ -58,7 +58,7 @@ PYTHON_TESTS = {
             "papers_part1", "papers_part2", "paper_scores", "paper_rewind",
             "publication_reference_compiler", "paper_collaboration_acceptance",
             "reference_compiler_integration", "project_transfer", "project_bundle",
-            "test_local_test",
+            "test_local_test", "deployment_package", "research_supplied_evidence_integration",
         )
     },
 }
@@ -100,7 +100,10 @@ def encode(value: Any) -> bytes:
 def canonical_path(value: Any) -> str:
     if not isinstance(value, str) or len(value) > 240:
         raise Blocked("invalid test path")
-    if not re.fullmatch(r"(?:tests|src/sigma|scripts)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_-]+\.py", value):
+    if not re.fullmatch(
+        r"(?:tests|src/sigma|scripts|browser_checks)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_-]+\.py",
+        value,
+    ):
         raise Blocked("invalid test path")
     if PurePosixPath(value).as_posix() != value:
         raise Blocked("noncanonical test path")
@@ -113,9 +116,9 @@ def validate_plan(raw: bytes, sha: str) -> dict[str, Any]:
         raise Blocked("invalid plan fields")
     if type(plan["schema"]) is not int or plan["schema"] != 1 or plan["sha"] != sha:
         raise Blocked("plan SHA/schema mismatch")
-    if not SHA.fullmatch(sha) or not isinstance(plan["owner"], str):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha) or not isinstance(plan["owner"], str):
         raise Blocked("invalid SHA or owner")
-    if BRANCHES.get(plan["owner"]) != plan["branch"] or plan["branch"] is None:
+    if BRANCHES.get(plan["owner"]) != plan["branch"] or not isinstance(plan["branch"], str):
         raise Blocked("unapproved owner/branch")
     prereqs = plan["prerequisites"]
     if (
@@ -214,7 +217,7 @@ class Git:
         return True
 
     def plan(self, prefix: str) -> tuple[dict[str, Any], bytes]:
-        if not PREFIX.fullmatch(prefix):
+        if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
             raise Blocked("expected 7–40 lowercase hexadecimal characters")
         head = self.fetch(PLAN_REF, "plans")
         names = self.run("ls-tree", "--name-only", f"{head}:local-tests/plans").decode()
@@ -230,6 +233,9 @@ class Git:
         revisions = self.run("log", "--format=%H", head, "--", path).splitlines()
         if len(revisions) != 1:
             raise Blocked("plan was changed after publication")
+        entry = self.run("ls-tree", head, "--", path).decode()
+        if not entry.startswith("100644 blob "):
+            raise Blocked("plan is not a regular metadata file")
         raw = self.run("show", f"{head}:{path}")
         plan = validate_plan(raw, sha)
         tip = self.fetch("refs/heads/" + plan["branch"], "worker")
@@ -277,11 +283,14 @@ class Git:
                     "commit-tree", tree, "-p", tip, "-m", f"Local test receipt {sha[:12]}",
                     env=env,
                 ).decode().strip()
-            if self.run("diff-tree", "--no-commit-id", "--name-only", "-r", tip, commit).decode().splitlines() != [path]:
+            delta = self.run("diff-tree", "--no-commit-id", "--name-only", "-r", tip, commit)
+            if delta.decode().splitlines() != [path]:
                 raise Blocked("result commit is not receipt-only")
             try:
                 self.verify_remote()
-                self.run("push", "--porcelain", "--no-verify", "origin", f"{commit}:refs/heads/{branch}")
+                self.run(
+                    "push", "--porcelain", "--no-verify", "origin", f"{commit}:refs/heads/{branch}"
+                )
                 return commit
             except Blocked:
                 # Fetch again; normal non-force push rejects divergent races.
@@ -346,12 +355,15 @@ def commands(entry: dict[str, Any], root: Path, uv: str) -> list[list[str]]:
             safe_file(root, path)
         paths = entry["paths"]
         if entry["kind"] == "ruff":
-            return [prefix + ["ruff", "check", *paths], prefix + ["ruff", "format", "--check", *paths]]
+            return [
+                prefix + ["ruff", "check", *paths],
+                prefix + ["ruff", "format", "--check", *paths],
+            ]
         return [prefix + ["pyright", *paths]]
     return [prefix + ["python", "sigma", "test"]]
 
 
-def safe_diagnostics(raw: bytes) -> list[str]:
+def safe_diagnostics(raw: bytes, allowed_paths: set[str] | None = None) -> list[str]:
     # Default deny: only known fixed exception categories and canonical
     # repository-relative locations, never raw traceback messages or URLs.
     text = raw.decode("utf-8", errors="replace")
@@ -362,20 +374,25 @@ def safe_diagnostics(raw: bytes) -> list[str]:
     ):
         if re.search(r"\b" + kind + r"\b", text):
             found.append(kind)
-    for match in re.finditer(r'(?:tests|src/sigma|scripts)/[A-Za-z0-9_/.-]+\.py(?::\d{1,6})?', text):
+    allowed = set(PYTHON_TESTS) | (allowed_paths or set())
+    for match in re.finditer(
+        r"(?:tests|src/sigma|scripts|browser_checks)/[A-Za-z0-9_/.-]+\.py(?::\d{1,6})?", text
+    ):
         value = match.group()
         try:
             canonical_path(value.split(":")[0])
         except Blocked:
             continue
-        if value not in found:
+        if value.split(":")[0] in allowed and value not in found:
             found.append(value)
         if len(found) >= 16:
             break
     return found[:16]
 
 
-def execute(argv: list[str], root: Path, env: dict[str, str]) -> dict[str, Any]:
+def execute(
+    argv: list[str], root: Path, env: dict[str, str], allowed_paths: set[str] | None = None
+) -> dict[str, Any]:
     start = time.monotonic()
     with tempfile.TemporaryFile() as output:
         try:
@@ -392,7 +409,7 @@ def execute(argv: list[str], root: Path, env: dict[str, str]) -> dict[str, Any]:
         output.seek(0, os.SEEK_END)
         size = output.tell()
         output.seek(max(0, size - 64_000))
-        diagnostic = safe_diagnostics(output.read(64_000))
+        diagnostic = safe_diagnostics(output.read(64_000), allowed_paths)
     return {
         "status": status, "exit_code": code,
         "duration_seconds": round(time.monotonic() - start, 3),
@@ -400,7 +417,7 @@ def execute(argv: list[str], root: Path, env: dict[str, str]) -> dict[str, Any]:
     }
 
 
-def run_tests(git: Git, plan: dict[str, Any], raw: bytes, receipt: dict[str, Any]) -> None:
+def run_tests(git: Git, plan: dict[str, Any], receipt: dict[str, Any]) -> None:
     with tempfile.TemporaryDirectory(prefix="sigma-local-test-") as directory:
         private = Path(directory)
         root = private / "checkout"
@@ -429,7 +446,9 @@ def run_tests(git: Git, plan: dict[str, Any], raw: bytes, receipt: dict[str, Any
             ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", "checkout",
              "--detach", "--quiet", plan["sha"]],
         ):
-            result = subprocess.run(argv, env=clean_git, capture_output=True, timeout=120, check=False)
+            result = subprocess.run(
+                argv, env=clean_git, capture_output=True, timeout=120, check=False
+            )
             if result.returncode:
                 raise Blocked("isolated checkout failed")
         actual = subprocess.check_output(
@@ -452,7 +471,14 @@ def run_tests(git: Git, plan: dict[str, Any], raw: bytes, receipt: dict[str, Any
         uv_version = subprocess.run(
             [uv, "--version"], env=env, cwd=root, capture_output=True, timeout=30, check=False
         ).stdout.decode().strip()
-        receipt["versions"]["uv"] = uv_version if re.fullmatch(r"uv \d+\.\d+\.\d+", uv_version) else "unknown"
+        uv_match = re.match(r"uv \d+\.\d+\.\d+\b", uv_version)
+        receipt["versions"]["uv"] = uv_match.group() if uv_match else "unknown"
+        check = subprocess.run(
+            [uv, "pip", "check", "--python", str(venv / "bin/python")],
+            cwd=root, env=env, capture_output=True, timeout=60, check=False,
+        )
+        if check.returncode:
+            raise Blocked("prerequisite: installed environment failed dependency consistency check")
         # Validate all paths before running any test.
         prepared = [(entry, commands(entry, root, uv)) for entry in plan["tests"]]
         for entry, argv_list in prepared:
@@ -460,7 +486,7 @@ def run_tests(git: Git, plan: dict[str, Any], raw: bytes, receipt: dict[str, Any
             if entry["kind"] == "shard":
                 step_env["SIGMA_CI_TEST_SHARD"] = str(entry["number"])
             for number, argv in enumerate(argv_list):
-                result = execute(argv, root, step_env)
+                result = execute(argv, root, step_env, set(entry.get("paths", [])))
                 result.update(test=entry, command_index=number)
                 receipt["commands"].append(result)
                 print(f"{entry['kind']} [{number}]: {result['status']}", flush=True)
@@ -491,7 +517,7 @@ def new_receipt(plan: dict[str, Any], raw: bytes) -> dict[str, Any]:
         "plan_sha256": hashlib.sha256(raw).hexdigest(), "owner": plan["owner"],
         "branch": plan["branch"], "commands": [], "overall": "BLOCKED",
         "versions": {"platform": platform.system(), "machine": platform.machine()},
-        "qualification": "Local test evidence for tested_sha only; not CI or current-head clearance.",
+        "qualification": "Local evidence for tested_sha only; not CI or current-head clearance.",
     }
 
 
@@ -499,12 +525,16 @@ def run_local(git: Git, prefix: str) -> int:
     plan, raw = git.plan(prefix)
     receipt = new_receipt(plan, raw)
     try:
-        run_tests(git, plan, raw, receipt)
+        run_tests(git, plan, receipt)
         statuses = {item["status"] for item in receipt["commands"]}
-        receipt["overall"] = "FAIL" if "FAIL" in statuses else "BLOCKED" if "BLOCKED" in statuses else "PASS"
+        receipt["overall"] = (
+            "FAIL" if "FAIL" in statuses else "BLOCKED" if "BLOCKED" in statuses else "PASS"
+        )
     except (Blocked, OSError, subprocess.SubprocessError) as exc:
         receipt["overall"] = "BLOCKED"
-        receipt["blocker"] = str(exc) if isinstance(exc, Blocked) else "local prerequisite or process failure"
+        receipt["blocker"] = (
+            str(exc) if isinstance(exc, Blocked) else "local prerequisite or process failure"
+        )
     except KeyboardInterrupt:
         receipt["overall"] = "BLOCKED"
         receipt["blocker"] = "operator interrupted execution"
@@ -513,7 +543,10 @@ def run_local(git: Git, prefix: str) -> int:
         uploaded = git.upload(plan, receipt)
         print(f"{receipt['overall']} {plan['sha']} receipt committed: {uploaded}")
     except (Blocked, KeyboardInterrupt):
-        print(f"{receipt['overall']} {plan['sha']} receipt retained; retry: sigma-local-test --retry {receipt['run_id']}")
+        print(
+            f"{receipt['overall']} {plan['sha']} receipt retained; "
+            f"retry: $HOME/.local/bin/sigma-local-test --retry {receipt['run_id']}"
+        )
         return 3
     return {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[receipt["overall"]]
 
