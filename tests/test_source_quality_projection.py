@@ -192,8 +192,12 @@ def test_versioned_source_permissions() -> None:
     assert quality.passage_permissions(current_context, record=record)
     forged = {**old_context, versions.WIRE_FIELD: versions.wire_reference(record)}
     assert not quality.passage_permissions(forged, record=record)
-    by_version = {row["content_sha256"]: row for row in projection.source_quality_view([record])["rows"]}
-    assert by_version[first["content_sha256"]]["current_use_status"] == "historical_currently_inactive"
+    by_version = {
+        row["content_sha256"]: row for row in projection.source_quality_view([record])["rows"]
+    }
+    assert (
+        by_version[first["content_sha256"]]["current_use_status"] == "historical_currently_inactive"
+    )
     assert by_version[first["content_sha256"]]["cited_passage_ids"] == [old_id]
     versions.activate(record, [], [], {"kind": "explicit_resume"})
     assert quality.lookup_saved_passages(record, query="mathematical")["passages"] == []

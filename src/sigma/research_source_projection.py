@@ -315,10 +315,11 @@ def source_quality_view(
         partial = partial or bool(gaps) or not verified
         for key, group in selected.items():
             for row in group:
-                # If the current frozen version is retracted or conflicting we
-                # cannot reconstruct its as-of permissions from present state.
+                # A retired source can retain an as-of citation; retracted or
+                # conflicting evidence remains unavailable for positive attribution.
                 if not verified or row["current_use_status"] not in (
-                    "eligible", "historical_currently_inactive"
+                    "eligible",
+                    "historical_currently_inactive",
                 ):
                     continue
                 ids = sorted(supplied.get(key, set()))

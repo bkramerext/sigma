@@ -340,11 +340,20 @@ def _frozen_rows(
             for url in (row.get("url"), row.get("resolved_url"))
             if isinstance(url, str)
         }
+        history = research_source_versions.historical_rows(record)
         retired_urls = {
             url
-            for row in research_source_versions.historical_rows(record)
+            for row in history
             for url in (row.get("url"), row.get("resolved_url"))
             if isinstance(url, str) and url not in active_urls
+        }
+        active_versions = {(row.get("url"), row.get("content_sha256")) for row in sources}
+        retired_versions = {
+            (row.get("url"), row.get("content_sha256"))
+            for row in history
+            if (row.get("url"), row.get("content_sha256")) not in active_versions
+            and isinstance(row.get("url"), str)
+            and isinstance(row.get("content_sha256"), str)
         }
         if isinstance(optional, list):
             optional = [
@@ -355,6 +364,10 @@ def _frozen_rows(
                     row.get(key) in retired_urls
                     for key in ("url", "resolved_url", "acquisition_parent_url")
                     if isinstance(row.get(key), str)
+                )
+                and not any(
+                    (row.get(key), row.get("content_sha256")) in retired_versions
+                    for key in ("url", "resolved_url")
                 )
             ]
     sources = sources if isinstance(sources, list) else []

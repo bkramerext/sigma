@@ -242,6 +242,16 @@ def rebase_copy(
                 and isinstance(data, dict)
             ):
                 research_source_versions.preserve_copy(original_data, data)
+                if research_source_versions.FIELD in original_data:
+                    # Keep the exact origin request and metadata, not a rebased dispatch.
+                    for old_step, new_step in zip(
+                        original_data.get("steps", []), data.get("steps", []), strict=True
+                    ):
+                        if isinstance(old_step, dict) and isinstance(new_step, dict):
+                            if "provider_input_audit" in old_step:
+                                new_step["provider_input_audit"] = old_step["provider_input_audit"]
+                    # An independent copy cannot inherit an origin candidate lease.
+                    data.pop("pending_source_material", None)
                 obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.
@@ -317,6 +327,12 @@ def rebase_copy(
                         record["supplied_evidence_compilation"]["sources"] = original_record[
                             "supplied_evidence_compilation"
                         ]["sources"]
+                        for old_step, new_step in zip(
+                            original_record.get("steps", []), record.get("steps", []), strict=True
+                        ):
+                            if isinstance(old_step, dict) and isinstance(new_step, dict):
+                                if "provider_input_audit" in old_step:
+                                    new_step["provider_input_audit"] = old_step["provider_input_audit"]
                     for key in ("snapshot_ref", "frozen_package_ref"):
                         if key in record and record[key] not in digest_map.values():
                             raise ProjectError(
