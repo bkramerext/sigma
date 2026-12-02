@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ScientificExhaustionObserver, scientificExhaustionTransitions, scientificExhaustionHistory } from '../src/scientific-exhaustion.ts';
 import { projectTranscript, groupTranscriptTurns, transcriptDefaultExpanded, readableTranscriptResponse, transcriptCategories, convertibleTranscriptEntry, supervisorDisplay, transcriptRoleLabel, paginateTranscriptTurns, formatTranscriptMarkdown } from '../src/session-transcript.ts';
 
 test('Supervisor ratings become one metadata line without changing saved or copied text', () => {
@@ -578,4 +579,121 @@ test('accepted original response and normalized saved output share one truthful 
     assert.ok(rejected.some(row => row.reconstructed));
     assert.ok(rejected.every(row => !row.title.startsWith('Accepted response')));
   }
+});
+
+const exhaustionEvent = (sequence, strategy_id, changes = {}) => ({
+  sequence, kind: 'iteration.exhausted',
+  scientific_exhaustion: {
+    strategy_id, strategy_title: 'Same strategy name', completed_turns: 2,
+    configured_turn_limit: 8, reason_code: 'exhausted',
+    reason: 'No feasible next opportunity; saved research remains unverified.', ...changes,
+  },
+});
+const exhaustionSession = (events = [], artifacts = [], changes = {}) => ({
+  id: 'session-1', project_id: 'project-1', session_number: 1,
+  strategy_ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'], events, artifacts, ...changes,
+});
+
+test('scientific exhaustion requires a typed finite transition, not text or current ceiling', () => {
+  const first = exhaustionEvent(1, 'a');
+  const second = exhaustionEvent(2, 'b');
+  const session = exhaustionSession([
+    first, first, second,
+    { ...exhaustionEvent(3, 'c'), kind: 'iteration.parked' },
+    exhaustionEvent(4, 'd', { reason_code: 'objective_reported' }),
+    exhaustionEvent(5, 'e', { configured_turn_limit: 2 }),
+    exhaustionEvent(6, 'f', { configured_turn_limit: null }),
+    exhaustionEvent(7, ''),
+    exhaustionEvent(8, 'g', { reason_code: 'budget_exhausted' }),
+    { sequence: 9, kind: 'iteration.exhausted', message: 'A title: no opportunity' },
+    exhaustionEvent(10, 'h'), exhaustionEvent(10, 'i'),
+    exhaustionEvent(11, 'foreign-strategy'),
+  ], [], { cycle_limit: 12, status: 'stopped' });
+  const history = scientificExhaustionHistory(session);
+  assert.equal(history.length, 2);
+  assert.notEqual(history[0].key, history[1].key);
+  assert.equal(history[0].detail, history[1].detail);
+  assert.match(history[0].detail, /2 of 8 completed turns/);
+  assert.equal(scientificExhaustionTransitions(session).length, 2);
+});
+
+test('initial history is silent; new transitions survive repeat polls, stale snapshots, reload and scope changes', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const old = exhaustionEvent(1, 'a');
+  const next = exhaustionEvent(2, 'b');
+  const later = exhaustionEvent(3, 'a');
+  const observer = new ScientificExhaustionObserver();
+  assert.deepEqual(observer.observe('project-1', exhaustionSession([old]), storage), []);
+  const fresh = observer.observe('project-1', exhaustionSession([old, next]), storage);
+  assert.equal(fresh.length, 1);
+  observer.markShown('project-1', 'session-1', fresh[0].key, storage);
+  assert.deepEqual(observer.observe('project-1', exhaustionSession([old]), storage), []);
+  assert.deepEqual(observer.observe('project-1', exhaustionSession([old, next]), storage), []);
+  const reloaded = new ScientificExhaustionObserver();
+  assert.deepEqual(reloaded.observe('project-1', exhaustionSession([old, next]), storage), []);
+  assert.equal(reloaded.observe('project-1', exhaustionSession([old, next, later]), storage).length, 1);
+  assert.deepEqual(reloaded.observe('project-2', exhaustionSession([old, next]), storage), []);
+  assert.deepEqual(reloaded.observe('project-1', exhaustionSession([old], [], { id: 'session-2' }), storage), []);
+  assert.equal(reloaded.observe('project-1', exhaustionSession([old, next], [], { id: 'session-2' }), storage).length, 1);
+  assert.ok([...values.values()].every(value => !value.includes('Same strategy name')));
+  const noStorage = new ScientificExhaustionObserver();
+  assert.deepEqual(noStorage.observe('project-1', exhaustionSession()), []);
+  assert.equal(noStorage.observe('project-1', exhaustionSession([old])).length, 1);
+  assert.deepEqual(noStorage.observe('project-1', exhaustionSession([old])), []);
+});
+
+test('legacy saved artifact exposes recorded exhaustion without invented original limit or toast', () => {
+  const artifact = {
+    id: 'artifact-a', project_id: 'project-1', session_id: 'session-1',
+    strategy_id: 'a', strategy_title: 'Earlier strategy', strategy_cycle: 2,
+    adaptive_schedule: { version: 'adaptive-schedule-v1', cycle: 2, state: 'exhausted',
+      reason: 'exhausted', redistribution: false, basis_step_ids: ['i', 's'],
+      reopening: { description: 'No eligible opportunity remained.' } },
+  };
+  const session = exhaustionSession([], [artifact], { cycle_limit: 8 });
+  assert.deepEqual(scientificExhaustionTransitions(session), []);
+  const history = scientificExhaustionHistory(session);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].legacy, true);
+  assert.match(history[0].detail, /Recorded at turn 2 \(original configured limit unavailable\)/);
+  assert.match(history[0].detail, /No eligible opportunity remained/);
+  assert.equal(scientificExhaustionHistory(exhaustionSession([exhaustionEvent(1, 'a')], [artifact])).length, 1);
+  assert.equal(scientificExhaustionHistory(exhaustionSession([], [{ ...artifact, project_id: 'foreign' }])).length, 0);
+  assert.equal(scientificExhaustionHistory(exhaustionSession([], [{ ...artifact, adaptive_schedule: { ...artifact.adaptive_schedule, reason: 'objective_reported' } }])).length, 0);
+});
+
+test('first admission response is live, even after a racing list snapshot or idempotent retry', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const observer = new ScientificExhaustionObserver();
+  const first = exhaustionSession([exhaustionEvent(1, 'a')]);
+  assert.deepEqual(observer.observe('project-1', first, storage, 'defer'), []);
+  assert.equal(values.size, 0);
+  const fresh = observer.observe('project-1', first, storage, 'admission');
+  assert.equal(fresh.length, 1);
+  assert.deepEqual(observer.observe('project-1', first, storage, 'admission'), []);
+  observer.markShown('project-1', first.id, fresh[0].key, storage);
+  assert.deepEqual(new ScientificExhaustionObserver().observe('project-1', first, storage, 'admission'), []);
+  const historical = exhaustionSession(first.events, [], { id: 'old-session' });
+  assert.deepEqual(observer.observe('project-1', historical, storage), []);
+  assert.deepEqual(observer.observe('project-1', historical, storage, 'admission'), []);
+});
+
+test('reload restores undelivered overflow but not displayed warnings or historical baseline', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const observer = new ScientificExhaustionObserver();
+  const old = exhaustionEvent(1, 'a');
+  assert.deepEqual(observer.observe('project-1', exhaustionSession([old]), storage), []);
+  const burst = exhaustionSession([old, ...Array.from({ length: 8 }, (_, i) => exhaustionEvent(i + 2, 'b'))]);
+  const pending = observer.observe('project-1', burst, storage);
+  assert.equal(pending.length, 8);
+  for (const shown of pending.slice(0, 5)) observer.markShown('project-1', burst.id, shown.key, storage);
+  assert.deepEqual(observer.observe('project-1', burst, storage), []);
+  const restarted = new ScientificExhaustionObserver();
+  const restored = restarted.observe('project-1', burst, storage);
+  assert.deepEqual(restored.map(w => w.key), pending.slice(5).map(w => w.key));
+  for (const shown of restored) restarted.markShown('project-1', burst.id, shown.key, storage);
+  assert.deepEqual(new ScientificExhaustionObserver().observe('project-1', burst, storage), []);
 });

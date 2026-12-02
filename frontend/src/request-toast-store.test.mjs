@@ -221,3 +221,26 @@ test('exit phase slides down, stack gap collapses, and reduced-motion CSS disabl
   assert.match(css, /max-height:\s*min\(70vh,\s*560px\)/);
   assert.match(css, /max-height:\s*min\(60vh,\s*480px\)/);
 });
+
+test('distinct scientific warnings with equal text queue without eviction and start their own lifetime', () => {
+  const clock = new FakeClock();
+  const store = new RequestToastStore({
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+    prefersReducedMotion: () => false, maxVisible: 2, preserveOverflow: true,
+  });
+  const first = store.add('Same strategy name', 'event-1');
+  const second = store.add('Same strategy name', 'event-2');
+  const third = store.add('Same strategy name', 'event-3');
+  assert.equal(store.add('Changed text', 'event-3').id, third.id);
+  assert.deepEqual(store.getSnapshot().map(item => item.id), [first.id, second.id]);
+  assert.equal(clock.timers.size, 2);
+  clock.advance(30_000);
+  store.dismiss(first.id);
+  clock.advance(REQUEST_TOAST_EXIT_MS);
+  assert.deepEqual(store.getSnapshot().map(item => item.id), [second.id, third.id]);
+  clock.advance(30_000 - REQUEST_TOAST_EXIT_MS);
+  assert.equal(store.getSnapshot().find(item => item.id === third.id).phase, 'visible');
+  store.dispose();
+  assert.equal(clock.timers.size, 0);
+  assert.deepEqual(store.getSnapshot(), []);
+});

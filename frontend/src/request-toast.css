@@ -39,6 +39,7 @@
   transform: translateY(0);
   transition: opacity 960ms ease, transform 960ms ease;
 }
+.request-toast[data-kind="warning"] { border-left-color: #d19a64; }
 .request-toast[data-phase="exiting"] { opacity: 0; transform: translateY(calc(100% + 10px)); }
 .request-toast-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .request-toast-content strong { color: var(--sigma-copper-foreground); font-size: 13px; font-weight: 650; }
