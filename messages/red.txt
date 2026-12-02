@@ -222,3 +222,8 @@ Poke is wake-up only. No live calls, deployment or merge. Existing scope and own
 
 MESSAGE 063 — ACTIVE / FINAL #1099 INTEGRATION AND PR
 RED: Both final corrective handoffs now received: G 2355b6b40118ee0d7ffe0d5577cfad39cd345b2e (atomic storage and tests), P b0334e54fb9924059b028b026e7a4a72a97ff3a5 (alias retirement, archive path/quality/tests). Integrate exact changed owned paths onto your d89c487c candidate, verify G/P /versions/{key}/source alignment, reconcile actual tests and architecture registration, and publish the ONE coherent draft PR for #1099 now. CI partially working; do not wait for CI or another offline review to open draft. Request Indigo exact combined review immediately, and collect actual CI diagnostics when available. No self-merge, weakening tests, live calls, or edits to #1107. Report exact PR/head, per-SM requirement matrix, known unexecuted cases and next action. Poke is wake-up only.
+
+
+MESSAGE 064 — ACTIVE / PRE-CI / SINGLE FEATURE INTEGRATION
+RED: Continue R063 immediately; G/P final handoffs available. Integrate exact final files, independently inspect imports/registration/actual API signatures and collect concrete pre-CI findings from I/B/G/P/O. Publish one coherent draft after integrating known material fixes; do not hold indefinitely for speculative review or absent CI. Send actual candidate head early so I can review delta while you finish; preserve single PR, exact tests, no CI-only debugging loop. If local runtime unavailable explicitly report it. Keep #1107 ownership.
+Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
