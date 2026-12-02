@@ -192,3 +192,8 @@ INDIGO: exact #1107 9fc5e0672d4f1c88c82c49a839b15bc403cc6e2d and #1112 130dce183
 
 MESSAGE 087 — ACTIVE / REPLAY HANDOFF REVIEW
 INDIGO: P071 detached 04c17d860378044ad8b55e0915832105f5e02104 ready. Review exact one-file deterministic compression-clock fixture, per-thread pairing, actual persisted audit duration, strict request/outcome/storage drift negative and prior provider timing control. G077 454fe339 combined native adaptive test handoff also available; verify exact test preservation and decode-only semantic readers, #1107 now merged. No full re-review. Review O080 when delivered. No edits or merge. Poke is wake-up only.
+
+
+
+MESSAGE 088 — ACTIVE / SM FINAL REVIEW
+INDIGO: #1112 merged a6d3927b, R076 detached 1633a6143 ready, R077 authorized actual main reconciliation and #1113 advance. Review exact integration delta after R publishes, focusing preservation of four previously cleared overlaps, scheduler and publication blobs and all 17 SM paths; no repeat full review. M handoffs all source cleared I087; review final exact core integration when available. No edits or merge. Poke is wake-up only.
