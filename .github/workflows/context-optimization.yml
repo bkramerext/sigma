@@ -1,0 +1,69 @@
+name: Context optimization verification
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/context_optimization/**'
+      - 'src/sigma/research_sessions.py'
+      - 'src/sigma/research_metrics.py'
+      - 'src/sigma/global_research_settings.py'
+      - 'src/sigma/api.py'
+      - 'frontend/src/GlobalSettingsDialog.tsx'
+      - 'frontend/src/ResearchDiagnostics.tsx'
+      - 'tests/test_context_optimization*.py'
+      - 'scripts/benchmark_context_optimization.py'
+      - '.github/workflows/context-optimization.yml'
+      - 'pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: context-optimization-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: Provider-free optimizer and historical corpus verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SIGMA_CLOUD_AUTH_ENABLED: "false"
+      SIGMA_REFERENCE_COMPILATION_ENABLED: "false"
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install existing locked development dependencies
+        run: uv sync --locked --group dev
+      - name: Test the dependency-free path
+        run: |
+          .venv/bin/python -m unittest discover -s tests -p test_context_optimization.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_context_optimization_integration.py -v
+      - name: Install isolated candidate evaluation dependencies
+        run: |
+          uv pip install --python .venv/bin/python toon-format==1.2.0 tiktoken==0.14.0
+          .venv/bin/python -c 'import toon_format, tiktoken; assert toon_format.__version__ == "1.2.0"; assert tiktoken.__version__ == "0.14.0"; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")'
+      - name: Test official codec and measurement contracts
+        run: .venv/bin/python -m unittest discover -s tests -p 'test_context_optimization*.py' -v
+      - name: Benchmark all four configurations on historical requests
+        run: |
+          mkdir -p "$RUNNER_TEMP/context-optimization"
+          .venv/bin/python scripts/benchmark_context_optimization.py docs/evaluations/increment_7/exports/provider-requests.jsonl --encoding o200k_base > "$RUNNER_TEMP/context-optimization/replay.json"
+          .venv/bin/python scripts/verify_context_optimization_replay.py "$RUNNER_TEMP/context-optimization/replay.json"
+      - name: Upload numeric replay evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-optimization-replay-${{ github.sha }}
+          path: ${{ runner.temp }}/context-optimization/replay.json
+          if-no-files-found: ignore

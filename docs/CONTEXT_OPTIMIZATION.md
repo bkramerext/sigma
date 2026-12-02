@@ -122,3 +122,16 @@ whole-request byte savings. The existing private diagnostic economics export
 includes the same projection. Research Diagnostics shows the new disclosure
 only when compact JSON is enabled. Token savings deliberately remain unavailable
 until compatible counting is validated; no byte-to-token conversion is used.
+
+## Automated qualification before operator testing
+
+The separate Context optimization verification workflow exercises the three
+focused test modules in the locked SIGMA environment and installs the official
+TOON 1.2.0 and tiktoken 0.14.0 packages only in its disposable runner. It checks
+that the actual packages import, requires full matched historical replay coverage,
+checks every row's signed stage accounting and publishes numeric-only replay
+results. The explicitly chosen o200k_base count is a local **proxy estimate**,
+not a verified encoding for SIGMA's GPT-6 model IDs or a provider bill. Zero
+measured savings is a valid result; no candidate is qualified simply because its
+code exists. This separate validation workflow avoids disturbing Yellow's existing
+CI shard assignments. No paid provider calls are made.
