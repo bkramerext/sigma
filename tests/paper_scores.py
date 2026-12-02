@@ -855,7 +855,66 @@ def test_multipage_sampling_and_explicit_gap() -> None:
     assert paper_acceptance.assessment_result(evasive, packet)["disposition"] == "unverified"
 
 
+def test_retained_scientific_samples_after_budget_trim() -> None:
+    """Actual archive sampling, serializer, receipt replay and display projections."""
+    pdf = _fixture_pdf(["Method A is measured; durability remains unknown."])
+    snapshot = {
+        "sources": [
+            {
+                "kind": "project",
+                "id": "project:p",
+                "data": {"problem": "Compare two methods."},
+            },
+            {"kind": "session", "id": "session:a", "data": {"finding": "A" * 1550}},
+            {"kind": "artifact", "id": "artifact:b", "data": {"finding": "B" * 1550}},
+        ]
+    }
+    record: dict[str, Any] = {
+        "snapshot": snapshot,
+        "snapshot_sha256": hashlib.sha256(papers._json(snapshot)).hexdigest(),
+        "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+    }
+    original = paper_scores._project_context(record, pdf)
+    assert original["saved_research_evidence_sampled"] is True
+    # The actual canonical resource is tested after Orange lands. Here the
+    # same scoped policy state isolates the sampler from the pending guide.
+    original["guidance_status"] = "delivered"
+    original["saved_research_source_inventory"] = []
+    result = project_judgment(
+        status="explicit_gap",
+        anchor="durability remains unknown.",
+        anchor_offset=original["pdf"]["pages"][0]["text"].index("durability remains unknown."),
+    )
+    # Size against the actual serializer. Mandatory packet bytes do not
+    # depend on the research excerpts; choose bounds with ample headroom
+    # for the omission diagnostics and final count updates.
+    empty = copy.deepcopy(original)
+    empty["saved_research_excerpts"] = []
+    empty_size = len(papers._json(empty))
+    for allowance, expected in ((1800, True), (250, False)):
+        packet = copy.deepcopy(original)
+        with patch.object(
+            paper_acceptance, "MAX_SCORE_INPUT_BYTES", empty_size + allowance
+        ):
+            paper_acceptance.fit_packet(packet)
+        assert packet["evaluation_budget_omissions"]["saved_research_excerpts"] > 0
+        assert packet["saved_research_evidence_sampled"] is expected
+        assert paper_acceptance.has_scientific_samples(packet["saved_research_excerpts"]) is expected
+        score = paper_scores._make_project_score(result, record["pdf_sha256"], packet)
+        assert paper_scores.quality_eligible(score) is expected
+        assert score["editorial_assessment"]["coverage"]["research_evidence"] == "incomplete"
+        saved = {**record, "score": score}
+        detailed = paper_scores.score_projection(saved)
+        listing = paper_scores.score_projection(saved, listing=True)
+        assert detailed is not None and listing is not None
+        assert "evaluation_receipt" not in detailed and "evaluation_receipt" not in listing
+        assert paper_scores.quality_eligible(listing) is expected
+        summary = {"pdf_available": True, "pdf_sha256": record["pdf_sha256"], "score": listing}
+        assert paper_scores.best_score([summary]) == (score["total"] if expected else None)
+
+
 def main() -> None:
+    test_retained_scientific_samples_after_budget_trim()
     test_multipage_sampling_and_explicit_gap()
     test_native_reader_disposition_and_transfer()
     test_reader_locators_late_intent_and_budget()

@@ -151,6 +151,17 @@ def commissioned_intent(record: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def has_scientific_samples(rows: list[Any]) -> bool:
+    """Use source kind attached by the native archive sampler, not an inventory or model."""
+    return any(
+        isinstance(row, Mapping)
+        and row.get("source_kind") in ("artifact", "session")
+        and isinstance(row.get("data_excerpt"), str)
+        and bool(row["data_excerpt"].strip())
+        for row in rows
+    )
+
+
 def fit_packet(packet: dict[str, Any]) -> dict[str, Any]:
     """Keep exact intent and authoritative guidance; drop optional whole rows explicitly."""
     omitted: dict[str, int] = {}
@@ -191,11 +202,7 @@ def fit_packet(packet: dict[str, Any]) -> dict[str, Any]:
     samples = packet.get("saved_research_excerpts")
     if isinstance(samples, list):
         packet["saved_sources_sampled"] = len(samples)
-        if omitted.get("saved_research_excerpts"):
-            # The initial evidence-presence flag may no longer apply.
-            # Treat reduced evidence conservatively rather than asserting
-            # retained scientific evidence based on the pre-trim sample.
-            packet["saved_research_evidence_sampled"] = False
+        packet["saved_research_evidence_sampled"] = has_scientific_samples(samples)
     if size() > MAX_SCORE_INPUT_BYTES:
         raise ProjectError(
             "Exact commissioned intent and mandatory evaluation context exceed the scoring bound; "
@@ -251,21 +258,8 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
             and len(set(question.pages)) == len(question.pages)
             and all(page in available_pages for page in question.pages)
             and all(anchor_valid(anchor) for anchor in question.anchors)
-            and (
-                question.status in {"background", "unverified"}
-                or (
-                    bool(question.anchors)
-                    and {anchor.page for anchor in question.anchors} == set(question.pages)
-                    and all(
-                        anchor.page in available_pages
-                        and bool(anchor.excerpt.strip())
-                        and available_pages[anchor.page]["text"].startswith(
-                            anchor.excerpt, anchor.start_offset
-                        )
-                        for anchor in question.anchors
-                    )
-                )
-            )
+            and {anchor.page for anchor in question.anchors} == set(question.pages)
+            and (question.status in {"background", "unverified"} or bool(question.anchors))
             and not (question.status == "evasive" and pdf_incomplete)
             and not any(
                 start < prior_end and prior_start < end

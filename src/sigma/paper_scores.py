@@ -175,6 +175,7 @@ def quality_eligible(score: Mapping[str, Any]) -> bool:
 
 
 def best_score(summaries: list[dict[str, Any]]) -> int | None:
+    """Aggregate server-validated listing projections, never untrusted client records."""
     scores = [
         item["score"]["total"]
         for item in summaries
@@ -327,22 +328,18 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
             research_samples.append(
                 {
                     "id": str(source.get("id", ""))[:120],
+                    "source_kind": str(source.get("kind", ""))[:80],
                     "data_excerpt": excerpt,
                     "truncated": str(len(text) > len(excerpt)),
                 }
             )
             budget -= len(excerpt)
-    evidence_ids = {
-        str(row.get("id", ""))[:120]
-        for row in source_rows
-        if row.get("kind") in {"artifact", "session"}
-    }
     claim_rows = [item for item in (claim_list or []) if isinstance(item, dict)]
     warnings = record.get("validation_warnings") or []
     review_warnings = record.get("author_review_warnings") or []
     return {
-        "saved_research_evidence_sampled": any(
-            row["id"] in evidence_ids for row in research_samples
+        "saved_research_evidence_sampled": paper_acceptance.has_scientific_samples(
+            research_samples
         ),
         "initial_sampling_limits": {
             "research_sources_omitted": max(0, len(source_rows) - len(research_samples)),
