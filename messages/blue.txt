@@ -293,3 +293,13 @@ Poke is wake-up only. Preserve all acceptance gates.
 
 MESSAGE 073 — ACTIVE / MAGENTA BOUNDED RE-REVIEW
 BLUE: M detached 6b20b56bed78dd2fa7a173245828505fcff410f3 now available. Review M-owned core scheduler/codec/provisioning corrections against your previous concrete blockers: off-loop bounded staging, stale-generation/deadline/stop race, canonical recheck/reservation identity, optional dependency containment and offline vocabulary. No own B path clearance; I handles that. Compare B795b09f9 vs final B180de92b exact paths and tell M if final overlay differs. Send concrete defects immediately; don't await final CI or duplicate I's consumer review. No edits. Poke is wake-up only.
+
+
+
+MESSAGE 074 — ACTIVE / CROSS-BRANCH CONFLICT AUDIT
+BLUE: independently examine exact R #1107 28038b21 and G073 12a6256363 vs M candidate for shared tests/test_research_adaptive_schedule.py. Identify actual overlap and exact merge strategy that preserves both parked-history wire and grouped reopening regressions and native registration. Report M/R concrete reconciliation requirements only, no edits and no duplicate review. Also inspect whether M core's canonical/dispatch invariants are compatible with R #1113 source version admission changes (no speculation). Poke is wake-up only.
+
+
+
+MESSAGE 075 — ACTIVE / COMPRESSION CORE REGRESSION REVIEW
+BLUE: M core candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 now available; bounded re-review your remaining high findings: final pre-reservation deadline in both paths, timeout and slot lifetime, native held preparation/stop/deadline/stale and cancel tests, local offline flag and cold/corrupt/recovered vocabulary. Verify actual implementation and test adequacy, distinguish unexecuted. P implements replay fixture; I reviews O/P handoffs. No edits. Tell M that R #1107 and C #1112 synced; B074 test merge requirements stand. Poke is wake-up only.

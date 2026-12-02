@@ -69,8 +69,8 @@ def after_pair(
     if not isinstance(raw, dict):
         raise TypeError("Missing adaptive reopening condition")
     reopening = ReopeningCondition(**raw)
-    questions = [
-        row["question"]
+    blocked_rows = [
+        row
         for row in checkpoint.get("candidates", [])
         if isinstance(row, dict)
         and isinstance(row.get("question"), str)
@@ -82,9 +82,15 @@ def after_pair(
             for review in checkpoint.get("reviews", [])
         )
     ]
+    first_blocked = blocked_rows[0] if blocked_rows else {}
     return {
         **result,
-        "blocked_question": questions[0] if questions else None,
+        "blocked_question": first_blocked.get("question"),
+        **(
+            {"reopening_dependencies": deepcopy(first_blocked["required_blockers"])}
+            if "required_blockers" in first_blocked
+            else {}
+        ),
         "state": "parked" if reason == "evidence_unavailable" else "exhausted",
         "reason": reason,
         "reopening": {
@@ -453,6 +459,55 @@ def parked_portfolio_disposition(
     )
 
 
+def _reopening_conditions(decision: Mapping[str, Any]) -> tuple[ReopeningCondition, ...]:
+    """The primary condition remains the compatibility key for older sessions."""
+    raw = decision.get("reopening")
+    if not isinstance(raw, dict):
+        return ()
+    try:
+        primary = ReopeningCondition(**raw)
+        if "reopening_dependencies" not in decision:
+            return (primary,)
+        group = decision["reopening_dependencies"]
+        if not isinstance(group, list) or len(group) < 2:
+            return ()
+        conditions = tuple(ReopeningCondition(**row) for row in group)
+        keys = [condition.dependency_id for condition in conditions]
+        if keys != sorted(set(keys)) or conditions[0] != primary:
+            return ()
+        return conditions
+    except (TypeError, ValueError):
+        return ()
+
+
+def _matching_delivery(
+    decision: Mapping[str, Any], context: Mapping[str, Any]
+) -> tuple[bool, frozenset[str]]:
+    """All recorded prerequisites must survive the same actual role wire."""
+    conditions = _reopening_conditions(decision)
+    if not conditions:
+        return False, frozenset()
+    fingerprints: set[str] = set()
+    for condition in conditions:
+        matches = [
+            row
+            for row in context.get("context_retrieval_results", [])
+            if isinstance(row, dict) and row.get("dependency_key") == condition.dependency_id
+        ]
+        if not matches or not all(
+            row.get("dependency_outcome") == "delivered"
+            and isinstance(row.get("condition_fingerprint"), str)
+            and row["condition_fingerprint"] != condition.condition_fingerprint
+            and isinstance(row.get("source_digest"), str)
+            and row["source_digest"]
+            and (row.get("passage_ids") or row.get("artifact_id"))
+            for row in matches
+        ):
+            return False, frozenset()
+        fingerprints.update(row["condition_fingerprint"] for row in matches)
+    return True, frozenset(fingerprints)
+
+
 def evidence_reopening_facts(
     admission: ReopeningAdmission,
     branch: Mapping[str, Any],
@@ -467,19 +522,7 @@ def evidence_reopening_facts(
         condition.get("condition_fingerprint"), str
     ):
         return None
-    matches = [
-        row
-        for row in final_context.get("context_retrieval_results", [])
-        if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
-    ]
-    delivered = bool(matches) and all(
-        row.get("dependency_outcome") == "delivered"
-        and isinstance(row.get("condition_fingerprint"), str)
-        and isinstance(row.get("source_digest"), str)
-        and row["source_digest"]
-        and (row.get("passage_ids") or row.get("artifact_id"))
-        for row in matches
-    )
+    delivered, fingerprints = _matching_delivery(decision, final_context)
     return EvidenceReopeningFacts(
         admission=admission,
         scope_matches=(
@@ -492,11 +535,7 @@ def evidence_reopening_facts(
         ),
         question=question if isinstance(question, str) else None,
         condition_fingerprint=condition["condition_fingerprint"],
-        delivered_fingerprints=frozenset(
-            row["condition_fingerprint"]
-            for row in matches
-            if isinstance(row.get("condition_fingerprint"), str)
-        ),
+        delivered_fingerprints=fingerprints,
         rejected_fingerprints=frozenset(decision.get("rejected_preview_fingerprints", [])),
         rejected_history_full=bool(decision.get("rejected_preview_history_full")),
         all_matches_delivered=delivered,
@@ -641,14 +680,11 @@ def reopening_wire_facts(
         return None
     strategy = context.get("strategy")
     reason = decision.get("reopening_reason")
-    matches = []
-    if reason == "matching_dependency_available_in_final_context_preview":
-        condition = decision["reopening"]
-        matches = [
-            row
-            for row in context.get("context_retrieval_results", [])
-            if isinstance(row, dict) and row.get("dependency_key") == condition["dependency_id"]
-        ]
+    delivered, fingerprints = (
+        _matching_delivery(decision, context)
+        if reason == "matching_dependency_available_in_final_context_preview"
+        else (False, frozenset())
+    )
     return ReopeningWireFacts(
         scope_matches=isinstance(strategy, dict)
         and strategy.get("id") == branch.get("strategy_id"),
@@ -660,21 +696,9 @@ def reopening_wire_facts(
             if isinstance(item, dict) and isinstance(item.get("intervention_id"), str)
         ),
         expected_guidance=frozenset(decision.get("reopening_intervention_ids", [])),
-        delivered_fingerprints=frozenset(
-            row["condition_fingerprint"]
-            for row in matches
-            if isinstance(row.get("condition_fingerprint"), str)
-        ),
+        delivered_fingerprints=fingerprints,
         expected_fingerprints=tuple(decision.get("reopening_condition_fingerprints", [])),
-        all_matches_delivered=bool(matches)
-        and all(
-            row.get("dependency_outcome") == "delivered"
-            and isinstance(row.get("condition_fingerprint"), str)
-            and isinstance(row.get("source_digest"), str)
-            and row["source_digest"]
-            and (row.get("passage_ids") or row.get("artifact_id"))
-            for row in matches
-        ),
+        all_matches_delivered=delivered,
         rejected_fingerprints=frozenset(decision.get("rejected_preview_fingerprints", [])),
         rejected_history_full=bool(decision.get("rejected_preview_history_full")),
     )

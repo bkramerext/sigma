@@ -333,6 +333,179 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertNotIn("repeat_matching", legacy)
         self.assertEqual(len(legacy["candidates"]), 1)
 
+    def test_longitudinal_blocker_group_respects_cap_and_explicit_binding(self):
+        question = "Check whether the original establishes the boundary"
+        equivalent = "Determine whether the original establishes the boundary"
+        distinct = "Calculate a different local recurrence"
+        old_scope = Scope("session", "strategy", 1)
+        old_pair = PairObservation(
+            old_scope,
+            AcceptedRole(old_scope, "investigator", "i1"),
+            AcceptedRole(old_scope, "skeptic", "s1"),
+        )
+
+        def retrieval(key, status, *, alias=None):
+            return {
+                "request_id": alias or key + "-request",
+                "dependency_key": key,
+                "condition_fingerprint": key + "-" + status,
+                "status": status,
+                "source_digest": "digest" if status == "available" else None,
+                "artifact_id": key if status == "available" else None,
+            }
+
+        def step(identifier, role, cycle, rows):
+            return {
+                "id": identifier,
+                "strategy_id": "strategy",
+                "cycle": cycle,
+                "role": role,
+                "status": "completed",
+                "provider_input_audit": {
+                    "status": "provider_response_received",
+                    "context_retrieval_outcomes": rows,
+                },
+            }
+
+        def suggestion(text, dep=None):
+            return {
+                "mode": "challenge",
+                "question": text,
+                "reason": "A specific test",
+                "expected_progress": "A concrete result",
+                "dependency_request_id": dep,
+            }
+
+        keys = ("source-a", "source-b", "source-c", "source-d")
+        historical_rows = [retrieval(key, "not_found") for key in keys]
+        old_steps = [
+            step("i1", "investigator", 1, historical_rows[:2]),
+            step("s1", "skeptic", 1, historical_rows[2:]),
+        ]
+        record: dict[str, Any] = {
+            "id": "session",
+            "project_id": "project",
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "iteration_policy_config": {**policy_config(), "candidate_limit": 4},
+            "steps": old_steps,
+        }
+        branch = {"strategy_id": "strategy", "current_question": "Initial"}
+        old = build_checkpoint(
+            record,
+            branch,
+            old_pair,
+            {"next_opportunities": [suggestion(question, key + "-request") for key in keys[:2]]},
+            {
+                "next_question": question,
+                "next_opportunities": [suggestion(question, key + "-request") for key in keys[2:]],
+            },
+        )
+        self.assertEqual(len(old["candidates"]), 4)
+        self.assertTrue(all(row["disposition"] == "blocked" for row in old["reviews"]))
+        record["artifacts"] = [
+            {
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "session_id": "session",
+                "project_id": "project",
+                "iteration_checkpoint": {
+                    "investigator_step_id": "i1",
+                    "skeptic_step_id": "s1",
+                    "proposal": {"adaptive": old},
+                },
+            }
+        ]
+        record["iteration_policy_config"]["candidate_limit"] = 2
+        available = retrieval("unrelated", "available")
+        record["steps"] = [
+            *old_steps,
+            step("i2", "investigator", 2, [available]),
+            step("s2", "skeptic", 2, []),
+        ]
+        output = {
+            "next_question": equivalent,
+            "next_opportunities": [suggestion(equivalent, available["request_id"])],
+        }
+        new = build_checkpoint(
+            record, branch, self.pair, {"next_opportunities": [suggestion(distinct)]}, output
+        )
+        self.assertEqual(new["selected"]["question"], distinct)
+        self.assertEqual(len(new["candidates"]), 2)
+        blocked = new["candidates"][0]
+        self.assertEqual(new["reviews"][0]["disposition"], "blocked")
+        self.assertEqual([row["dependency_id"] for row in blocked["required_blockers"]], list(keys))
+        self.assertEqual(selected_question(self.pair, new), distinct)
+        # Even a one-candidate cap must retain feasible work.
+        record["iteration_policy_config"]["candidate_limit"] = 1
+        small = build_checkpoint(
+            record, branch, self.pair, {"next_opportunities": [suggestion(distinct)]}, output
+        )
+        self.assertEqual(small["selected"]["question"], distinct)
+        self.assertEqual(len(small["candidates"]), 1)
+        # No distinct alternative: all exact unresolved prerequisites survive
+        # in a single parked candidate, including the current explicit binding.
+        parked = build_checkpoint(record, branch, self.pair, {}, output)
+        self.assertIsNone(parked["selected"])
+        self.assertEqual(parked["terminal_reason"], "evidence_unavailable")
+        self.assertEqual(parked["candidates"][0]["required_blockers"], blocked["required_blockers"])
+        self.assertIsNone(selected_question(self.pair, parked))
+        malformed = deepcopy(parked)
+        malformed["candidates"][0]["required_blockers"].reverse()
+        with self.assertRaises(ValueError):
+            selected_question(self.pair, malformed)
+
+        # Mixed delivery is a limitation of independent role inspection,
+        # not evidence that the source itself disappeared. Neither step
+        # ordering nor duplicate-row ordering can manufacture feasibility.
+        delivered = retrieval(keys[0], "available")
+        omitted = retrieval(keys[0], "omitted_dispatch_budget")
+        for reverse in (False, True):
+            for investigator_rows, skeptic_rows in (
+                ([delivered], [omitted]),
+                ([omitted], [delivered]),
+                ([delivered, omitted], []),
+                ([omitted, delivered], []),
+            ):
+                steps = [
+                    step("i2", "investigator", 2, investigator_rows),
+                    step("s2", "skeptic", 2, skeptic_rows),
+                ]
+                record["steps"] = [*old_steps, *(reversed(steps) if reverse else steps)]
+                actual = build_checkpoint(
+                    record, branch, self.pair, {}, {"next_question": equivalent}
+                )
+                self.assertIsNone(actual["selected"])
+                requirements = actual["candidates"][0]["required_blockers"]
+                self.assertEqual(
+                    requirements[0]["condition_fingerprint"], omitted["condition_fingerprint"]
+                )
+        # A distinct causal alias cannot refer to two dependencies.
+        record["steps"] = [
+            *old_steps,
+            step("i2", "investigator", 2, [retrieval(keys[0], "not_found", alias="collision")]),
+            step("s2", "skeptic", 2, [retrieval("unrelated", "available", alias="collision")]),
+        ]
+        actual = build_checkpoint(
+            record,
+            branch,
+            self.pair,
+            {"next_opportunities": [suggestion(distinct)]},
+            {
+                "next_question": equivalent,
+                "next_opportunities": [suggestion(equivalent, "collision")],
+            },
+        )
+        self.assertEqual(actual["selected"]["question"], distinct)
+        # A later actual, unambiguous successful delivery removes only the
+        # matching old key; all four must change to admit the old question.
+        record["steps"] = [
+            *old_steps,
+            step("i2", "investigator", 2, [retrieval(key, "available") for key in keys]),
+            step("s2", "skeptic", 2, []),
+        ]
+        actual = build_checkpoint(record, branch, self.pair, {}, {"next_question": equivalent})
+        self.assertEqual(actual["selected"]["question"], equivalent)
+
     def test_answered_prior_selection_reopens_only_for_changed_condition(self):
         record: dict[str, Any] = {"iteration_policy_config": policy_config()}
         initial_scope = Scope("session", "strategy", 1)

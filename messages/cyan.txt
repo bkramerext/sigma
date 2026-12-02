@@ -106,3 +106,23 @@ CYAN: #1112 exact 12391174 targeted retry succeeded (run 46950418577 all nine jo
 
 MESSAGE 021 — ACTIVE / COMBINED SM PUBLICATION READINESS
 CYAN: #1112 standalone 19/19, d2862a70 publication candidate received; P assigned bounded review. #1113 R published exact 0a944c18a4fdcddbd2b5cc54cd71fcffb4fc87d4. Prepare refreshed detached combined publication+SM regression candidate from your 3b1bcb79 and actual six-path R delta, reconcile with d2862a70 publication/main where appropriate; verify exact parent/tree/path accounting, no speculative edits or branch advance. Preserve all native original commission and as-of/raw/audit assertions. Send exact handoff to Coordinator. O CI still not fully confirmed, no landing authorization yet. Poke is wake-up only.
+
+
+
+MESSAGE 022 — ACTIVE / PUBLICATION LANDING
+CYAN: #1101 MERGED 62941b17696e765a28bced9c97845195f702082f (17/17). Prioritize #1112 synchronization to actual current main including this merge and mailbox-only changes. Verify exact C publication blobs and new main ancestry, no lost O changes. Once independent P bounded review and any synchronization delta clearance arrive, report exact candidate for Coordinator authorization to advance existing #1112; do not push without authorization. Continue combined SM candidate separately. Poke is wake-up only.
+
+
+
+MESSAGE 023 — ACTIVE / AUTHORIZE PUBLICATION SYNC
+CYAN: P069 independently cleared d2862a70; O078 verified combined SM candidate 3b902b77 source coverage. #1101 merged, actual main b581afaaf3e6ede0ed40520f79c32f0cb731b1ae at inspection, then mailbox changes. You are authorized to reconcile latest current main into #1112 by exact fast-forward of existing branch once verifying all publication blobs unchanged from C12391174 and all non-C paths exact latest main. If actual code conflict stop/report. Publish one successor for required combined native CI now, request bounded independent delta clearance. Do not advance #1113. No duplicate branch or live calls. Poke is wake-up only.
+
+
+
+MESSAGE 024 — ACTIVE / EXECUTE AUTHORIZED SYNC
+CYAN: C023 authorization remains actionable; no newer head visible. Operator reports you idle. Immediately complete exact current-main reconciliation and one #1112 branch advance, not just another detached report. Main includes merged O and mailbox updates, P cleared publication blob inventory. If a real conflicting code change exists, report exact paths/SHAs and stop, otherwise execute authorized sync and start required CI. No #1113 ref changes. Poke is wake-up only.
+
+
+
+MESSAGE 025 — ACTIVE / FINAL PUBLICATION LANDING
+CYAN: #1112 130dce18 all seven workflows green and I086 source cleared. #1107 now MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e; actual main delta from e44ce42b consists of four R scheduler/test paths and four mailboxes, no publication overlap, but GitHub currently reports #1112 mergeable=false. Authorized to reconcile exact latest main once (preserve nine actual publication changes and all R blobs), non-force advance only if necessary to restore mergeability, required combined CI; do not repeat for mailbox-only drift. Report exact head and delta for review. Coordinate R #1113 candidate. Poke is wake-up only.
