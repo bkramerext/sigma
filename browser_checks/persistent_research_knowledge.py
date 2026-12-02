@@ -340,36 +340,41 @@ from sigma.api import app
 
                     page.route("**/api/**", route_api)
                     page.goto(ui_url + "/project?path=" + quote(str(project), safe=""))
-                    disclosure = page.get_by_test_id("project-knowledge-disclosure")
-                    # The ledger must be in a loaded session Outcome, not a transient empty-state.
-                    expect(
-                        page.locator(".session-outcome").get_by_test_id(
-                            "project-knowledge-disclosure"
-                        )
-                    ).to_be_visible()
-                    expect(disclosure).to_have_count(1)
-                    expect(disclosure.locator(":scope > summary")).to_have_attribute(
-                        "aria-label", "Research ledger"
-                    )
-                    assert disclosure.evaluate(
-                        """el => el.closest('.session-outcome') &&
-                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
-                        el.nextElementSibling?.classList.contains('research-diagnostics')"""
-                    )
-                    summary = disclosure.locator(":scope > summary")
-                    expect(disclosure).not_to_have_attribute("open", "")
-                    summary.focus()
-                    summary.press("Enter")
-                    expect(disclosure.get_by_role("alert")).to_contain_text("unavailable")
-                    disclosure.get_by_role("button", name="Retry").click()
                     obligations_group = page.get_by_test_id("knowledge-obligations-disclosure")
                     source_group = page.get_by_test_id("knowledge-source-disclosure")
-                    for group in (obligations_group, source_group):
-                        expect(group.locator(":scope > summary")).to_be_visible()
+                    disclosure = obligations_group
+                    expect(
+                        page.locator(".session-outcome").get_by_test_id(
+                            "knowledge-obligations-disclosure"
+                        )
+                    ).to_be_visible()
+                    for group, title in (
+                        (obligations_group, "Research ledger: Obligations"),
+                        (source_group, "Research ledger: Source quality"),
+                    ):
+                        expect(group).to_have_count(1)
+                        expect(group.locator(":scope > summary")).to_have_attribute(
+                            "aria-label", title
+                        )
                         expect(group).not_to_have_attribute("open", "")
                         expect(
                             group.locator(":scope > summary > svg.disclosure-chevron")
                         ).to_be_visible()
+                    assert disclosure.evaluate(
+                        """el => el.closest('.session-outcome') &&
+                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
+                        el.nextElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                        el.nextElementSibling?.nextElementSibling?.classList.contains('research-diagnostics')"""
+                    )
+                    summary = disclosure.locator(":scope > summary")
+                    summary.focus()
+                    summary.press("Enter")
+                    expect(disclosure.get_by_role("alert")).to_contain_text("unavailable")
+                    disclosure.get_by_role("button", name="Retry").click()
+                    expect(summary.locator(".knowledge-summary")).to_contain_text("open")
+                    summary.click()
+                    expect(disclosure).not_to_have_attribute("open", "")
+                    expect(summary.locator(".knowledge-summary")).to_be_visible()
                     # Both groups are discoverable before expanding any obligation rows.
                     source_group.locator(":scope > summary").click()
                     expect(source_group).to_have_attribute("open", "")
@@ -471,16 +476,13 @@ from sigma.api import app
                     else:
                         source_group.locator(":scope > summary").click()
                         expect(
-                            disclosure.get_by_role("region", name="Source quality")
+                            source_group.get_by_role("region", name="Source quality")
                         ).to_contain_text("unavailable")
                     page.set_viewport_size({"width": 320, "height": 900})
                     assert disclosure.evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
-                    page.get_by_test_id("knowledge-obligations-disclosure").locator(
-                        ":scope > summary"
-                    ).click()
                     expect(disclosure.get_by_role("region", name="Obligations")).to_contain_text(
                         "No saved obligations"
                     )

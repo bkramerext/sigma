@@ -697,3 +697,35 @@ test('reload restores undelivered overflow but not displayed warnings or histori
   for (const shown of restored) restarted.markShown('project-1', burst.id, shown.key, storage);
   assert.deepEqual(new ScientificExhaustionObserver().observe('project-1', burst, storage), []);
 });
+
+
+test('each concurrent saved agent has its own heartbeat, independent of turn order and raw correlation', () => {
+  const events = [
+    { seq: 1, type: 'provider_request', timestamp: '2026-12-02T05:57:45Z', request_id: 'uncertain',
+      role: 'investigator', round: 3, strategy_id: 'a', step_id: 'a3' },
+    { seq: 2, type: 'provider_request', timestamp: '2026-12-02T05:57:45Z', request_id: 'bound',
+      role: 'skeptic', round: 2, strategy_id: 'b', step_id: 'b2' },
+  ];
+  const saved = [
+    { step_id: 'a3', role: 'investigator', round: 3, strategy_id: 'a', status: 'running' },
+    { step_id: 'b2-investigator', role: 'investigator', round: 2, strategy_id: 'b', status: 'completed' },
+    { step_id: 'b2', request_id: 'bound', role: 'skeptic', round: 2, strategy_id: 'b', status: 'running' },
+    { step_id: 'c3', role: 'investigator', round: 3, strategy_id: 'c', status: 'running' },
+    { step_id: 'd4', role: 'skeptic', round: 4, strategy_id: 'd', status: 'interrupted' },
+  ];
+  const liveIds = (steps, status) => projectTranscript(events, [], steps, status)
+    .filter(row => row.running).map(row => row.id).sort();
+  assert.deepEqual(liveIds(saved, 'running'), ['pending-bound', 'saved-a3', 'saved-c3']);
+  const rows = projectTranscript(events, [], saved, 'running');
+  assert.equal(rows.find(row => row.id === 'pending-uncertain').correlationUnknown, true);
+  assert.ok(!rows.find(row => row.id === 'pending-uncertain').running);
+  assert.deepEqual(groupTranscriptTurns(rows).filter(group => group.entries.some(row => row.running))
+    .map(group => group.key).sort(), ['a:3', 'b:2', 'c:3']);
+  const completed = saved.map(step => step.step_id === 'a3' ? { ...step, status: 'completed' } : step);
+  assert.deepEqual(liveIds(completed, 'running'), ['pending-bound', 'saved-c3']);
+  const duplicate = [...saved, { ...saved[0] }];
+  assert.deepEqual(liveIds(duplicate, 'running'), ['pending-bound', 'saved-c3']);
+  for (const status of ['queued', 'paused', 'stopped', 'completed', 'ended', 'failed'])
+    assert.deepEqual(liveIds(saved, status), []);
+  assert.deepEqual(liveIds(undefined, 'running'), []);
+});

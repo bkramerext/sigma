@@ -2336,6 +2336,14 @@ async def research_intervention_view(session_id: str, body: ResearchIntervention
     )
 
 
+@app.post("/api/projects/research-sessions/{session_id}/interventions/{intervention_id}/withdraw")
+async def research_priority_withdraw_view(session_id: str, intervention_id: str, body: OpenRequest):
+    project_collaboration.require_execution_operator(
+        body.path, "session", session_id, "Research session"
+    )
+    return await research_sessions.withdraw_priority(body.path, session_id, intervention_id)
+
+
 @app.delete("/api/projects/research-sessions/{session_id}")
 async def research_session_remove_view(session_id: str, body: ResearchSessionRemoveRequest):
     session = research_sessions.get_session(body.path, session_id)

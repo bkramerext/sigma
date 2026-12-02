@@ -269,9 +269,6 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
     .filter(entry => entry.role !== 'other' || entry.historyNotice || entry.correlationUnknown
       || entry.title.startsWith('Raw response') || entry.title.startsWith('Provider '))), [entries]);
   const { shownGroups, remainingTurns } = paginateTranscriptTurns(allGroups, visibleTurnCount);
-  const activeTurnKey = ['running', 'queued'].includes(session?.status ?? '')
-    ? allGroups.find(group => group.entries.some(entry => !entry.correlationUnknown && typeof entry.round === 'number' && entry.round > 0))?.key
-    : undefined;
   const strategyIds = [...new Set(allGroups.flatMap(group =>
     group.entries.filter(entry => !entry.correlationUnknown).map(entry => entry.strategyId).filter((id): id is string => !!id)))].sort();
   const strategySuffix = (group: (typeof allGroups)[number]) => {
@@ -310,18 +307,6 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
         {shownGroups.map(group => <li key={group.key} className={"session-transcript-turn" + (group.entries.some(entry => entry.brainstormMode === true && (entry.role === "investigator" || entry.role === "skeptic")) ? " is-brainstorm-turn" : "")}>
           <h3 className="session-transcript-turn-heading">
             <span tabIndex={0} data-tooltip={getHoverText('transcriptTurn')}>{group.entries.some(entry => entry.correlationUnknown) ? 'Uncertain attribution' : group.label}{strategySuffix(group)}{group.latestTimestamp && <> · <time dateTime={group.latestTimestamp}>{formatTimestamp(group.latestTimestamp)}</time></>}</span>
-            {group.key === activeTurnKey && <a
-              className="research-running-indicator-frame session-transcript-current-turn"
-              href={`/project?${new URLSearchParams({ path, reveal_session: sessionId })}`}
-              aria-label="Show session in project" data-tooltip="Show session in project"
-              onClick={event => {
-                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                window.history.pushState(null, '', event.currentTarget.href);
-                window.dispatchEvent(new PopStateEvent('popstate'));
-              }}>
-              <span className="research-running-indicator"/>
-            </a>}
           </h3>
           <ol className="session-transcript-turn-entries">
             {group.entries.map(entry => {
@@ -357,6 +342,18 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                         </svg>
                         <strong>{name}</strong>
                       </button>}
+                  {entry.running && <a
+                    className="research-running-indicator-frame session-transcript-current-turn"
+                    href={`/project?${new URLSearchParams({ path, reveal_session: sessionId })}`}
+                    aria-label="Show session in project" data-tooltip="Show session in project"
+                    onClick={event => {
+                      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      window.history.pushState(null, '', event.currentTarget.href);
+                      window.dispatchEvent(new PopStateEvent('popstate'));
+                    }}>
+                    <span className="research-running-indicator"/>
+                  </a>}
                   {!entry.pending && <button type="button" className={'session-transcript-entry-markdown' + (asMarkdown ? ' is-active' : '')}
                     aria-label={asMarkdown ? `Show ${name} as plain text` : `Render ${name} as Markdown`}
                     aria-pressed={asMarkdown}
