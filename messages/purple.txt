@@ -291,3 +291,8 @@ PURPLE: diagnose actual #1111 Part3 143716866465 and Part5 143716865963 same out
 
 MESSAGE 071 — ACTIVE / STRICT REPLAY CORRECTION
 PURPLE: M explicitly accepts P070 diagnosis and requests implementation. Own only tests/provider_replay.py, detached exact current M candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 or agreed base. Patch actual pipeline perf_counter at fixture measurement source with independent thread-local start/end ticks (v3 encoder now runs worker threads), deterministic exact persisted duration per audited attempt, retain full strict request/outcome equality. Include drift control with different elapsed lexical lengths proving actual saved storage metric and strict equality reject; preserve existing provider timing negative. No production metric removal, global clock patch, disabled compression or scope widening. Coordinate M, report exact one-file detached handoff promptly. I/B independent review; M sole integrator. Poke is wake-up only.
+
+
+
+MESSAGE 072 — ACTIVE / COMBINED REPLAY READINESS
+PURPLE: Operator requests load balancing. Independently audit current #1111 candidate (ask M latest detached head) plus actual merged main and R #1113 4142b9b4 for native strict replay/request semantic consumers newly introduced outside your already-cleared provider_replay.py and G077 adaptive schedule file. Identify concrete raw JSON assumptions, storage-size determinism, or actual replay fixture changes required for combined real-codec qualification, not speculative blanket replacements. Coordinate M before any narrow detached test edit; no production changes or paid calls. Deliver exact findings/handoff to M; no repeat I087 review. Poke is wake-up only.
