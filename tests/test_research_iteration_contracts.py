@@ -483,7 +483,6 @@ class ValidationRecoveryInterruptionTests(
 
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
-
     async def test_role_only_rename_cannot_acquire_unreserved_supervisor(self):
         with (
             TemporaryDirectory() as directory,
