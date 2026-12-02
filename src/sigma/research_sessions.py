@@ -23586,11 +23586,13 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     delta["retried"] = sorted(
         row["id"] for row in inputs if research_source_versions.descriptor_key(row) in active_keys
     )
-    same_pending = (
+    boundary = _source_material_role_boundary(record)
+    if (
         isinstance(pending, dict)
         and pending.get("selection_sha256") == selection
         and pending.get("parent") == receipt["generation"]
-    )
+    ):
+        boundary = pending["boundary"]
     # A new explicit Resume gets a new attempt fence even for the same
     # candidate. Committed source snapshots are reused, not re-extracted.
     record["pending_source_material"] = {
@@ -23602,9 +23604,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         "inputs": inputs,
         "sources": retained,
         "status": "pending",
-        "boundary": (
-            pending["boundary"] if same_pending else _source_material_role_boundary(record)
-        ),
+        "boundary": boundary,
         "delta": delta,
         "total": len(inputs),
         "completed_count": len(retained),

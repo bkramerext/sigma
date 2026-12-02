@@ -347,6 +347,7 @@ def _frozen_rows(
             for url in (row.get("url"), row.get("resolved_url"))
             if isinstance(url, str) and url not in active_urls
         }
+
         # A redirect alias is the same retired content, not fresh evidence.
         # Match the alias AND raw digest, rather than banning a URL that can
         # independently serve genuinely changed content.
