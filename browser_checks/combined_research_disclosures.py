@@ -301,6 +301,24 @@ def main():
                 metrics = outcome.locator(".outcome-advanced > details").filter(
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
+                assessments = outcome.locator(".outcome-strategy-assessments")
+                open_disclosure(assessments)
+                for card in assessments.locator(
+                    ".outcome-assessment, .coordinator-portfolio-review"
+                ).all():
+                    assert card.evaluate(
+                        """el => {
+                            const reference = el.closest('.outcome-advanced')
+                                .querySelector(':scope > details > summary[data-tooltip]');
+                            const own = getComputedStyle(el);
+                            const heading = getComputedStyle(el.querySelector(':scope > summary'));
+                            const peer = getComputedStyle(reference);
+                            return own.paddingTop === '0px' && own.paddingBottom === '0px'
+                                && heading.paddingTop === peer.paddingTop
+                                && heading.paddingBottom === peer.paddingBottom;
+                        }"""
+                    ), "Assessment disclosure must use ordinary section dimensions"
+                assessments.locator(":scope > summary").click()
                 disclosures = (obligations_group, source_group, diagnostics, metrics)
                 open_disclosure(
                     source_group, ready=source_group.get_by_role("region", name="Source quality")

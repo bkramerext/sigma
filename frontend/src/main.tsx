@@ -1455,7 +1455,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             <div className="research-session-actions"><a className="text-view-link" data-tooltip={`View strategy: ${session.strategy_title}`} href={`#strategy-${session.strategy_id}`} onClick={event => { event.preventDefault(); onViewStrategy(session.strategy_id); }}>Go to strategy: {session.strategy_title}</a></div>
           </div>
         </details>
-          <details className="outcome-subsection">
+          <details className="outcome-subsection outcome-strategy-assessments">
           <summary data-tooltip={getHoverText('strategyAssessments')}><DisclosureChevron expanded={false}/>Strategy Assessments</summary>
           <div className="outcome-subsection-content">
             <p className="outcome-subsection-intro">Each assessment records a strategy’s contribution to the project objective in this session.</p>

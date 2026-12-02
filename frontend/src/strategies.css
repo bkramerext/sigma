@@ -773,9 +773,12 @@
 .workspace-page .outcome-label-value dt { margin: 0; color: #98aab8; }
 .workspace-page .outcome-label-value dd { min-width: 0; margin: 0; color: #d5dfe7; overflow-wrap: anywhere; }
 .workspace-page .outcome-label-value dd small { display: block; margin-top: 2px; color: #9eacb7; font-size: 11px; }
-.workspace-page .outcome-assessment-list,
 .workspace-page .outcome-metrics-groups { display: grid; gap: 12px; min-width: 0; }
-.workspace-page .outcome-assessment { min-width: 0; padding: 8px 10px; border: 1px solid #293d49; border-radius: 4px; background: #0b1721; }
+.workspace-page .outcome-assessment-list { display: grid; gap: 7px; min-width: 0; }
+/* Use the same disclosure box and header dimensions as Status and Provenance. */
+.workspace-page .outcome-strategy-assessments .outcome-subsection:is(.outcome-assessment, .coordinator-portfolio-review) { padding: 0; border: 1px solid #344754; border-radius: 5px; background: #09141e; }
+.workspace-page .outcome-strategy-assessments .coordinator-portfolio-review { margin: 7px 0 0; }
+.workspace-page .outcome-subsection > summary { line-height: normal; }
 .workspace-page .outcome-assessment h4 { margin: 0 0 4px; }
 .workspace-page .outcome-metric-group { min-width: 0; }
 .workspace-page .outcome-metric-group h5 { margin: 0 0 3px; color: var(--sigma-copper-foreground); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
