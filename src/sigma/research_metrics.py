@@ -436,7 +436,10 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
             units = [("wire_overhead_or_unknown", "", _wire_bytes(input_value) - 2)]
             for field, category in (("instructions", "instructions"), ("text", "response_schema")):
                 if field in body:
-                    units.append((category, "", _wire_bytes(body[field])))
+                    fingerprint = hashlib.sha256(
+                        _json([field, body[field]], canonical=True).encode("utf-8")
+                    ).hexdigest()
+                    units.append((category, fingerprint, _wire_bytes(body[field])))
             residual = expected_bytes - sum(size for _, _, size in units)
             if residual < 0:
                 return None
