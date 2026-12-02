@@ -3522,8 +3522,12 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     else:
                         raise AssertionError("Oversized commission was dispatched")
                 assert len(rejection.records) == 1
-                assert rejection.records[0].getMessage().startswith(
-                    "paper.section_failed project_id=unknown section=1 error_type=ProjectError "
+                assert (
+                    rejection.records[0]
+                    .getMessage()
+                    .startswith(
+                        "paper.section_failed project_id=unknown section=1 error_type=ProjectError "
+                    )
                 )
                 assert denied_state.get("provider_calls_total", 0) == 0
                 before_denial = len(seen)
