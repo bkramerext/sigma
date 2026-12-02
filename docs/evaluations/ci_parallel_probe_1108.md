@@ -63,14 +63,56 @@ each check directory contains its retained log. Keep these reports private.
 
 ## Remaining acceptance work
 
-No actual SIGMA parallel benchmark has been executed. Local checkout failed
-DNS; the exact standalone sources were locally compiled and the synthetic
-provider-free regression executed, covering result order, failure attribution,
-private env/state, missing executable, serial barrier skips and duplicate/wrong
-case rejection. Pinned Ruff, full source integration, real suite equivalence,
-process cancellation stress, memory/CPU usage sampling and repeated paired
-performance results remain outstanding. Production activation is prohibited
-until those are addressed and reviewed.
+Two delayed hosted pilot runs completed following the Actions incident.
+Both passed their experimental manifest and exit-status comparisons;
+the ZIP reports directly confirm ten ordinary checks and all 26 adaptive
+test cases in every arm, without skipped cases, failures or errors.
+Both ran on a runner capped at four workers (no eight-worker result).
+Ordinary core and browser gates also passed on the latest measured head.
+The experimental timing excludes dependency setup, queue, and job teardown.
+
+| Run / head | Serial | Two workers | Four workers | Four-worker reduction |
+|---|---:|---:|---:|---:|
+| 46934651201 / fa007bb9 | 237.600s | 215.393s | 210.147s | 11.55% |
+| 46936150303 / f0c3a220 | 200.317s | 186.350s | 175.518s | 12.38% |
+
+Evidence: Actions artifacts 15637241447 and 15639220882 (seven-day
+retention), with run logs as durable timing references. Both runs used the
+same randomized arm order (4, 2, 1); different commits/runner allocations
+and no counterbalanced repetitions mean these are corroborating pilot
+observations, not a controlled statistical performance estimate. The older
+run registered after we had retriggered; no further pilot is authorized.
+Across the two runs, the four-worker mean is 192.833s vs 218.959s serial,
+or 11.93% less elapsed time. The latest four-worker mandatory suite took
+166.114s vs 191.597s unsplit. Ordinary commands consumed only about 9s.
+
+The limiting case in both artifacts is ScheduleWireTests.
+test_fresh_eight_and_imported_historical_extension: 172.415/174.425s at
+two/four workers in the first run and 156.218/152.889s in the second.
+At four workers on the second run it accounts for 92% of the mandatory
+suite's 166.114s wall time. The method loops sequentially over fresh,
+productive, scientific_exhaustion and all_exhausted scenarios, each
+calling the existing isolated historical-extension helper. The other
+25 cases are much shorter. More workers cannot subdivide this method.
+The sum of individual split-process durations increased from 211.813s
+at two workers to 224.639s at four on the latest run (not CPU time).
+Prioritize the longest case first using the observed durations in a
+subsequent experiment, and investigate separating the four scenarios
+into individually schedulable units with an explicit coverage mapping,
+unchanged assertions and independent review. Do not alter production
+behavior, required test selection or acceptance gates in this experiment.
+The original 90-second aspiration was not borne out by these measurements.
+A new benchmark is needed after scenario subdivision; no eight-core
+extrapolation is supported by the measured pilots.
+
+Ruff on f0c3a220 reported only the regex alias and formatting of two
+regex declarations; both are corrected in the successor. Synthetic
+regression and ordinary CI success on the measured head are recorded
+in the hosted job logs. No independently verifiable local execution
+record is required or claimed here. Remaining validation: successor
+required CI, independent review, exact per-case outcome equivalence
+including subtests, cancellation stress, CPU/RSS sampling, repeated
+counterbalanced measurements and full matrix benchmarking.
 
 Browser groups remain serial: current fixtures have fixed-port collisions,
 shared server dependencies, fixed evidence paths and Vite cache/source writes.
@@ -81,12 +123,10 @@ evidence, teardown and memory-aware limits. Do not concurrently launch the
 existing fixed-port workflow blocks. The investigation in #1108 records all
 fixture groups and measured timing projections.
 
-Once actual parallel results exist, rebalance all eight core shards and all
-four browser groups from repeatable measured distributions, preserving exact
-inventory and gates. No default CI changes are authorized. The operator authorized one bounded
-Part 8 pilot in PR #1110, with automatic resource detection and one repeat
-per arm. The temporary workflow uses a private network namespace, private
-/tmp and non-root execution, and has a 25-minute job timeout. It fails
-closed if the host cannot provide isolation. No additional runner expense
-or repeat beyond that pilot is authorized. Remove the temporary workflow
-before merge; actual hosted measurements and independent review are pending.
+Rebalance all eight core shards and four browser groups only after repeatable
+full-matrix measurements, preserving exact inventory and gates. No default
+CI changes are authorized. The temporary PR-specific Part 8 pilot workflow
+used a private network namespace, private /tmp and non-root execution.
+It is removed in the successor to prevent further automatic paid pilots.
+Retain the opt-in runner and evidence; any additional paid benchmark needs
+operator authorization. Independent review is required before landing.

@@ -41,8 +41,12 @@ class Mandatory:
 
 
 _STEP = re.compile(r"^      - name: (.+)$", re.MULTILINE)
-_IF = re.compile(r"^        if: \$\{\{ always\(\) && matrix\.shard == '([1-8])' \}\}$", re.MULTILINE)
-_SHELL = re.compile(r"^        shell: bash scripts/ci_timed_step\.sh (default|strict) \S+ \{0\}$", re.MULTILINE)
+_IF = re.compile(
+    r"^        if: \$\{\{ always\(\) && matrix\.shard == '([1-8])' \}\}$", re.MULTILINE
+)
+_SHELL = re.compile(
+    r"^        shell: bash scripts/ci_timed_step\.sh (default|strict) \S+ \{0\}$", re.MULTILINE
+)
 _RUN = re.compile(r"^        run: (.+)$", re.MULTILINE)
 
 
@@ -77,7 +81,7 @@ def mandatory_plan(workflow: str) -> list[Mandatory]:
             raise ValueError(f"unsupported mandatory command: {name}")
         # No Actions interpolation or new environment/working directory policy
         # may be silently discarded by the standalone experiment.
-        if "${{" in script or re.search(r"^        (env|working-directory):", block, re.M):
+        if "${{" in script or re.search(r"^        (env|working-directory):", block, re.MULTILINE):
             raise ValueError(f"unsupported mandatory environment: {name}")
         steps.append(Mandatory(name, owner.group(1), script, shell.group(1) == "strict"))
     if not steps or len({step.name for step in steps}) != len(steps):
