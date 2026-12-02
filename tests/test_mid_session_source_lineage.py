@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sigma import (
+    paper_scores,
     papers,
     project_evidence,
     project_transfer,
@@ -238,6 +239,30 @@ def test_mid_session_source_lineage_transfer() -> None:
         }
         assert "historical version" in labels[historic["id"]]
         assert "current unread" in labels[unread["id"]]
+        batches = papers._evidence_batches(edited_package)
+        fields = [
+            field
+            for batch in batches
+            for field in batch["fields"]
+            if field["source_ref"] == historic["id"]
+        ]
+        assert fields and all(
+            field["source_material_disposition"] == "historical_only" for field in fields
+        )
+        with patch.object(paper_scores, "_pdf_excerpts", return_value={}):
+            score = paper_scores._context(
+                {
+                    "snapshot": edited_package,
+                    "draft": {"claims": [{"evidence_refs": [historic["id"], unread["id"]]}]},
+                },
+                b"",
+            )
+        samples = {row["id"]: row for row in score["saved_research_excerpts"]}
+        for source in (historic, unread):
+            prefix = json.dumps({"source_material_disposition": _scope(source)})[:-1]
+            assert samples[source["id"]]["data_excerpt"].startswith(prefix)
+        inventory = {row["id"]: row for row in score["saved_research_source_inventory"]}
+        assert inventory[historic["id"]]["source_material_disposition"] == "historical_only"
         with patch.object(
             research_supplied_evidence, "_fetch_url", return_value=(raw_b, "text/plain", URL_B)
         ) as fetch:

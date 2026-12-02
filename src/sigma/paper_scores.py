@@ -260,7 +260,13 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     for source in ordered:
         if budget <= 0:
             break
-        text = json.dumps(source.get("data"), ensure_ascii=False, default=str)
+        data = source.get("data")
+        scope = source.get("source_material_scope")
+        if isinstance(scope, dict):
+            # Put the disposition before potentially long descriptor/extract
+            # text so the bounded score sample cannot confuse read versions.
+            data = {"source_material_disposition": scope.get("disposition"), "data": data}
+        text = json.dumps(data, ensure_ascii=False, default=str)
         excerpt = text[: min(1600, budget)]
         if excerpt:
             research_samples.append(
@@ -289,7 +295,21 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
         "saved_research_source_inventory": [
-            {"id": str(item.get("id", ""))[:100], "kind": str(item.get("kind", ""))[:80]}
+            {
+                "id": str(item.get("id", ""))[
+                    :120 if isinstance(item.get("source_material_scope"), dict) else 100
+                ],
+                "kind": str(item.get("kind", ""))[:80],
+                **(
+                    {
+                        "source_material_disposition": item["source_material_scope"].get(
+                            "disposition"
+                        )
+                    }
+                    if isinstance(item.get("source_material_scope"), dict)
+                    else {}
+                ),
+            }
             for item in (sources or [])[:100]
             if isinstance(item, dict)
         ],

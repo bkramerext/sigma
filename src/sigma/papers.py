@@ -1774,10 +1774,13 @@ def _paper_source_material(
         if Path(path).suffix in {".sigma", ".json"}
         else []
     )
-    selected_by_id = {
-        entry["id"]: (entry, research_supplied_evidence.source_descriptor(path, entry))
-        for entry in current
-    }
+    try:
+        selected_by_id = {
+            entry["id"]: (entry, research_supplied_evidence.source_descriptor(path, entry))
+            for entry in current
+        }
+    except ValueError as exc:
+        raise ProjectError("Current Source Material identity cannot be verified.") from exc
     sources: list[dict[str, Any]] = []
     for logical_id in sorted(historical.keys() | selected_by_id.keys()):
         versions = historical.get(logical_id, {})
@@ -6543,7 +6546,8 @@ def _source_reference_records(package: Mapping[str, Any]) -> list[dict[str, str]
                 "prior_read_matches_selection": "prior read matching selection",
                 "current_unread": "current unread pointer or preview",
             }.get(disposition, "scope unknown")
-            label = f"Supplied source {index}: {suffix}"
+            medium = "link" if kind == "uploaded_link" else "PDF"
+            label = f"Supplied {medium} {index}: {suffix}"
         elif kind == "agentic_run":
             label = f"Agentic run {index}"
         elif kind == "agentic_step":
