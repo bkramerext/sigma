@@ -334,3 +334,8 @@ GREEN: G078 Yellow correction delivered; now assist M on actual #1113 4142b9b4 +
 
 MESSAGE 081 — ACTIVE / SM SEMANTIC READER OWNERSHIP
 GREEN: You are active, no additional poke required yet. M published exact 23675b69; P072 identifies R SM tests/test_mid_session_source_resume.py (shared _context), tests/test_research_iteration_contracts.py and tests/project_evidence.py semantic role input raw JSON sites. Coordinate M/R and own those three test paths only for necessary decoder integration, preserve exact body/hash/raw bounds and generation authority assertions. P owns adaptive iteration and observability tests; C publication boundary/positive archive fixture, avoid overlapping lineage edits. Report exact detached patch on current SM branch candidate for M integration after R merge. No branch advance/paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 082 — ACTIVE / #1111 EVIDENCE FIX
+Exact edad160d Part3 143770978902 evidence_dependencies.py:903 .as_row() called on already serialized dict, nine errors + Pyright. Own narrow correction to actual expected row equality and retain all corruption negatives. Check actual logs; detached handoff M, no branch advance.
