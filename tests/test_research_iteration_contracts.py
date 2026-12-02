@@ -101,7 +101,9 @@ class SupervisorParserTests(unittest.TestCase):
             session_supervisor.steering_prompt("heavy", False),
         )
         self.assertIn("two comparable pairs", session_supervisor.steering_prompt("medium", True))
-        self.assertIn("At each existing accepted", session_supervisor.steering_prompt("heavy", True))
+        self.assertIn(
+            "At each existing accepted", session_supervisor.steering_prompt("heavy", True)
+        )
         self.assertEqual(requested({"supervisor_mode": "medium"})[key], "steering-v2")
         for invalid in (
             {"supervisor_mode": "medium"},
@@ -525,7 +527,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     context = json.loads(payload["input"])
                     role_wires.append((role, context, payload["instructions"]))
                     turn = len(role_wires) // 2 + (len(role_wires) % 2)
-                    output = investigation(turn) if role == "research_investigator" else skeptic(turn)
+                    output = (
+                        investigation(turn) if role == "research_investigator" else skeptic(turn)
+                    )
                     return httpx.Response(200, json=provider_response(output))
                 received.append(payload)
                 if len(received) == 1:
