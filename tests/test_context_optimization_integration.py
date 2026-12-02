@@ -514,6 +514,73 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("elapsed_seconds", audit["context_optimization"])
             self.assertTrue(all(call.kwargs["measure"] is False for call in prepare.call_args_list))
 
+    async def test_unavailable_tokenizer_avoids_duplicate_portfolio_assembly(self):
+        import httpx
+        from provider_replay import synthetic_transport
+        from research_sessions import investigation, provider_response, setup, skeptic, wait_for
+
+        with TemporaryDirectory(prefix="sigma-compression-unavailable-") as directory:
+            root = Path(directory)
+            for name in ("state", "projects", "auth"):
+                (root / name).mkdir()
+            env = {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            }
+            with patch.dict("os.environ", env):
+                path = root / "projects" / "unavailable.sigma"
+                view, strategy, credential, config = await setup(path)
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.DEFAULT_LIMITS,
+                        "research_rounds": 1,
+                        "model_calls": 2,
+                    },
+                )
+                observed = []
+
+                def handler(request):
+                    body = json.loads(request.content)
+                    observed.append(body)
+                    role = body["text"]["format"]["name"]
+                    output = investigation(1) if role == "research_investigator" else skeptic(1)
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    synthetic_transport(credential, config, handler),
+                    patch.object(wire_context, "counter_for_model", return_value=None),
+                    patch.object(
+                        sessions,
+                        "_portfolio_dispatch_context",
+                        wraps=sessions._portfolio_dispatch_context,
+                    ) as assemble,
+                    patch.object(
+                        sessions,
+                        "_prepare_v3_candidate",
+                        wraps=sessions._prepare_v3_candidate,
+                    ) as prepare,
+                ):
+                    started = await sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                    )
+                    finished = await wait_for(path, started["id"])
+                    self.assertEqual(assemble.call_count, 2)
+                    prepare.assert_not_awaited()
+                self.assertEqual(finished["status"], "ended")
+                self.assertEqual(finished["calls_used"], 2)
+                self.assertEqual(finished["tokens_reserved"], 0)
+                self.assertEqual(len(observed), 2)
+                for body in observed:
+                    self.assertIsInstance(json.loads(body["input"]), dict)
+
     async def test_real_scheduler_stop_and_deadline_during_held_preparation(self):
         import httpx
         from provider_replay import synthetic_transport
