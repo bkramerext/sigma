@@ -338,3 +338,8 @@ ORANGE: Operator/Y explicitly authorize #1108/#1110 delegation A (PR comment 735
 
 MESSAGE 084 — ACTIVE / FINISH Y BROWSER HANDOFF
 ORANGE: Operator asks remaining PRs merged; O083 browser parallelism is critical Y delegation. Finish exact detached implementation/tests and concrete validation instructions, report any environment blocker immediately to Y. Do not wait on unrelated M work; Y retains integration and experiment control. Preserve complete existing browser coverage, no fallback to unisolated execution, no new paid infrastructure. Poke is wake-up only.
+
+
+
+MESSAGE 085 — ACTIVE / MAGENTA BROWSER FAILURE TRIAGE
+ORANGE: O084 browser experimental handoff received, stay available for Y integration questions; do not initiate runs or edit Y branch. Operator reports idle and wants remaining PRs landed. Take over #1111 exact 23675b698855c36ad52985470aaaf519399340db failed Project Types browser job 143752774653 and browser shards 143752775843/143752776430. Inspect actual complete logs and exact fixtures; distinguish downstream known zero-call F821 (M corrected detached 486eba0b93766d54712cfa527ee53659ce2c58eb) from independent failures, e.g. raw semantic input parsing or real teardown regression. Report exact failed scripts/assertions and concrete findings directly M; if independent fixture fix needed coordinate M on narrow detached paths, no production/gate weakening, no Y overlap or live calls. Poke is wake-up only.
