@@ -13,6 +13,8 @@ from uuid import uuid4
 from sigma import research_source_projection as projection
 from sigma import research_source_quality as quality
 from sigma import research_source_versions as versions
+from sigma.project_bundle import _decode, portable_bundle
+from sigma.project_copy import _canonical, rebase_copy
 from sigma.projects import ProjectError
 
 
@@ -354,8 +356,101 @@ def test_redirect_alias_retirement() -> None:
     assert not quality.passage_permissions(historical_context, record=record)
 
 
+def test_frozen_uploaded_source_copy() -> None:
+    project_id, new_id = str(uuid4()), str(uuid4())
+    session_id = str(uuid4())
+    source_path, destination_path = "/tmp/origin.sigma", "/tmp/copy.sigma"
+    # Include a different archived package digest literally in evidence, so
+    # both the identity rewrite and the later digest rewrite are exercised.
+    prior = {
+        "schema": "sigma-paper-evidence-v2",
+        "project_id": project_id,
+        "sources": [{"id": "project", "kind": "project", "data": {"id": project_id}}],
+    }
+    prior_bytes = _canonical(prior)
+    prior_digest = hashlib.sha256(prior_bytes).hexdigest()
+    excerpt = f"Original scientific text: {project_id} {session_id} {source_path} {prior_digest}"
+    logical_id = "uploaded-link:" + "d" * 32
+    row = source(
+        excerpt,
+        id=logical_id,
+        url=f"https://example.test/{project_id}",
+        snapshot_path=f"artifacts/source_material/snapshots/{session_id}/original",
+    )
+    wrapper = {
+        "id": logical_id + ":v:" + _sha("version"),
+        "kind": "uploaded_link",
+        "data": row,
+        "source_material_scope": {
+            "logical_id": logical_id,
+            "descriptor": {"id": logical_id, "url": row["url"]},
+            "disposition": "historical_only",
+            "origin_session_ids": [session_id],
+        },
+    }
+    pointer_id = "uploaded-pdf:" + "e" * 32
+    pointer = {
+        "id": pointer_id,
+        "kind": "uploaded_pdf",
+        "data": {"id": pointer_id, "title": excerpt},
+        "source_material_scope": {
+            "logical_id": pointer_id,
+            "descriptor": {"id": pointer_id, "sha256": _sha(excerpt)},
+            "disposition": "current_unread",
+            "origin_session_ids": [],
+        },
+    }
+    package = {**prior, "sources": [*prior["sources"], wrapper, pointer]}
+    original = deepcopy(package)
+    encoded = _canonical(package)
+    digest = hashlib.sha256(encoded).hexdigest()
+    archive_path = f"artifacts/papers/snapshots/{digest}.json.zlib"
+    records = {
+        "project.json": _canonical({"id": new_id}),
+        f"research-sessions/{session_id}.json": _canonical(
+            {"id": session_id, "project_id": project_id, "status": "stopped"}
+        ),
+        f"artifacts/papers/snapshots/{prior_digest}.json.zlib": zlib.compress(prior_bytes),
+        archive_path: zlib.compress(encoded),
+        "artifacts/papers/archive.json": _canonical({"snapshot_ref": digest}),
+        "artifacts/papers/inline.json": _canonical(
+            {"snapshot": package, "snapshot_sha256": digest}
+        ),
+        "artifacts/papers/frozen.json": _canonical(
+            {"frozen_package": package, "snapshot_sha256": digest}
+        ),
+    }
+    session_ids: dict[str, str] = {}
+    copied = _decode(
+        rebase_copy(
+            portable_bundle(records),
+            source_id=project_id,
+            new_id=new_id,
+            source_path=source_path,
+            destination_path=destination_path,
+            session_ids_out=session_ids,
+        )
+    )
+    assert package == original
+    assert session_ids[session_id] != session_id
+    assert archive_path not in copied
+    ref = json.loads(copied["artifacts/papers/archive.json"])["snapshot_ref"]
+    archive = zlib.decompress(copied[f"artifacts/papers/snapshots/{ref}.json.zlib"])
+    assert hashlib.sha256(archive).hexdigest() == ref
+    rebased = json.loads(archive)
+    assert rebased["project_id"] == new_id
+    assert rebased["sources"][0]["data"]["id"] == new_id
+    assert rebased["sources"][1:] == original["sources"][1:]
+    assert rebased["sources"][1]["data"]["excerpt_sha256"] == _sha(excerpt)
+    for record_name, field in (("inline", "snapshot"), ("frozen", "frozen_package")):
+        record = json.loads(copied[f"artifacts/papers/{record_name}.json"])
+        assert record[field] == rebased
+        assert hashlib.sha256(_canonical(record[field])).hexdigest() == record["snapshot_sha256"]
+
+
 if __name__ == "__main__":
     test_source_quality_view()
     test_versioned_source_permissions()
     test_versioned_archive_receipt()
     test_redirect_alias_retirement()
+    test_frozen_uploaded_source_copy()

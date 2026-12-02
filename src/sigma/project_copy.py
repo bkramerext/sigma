@@ -100,12 +100,23 @@ def _preserve_session_source_lineage(
     copied.pop("pending_source_material", None)
 
 
-def _has_versioned_sessions(package: dict[str, Any]) -> bool:
-    return any(
+def _is_scoped_uploaded_source(source: Any) -> bool:
+    return (
         isinstance(source, dict)
-        and source.get("kind") == "session"
-        and isinstance(source.get("data"), dict)
-        and research_source_versions.FIELD in source["data"]
+        and source.get("kind") in ("uploaded_link", "uploaded_pdf")
+        and isinstance(source.get("source_material_scope"), dict)
+    )
+
+
+def _has_frozen_lineage(package: dict[str, Any]) -> bool:
+    return any(
+        _is_scoped_uploaded_source(source)
+        or (
+            isinstance(source, dict)
+            and source.get("kind") == "session"
+            and isinstance(source.get("data"), dict)
+            and research_source_versions.FIELD in source["data"]
+        )
         for source in package.get("sources", [])
     )
 
@@ -116,10 +127,26 @@ def _preserve_frozen_session_lineage(
     session_ids: dict[str, str],
     new_project_id: str,
 ) -> None:
-    """Preserve embedded original receipts before hashing the outer package."""
-    if not _has_versioned_sessions(original):
+    """Preserve original receipts and uploaded-source wrappers before hashing."""
+    if not _has_frozen_lineage(original):
         return
-    for before, after in zip(original["sources"], copied["sources"], strict=True):
+    for index, (before, after) in enumerate(
+        zip(original["sources"], copied["sources"], strict=True)
+    ):
+        if _is_scoped_uploaded_source(before):
+            if (
+                not _is_scoped_uploaded_source(after)
+                or before["kind"] != after["kind"]
+                or not isinstance(before.get("data"), dict)
+                or not isinstance(before.get("id"), str)
+                or before["id"] != after.get("id")
+            ):
+                raise ProjectError("Cannot rebase frozen uploaded Source Material lineage.")
+            # The wrapper describes origin evidence, not a new retrieval.
+            # Its source ID, descriptor, origin session IDs, original paths,
+            # scientific text and digests must survive both rewrite passes.
+            copied["sources"][index] = before
+            continue
         if (
             not isinstance(before, dict)
             or before.get("kind") != "session"
@@ -386,7 +413,7 @@ def rebase_copy(
                         if (
                             isinstance(package, dict)
                             and package.get("schema") == "sigma-paper-evidence-v2"
-                            and _has_versioned_sessions(package)
+                            and _has_frozen_lineage(package)
                         ):
                             # The package was already hashed after the scope rebase.
                             # Do not rewrite literal origin evidence through digest_map.

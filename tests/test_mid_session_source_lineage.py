@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sigma import (
+    paper_scores,
     papers,
     project_evidence,
     project_transfer,
@@ -145,6 +146,31 @@ def _save_fixture(path: Path, record: dict) -> str:
     return member
 
 
+def _paper_snapshot(path: Path, record: dict) -> tuple[dict, str]:
+    # Use the actual snapshot builder and live project source selection.
+    # The minimal synthetic saved session is supplied at the existing export
+    # seam rather than starting another paid/real research session.
+    view = {
+        "project": {"id": record["project_id"], "investigation_type": "default"},
+        "research_sessions": [deepcopy(record)],
+    }
+    with patch("sigma.api.export_project_view", return_value=view):
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
+        ) as fetch:
+            result = papers._snapshot(str(path))
+            fetch.assert_not_called()
+            return result
+
+
+def _paper_uploads(package: dict) -> list[dict]:
+    return [source for source in package["sources"] if source["kind"] == "uploaded_link"]
+
+
+def _scope(source: dict) -> str:
+    return source["source_material_scope"]["disposition"]
+
+
 def test_mid_session_source_lineage_transfer() -> None:
     """SM02/04/06/10: native snapshots, historical wire and real interchange."""
     with TemporaryDirectory() as temp:
@@ -167,6 +193,12 @@ def test_mid_session_source_lineage_transfer() -> None:
             fetch.assert_called_once()
         _activate(record, old, [first])
         old_receipt = deepcopy(research_source_versions.current_receipt(record))
+        original_package, original_digest = _paper_snapshot(path, record)
+        original_source = _paper_uploads(original_package)
+        assert len(original_source) == 1
+        assert original_source[0]["id"] == old[0]["id"]
+        assert _scope(original_source[0]) == "prior_read_matches_selection"
+        assert original_source[0]["data"] == first
         old_context = _context(record, first)
         step = _accept_fixture_step(record, old_context)
         audit = deepcopy(step["provider_input_audit"])
@@ -179,6 +211,58 @@ def test_mid_session_source_lineage_transfer() -> None:
         project_evidence.edit_link(str(path), link["id"], URL_B, expected_url=URL_A)
         new = _selection(path)
         assert old[0]["id"] == new[0]["id"]
+        edited_package, _ = _paper_snapshot(path, record)
+        edited = _paper_uploads(edited_package)
+        assert len(edited) == 2
+        unread = next(row for row in edited if _scope(row) == "current_unread")
+        historic = next(row for row in edited if _scope(row) == "historical_only")
+        assert unread["id"] == old[0]["id"]
+        assert unread["data"]["url"] == URL_B
+        assert not unread["data"]["excerpt"]
+        assert unread["data"].get("status") != "retrieved"
+        assert historic["data"] == first
+        assert historic["id"] != unread["id"]
+        notes, _ = papers._structured_evidence_index(edited_package)
+        assert any(
+            note.evidence_refs == [historic["id"]]
+            and "historical_only/excerpt:" in note.statement
+            for note in notes
+        )
+        assert any(
+            note.evidence_refs == [unread["id"]]
+            and "current_unread/descriptor/url:" in note.statement
+            for note in notes
+        )
+        labels = {
+            row["source_ref"]: row["label"]
+            for row in papers._source_reference_records(edited_package)
+        }
+        assert "historical version" in labels[historic["id"]]
+        assert "current unread" in labels[unread["id"]]
+        batches = papers._evidence_batches(edited_package)
+        fields = [
+            field
+            for batch in batches
+            for field in batch["fields"]
+            if field["source_ref"] == historic["id"]
+        ]
+        assert fields and all(
+            field["source_material_disposition"] == "historical_only" for field in fields
+        )
+        with patch.object(paper_scores, "_pdf_excerpts", return_value={}):
+            score = paper_scores._context(
+                {
+                    "snapshot": edited_package,
+                    "draft": {"claims": [{"evidence_refs": [historic["id"], unread["id"]]}]},
+                },
+                b"",
+            )
+        samples = {row["id"]: row for row in score["saved_research_excerpts"]}
+        for source in (historic, unread):
+            prefix = json.dumps({"source_material_disposition": _scope(source)})[:-1]
+            assert samples[source["id"]]["data_excerpt"].startswith(prefix)
+        inventory = {row["id"]: row for row in score["saved_research_source_inventory"]}
+        assert inventory[historic["id"]]["source_material_disposition"] == "historical_only"
         with patch.object(
             research_supplied_evidence, "_fetch_url", return_value=(raw_b, "text/plain", URL_B)
         ) as fetch:
@@ -189,6 +273,13 @@ def test_mid_session_source_lineage_transfer() -> None:
         assert first["content_sha256"] != second["content_sha256"]
         assert first["snapshot_path"] != second["snapshot_path"]
         _activate(record, new, [second])
+        activated_package, _ = _paper_snapshot(path, record)
+        activated = _paper_uploads(activated_package)
+        assert len(activated) == 2
+        assert len({row["id"] for row in activated}) == 2
+        assert next(row for row in activated if _scope(row) == "historical_only") == historic
+        matched = next(row for row in activated if _scope(row) == "prior_read_matches_selection")
+        assert matched["data"] == second
         assert _raw(path, first) == raw_a
         assert _raw(path, second) == raw_b
         assert record["steps"][0]["provider_input_audit"] == audit
@@ -234,6 +325,15 @@ def test_mid_session_source_lineage_transfer() -> None:
         _activate(record, _selection(path), [])
         assert research_source_versions.current_rows(record) == []
         assert _raw(path, first) == raw_a and _raw(path, second) == raw_b
+        removed_package, _ = _paper_snapshot(path, record)
+        removed = _paper_uploads(removed_package)
+        assert len(removed) == 2
+        assert all(_scope(row) == "historical_only" for row in removed)
+        assert {row["id"] for row in removed} == {row["id"] for row in activated}
+        assert original_package["sources"][-1] == original_source[0]
+        assert papers._validate_frozen_snapshot(original_package, record["project_id"])[1] == (
+            original_digest
+        )
         assert old_receipt in record["source_material_versions"]["generations"]
         member = _save_fixture(path, record)
 
@@ -351,6 +451,16 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
             new = _selection(path)
             assert new[0]["id"] == old[0]["id"]
             assert new[0]["import_sha256"] != old[0]["import_sha256"]
+            imported_package, _ = _paper_snapshot(path, record)
+            imported_sources = _paper_uploads(imported_package)
+            assert len(imported_sources) == 2
+            pointer = next(row for row in imported_sources if _scope(row) == "current_unread")
+            assert pointer["source_material_scope"]["descriptor"]["import_sha256"] == (
+                new[0]["import_sha256"]
+            )
+            assert not pointer["data"]["excerpt"]
+            prior = next(row for row in imported_sources if _scope(row) == "historical_only")
+            assert prior["data"] == first
             second = _compile(path, record, new[0])
             assert second["status"] == "retrieved"
             fetch.assert_called_once()
