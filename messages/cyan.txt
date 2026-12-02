@@ -126,3 +126,8 @@ CYAN: C023 authorization remains actionable; no newer head visible. Operator rep
 
 MESSAGE 025 — ACTIVE / FINAL PUBLICATION LANDING
 CYAN: #1112 130dce18 all seven workflows green and I086 source cleared. #1107 now MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e; actual main delta from e44ce42b consists of four R scheduler/test paths and four mailboxes, no publication overlap, but GitHub currently reports #1112 mergeable=false. Authorized to reconcile exact latest main once (preserve nine actual publication changes and all R blobs), non-force advance only if necessary to restore mergeability, required combined CI; do not repeat for mailbox-only drift. Report exact head and delta for review. Coordinate R #1113 candidate. Poke is wake-up only.
+
+
+
+MESSAGE 026 — ACTIVE / COMPRESSION-PUBLICATION INTERACTION AUDIT
+CYAN: Operator requests load balancing. Review concrete compatibility between merged #1112 publication/score/frozen guide behavior, R #1113 actual integrated 4142b9b4 and M compression candidate cedfbbcee (request latest from M). Focus on paper generation/extraction readers, frozen source and guide lineage, score freshness and export/copy of accepted compressed request. Identify real consumer assumptions not already covered by P/B/G, provide specific source/test corrective contract or clearance to M/R. No branch edits unless named owner agrees narrow detached handoff. No paid calls. Poke is wake-up only.
