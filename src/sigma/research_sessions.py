@@ -5136,7 +5136,8 @@ def _role_input_audit(
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
         **(
             {"source_material_generation": deepcopy(context["source_material_generation"])}
-            if "source_material_generation" in context else {}
+            if "source_material_generation" in context
+            else {}
         ),
         **(
             {
@@ -11965,7 +11966,8 @@ def _agent_context(
         )
         if role == "skeptic":
             investigators = [
-                step for step in record.get("steps", [])
+                step
+                for step in record.get("steps", [])
                 if step.get("role") == "investigator"
                 and step.get("status") == "completed"
                 and step.get("strategy_id") == record.get("strategy_id")
@@ -11978,8 +11980,10 @@ def _agent_context(
                     "step_id": step["id"],
                     "generation": deepcopy(old_ref),
                     "qualification": (
-                        "legacy_unversioned" if old_ref is None
-                        else "same_generation" if old_ref == reference
+                        "legacy_unversioned"
+                        if old_ref is None
+                        else "same_generation"
+                        if old_ref == reference
                         else "earlier_generation"
                     ),
                 }
@@ -16500,7 +16504,12 @@ def _bounded_arm_compiler_block_reason(record: dict[str, Any]) -> str | None:
         return None
     if _bounded_arm_external_marker_invalid(record) or not record.get("strategy_runs"):
         return "Bounded arm external work denied: malformed marker or unsupported legacy session."
-    if record.get("uploaded_project_evidence") or record.get("supplied_evidence_compilation"):
+    if (
+        record.get("uploaded_project_evidence")
+        or record.get("supplied_evidence_compilation")
+        or record.get("pending_source_material")
+        or research_source_versions.FIELD in record
+    ):
         return (
             "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
         )
@@ -23401,6 +23410,18 @@ def _source_material_role_boundary(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _capture_source_material_inputs(path: str) -> list[dict[str, Any]]:
+    from sigma import research_supplied_evidence
+    from sigma.projects import project_write_lock
+
+    with project_write_lock(path, advance_revision=False):
+        entries = project_evidence.evidence_context(path, limit=6000)
+        return [
+            {**entry, **research_supplied_evidence.source_descriptor(path, entry)}
+            for entry in entries
+        ]
+
+
 def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> bool:
     """Stage a changed selection under the existing quiescent Resume fence."""
     from sigma import research_supplied_evidence
@@ -23409,7 +23430,8 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     if not isinstance(previous, list):
         raise ProjectError("Saved Source Material selection is invalid.")
     attempted = bool(
-        record.get("artifacts")
+        record.get("calls_used")
+        or record.get("artifacts")
         or any(
             step.get("role") in {"investigator", "skeptic"} for step in record.get("steps", [])
         )
@@ -23428,11 +23450,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     ):
         return _refresh_undispatched_source_selection(path, record)
 
-    entries = project_evidence.evidence_context(path, limit=6000)
-    inputs = [
-        {**entry, **research_supplied_evidence.source_descriptor(path, entry)}
-        for entry in entries
-    ]
+    inputs = _capture_source_material_inputs(path)
     selection = research_source_versions.selection_digest(inputs)
     if research_source_versions.FIELD not in record:
         # Avoid introducing a registry merely for an unchanged, settled
@@ -23489,8 +23507,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         if _source_material_unavailable(row)
     }
     delta["retried"] = sorted(
-        row["id"] for row in inputs
-        if research_source_versions.descriptor_key(row) in active_keys
+        row["id"] for row in inputs if research_source_versions.descriptor_key(row) in active_keys
     )
     same_pending = (
         isinstance(pending, dict)
@@ -23507,12 +23524,15 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         "inputs": inputs,
         "sources": retained,
         "status": "pending",
-        "boundary": pending["boundary"] if same_pending else _source_material_role_boundary(record),
+        "boundary": (
+            pending["boundary"] if same_pending else _source_material_role_boundary(record)
+        ),
         "delta": delta,
         "total": len(inputs),
         "completed_count": len(retained),
         "failure_history": deepcopy(
-            pending.get("failure_history", []) if isinstance(pending, dict)
+            pending.get("failure_history", [])
+            if isinstance(pending, dict)
             else prior_stage.get("failure_history", [])
         ),
     }
@@ -23557,6 +23577,7 @@ def _pause_source_material_candidate(path: str, record: dict[str, Any], message:
 async def _settle_pending_source_material(session_id: str, path: str) -> bool:
     """Reuse the native versioned compiler; publish only a settled receipt."""
     from sigma import research_supplied_evidence
+    from sigma.projects import project_write_lock
     from sigma.research_source_quality import record_source_failure, source_readiness
 
     integrity_reasons = {
@@ -23597,6 +23618,10 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
             if source is None:
                 assembled = [by_key[research_source_versions.descriptor_key(row)] for row in inputs]
                 try:
+                    if research_source_versions.selection_digest(
+                        _capture_source_material_inputs(path)
+                    ) != selection:
+                        raise ProjectError("Project Source Material changed; Resume to select it again.")
                     for item, entry in zip(assembled, inputs, strict=True):
                         if not _source_material_checkpoint_valid(item, entry):
                             raise ProjectError("Saved Source Material compilation is invalid.")
@@ -23612,24 +23637,32 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                             raise ProjectError("Saved Source Material snapshot failed integrity checks.")
                     _bounded_supplied_evidence(assembled)
                     boundary = {**pending["boundary"], "delta": pending["delta"]}
-                    research_source_versions.activate(record, inputs, assembled, boundary)
+                    # Hold the project lock across the final roster CAS and
+                    # durable publication, not across network/extraction.
+                    with project_write_lock(path, advance_revision=False):
+                        if research_source_versions.selection_digest(
+                            _capture_source_material_inputs(path)
+                        ) != selection:
+                            raise ProjectError("Project Source Material changed; Resume again.")
+                        research_source_versions.activate(record, inputs, assembled, boundary)
+                        stage = record["supplied_evidence_compilation"]
+                        stage["source_readiness"] = source_readiness(assembled)
+                        stage["failure_history"] = pending.get("failure_history", [])
+                        stage["finished_at"] = _now()
+                        stage.pop("reason", None)
+                        record.pop("pending_source_material")
+                        record["status"] = "queued"
+                        record["current_action"] = "Source material ready"
+                        gaps = sum(_source_material_unavailable(row) for row in assembled)
+                        record["message"] = (
+                            f"Source Material generation activated; {gaps} unavailable source(s) "
+                            "remain explicit evidence gaps. Prior research is unchanged."
+                        )
+                        _event(record, "source_material.selection_activated", record["message"])
+                        _save(path, record)
                 except (ProjectError, ValueError) as exc:
-                    return _pause_source_material_candidate(path, record, str(exc))
-                stage = record["supplied_evidence_compilation"]
-                stage["source_readiness"] = source_readiness(assembled)
-                stage["failure_history"] = pending.get("failure_history", [])
-                stage["finished_at"] = _now()
-                stage.pop("reason", None)
-                record.pop("pending_source_material")
-                record["status"] = "queued"
-                record["current_action"] = "Source material ready"
-                gaps = sum(_source_material_unavailable(row) for row in assembled)
-                record["message"] = (
-                    f"Source Material generation activated; {gaps} unavailable source(s) "
-                    "remain explicit evidence gaps. Prior research is unchanged."
-                )
-                _event(record, "source_material.selection_activated", record["message"])
-                _save(path, record)
+                    # Reload: a failed publication must not save a half-mutated in-memory registry.
+                    return _pause_source_material_candidate(path, _read(path, session_id), str(exc))
                 return True
             key = research_source_versions.descriptor_key(source)
             pending["status"] = "running"
@@ -23652,6 +23685,16 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
             ):
                 return False
             stage = latest["pending_source_material"]
+            try:
+                unchanged = research_source_versions.selection_digest(
+                    _capture_source_material_inputs(path)
+                ) == selection
+            except (ProjectError, ValueError):
+                unchanged = False
+            if not unchanged:
+                return _pause_source_material_candidate(
+                    path, latest, "Project Source Material changed; Resume to select it again."
+                )
             if (
                 research_source_versions.descriptor_key(compiled) != key
                 or compiled.get("source_version_key") != key
@@ -24036,6 +24079,14 @@ async def _prepare_worker_external_work(
     session_id: str, path: str
 ) -> Literal["blocked", "portfolio", "legacy"]:
     """Preserve compiler checks while fencing unsupported marked-arm IO."""
+    # Settle pending supplied evidence before any admission preview constructs
+    # a role context; bounded arms cannot have a pending activation.
+    if _read(path, session_id).get("pending_source_material"):
+        initial = _read(path, session_id)
+        if _bounded_arm_external_guard(initial):
+            raise ProjectError("Bounded research cannot change frozen Source Material.")
+        if not await _settle_pending_source_material(session_id, path):
+            return "blocked"
     # Decide from the saved record after waiting for admission. Marked
     # arms skip both compiler services entirely, never granting IO from
     # a status string. Ordinary sessions retain their original routes.
@@ -24097,8 +24148,6 @@ async def _prepare_worker_external_work(
                 _event(initial, "iteration.extension_admission_blocked", initial["message"])
                 _save(path, initial)
                 return "blocked"
-    if not bounded_external and not await _settle_pending_source_material(session_id, path):
-        return "blocked"
     # All newly started sessions use the branch-aware path, including a
     # one-strategy session. The legacy worker below remains only for
     # persisted records created before per-strategy state existed.
