@@ -6,6 +6,7 @@ provider client, CCR retrieval, ML compressor, or TOIN recording.
 from __future__ import annotations
 
 from collections import defaultdict
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -33,7 +34,15 @@ class TabularCodec:
     expand: Callable[[str], Any]
 
 
+def _require_offline() -> None:
+    # Do not import the optional framework in an unqualified environment.
+    # The deployment must set this before any Headroom import.
+    if os.environ.get("HEADROOM_OFFLINE") != "1":
+        raise ValueError("Headroom offline mode required")
+
+
 def _modules() -> tuple[Any, Any]:
+    _require_offline()
     if version("headroom-ai") != VERSION:
         raise ValueError("Unreviewed Headroom version")
     return import_module("headroom._core"), import_module("headroom.transforms.compaction_codec")
@@ -45,6 +54,17 @@ def _safe_expand(wire: str, module: Any) -> Any:
         or module.contains_removal_marker(wire) or not module.is_compacted(wire)
     ):
         raise ValueError("Invalid lossless tabular block")
+    # Preflight declared row count and total wire size before expansion.
+    # This bounds the third-party parser's row allocation.
+    raw = structural.parse(wire) if wire.startswith('\"') else wire
+    if type(raw) is not str:
+        raise ValueError("Invalid tabular string wrapper")
+    header = raw.lstrip().split("\n", 1)[0]
+    close = header.find("]")
+    if close < 2 or not header[1:close].isdigit():
+        raise ValueError("Invalid tabular row count")
+    if int(header[1:close]) > structural.MAX_NODES:
+        raise ValueError("Tabular row limit")
     restored = module.expand_compacted(wire)
     if type(restored) is not list or any(type(row) is not dict for row in restored):
         raise ValueError("Invalid tabular reconstruction")
@@ -74,6 +94,7 @@ def load_codec() -> TabularCodec:
 
 def load_decoder() -> Callable[[str], Any]:
     """Decode independently of the encoder, without constructing a compressor."""
+    _require_offline()
     if version("headroom-ai") != VERSION:
         raise ValueError("Unreviewed Headroom version")
     module = import_module("headroom.transforms.compaction_codec")
@@ -198,12 +219,23 @@ def decode(envelope: Any, *, expand: Callable[[str], Any] | None = None) -> Any:
             raise ValueError("Headroom decoder unavailable") from exc
     decode_array = expand
 
+    blocks = 0
+    expanded_bytes = 0
+
     def visit(node: Any, depth: int = 0) -> Any:
+        nonlocal blocks, expanded_bytes
         if depth > structural.MAX_DEPTH:
             raise ValueError("Headroom expansion depth limit")
         if isinstance(node, dict):
             if set(node) == {marker}:
-                return _decode_block(node[marker], decode_array)
+                blocks += 1
+                if blocks > MAX_ARRAY_ATTEMPTS:
+                    raise ValueError("Headroom block limit")
+                value = _decode_block(node[marker], decode_array)
+                expanded_bytes += len(structural.compact(value).encode("utf-8"))
+                if expanded_bytes > structural.MAX_INPUT_BYTES:
+                    raise ValueError("Headroom expansion byte limit")
+                return value
             return {key: visit(value, depth + 1) for key, value in node.items()}
         if isinstance(node, list):
             return [visit(value, depth + 1) for value in node]
