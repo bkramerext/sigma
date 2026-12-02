@@ -19,6 +19,16 @@ FIELD = "source_material_versions"
 WIRE_FIELD = "source_material_generation"
 _HEX = re.compile(r"[0-9a-f]{64}")
 _ID = re.compile(r"uploaded-(?:pdf|link):[0-9a-f]{32}")
+# Mirror the native versioned acquisition bounds without a dependency cycle.
+_MAX_RAW_BYTES = 12 * 1024 * 1024
+_MEDIA_TYPES = {
+    "application/pdf",
+    "text/plain",
+    "text/html",
+    "application/octet-stream",
+    "binary/octet-stream",
+    "application/x-pdf",
+}
 
 
 def _hash(value: Any) -> str:
@@ -82,6 +92,21 @@ def _valid_source(row: Any, selected: dict[str, Any]) -> bool:
             and isinstance(row.get("reason"), str)
             and bool(row["reason"].strip())
         )
+    if key is not None and (
+        row.get("retrieval_status") != "retrieved"
+        or row.get("incomplete_extract") is not False
+        or (quality or {}).get("state") != "adequate"
+        or not _digest(row.get("content_sha256"))
+        or (
+            "url" in selected
+            and (
+                row.get("content_type") not in _MEDIA_TYPES
+                or not isinstance(row.get("resolved_url"), str)
+                or not row["resolved_url"]
+            )
+        )
+    ):
+        return False
     text = row.get("excerpt")
     content = row.get("content_sha256") or row.get("sha256")
     return bool(
@@ -438,13 +463,18 @@ def validate_archive(members: Mapping[str, bytes], project_id: str) -> None:
                 source_id = spec["id"].split(":", 1)[1]
                 stem = (
                     f"artifacts/source_material/snapshots/{record['id']}/"
-                    f"{source_id}/versions/{key}"
+                    f"{source_id}/versions/{key}/source"
                 )
                 binary_name = stem + (".pdf" if "sha256" in spec else ".bin")
                 path = binary_name if "sha256" in spec else stem
                 binary = members.get(binary_name)
                 metadata = members.get(stem + ".json")
-                if binary is None or metadata is None or source.get("snapshot_path") != path:
+                if (
+                    binary is None
+                    or len(binary) > _MAX_RAW_BYTES
+                    or metadata is None
+                    or source.get("snapshot_path") != path
+                ):
                     raise ProjectError("Missing Source Material version bytes in archive.")
                 saved = json.loads(metadata)
                 if not isinstance(saved, dict):

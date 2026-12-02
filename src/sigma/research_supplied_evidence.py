@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import ssl
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -528,7 +529,60 @@ def _version_snapshot(session_id: str, descriptor: dict, version_key: str) -> st
     ):
         raise ValueError("source_version_identity_mismatch")
     source_id = descriptor["id"].split(":", 1)[1]
-    return f"artifacts/source_material/snapshots/{session_id}/{source_id}/versions/{version_key}"
+    return (
+        f"artifacts/source_material/snapshots/{session_id}/{source_id}/versions/{version_key}"
+        "/source"
+    )
+
+
+def _publish_version_pair(path: str, snapshot: str, raw: bytes, receipt: bytes, is_pdf: bool) -> None:
+    """Publish a complete new version; never overwrite an existing directory.
+
+    Caller holds the project lock and has checked the canonical receipt.
+    Bundle storage already has a grouped atomic member transaction. A directory
+    project instead stages both files in a private same-filesystem directory
+    outside the exportable project, then atomically renames that directory.
+    An interruption before rename leaves no canonical partial version.
+    """
+    raw_member = snapshot + (".pdf" if is_pdf else ".bin")
+    receipt_member = snapshot + ".json"
+    target = project_path(path)
+    if target.suffix == ".json":
+        project_evidence._write(path, {raw_member: raw, receipt_member: receipt})
+        return
+    destination = (target / snapshot).parent
+    ancestor = destination
+    while ancestor != target:
+        if ancestor.is_symlink():
+            raise ValueError("source_snapshot_integrity_failed")
+        ancestor = ancestor.parent
+    if os.path.lexists(destination):
+        raise ValueError("source_snapshot_integrity_failed")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sigma-source-", dir=target.parent) as temporary:
+        from pathlib import Path
+
+        staged = Path(temporary)
+        for member, payload in ((raw_member, raw), (receipt_member, receipt)):
+            with (staged / member.rsplit("/", 1)[1]).open("xb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+        fd = os.open(staged, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        # Same-filesystem rename is the publication boundary. EXDEV or
+        # permission failure is explicit; there is no nonatomic fallback.
+        if os.path.lexists(destination):
+            raise ValueError("source_snapshot_integrity_failed")
+        os.rename(staged, destination)
+        fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _version_ready(row: dict) -> bool:
@@ -556,6 +610,9 @@ def _version_receipt(
     raw = project_evidence._read(path, raw_member)
     receipt = project_evidence._read(path, snapshot + ".json")
     if raw is None and receipt is None:
+        target = project_path(path)
+        if target.suffix != ".json" and os.path.lexists((target / snapshot).parent):
+            raise ValueError("source_snapshot_integrity_failed")
         return None
     try:
         if raw is None or receipt is None or len(raw) > MAX_REMOTE_BYTES:
@@ -711,25 +768,22 @@ def _compile_versioned_entry(
             digest = hashlib.sha256(raw).hexdigest()
             if row["content_sha256"] != digest:
                 raise ValueError("source_snapshot_integrity_failed")
-            raw_member = snapshot + (".pdf" if is_pdf else ".bin")
-            project_evidence._write(
-                path,
+            receipt = json.dumps(
                 {
-                    raw_member: raw,
-                    snapshot + ".json": json.dumps(
-                        {
-                            "descriptor": descriptor,
-                            "version_key": version_key,
-                            "content_sha256": digest,
-                            "compiled": {
-                                key: value for key, value in row.items() if key != "snapshot_path"
-                            },
-                        },
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ).encode("utf-8"),
+                    "descriptor": descriptor,
+                    "version_key": version_key,
+                    "content_sha256": digest,
+                    "compiled": {key: value for key, value in row.items() if key != "snapshot_path"},
                 },
-            )
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+            try:
+                _publish_version_pair(path, snapshot, raw, receipt, is_pdf)
+            except (OSError, project_evidence.ProjectError) as exc:
+                # Publication failure is a storage/integrity blocker, not
+                # an ordinary inaccessible-document advisory.
+                raise ValueError("source_snapshot_integrity_failed") from exc
         return row
     except (ValueError, OSError, http.client.HTTPException, project_evidence.ProjectError) as exc:
         return {
