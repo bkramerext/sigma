@@ -1475,7 +1475,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                     }
                                 ),
                             ),
-                            self.assertRaisesRegex(ProjectError, "Cannot change provider transport"),
+                            self.assertRaisesRegex(
+                                ProjectError, "Cannot change provider transport"
+                            ),
                         ):
                             await sessions.control_session(str(path), identifier, "resume")
                         self.assertEqual(seen, old_requests)
