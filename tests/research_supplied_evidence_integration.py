@@ -43,7 +43,9 @@ async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
                 "retrieval_status": "retrieved",
                 "extraction_quality": {
                     "state": "partial" if partial else "adequate",
-                    "reason": "known_incomplete_extract" if partial else "no_known_extraction_defect",
+                    "reason": "known_incomplete_extract"
+                    if partial
+                    else "no_known_extraction_defect",
                 },
                 "excerpt": excerpt,
                 "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
