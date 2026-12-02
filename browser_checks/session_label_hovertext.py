@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             expect(dialog.get_by_role("option", name="None", exact=True)).to_be_visible()
             expect(dialog.get_by_role("option", name="Light", exact=True)).to_be_visible()
             expect(dialog.get_by_role("option", name="Medium", exact=True)).to_be_visible()
-            expect(dialog.get_by_role("option", name="Heavy (legacy)", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("option", name="Heavy", exact=True)).to_be_visible()
             page.keyboard.press("Escape")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
