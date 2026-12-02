@@ -739,6 +739,7 @@ def _compile_versioned_entry(
         descriptor = _descriptor_from_entry(entry)
         snapshot = _version_snapshot(session_id, descriptor, version_key)
         is_pdf = "sha256" in descriptor
+        raw: bytes | None = None
         with project_write_lock(path, advance_revision=False):
             saved = _version_receipt(path, snapshot, descriptor, version_key)
             if saved is not None:
@@ -763,6 +764,8 @@ def _compile_versioned_entry(
                 if observed != descriptor["import_sha256"]:
                     raise ValueError("source_descriptor_changed")
         if is_pdf:
+            if raw is None:
+                raise ValueError("source_snapshot_integrity_failed")
             pages, text, truncated = project_evidence._extract(raw)
             if not text.strip():
                 raise ValueError("no_extractable_text")
@@ -828,6 +831,8 @@ def _compile_versioned_entry(
             saved = _version_receipt(path, snapshot, descriptor, version_key)
             if saved is not None:
                 return saved
+            if raw is None:
+                raise ValueError("source_snapshot_integrity_failed")
             digest = hashlib.sha256(raw).hexdigest()
             if row["content_sha256"] != digest:
                 raise ValueError("source_snapshot_integrity_failed")

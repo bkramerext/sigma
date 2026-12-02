@@ -505,8 +505,7 @@ def test_source_history_storage_refusal() -> None:
         versions.activate(candidate, [row], [row], {"kind": "explicit_resume"})
         assert versions.wire_reference(candidate) != old_ref
         assert (
-            candidate[versions.FIELD]["generations"][:1]
-            == original[versions.FIELD]["generations"]
+            candidate[versions.FIELD]["generations"][:1] == original[versions.FIELD]["generations"]
         )
         candidate_size = len(
             (json.dumps(candidate, ensure_ascii=False, separators=(",", ":")) + "\n").encode()

@@ -159,9 +159,12 @@ def _paper_snapshot(path: Path, record: dict) -> tuple[dict, str]:
         },
         "research_sessions": [deepcopy(record)],
     }
-    with patch("sigma.api.export_project_view", return_value=view), patch.object(
-        research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
-    ) as fetch:
+    with (
+        patch("sigma.api.export_project_view", return_value=view),
+        patch.object(
+            research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
+        ) as fetch,
+    ):
         result = papers._snapshot(str(path))
         fetch.assert_not_called()
         return result
@@ -476,26 +479,31 @@ def test_mid_session_source_lineage_transfer() -> None:
         copied_bundle = project_transfer.decode_bundle(
             json.loads(project_transfer.export_project(independent))
         )
-        frozen = [
-            json.loads(zlib.decompress(raw))
+        # Portable v4 uses the directory-style .snapshots namespace.
+        prefix = "artifacts/generated_papers/.snapshots/"
+        frozen = {
+            name: zlib.decompress(raw)
             for name, raw in copied_bundle.items()
-            if name.endswith(".json.zlib") and "/snapshots/" in name
-        ]
+            if name.startswith(prefix) and name.endswith(".json.zlib")
+        }
         assert len(frozen) == 1
-        assert frozen[0]["project_id"] == copied["project_id"]
-        embedded = frozen[0]["sources"][0]["data"]
+        name, frozen_bytes = next(iter(frozen.items()))
+        assert name == f"{prefix}{hashlib.sha256(frozen_bytes).hexdigest()}.json.zlib"
+        frozen_package = json.loads(frozen_bytes)
+        assert frozen_package["project_id"] == copied["project_id"]
+        embedded = frozen_package["sources"][0]["data"]
         assert embedded["source_material_versions"] == record["source_material_versions"]
         assert research_source_versions.as_of_rows(embedded, old_context) == [first]
         assert _wire(embedded["steps"][0]["provider_input_audit"]) == old_wire
-        assert _paper_uploads(frozen[0]) == removed
-        assert frozen[0]["editorial_guide"] == package["editorial_guide"]
+        assert _paper_uploads(frozen_package) == removed
+        assert frozen_package["editorial_guide"] == package["editorial_guide"]
         parent = {
             key: value
-            for key, value in frozen[0].items()
+            for key, value in frozen_package.items()
             if key not in {"editorial_guide", "editorial_guide_source_snapshot_sha256"}
         }
         assert hashlib.sha256(papers._json(parent)).hexdigest() == (
-            frozen[0]["editorial_guide_source_snapshot_sha256"]
+            frozen_package["editorial_guide_source_snapshot_sha256"]
         )
         imported_paper = papers.get_paper(str(independent), paper_id)
         assert imported_paper["score_status"] == "stale"
@@ -504,7 +512,7 @@ def test_mid_session_source_lineage_transfer() -> None:
             score["evaluation_receipt"]
         )
         assert papers.get_pdf(str(independent), paper_id) == pdf
-        assert papers._validate_frozen_snapshot(frozen[0], copied["project_id"])[1] == (
+        assert papers._validate_frozen_snapshot(frozen_package, copied["project_id"])[1] == (
             imported_paper["snapshot_sha256"]
         )
 
