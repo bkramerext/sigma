@@ -2257,7 +2257,6 @@ def _test_advancement_checkpoints() -> None:
         raise AssertionError("Foreign objective was accepted")
 
 
-
 def _test_advancement_attention_and_slots() -> None:
     """Use the actual ledger and finite slot rules; an omitted pointer is not closure."""
     from sigma import research_adaptive_schedule, research_advancement, research_sessions
