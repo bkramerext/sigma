@@ -516,7 +516,13 @@ def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
     return complete
 
 
-def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
+def role_retrieval_requests(
+    record: dict[str, Any],
+    role: str,
+    cycle: int,
+    *,
+    decode_audit: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
     """Restore saved evidence for both roles of a pair, including retries."""
     outputs: list[tuple[str, int, Any, bool]] = []
     if role == "skeptic":
@@ -576,6 +582,164 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
                 entry["paired_replay"] = True
             if entry not in result:
                 result.append(entry)
+    if decode_audit is not None:
+        recheck = _parked_history_recheck(record, role, cycle, decode_audit)
+        if recheck is not None:
+            result = [
+                recheck,
+                *(row for row in result if row["request_id"] != recheck["request_id"]),
+            ]
+    return result
+
+
+def _accepted_history_wire(
+    record: Mapping[str, Any],
+    step: Mapping[str, Any],
+    decode_audit: Callable[[dict[str, Any]], None],
+) -> dict[str, Any] | None:
+    """Decode a completed scoped role's original input, never its summary."""
+    if step.get("status") != "completed" or step.get("strategy_id") != record.get(
+        "strategy_id"
+    ):
+        return None
+    audit = step.get("provider_input_audit")
+    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
+        return None
+    decoded = dict(audit)
+    decoded.pop("request_body", None)
+    decode_audit(decoded)
+    payload = decoded.get("request_body")
+    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(payload, dict):
+        return None
+    value = payload.get("input")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0].get("content")
+    try:
+        supplied = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if (
+        not isinstance(supplied, dict)
+        or supplied.get("cycle") != step.get("cycle")
+        or not isinstance(supplied.get("strategy"), dict)
+        or supplied["strategy"].get("id") != record.get("strategy_id")
+    ):
+        return None
+    return supplied
+
+
+def _parked_history_recheck(
+    record: Mapping[str, Any],
+    role: str,
+    cycle: int,
+    decode_audit: Callable[[dict[str, Any]], None],
+) -> dict[str, Any] | None:
+    """Restore only the specific blocked dependency named by the saved schedule.
+
+    The accepted basis wire supplies the causal request even if the original
+    requesting role was several pairs ago. Current retrieval still performs
+    ordinary scope, source-version and byte-budget checks.
+    """
+    from sigma.research_evidence_dependencies import blocked_outcome, dependency_key
+
+    if record.get("adaptive_schedule_version") != "adaptive-schedule-v1":
+        return None
+    project, session, strategy = (
+        record.get("project_id"),
+        record.get("id"),
+        record.get("strategy_id"),
+    )
+    if not all(isinstance(value, str) and value for value in (project, session, strategy)):
+        return None
+    branches = [
+        branch
+        for branch in record.get("strategy_runs", [])
+        if isinstance(branch, dict) and branch.get("strategy_id") == strategy
+    ]
+    if len(branches) != 1:
+        return None
+    decision = branches[0].get("adaptive_schedule")
+    if (
+        not isinstance(decision, dict)
+        or decision.get("state") not in {"parked", "reopened"}
+        or type(decision.get("cycle")) is not int
+        or decision["cycle"] >= cycle
+    ):
+        return None
+    condition = decision.get("reopening")
+    basis = decision.get("basis_step_ids")
+    if (
+        not isinstance(condition, dict)
+        or not isinstance(condition.get("dependency_id"), str)
+        or not isinstance(condition.get("condition_fingerprint"), str)
+        or not isinstance(basis, list)
+        or len(basis) != 2
+        or not all(isinstance(identifier, str) for identifier in basis)
+        or len(set(basis)) != 2
+    ):
+        return None
+    steps = [
+        step
+        for step in record.get("steps", [])
+        if isinstance(step, dict)
+        and step.get("id") in basis
+        and step.get("strategy_id") == strategy
+        and step.get("cycle") == decision["cycle"]
+        and step.get("status") == "completed"
+    ]
+    if len(steps) != 2 or {step.get("role") for step in steps} != {"investigator", "skeptic"}:
+        return None
+    matches = []
+    for step in steps:
+        supplied = _accepted_history_wire(record, step, decode_audit)
+        if supplied is None:
+            continue
+        for row in supplied.get("context_retrieval_results", []):
+            if not isinstance(row, dict):
+                continue
+            kind, target = row.get("kind"), row.get("target")
+            if (
+                kind not in {"historical_artifact", "historical_query", "peer_artifact"}
+                or not isinstance(target, str)
+                or not 1 <= len(target) <= 256
+                or not target.strip()
+                or not isinstance(row.get("request_id"), str)
+                or row.get("requested_by") not in {"investigator", "skeptic", "obligation_ledger"}
+                or type(row.get("origin_cycle")) is not int
+                or row["origin_cycle"] > decision["cycle"]
+                or row.get("destination_role") != step.get("role")
+                or row.get("destination_cycle") != decision["cycle"]
+                or row.get("dependency_key") != condition["dependency_id"]
+                or row.get("condition_fingerprint") != condition["condition_fingerprint"]
+                or not blocked_outcome(row)
+                or dependency_key(project, session, strategy, kind, target)
+                != condition["dependency_id"]
+            ):
+                continue
+            matches.append(row)
+    if not matches:
+        return None
+    # Prefer the most recent accepted causal observation of this exact condition.
+    row = max(matches, key=lambda item: (item["origin_cycle"], item["request_id"]))
+    result = {
+        key: row[key]
+        for key in ("request_id", "requested_by", "origin_cycle", "kind", "target")
+    }
+    result.update(
+        destination_role=role,
+        destination_cycle=cycle,
+        dependency_recheck=True,
+        recheck_condition_fingerprint=condition["condition_fingerprint"],
+    )
+    if isinstance(row.get("artifact_id"), str):
+        result["recheck_artifact_id"] = row["artifact_id"]
+        result["_bound_artifact_id"] = row["artifact_id"]
+    if isinstance(row.get("source_digest"), str):
+        result["recheck_source_digest"] = row["source_digest"]
+    if isinstance(row.get("source_session_id"), str) and row["kind"] != "peer_artifact":
+        result["required_source_session_id"] = row["source_session_id"]
+    if role == "skeptic":
+        result["paired_replay"] = True
     return result
 
 
@@ -599,28 +763,8 @@ def paired_investigator_binding(
     ]
     if len(steps) != 1:
         return None
-    audit = steps[0].get("provider_input_audit")
-    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
-        return None
-    decoded = dict(audit)
-    decoded.pop("request_body", None)
-    decode_audit(decoded)
-    payload = decoded.get("request_body")
-    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(payload, dict):
-        return None
-    value = payload.get("input")
-    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
-        value = value[0].get("content")
-    try:
-        supplied = json.loads(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    if (
-        not isinstance(supplied, dict)
-        or supplied.get("cycle") != result.get("destination_cycle")
-        or not isinstance(supplied.get("strategy"), dict)
-        or supplied["strategy"].get("id") != record.get("strategy_id")
-    ):
+    supplied = _accepted_history_wire(record, steps[0], decode_audit)
+    if supplied is None:
         return None
     matches = [
         row
@@ -1051,6 +1195,10 @@ def select_requested_history(
                 projected = {key: row[key] for key in _HISTORY_FIELDS if key in row}
                 projected["retrieval_requested"] = True
                 result["source_digest"] = _digest(projected)
+                if request.get("recheck_source_digest") not in (None, result["source_digest"]):
+                    result["status"] = "source_changed_since_previous_attempt"
+                    results.append(result)
+                    continue
                 if identifier in selected:
                     existing = selected[identifier][1]
                     result["status"] = "selected_for_dispatch"
@@ -1062,7 +1210,12 @@ def select_requested_history(
                             not isinstance(span, dict)
                             or any(
                                 span.get(key) != query_span[1].get(key)
-                                for key in ("source_path", "start_character", "end_character", "sha256")
+                                for key in (
+                                    "source_path",
+                                    "start_character",
+                                    "end_character",
+                                    "sha256",
+                                )
                             )
                             or not _span_on_wire(existing, span)
                         ):

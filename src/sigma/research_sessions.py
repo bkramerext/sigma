@@ -11337,7 +11337,7 @@ def _attach_requested_history(
     record: dict[str, Any], context: dict[str, Any], role: str, cycle: int
 ) -> None:
     """Resolve role requests against authorized, read-only project history."""
-    requests = role_retrieval_requests(record, role, cycle)
+    requests = role_retrieval_requests(record, role, cycle, decode_audit=_expand_role_input_audit)
     requests.extend(ledger_history_requests(record, context, requests, role, cycle))
     if not requests:
         return
@@ -11484,7 +11484,7 @@ def _attach_requested_history(
             # the portfolio context is assembled, not against this local lookup.
             continue
         if any(
-            bound.get(key) and bound.get(key) != result.get(key)
+            bound.get(key) and result.get(key) and bound.get(key) != result.get(key)
             for bound in earlier
             for key in ("source_digest", "passage_ids", "artifact_id")
         ):
@@ -14922,8 +14922,15 @@ def _restore_requested_peers(
                 result,
                 decode_audit=_expand_role_input_audit,
             )
-            if paired is not None and any(
-                paired.get(key) != result.get(key) for key in ("artifact_id", "source_digest")
+            if (
+                paired is not None
+                and any(
+                    paired.get(key) != result.get(key)
+                    for key in ("artifact_id", "source_digest")
+                )
+            ) or any(
+                result.get("recheck_" + key) not in (None, result.get(key))
+                for key in ("artifact_id", "source_digest")
             ):
                 result["status"] = "peer_source_changed"
                 continue
