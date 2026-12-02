@@ -405,5 +405,9 @@
       "before": 8,
       "after": 7
     }
+  },
+  "parallel_activation_1108": {
+    "core": "c34786ebc3d95203ad056e72cc5d8db0f03c7778",
+    "browser": "6bedbfb09969596f3821145a780331e655eaca9f"
   }
 }
