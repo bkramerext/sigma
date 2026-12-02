@@ -436,7 +436,7 @@ def main() -> int:
         parser.error("repeats must be positive")
     steps = [
         step
-        for step in mandatory_plan((ROOT / ".github/workflows/verify.yml").read_text())
+        for step in mandatory_plan((ROOT / "tests/ci_core_serial_workflow.yml").read_text())
         if step.shard == args.shard
     ]
     cap = capacity(args.workers, args.memory_per_worker_mib)

@@ -1,4 +1,4 @@
-"""Opt-in, offline CI process experiment; never used by the required workflows."""
+"""Offline process scheduler used by benchmarks and required CI."""
 
 from __future__ import annotations
 

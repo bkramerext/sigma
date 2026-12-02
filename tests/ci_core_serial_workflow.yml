@@ -1,0 +1,262 @@
+name: SIGMA verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sigma-verification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: SIGMA tests / Part ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]
+    env:
+      CI: "true"
+      # Cloud mode and live provider access must never be enabled by this workflow.
+      SIGMA_CLOUD_AUTH_ENABLED: "false"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        shell: bash scripts/ci_timed_step.sh strict install-locked-dependencies {0}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          # Only Parts 1 and 7 run frontend typecheck/build; other shards
+          # still install the exact locked Python dependencies and native zstd.
+          if [[ "$SHARD" == "1" || "$SHARD" == "7" ]]; then
+            ./sigma setup
+          else
+            SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+          fi
+          echo "SIGMA_CI_SETUP_SECONDS shard=$SHARD seconds=$((SECONDS-started))"
+          echo "- Shard $SHARD setup: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check host safety and environment-isolated lifecycle tests
+        shell: bash scripts/ci_timed_step.sh default check-host-safety-and-environment-isolated-lifecycle-tests {0}
+        run: |
+          test "$(id -u)" -ne 0
+          env -u SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL uv run --locked --no-sync python tests/gce_host.py
+          env -u SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL uv run --locked --no-sync python tests/tooling.py
+          if [[ "${{ matrix.shard }}" == "1" ]]; then
+            env -u SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL uv run --locked --no-sync python tests/hosted_personal_hotfix.py
+          fi
+      - name: Run full repository verification
+        shell: bash scripts/ci_timed_step.sh strict run-full-repository-verification {0}
+        env:
+          SIGMA_CI_SEPARATE_RUFF: "1"
+          SIGMA_CI_TEST_SHARD: ${{ matrix.shard }}
+          SIGMA_CI_TIMINGS_FILE: ${{ runner.temp }}/sigma-test-timing.json
+        run: |
+          set -uo pipefail
+          ./sigma test
+          status=$?
+          set -e
+          if [[ -f "$SIGMA_CI_TIMINGS_FILE" ]]; then
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["SIGMA_CI_TIMINGS_FILE"]).read_text())
+          duration = report["duration_seconds"]
+          shard = report["shard"]
+          worst = sorted(report["steps"], key=lambda s: s["duration_seconds"], reverse=True)[:5]
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
+              out.write(f"\n### SIGMA shard {shard} test performance\n\n")
+              out.write(
+                  f"**Test duration:** {duration:.1f}s / 120s budget; "
+                  f"failures: {report['failures']}\n\n"
+              )
+              out.write("| Slowest check | Seconds |\n|---|---:|\n")
+              for step in worst:
+                  out.write(f"| {step['command']} | {step['duration_seconds']:.1f} |\n")
+          if duration > 120:
+              print(f"::warning title=SIGMA core test budget::Shard {shard} took "
+                    f"{duration:.1f}s, exceeding the 120s target")
+          PY
+          else
+            echo "::warning title=SIGMA timing unavailable::Test timing JSON was not produced"
+          fi
+          exit "$status"
+      - name: Mandatory auxiliary funding portability
+        if: ${{ always() && matrix.shard == '4' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-funding-portability {0}
+        run: uv run --locked --no-sync python tests/test_research_curation_funding.py
+      - name: Mandatory auxiliary curation transport contract
+        if: ${{ always() && matrix.shard == '5' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-curation-transport-contract {0}
+        run: uv run --locked --no-sync python tests/test_research_curation_transport.py
+      - name: Mandatory question-dependent finite research replay
+        if: ${{ always() && matrix.shard == '4' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-question-dependent-finite-research-replay {0}
+        run: uv run --locked --no-sync python tests/test_rq_interval_production.py
+      - name: Mandatory finite research correctness oracle
+        if: ${{ always() && matrix.shard == '2' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-finite-research-correctness-oracle {0}
+        run: uv run --locked --no-sync python tests/test_rq_interval_oracle.py
+      - name: Mandatory combined research architecture replay
+        if: ${{ always() && matrix.shard == '3' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-research-architecture-replay {0}
+        run: uv run --locked --no-sync python tests/test_rq_combined_architecture.py
+      - name: Mandatory offline research architecture profile validation
+        if: ${{ always() && matrix.shard == '6' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-offline-research-architecture-profile-validation {0}
+        run: uv run --locked --no-sync python tests/test_rq_architecture_profiles.py
+      - name: Mandatory adaptive scheduling boundaries
+        if: ${{ always() && matrix.shard == '8' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-scheduling-boundaries {0}
+        run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
+      - name: Mandatory targeted context selection
+        if: ${{ always() && matrix.shard == '2' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-targeted-context-selection {0}
+        run: uv run --locked --no-sync python tests/test_research_targeted_context.py
+      - name: Mandatory scoped evidence dependency outcomes
+        if: ${{ always() && matrix.shard == '3' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-scoped-evidence-dependency-outcomes {0}
+        run: uv run --locked --no-sync python tests/test_research_evidence_dependencies.py
+      - name: Mandatory auxiliary curation request and replay contract
+        if: ${{ always() && matrix.shard == '6' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-curation-request-and-replay-contract {0}
+        run: uv run --locked --no-sync python tests/test_research_curation_requests.py
+      - name: Mandatory obligation curation validation
+        if: ${{ always() && matrix.shard == '4' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-obligation-curation-validation {0}
+        run: uv run --locked --no-sync python tests/test_research_obligation_curation.py
+      - name: Mandatory obligation attention projection
+        if: ${{ always() && matrix.shard == '7' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-obligation-attention-projection {0}
+        run: uv run --locked --no-sync python tests/test_research_obligation_attention.py
+      - name: Mandatory adaptive research iteration policy
+        if: ${{ always() && matrix.shard == '1' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-research-iteration-policy {0}
+        run: uv run --locked --no-sync python tests/test_research_adaptive_iteration.py
+      - name: Mandatory paired iteration architecture contract
+        if: ${{ always() && matrix.shard == '2' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-paired-iteration-architecture-contract {0}
+        run: uv run --locked --no-sync python tests/test_research_iteration_contracts.py
+      - name: Mandatory combined obligation and context contract
+        if: ${{ always() && matrix.shard == '1' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-obligation-and-context-contract {0}
+        run: uv run --locked --no-sync python tests/test_context_obligation_combined.py
+      - name: Mandatory combined measurement contract
+        if: ${{ always() && matrix.shard == '1' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-measurement-contract {0}
+        run: uv run --locked --no-sync python tests/test_session_observability.py --integrated
+      - name: Mandatory combined source and peer context contract
+        if: ${{ always() && matrix.shard == '4' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-source-and-peer-context-contract {0}
+        run: |
+          uv run --locked --no-sync python -c "from sigma.research_source_quality import claim_basis; from sigma.research_supplied_evidence import service_optional_role_evidence; assert callable(claim_basis) and callable(service_optional_role_evidence)"
+          uv run --locked --no-sync python tests/test_context_access_wave2.py
+      - name: Mandatory combined Supervisor and output-bound evaluation contract
+        if: ${{ always() && matrix.shard == '6' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-supervisor-and-output-bound-evaluation-contract {0}
+        run: uv run --locked --no-sync python tests/research_ethos.py --integrated
+      - name: Mandatory combined authorized acquisition and exact source permissions
+        if: ${{ always() && matrix.shard == '2' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-combined-authorized-acquisition-and-exact-source-permissions {0}
+        run: uv run --locked --no-sync python tests/project_evidence.py --integrated
+      - name: Mandatory canonical matched Supervisor Stage-0 dry-run
+        if: ${{ always() && matrix.shard == '6' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-canonical-matched-supervisor-stage-0-dry-run {0}
+        run: uv run --locked --no-sync python tests/supervisor_experiment.py --canonical
+      - name: Mandatory strict production replay
+        if: ${{ always() && matrix.shard == '5' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-strict-production-replay {0}
+        run: uv run --locked --no-sync python tests/provider_replay.py
+      - name: Upload per-shard test timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigma-test-timing-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/sigma-test-timing.json
+            ${{ runner.temp }}/sigma-ci-step-timing.jsonl
+          if-no-files-found: warn
+          retention-days: 14
+
+
+  real-paper-pdf:
+    name: Two-creator real PDF acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: "true"
+      SIGMA_CLOUD_AUTH_ENABLED: "false"
+      SIGMA_REQUIRE_REAL_PAPER_PDF: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      # The CLI needs npm on PATH, but this backend-only PDF acceptance does
+      # not execute frontend commands or need to restore the npm tarball cache.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      # Do not depend on the runner having a TeX engine: the existing Paper
+      # test explicitly skips without one, masking the real-PDF release gate.
+      # Pinned upstream prebuilt artifact, checksum verified before execution.
+      - name: Install pinned Tectonic
+        shell: bash
+        env:
+          TECTONIC_VERSION: "0.15.0"
+          TECTONIC_SHA256: "dfb82876f2986862996e564fa507a9e576e0c1e3bee63c2c1bd677c2543e6407"
+        run: |
+          set -euo pipefail
+          archive="tectonic-${TECTONIC_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/${archive}"
+          curl --fail --location --retry 3 --silent --show-error "$url" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$TECTONIC_SHA256" "$RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" tectonic
+          chmod 0755 "$RUNNER_TEMP/tectonic"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Compile and download both real attributed Papers
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          tectonic --version
+          uv run --locked --no-sync python tests/paper_collaboration_acceptance.py
+          echo "- Two-creator real TeX-to-PDF acceptance: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"

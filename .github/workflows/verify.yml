@@ -59,6 +59,10 @@ jobs:
           else
             SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
           fi
+          # Warm the exact build backend before the offline Part 8 test.
+          if [[ "$SHARD" == "8" ]]; then
+            uv build --wheel --offline --out-dir "$RUNNER_TEMP/sigma-wheel-warmup"
+          fi
           echo "SIGMA_CI_SETUP_SECONDS shard=$SHARD seconds=$((SECONDS-started))"
           echo "- Shard $SHARD setup: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
       - name: Check host safety and environment-isolated lifecycle tests
@@ -78,7 +82,7 @@ jobs:
           SIGMA_CI_TIMINGS_FILE: ${{ runner.temp }}/sigma-test-timing.json
         run: |
           set -uo pipefail
-          ./sigma test
+          bash scripts/ci_parallel_core.sh normal "${{ matrix.shard }}"
           status=$?
           set -e
           if [[ -f "$SIGMA_CI_TIMINGS_FILE" ]]; then
@@ -119,7 +123,7 @@ jobs:
       - name: Mandatory question-dependent finite research replay
         if: ${{ always() && matrix.shard == '4' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-question-dependent-finite-research-replay {0}
-        run: uv run --locked --no-sync python tests/test_rq_interval_production.py
+        run: bash scripts/ci_parallel_core.sh suite finite
       - name: Mandatory finite research correctness oracle
         if: ${{ always() && matrix.shard == '2' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-finite-research-correctness-oracle {0}
@@ -127,15 +131,15 @@ jobs:
       - name: Mandatory combined research architecture replay
         if: ${{ always() && matrix.shard == '3' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-combined-research-architecture-replay {0}
-        run: uv run --locked --no-sync python tests/test_rq_combined_architecture.py
+        run: bash scripts/ci_parallel_core.sh suite combined
       - name: Mandatory offline research architecture profile validation
         if: ${{ always() && matrix.shard == '6' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-offline-research-architecture-profile-validation {0}
-        run: uv run --locked --no-sync python tests/test_rq_architecture_profiles.py
+        run: bash scripts/ci_parallel_core.sh suite architecture
       - name: Mandatory adaptive scheduling boundaries
         if: ${{ always() && matrix.shard == '8' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-scheduling-boundaries {0}
-        run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
+        run: bash scripts/ci_parallel_core.sh suite adaptive
       - name: Mandatory targeted context selection
         if: ${{ always() && matrix.shard == '2' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-targeted-context-selection {0}
@@ -155,7 +159,7 @@ jobs:
       - name: Mandatory obligation attention projection
         if: ${{ always() && matrix.shard == '7' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-obligation-attention-projection {0}
-        run: uv run --locked --no-sync python tests/test_research_obligation_attention.py
+        run: bash scripts/ci_parallel_core.sh suite attention
       - name: Mandatory adaptive research iteration policy
         if: ${{ always() && matrix.shard == '1' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-research-iteration-policy {0}
@@ -163,7 +167,7 @@ jobs:
       - name: Mandatory paired iteration architecture contract
         if: ${{ always() && matrix.shard == '2' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-paired-iteration-architecture-contract {0}
-        run: uv run --locked --no-sync python tests/test_research_iteration_contracts.py
+        run: bash scripts/ci_parallel_core.sh suite iteration
       - name: Mandatory combined obligation and context contract
         if: ${{ always() && matrix.shard == '1' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-combined-obligation-and-context-contract {0}
@@ -202,6 +206,10 @@ jobs:
           path: |
             ${{ runner.temp }}/sigma-test-timing.json
             ${{ runner.temp }}/sigma-ci-step-timing.jsonl
+            ${{ runner.temp }}/sigma-core-parallel-*/report.json
+            ${{ runner.temp }}/sigma-core-parallel-*/**/output.log
+            ${{ runner.temp }}/sigma-core-parallel-*/**/group-report.json
+            ${{ runner.temp }}/sigma-core-parallel-*/**/failure.log
           if-no-files-found: warn
           retention-days: 14
 

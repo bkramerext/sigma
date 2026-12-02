@@ -1,4 +1,4 @@
-"""Experimental isolated browser pilot; existing required browser workflow is unchanged.
+"""Isolated browser fixtures used by required CI and paired benchmarks.
 
 Linux hosted runner only. Run after the workflow's dependency/Chromium warmup:
   python browser_checks/parallel_pilot.py --probe --workers 2 --output "$RUNNER_TEMP/bp-probe"
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github/workflows/browser-verification.yml"
+WORKFLOW = ROOT / "tests/ci_browser_serial_workflow.yml"
 MIB = 1024 * 1024
 # Deliberately explicit inventory. A workflow change must be reconciled, not
 # silently dropped or regrouped. Preserve shared-server order within each block.

@@ -410,3 +410,20 @@ and review of gate-preserving integration. Cross-shard redistribution
 is optional future work, not a current acceptance requirement. Final
 successor requires all existing required checks green and Coordinator-
 routed adversarial review before merge. No review bypass.
+
+## Production activation
+
+Operator explicitly authorized activation after 7ea85c8b passed all 15
+required checks. The required workflows now dispatch the qualified core
+and browser schedulers. Original serial workflow recipes are retained
+as auditable inventory, and the existing guard verifies both production
+workflow integrity and their historical baseline restoration. Selected
+session manifests are from Round 7 native all runs; changes to direct
+driver identity or fault caps must be reconciled explicitly. New unittest
+cases are discovered at runtime, with exact coverage and previously empty
+non-success outcome categories enforced. Adaptive longest-first weights
+are hints from Round 7; unknown cases are never omitted. Core namespace
+runs remain offline and unprivileged, browser groups retain their original
+fixture order within each block and isolated ports, existing aggregate and
+artifact-retry gates remain. Production CI must validate this new head;
+measured end-to-end speedup has not yet been established.
