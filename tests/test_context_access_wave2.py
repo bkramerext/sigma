@@ -200,7 +200,9 @@ def run() -> None:
         },
     }
     query = {"kind": "historical_query", "target": "distinctive boundary witness"}
-    rows, outcomes = select_requested_history([query], [("own", history)], unavailable_history=False)
+    rows, outcomes = select_requested_history(
+        [query], [("own", history)], unavailable_history=False
+    )
     assert outcomes[0]["status"] == "selected_for_dispatch"
     assert outcomes[0]["representation"] == "bounded_saved_extract"
     span = outcomes[0]["span"]
@@ -209,6 +211,26 @@ def run() -> None:
     extract = rows[0][1]["investigator_output"]["reasoning_steps"][0]["argument"]
     assert extract == late[span["start_character"] : span["end_character"]]
     assert "distinctive λ boundary witness" in extract
+    shared, shared_outcomes = select_requested_history(
+        [
+            {"kind": "historical_artifact", "target": "late"},
+            {"kind": "historical_artifact", "target": "absent"},
+            query,
+            query,
+        ],
+        [("own", history)],
+        unavailable_history=False,
+    )
+    assert len(shared) == 1
+    assert [row["status"] for row in shared_outcomes] == [
+        "selected_for_dispatch",
+        "not_found_or_inaccessible",
+        "selected_for_dispatch",
+        "selected_for_dispatch",
+    ]
+    assert shared_outcomes[2]["span"] == span
+    assert shared_outcomes[3]["span"] == span
+    assert shared[0][1]["investigator_output"]["reasoning_steps"][0]["argument"] == extract
     supplied = {"prior_artifacts": [rows[0][1]], "context_retrieval_results": outcomes}
     reconcile_retrieval_results(supplied)
     assert outcomes[0]["status"] == "selected_for_dispatch"

@@ -951,6 +951,33 @@ def select_requested_history(
         else:
             by_id[identifier] = (category, row)
 
+    # Budget distinct resolved originals, not duplicate causal requests or
+    # absent IDs. Resolve before projection so a later exact query can guide
+    # a shared bounded row even when an earlier request named only its ID.
+    resolved: dict[int, tuple[str, tuple[int, dict[str, Any], str] | None]] = {}
+    for index, request in enumerate(requests[:MAX_HISTORY_REQUESTS]):
+        kind, target = request["kind"], request["target"]
+        if kind == "historical_artifact":
+            resolved[index] = (target, None)
+        elif kind == "historical_query":
+            terms = relevance_terms(target)
+            ranked = sorted(
+                (
+                    (match[0], candidate_id, match)
+                    for candidate_id, (_, candidate) in by_id.items()
+                    if candidate_id not in ambiguous
+                    and (
+                        match := _history_query_span(
+                            {key: candidate[key] for key in _HISTORY_FIELDS if key in candidate},
+                            terms,
+                        )
+                    )
+                    is not None
+                ),
+                key=lambda item: (-item[0], item[1]),
+            )
+            resolved[index] = (ranked[0][1], ranked[0][2]) if ranked else ("", None)
+
     selected: dict[str, tuple[str, dict[str, Any]]] = {}
     results: list[dict[str, Any]] = []
     remaining = MAX_HISTORY_TOTAL_BYTES
@@ -964,21 +991,7 @@ def select_requested_history(
         elif kind == "peer_artifact":
             result["status"] = "peer_lineage_not_checked"
         else:
-            identifier = target
-            query_span = None
-            if kind == "historical_query":
-                terms = relevance_terms(target)
-                ranked = sorted(
-                    (
-                        (match[0], candidate_id, match)
-                        for candidate_id, (_, candidate) in by_id.items()
-                        if candidate_id not in ambiguous
-                        and (match := _history_query_span(candidate, terms)) is not None
-                    ),
-                    key=lambda item: (-item[0], item[1]),
-                )
-                identifier = ranked[0][1] if ranked else ""
-                query_span = ranked[0][2] if ranked else None
+            identifier, query_span = resolved.get(index, (target, None))
             if identifier in ambiguous:
                 result["status"] = "ambiguous_saved_identity"
             elif identifier not in by_id:
@@ -1015,27 +1028,34 @@ def select_requested_history(
                         result["representation"] = "bounded_saved_extract"
                     if query_span is not None:
                         span = existing.get("retrieval_span", query_span[1])
-                        if (
-                            any(
-                                span.get(key) != query_span[1].get(key)
-                                for key in ("source_path", "start_character", "end_character", "sha256")
-                            )
-                            or not _span_on_wire(existing, span)
-                        ):
+                        if any(
+                            span.get(key) != query_span[1].get(key)
+                            for key in ("source_path", "start_character", "end_character", "sha256")
+                        ) or not _span_on_wire(existing, span):
                             result["status"] = "omitted_result_budget"
                         else:
                             result["span"] = deepcopy(span)
                 else:
-                    # Keep capacity for later history requests instead of letting
-                    # the first two oversized results exhaust the entire allowance.
-                    pending = sum(
-                        item["kind"] in {"historical_artifact", "historical_query"}
-                        for item in requests[index:MAX_HISTORY_REQUESTS]
-                    )
-                    cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, pending))
+                    pending = {
+                        source_id
+                        for position, (source_id, _) in resolved.items()
+                        if position >= index
+                        and source_id in by_id
+                        and source_id not in ambiguous
+                        and source_id not in selected
+                    }
+                    cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, len(pending)))
                     if _history_bytes(projected) > cap:
+                        shared_span = query_span or next(
+                            (
+                                span
+                                for position, (source_id, span) in resolved.items()
+                                if position > index and source_id == identifier and span is not None
+                            ),
+                            None,
+                        )
                         projected = _bounded_history_projection(
-                            projected, cap, result["source_digest"], query_span
+                            projected, cap, result["source_digest"], shared_span
                         )
                     if projected is None:
                         result["status"] = "omitted_result_budget"
@@ -1091,10 +1111,7 @@ def reconcile_retrieval_results(
         available = any(
             row.get(key) == result.get("artifact_id")
             and row.get("retrieval_requested") is True
-            and (
-                not isinstance(result.get("span"), dict)
-                or _span_on_wire(row, result["span"])
-            )
+            and (not isinstance(result.get("span"), dict) or _span_on_wire(row, result["span"]))
             and (
                 not _partial(row)
                 or (
