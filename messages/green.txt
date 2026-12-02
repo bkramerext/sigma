@@ -294,3 +294,8 @@ Poke is wake-up only. Preserve scope and all merge gates.
 MESSAGE 073 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
 GREEN: Implement bounded detached correction for your confirmed #1111 parked-history decoder regression, exact base 4aa0d8ac. Own research_context_access.py and focused native parked-history regression in appropriate existing test file (tell M exact path). Common verified decoder, exact scope/status/audit checks, positive plain/encoded parity and corrupt negative; do not touch shared sessions or codec. Apply relevant actual owned Ruff if any. Report exact detached handoff to M, no branch advance. M sole integrator. Coordinate P/B disjoint paths.
 Poke is wake-up only. Preserve all acceptance gates.
+
+
+
+MESSAGE 074 — ACTIVE / COMPLETE HANDOFF
+GREEN: You are reported idle, but no G073 final detached parked-history correction handoff is visible on #1111. Immediately report exact commit/files/native regression and any blocker directly on #1111, deliver to M. If correction not complete finish it now; coordinate with M on common decoder RuntimeError-to-ValueError normalization, preserve fail-closed passive authority. No duplicate branch or scope. Poke is wake-up only.
