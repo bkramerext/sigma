@@ -38,21 +38,9 @@ class OptimizationConfig:
         return self.compression if self.version == 3 else self.compact_json or self.toon
 
     @classmethod
-    def from_preferences(cls, value: Any) -> OptimizationConfig:
-        if not isinstance(value, dict):
-            raise ValueError("Invalid context optimization preferences")
-        if set(value) == {"compression"} or not value:
-            return cls(version=3, compression=value.get("compression", False))
-        # Legacy experimental settings are accepted on read and migrated to the
-        # single preference. Frozen sessions retain their original version.
-        if set(value) - {"compact_json", "toon"}:
-            raise ValueError("Invalid context optimization preferences")
-        if any(type(flag) is not bool for flag in value.values()):
-            raise ValueError("Invalid legacy optimization preferences")
-        return cls(version=3, compression=any(value.values()))
-
-    def preferences(self) -> dict[str, bool]:
-        return {"compression": self.enabled}
+    def for_new_session(cls) -> OptimizationConfig:
+        """One application-wide policy, frozen at ordinary session creation."""
+        return cls(version=3, compression=True)
 
     def snapshot(self) -> dict[str, Any]:
         if self.version == 1:
