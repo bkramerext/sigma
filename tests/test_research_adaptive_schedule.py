@@ -107,6 +107,114 @@ def configure_role_only(path, *, cap=3):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_parked_history_recheck_accepts_verified_compressed_wire(self):
+        import base64
+        import zlib
+
+        from sigma.context_optimization import pipeline, structural
+        from sigma.research_evidence_dependencies import EvidenceScope, annotate_final_outcomes
+
+        context = {
+            "strategy": {"id": "a"},
+            "cycle": 1,
+            "context_retrieval_results": [
+                {
+                    "kind": "historical_artifact",
+                    "target": "artifact-x",
+                    "request_id": "request-x",
+                    "requested_by": "investigator",
+                    "origin_cycle": 1,
+                    "destination_role": "skeptic",
+                    "destination_cycle": 1,
+                    "status": "not_found_or_inaccessible",
+                }
+            ],
+            "prior_artifacts": [
+                {"description": "Repeated evidence. " * 40, "sequence": i} for i in range(20)
+            ],
+        }
+        annotate_final_outcomes(EvidenceScope("p", "session", "a"), context)
+        row = context["context_retrieval_results"][0]
+        key = row["dependency_key"]
+        original = json.dumps(context, ensure_ascii=False)
+        encoded = pipeline.HEADER + structural.encode(original, len)
+        pipeline.verify(original, encoded)
+        self.assertLess(len(encoded), len(original))
+
+        def audit(wire, role="skeptic"):
+            body = sessions._serialized_role_request(
+                {
+                    "input": wire,
+                    "text": {"format": {"name": f"research_{role}"}},
+                }
+            )
+            return {
+                "version": 1,
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "encoding": "zlib+base64-json",
+                "request_body_bytes": len(body),
+                "request_body_sha256": hashlib.sha256(body).hexdigest(),
+                "request_body_compressed": base64.b64encode(zlib.compress(body)).decode("ascii"),
+            }
+
+        record = {
+            "project_id": "p",
+            "id": "session",
+            "strategy_id": "a",
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "strategy_runs": [
+                {
+                    "strategy_id": "a",
+                    "adaptive_schedule": {
+                        "state": "parked",
+                        "cycle": 1,
+                        "basis_step_ids": ["i", "s"],
+                        "reopening": {
+                            "dependency_id": key,
+                            "condition_fingerprint": row["condition_fingerprint"],
+                        },
+                    },
+                }
+            ],
+            "steps": [
+                {
+                    "id": "i",
+                    "role": "investigator",
+                    "status": "completed",
+                    "strategy_id": "a",
+                    "cycle": 1,
+                },
+                {
+                    "id": "s",
+                    "role": "skeptic",
+                    "status": "completed",
+                    "strategy_id": "a",
+                    "cycle": 1,
+                },
+            ],
+        }
+
+        def recheck(saved_audit):
+            record["steps"][1]["provider_input_audit"] = saved_audit
+            unresolved = []
+            result = research_context_access._parked_history_recheck(
+                record, "investigator", 2, sessions._expand_role_input_audit, unresolved
+            )
+            return result, unresolved
+
+        expected, unresolved = recheck(audit(original))
+        self.assertEqual(unresolved, [])
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(expected[0]["target"], "artifact-x")
+        self.assertTrue(expected[0]["dependency_recheck"])
+        self.assertEqual(recheck(audit(encoded)), (expected, []))
+        self.assertEqual(recheck(audit(pipeline.HEADER + "not-json")), ([], [key]))
+        self.assertEqual(recheck(audit(encoded, role="investigator")), ([], [key]))
+        corrupt = audit(encoded)
+        corrupt["request_body_sha256"] = "0" * 64
+        self.assertEqual(recheck(corrupt), ([], [key]))
+
     def test_slot_accounting_rejects_false_completion(self):
         rows = [
             {"id": role, "role": role, "strategy_id": "a", "cycle": 1, "status": "completed"}

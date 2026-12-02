@@ -100,7 +100,7 @@ def _measure_tokens(counter: TokenCounter | None, value: str) -> int | None:
     try:
         count = counter.count(value)
         return count if type(count) is int and count >= 0 else None
-    except Exception:
+    except Exception:  # noqa: BLE001 — optional codec/measurement fallback
         # Tokenizer failure is not an encoding failure. Unknown is not zero.
         return None
 
@@ -120,7 +120,7 @@ def prepare_context(
         try:
             text = compact_json.encode(original)
             status = "applied" if text != original else "unchanged"
-        except Exception:
+        except Exception:  # noqa: BLE001 — optional codec/measurement fallback
             status = "fallback"
         elapsed = perf_counter() - start
     baseline = _measure_tokens(tokenizer, original)

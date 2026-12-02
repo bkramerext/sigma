@@ -17,8 +17,8 @@ from importlib.util import find_spec
 from typing import Any
 
 from sigma import session_observability as obs
-from sigma.context_optimization import OptimizationConfig, diagnostics as optimization_diagnostics
-from sigma.context_optimization import mixed, pipeline, wire_context
+from sigma.context_optimization import OptimizationConfig, mixed, pipeline, wire_context
+from sigma.context_optimization import diagnostics as optimization_diagnostics
 
 PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
 DIMENSIONS = (
@@ -636,7 +636,9 @@ def project(
     optimization_config = None
     if "context_optimization_config" in record and not simulated:
         try:
-            optimization_config = OptimizationConfig.from_snapshot(record["context_optimization_config"])
+            optimization_config = OptimizationConfig.from_snapshot(
+                record["context_optimization_config"]
+            )
         except ValueError:
             pass
     credited_optimization_ids: set[str] = set()
@@ -749,7 +751,9 @@ def project(
             and expanded is not None
         ):
             credited_optimization_ids.add(identifier)
-            measurement = optimization_diagnostics.verified_measurement(optimization_config, expanded)
+            measurement = optimization_diagnostics.verified_measurement(
+                optimization_config, expanded
+            )
             if measurement is not None:
                 entry["context_optimization"] = measurement
         if role == "skeptic" and row.get("status") == "completed":
@@ -887,10 +891,13 @@ def project(
         ],
         "attempts": entries,
         **(
-            {"context_optimization": optimization_diagnostics.summarize(
-                optimization_config, entries, complete=complete
-            )}
-            if optimization_config is not None else {}
+            {
+                "context_optimization": optimization_diagnostics.summarize(
+                    optimization_config, entries, complete=complete
+                )
+            }
+            if optimization_config is not None
+            else {}
         ),
         "unattributed_usage": {
             dimension: _summary(

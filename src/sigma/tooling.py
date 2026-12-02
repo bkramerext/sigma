@@ -91,6 +91,21 @@ def run_tooling(command: str) -> int:
         if install_zstd is None:
             return 2
         steps = [*install_zstd, ["uv", "sync", "--locked", "--group", "dev"]]
+        if os.environ.get("CI") != "true":
+            steps.extend(
+                [
+                    ["uv", "sync", "--locked", "--group", "dev", "--extra", "context-compression"],
+                    [
+                        "uv",
+                        "run",
+                        "--locked",
+                        "--no-sync",
+                        "python",
+                        "-c",
+                        'import tiktoken; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")',
+                    ],
+                ]
+            )
         # Only CI shards running frontend typecheck/build need npm dependencies.
         if os.environ.get("SIGMA_SETUP_SKIP_NPM") != "1":
             steps.append(["npm", "--prefix", "frontend", "ci"])

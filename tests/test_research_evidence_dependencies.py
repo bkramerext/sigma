@@ -38,6 +38,8 @@ from sigma import (
     research_source_quality,
     research_supplied_evidence,
 )
+from sigma.context_optimization import compact_json, pipeline, structural
+from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import ProjectError, create_strategy, initialize_project
 from sigma.research_adaptive_schedule import diagnostics
 from sigma.research_evidence_dependencies import (
@@ -144,6 +146,8 @@ class EvidenceDependencyTests(unittest.TestCase):
         allowed = {
             "research_evidence_dependencies": set(),
             "research_verification_observations": {
+                # Pure wire decoding is allowed; policy/storage authority is not.
+                "sigma.context_optimization",
                 "sigma.projects",
                 "sigma.python_sandbox",
                 "sigma.research_evidence_catalog",
@@ -696,7 +700,7 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 contexts.append((role, context))
                 if role == "investigator":
                     output = {**investigation(1), "python_code": code}
@@ -864,6 +868,81 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                 facts, audit_facts, decode_audit=decode_envelope
             )
             self.assertEqual([item.as_row() for item in observations], [row])
+
+            # Replay the native accepted result through all exact wire forms.
+            # Use real structural framing, not a mocked decoder. The repeated
+            # inert fixture field guarantees a positive structural candidate
+            # even if the native scientific context happens to be small.
+            expanded = dict(reviewer["provider_input_audit"])
+            research_sessions._expand_role_input_audit(expanded)
+            payload = expanded["request_body"]
+            canonical_context = decode_context(payload["input"])
+            canonical_context["verification_fixture_padding"] = [
+                "Repeated neutral fixture text. " * 32
+            ] * 12
+            research_sessions._refresh_context_manifest_bytes(canonical_context)
+            canonical = json.dumps(canonical_context, ensure_ascii=False)
+            compact = compact_json.encode(canonical)
+            encoded = pipeline.HEADER + structural.encode(canonical, len)
+            self.assertNotEqual(compact, canonical)
+            self.assertLess(len(encoded.encode()), len(canonical.encode()))
+            self.assertEqual(decode_context(encoded), canonical_context)
+            for wire in (canonical, compact, encoded):
+                with self.subTest(wire_size=len(wire.encode())):
+                    changed = deepcopy(final)
+                    step = changed["steps"][-1]
+                    audit = step["provider_input_audit"]
+                    body = {**payload, "input": wire}
+                    raw = research_sessions._serialized_role_request(body)
+                    audit.update(
+                        request_body_compressed=base64.b64encode(zlib.compress(raw)).decode(),
+                        request_body_sha256=hashlib.sha256(raw).hexdigest(),
+                        request_body_bytes=len(raw),
+                    )
+                    actual = research_sessions._accepted_pair_verification_outcomes(changed, pair)
+                    self.assertEqual([item.as_row() for item in actual], [row])
+                    # A changed actual wire with its old digest is not delivery.
+                    broken = research_sessions._serialized_role_request(
+                        {**body, "input": wire + " "}
+                    )
+                    audit["request_body_compressed"] = base64.b64encode(
+                        zlib.compress(broken)
+                    ).decode()
+                    self.assertEqual(
+                        research_sessions._accepted_pair_verification_outcomes(changed, pair),
+                        (),
+                    )
+                    # Even a rehashed malformed framed representation fails closed.
+                    if wire == encoded:
+                        broken = research_sessions._serialized_role_request(
+                            {**body, "input": pipeline.HEADER + "{}"}
+                        )
+                        audit.update(
+                            request_body_compressed=base64.b64encode(
+                                zlib.compress(broken)
+                            ).decode(),
+                            request_body_sha256=hashlib.sha256(broken).hexdigest(),
+                            request_body_bytes=len(broken),
+                        )
+                        self.assertEqual(
+                            research_sessions._accepted_pair_verification_outcomes(changed, pair),
+                            (),
+                        )
+            # Canonical manifest integrity is independent of the actual wire hash.
+            changed = deepcopy(final)
+            changed_context = deepcopy(canonical_context)
+            changed_context["context_manifest"]["assembled_context_bytes"] += 1
+            bad_manifest = compact_json.encode(json.dumps(changed_context, ensure_ascii=False))
+            raw = research_sessions._serialized_role_request({**payload, "input": bad_manifest})
+            changed["steps"][-1]["provider_input_audit"].update(
+                request_body_compressed=base64.b64encode(zlib.compress(raw)).decode(),
+                request_body_sha256=hashlib.sha256(raw).hexdigest(),
+                request_body_bytes=len(raw),
+            )
+            self.assertEqual(
+                research_sessions._accepted_pair_verification_outcomes(changed, pair),
+                (),
+            )
             with self.assertRaises(FrozenInstanceError):
                 observations[0].dependency_outcome = "forged"  # type: ignore[misc]
             observations[0].as_row()["dependency_outcome"] = "forged"
@@ -911,7 +990,7 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     decoded = dict(audit)
                     research_sessions._expand_role_input_audit(decoded)
                     payload = decoded["request_body"]
-                    wire_context = json.loads(payload["input"])
+                    wire_context = decode_context(payload["input"])
                     wire_context["verification_dependency_outcomes"] = audit[
                         "verification_dependency_outcomes"
                     ]
@@ -1062,7 +1141,7 @@ class EvidenceTrajectoryTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 lane = lanes[context["strategy"]["id"]]
                 cycle = context["cycle"]
                 key = (lane, role, cycle)

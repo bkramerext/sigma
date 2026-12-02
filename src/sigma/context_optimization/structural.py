@@ -3,6 +3,7 @@
 No provider calls, global dictionaries, or optional compression dependencies.
 All candidates must reconstruct the source's exact non-whitespace JSON lexemes.
 """
+
 from __future__ import annotations
 
 import json
@@ -23,8 +24,13 @@ INSTRUCTIONS = (
     "is the original context."
 )
 ARMS = (
-    ("S",), ("R",), ("K",), ("R", "S"), ("R", "K"),
-    ("S", "K"), ("R", "S", "K"),
+    ("S",),
+    ("R",),
+    ("K",),
+    ("R", "S"),
+    ("R", "K"),
+    ("S", "K"),
+    ("R", "S", "K"),
 )
 MAX_INPUT_BYTES = 1_000_000
 MAX_NODES = 50_000
@@ -38,7 +44,8 @@ def compact(value: Any) -> str:
 
 def parse(text: str) -> Any:
     return json.loads(
-        text, object_pairs_hook=compact_json._unique_object,
+        text,
+        object_pairs_hook=compact_json._unique_object,
         parse_constant=compact_json._reject_constant,
     )
 
@@ -75,8 +82,7 @@ def check_limits(data: Any) -> None:
     def text_bytes(value: str) -> int:
         return len(compact(value).encode("utf-8"))
 
-    for node in walk(data):
-        count += 1
+    for count, node in enumerate(walk(data), 1):
         if isinstance(node, dict):
             size += 2 + max(0, len(node) - 1)
             size += sum(text_bytes(key) + 1 for key in node)
@@ -103,7 +109,8 @@ def _intern(data: Any, kind: str, count: Callable[[str], int]) -> dict[str, Any]
     frequencies: Counter[str] = Counter()
     for node in nodes:
         eligible = (
-            isinstance(node, str) and len(node) >= 80 if kind == "S"
+            isinstance(node, str) and len(node) >= 80
+            if kind == "S"
             else isinstance(node, (dict, list)) and bool(node)
         )
         if not eligible:
@@ -161,15 +168,15 @@ def _intern(data: Any, kind: str, count: Callable[[str], int]) -> dict[str, Any]
         return node
 
     return {
-        "kind": kind, "marker": marker,
-        "values": [parse(text) for text in selected], "data": encode(data),
+        "kind": kind,
+        "marker": marker,
+        "values": [parse(text) for text in selected],
+        "data": encode(data),
     }
 
 
 def _keys(data: Any, count: Callable[[str], int]) -> dict[str, Any] | None:
-    frequencies = Counter(
-        key for node in _nodes(data) if isinstance(node, dict) for key in node
-    )
+    frequencies = Counter(key for node in _nodes(data) if isinstance(node, dict) for key in node)
     prefix = "~"
     while any(key.startswith(prefix) for key in frequencies):
         prefix += "~"
@@ -221,9 +228,12 @@ def decode(envelope: Any) -> Any:
                 raise ValueError("Invalid alias layer")
             aliases = data["aliases"]
             if (
-                type(aliases) is not dict or not aliases or len(aliases) > MAX_ENTRIES
-                or any(type(key) is not str or type(value) is not str
-                       for key, value in aliases.items())
+                type(aliases) is not dict
+                or not aliases
+                or len(aliases) > MAX_ENTRIES
+                or any(
+                    type(key) is not str or type(value) is not str for key, value in aliases.items()
+                )
                 or len(set(aliases.values())) != len(aliases)
             ):
                 raise ValueError("Invalid alias dictionary")
@@ -233,8 +243,11 @@ def decode(envelope: Any) -> Any:
             marker = data["marker"]
             values = data["values"]
             if (
-                type(marker) is not str or not marker
-                or type(values) is not list or not values or len(values) > MAX_ENTRIES
+                type(marker) is not str
+                or not marker
+                or type(values) is not list
+                or not values
+                or len(values) > MAX_ENTRIES
                 or any(
                     type(value) is not str if kind == "S" else type(value) not in (dict, list)
                     for value in values
@@ -244,7 +257,7 @@ def decode(envelope: Any) -> Any:
 
         @lru_cache(maxsize=MAX_ENTRIES)
         def reference_size(index: int) -> tuple[int, int]:
-            value = values[index]
+            value = values[index]  # noqa: B023 — synchronous per-layer decoder
             return len(compact(value).encode("utf-8")), sum(1 for _ in walk(value))
 
         def charge(size: int) -> None:
@@ -259,11 +272,11 @@ def decode(envelope: Any) -> Any:
             if visited > MAX_NODES or depth > MAX_DEPTH:
                 raise ValueError("Structural expansion limit")
             if isinstance(node, dict):
-                if kind != "K" and set(node) == {marker}:
-                    index = node[marker]
-                    if type(index) is not int or not 0 <= index < len(values):
+                if kind != "K" and set(node) == {marker}:  # noqa: B023
+                    index = node[marker]  # noqa: B023
+                    if type(index) is not int or not 0 <= index < len(values):  # noqa: B023
                         raise ValueError("Invalid reference index")
-                    value = values[index]
+                    value = values[index]  # noqa: B023
                     # References in dictionary values are literal in this layer.
                     size, node_count = reference_size(index)
                     charge(size)
@@ -277,7 +290,7 @@ def decode(envelope: Any) -> Any:
                 charge(2 + max(0, len(node) - 1))
                 result = {}
                 for key, value in node.items():
-                    restored = aliases.get(key, key) if kind == "K" else key
+                    restored = aliases.get(key, key) if kind == "K" else key  # noqa: B023
                     if restored in result:
                         raise ValueError("Alias collision")
                     charge(len(compact(restored).encode("utf-8")) + 1)
@@ -324,10 +337,14 @@ def encode(original: str, count: Callable[[str], int]) -> str:
                 data = result
                 layers = layers + (kind,)
             if layers:
-                candidate = compact({
-                    "codec": CODEC, "instructions": INSTRUCTIONS,
-                    "layers": layers, "data": data,
-                })
+                candidate = compact(
+                    {
+                        "codec": CODEC,
+                        "instructions": INSTRUCTIONS,
+                        "layers": layers,
+                        "data": data,
+                    }
+                )
                 compact_json.verify_equivalent(original, compact(decode(parse(candidate))))
                 size = measure(candidate)
                 if size < best_count and len(candidate.encode("utf-8")) <= original_bytes:

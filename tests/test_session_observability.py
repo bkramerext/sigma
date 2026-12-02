@@ -1896,6 +1896,21 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         ]
     }
     assert project_diagnostic_bundle._clean_economics(numeric) == numeric
+    # The compression coverage count is numeric, not a credential. Keep it
+    # only at the canonical summary path and reject invalid counts/other paths.
+    for count in (0, 3):
+        optimization = {"context_optimization": {"token_measured_attempts": count}}
+        assert project_diagnostic_bundle._clean_economics(optimization) == optimization
+    for invalid_count in ("fixture-secret", True, -1, None, {"token": "fixture-secret"}):
+        invalid = {"context_optimization": {"token_measured_attempts": invalid_count}}
+        assert project_diagnostic_bundle._clean_economics(invalid) == {"context_optimization": {}}
+    unrelated = {
+        "token_measured_attempts": 3,
+        "context_optimization": {"nested": {"token_measured_attempts": 3}, "token": "secret"},
+    }
+    assert project_diagnostic_bundle._clean_economics(unrelated) == {
+        "context_optimization": {"nested": {}}
+    }
     bad_category = deepcopy(numeric)
     bad_category["attempts"][0]["context_allocation"]["byte_weights"]["audit_metadata"] = (
         "fixture-secret"

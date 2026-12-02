@@ -1,16 +1,26 @@
 """Provider-free checks at the real exact-wire research boundary."""
 
+import asyncio
 import base64
 import hashlib
 import json
 import unittest
 import zlib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 from sigma import research_metrics
 from sigma import research_sessions as sessions
 from sigma.context_optimization import (
-    Measurement, OptimizationConfig, PreparedContext, TokenCounter, diagnostics, pipeline,
+    Measurement,
+    OptimizationConfig,
+    PreparedContext,
+    TokenCounter,
+    diagnostics,
+    pipeline,
     wire_context,
 )
 from sigma.projects import ProjectError
@@ -19,7 +29,9 @@ from sigma.projects import ProjectError
 class ContextOptimizationIntegrationTests(unittest.TestCase):
     def setUp(self):
         # Test integrity independently of optional installed tokenizers.
-        counter = patch("sigma.context_optimization.wire_context.counter_for_model", return_value=None)
+        counter = patch(
+            "sigma.context_optimization.wire_context.counter_for_model", return_value=None
+        )
         counter.start()
         self.addCleanup(counter.stop)
 
@@ -107,16 +119,23 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
         audit = sessions._role_input_audit(record, "investigator", context, None)
         audit["reserved_request_sha256"] = audit["request_body_sha256"]
         record["steps"] = [
-            {"id": "attempt", "status": "running", "role": "investigator", "provider_input_audit": audit}
+            {
+                "id": "attempt",
+                "status": "running",
+                "role": "investigator",
+                "provider_input_audit": audit,
+            }
         ]
         prepared = sessions._prepared_role_payload_from_audit(audit)
         record["hard_budget_ledger"] = {
-            "calls": [{
-                "call_id": "attempt",
-                "status": "reserved",
-                "request_body_sha256": audit["request_body_sha256"],
-                "request_body_bytes": audit["request_body_bytes"],
-            }]
+            "calls": [
+                {
+                    "call_id": "attempt",
+                    "status": "reserved",
+                    "request_body_sha256": audit["request_body_sha256"],
+                    "request_body_bytes": audit["request_body_bytes"],
+                }
+            ]
         }
         with patch(
             "sigma.context_optimization.prepare_context",
@@ -127,9 +146,7 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(prepared, actual)
             self.assertIsNotNone(
-                sessions._reserve_cost(
-                    record, context, "investigator", prepared_payload=prepared
-                )
+                sessions._reserve_cost(record, context, "investigator", prepared_payload=prepared)
             )
         with self.assertRaises(ProjectError):
             sessions._optimized_role_payload_for_dispatch(
@@ -208,7 +225,9 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                         request_body_sha256=digest,
                         reserved_request_sha256=digest,
                         request_body_bytes=len(wire),
-                        request_body_compressed=base64.b64encode(zlib.compress(wire)).decode("ascii"),
+                        request_body_compressed=base64.b64encode(zlib.compress(wire)).decode(
+                            "ascii"
+                        ),
                     )
                     audit["context_optimization"]["final_request_bytes"] = len(wire)
                     record["steps"] = [
@@ -252,7 +271,9 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
             with self.subTest(text=text):
                 bad = PreparedContext(
                     text,
-                    Measurement(len(original.encode()), len(text.encode()), 20, 5, "test", 0, "applied"),
+                    Measurement(
+                        len(original.encode()), len(text.encode()), 20, 5, "test", 0, "applied"
+                    ),
                 )
                 with patch("sigma.context_optimization.prepare_context", return_value=bad):
                     audit = sessions._role_input_audit(record, "investigator", context, None)
@@ -304,8 +325,7 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
         context = {
             "problem": "Preserve exact scientific evidence and source identifiers",
             "prior_artifacts": [
-                {"id": i, "description": "Repeated research evidence. " * 40}
-                for i in range(20)
+                {"id": i, "description": "Repeated research evidence. " * 40} for i in range(20)
             ],
         }
         counter = TokenCounter("test-counter-not-a-model", len)
@@ -313,19 +333,27 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
             for role in ("investigator", "skeptic"):
                 with self.subTest(mode=mode, role=role):
                     record = {
-                        "mode": mode, "model": "gpt-6.1-sol", "reasoning_effort": "high",
+                        "mode": mode,
+                        "model": "gpt-6.1-sol",
+                        "reasoning_effort": "high",
                         "context_optimization_config": config.snapshot(),
                     }
                     baseline = sessions._role_request_payload(
-                        record, role, context, apply_optimization=False,
+                        record,
+                        role,
+                        context,
+                        apply_optimization=False,
                     )
                     # Quotes remain canonical: optimization is run only for the actual audit.
                     with patch.object(pipeline, "prepare", wraps=pipeline.prepare) as prepare:
                         quote = sessions._role_request_payload(record, role, context)
                         self.assertEqual(quote, baseline)
-                        with patch.object(wire_context, "counter_for_model", return_value=counter), patch(
-                            "sigma.context_optimization.headroom_codec.encode",
-                            side_effect=RuntimeError("optional encoder unavailable"),
+                        with (
+                            patch.object(wire_context, "counter_for_model", return_value=counter),
+                            patch(
+                                "sigma.context_optimization.headroom_codec.encode",
+                                side_effect=RuntimeError("optional encoder unavailable"),
+                            ),
                         ):
                             audit = sessions._role_input_audit(record, role, context, None)
                         self.assertEqual(prepare.call_count, 2)
@@ -340,23 +368,39 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                         len(sessions._serialized_role_request(baseline)),
                     )
                     self.assertEqual(
-                        audit["context_optimization"]["stage_statuses"]["structural"], "applied",
+                        audit["context_optimization"]["stage_statuses"]["structural"],
+                        "applied",
                     )
                     audit["reserved_request_sha256"] = audit["request_body_sha256"]
-                    record["steps"] = [{
-                        "id": "attempt", "status": "running", "role": role,
-                        "provider_input_audit": audit,
-                    }]
-                    record["hard_budget_ledger"] = {"calls": [{
-                        "call_id": "attempt", "status": "reserved",
-                        "request_body_sha256": audit["request_body_sha256"],
-                        "request_body_bytes": audit["request_body_bytes"],
-                    }]}
+                    record["steps"] = [
+                        {
+                            "id": "attempt",
+                            "status": "running",
+                            "role": role,
+                            "provider_input_audit": audit,
+                        }
+                    ]
+                    record["hard_budget_ledger"] = {
+                        "calls": [
+                            {
+                                "call_id": "attempt",
+                                "status": "reserved",
+                                "request_body_sha256": audit["request_body_sha256"],
+                                "request_body_bytes": audit["request_body_bytes"],
+                            }
+                        ]
+                    }
                     with patch.object(
-                        pipeline, "prepare", side_effect=AssertionError("must not re-encode"),
+                        pipeline,
+                        "prepare",
+                        side_effect=AssertionError("must not re-encode"),
                     ):
                         dispatched = sessions._optimized_role_payload_for_dispatch(
-                            record, role, context, "attempt", None,
+                            record,
+                            role,
+                            context,
+                            "attempt",
+                            None,
                         )
                     self.assertEqual(
                         sessions._serialized_role_request(dispatched),
@@ -378,6 +422,117 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
         after = {"context_optimization_config": OptimizationConfig(True).snapshot()}
         with self.assertRaises(ProjectError):
             sessions._assert_session_build_immutable(before, after)
+
+
+class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stale_candidate_falls_back_without_reencoding(self):
+        record = {
+            "mode": "api_key",
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "context_optimization_config": OptimizationConfig.for_new_session().snapshot(),
+        }
+        context = {
+            "problem": "Preserve evidence",
+            "prior_artifacts": [{"id": i, "description": "Evidence " * 100} for i in range(20)],
+        }
+        with (
+            patch.object(wire_context, "counter_for_model", return_value=TokenCounter("test", len)),
+            patch("sigma.context_optimization.headroom_codec.encode", side_effect=ValueError),
+        ):
+            candidate = await sessions._prepare_v3_candidate(record, "investigator", context, None)
+        self.assertIsNotNone(candidate)
+        assert candidate is not None
+        self.assertTrue(pipeline.is_encoded(candidate[1]))
+        with patch.object(pipeline, "prepare", wraps=pipeline.prepare) as prepare:
+            for changed in (
+                {**context, "problem": "Changed evidence"},
+                context,
+            ):
+                selected = record if changed is not context else {**record, "reasoning_effort": "low"}
+                baseline = sessions._role_request_payload(
+                    selected, "investigator", changed, apply_optimization=False
+                )
+                audit = sessions._role_input_audit(
+                    selected, "investigator", changed, None,
+                    precomputed=candidate, allow_sync_compression=False,
+                )
+                self.assertEqual(sessions._prepared_role_payload_from_audit(audit), baseline)
+                self.assertEqual(audit["context_optimization"]["status"], "fallback")
+                self.assertNotIn("elapsed_seconds", audit["context_optimization"])
+            self.assertTrue(all(call.kwargs["measure"] is False for call in prepare.call_args_list))
+
+    async def test_real_scheduler_stop_and_deadline_during_held_preparation(self):
+        import httpx
+        from provider_replay import synthetic_transport
+        from research_sessions import investigation, provider_response, setup, skeptic, wait_for
+
+        with TemporaryDirectory(prefix="sigma-compression-admission-") as directory:
+            root = Path(directory)
+            for name in ("state", "projects", "auth"):
+                (root / name).mkdir()
+            env = {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            }
+            with patch.dict("os.environ", env):
+                for action in ("stop", "deadline"):
+                    path = root / "projects" / f"{action}.sigma"
+                    view, strategy, credential, config = await setup(path)
+                    sessions.save_limits(str(path), {
+                        **sessions.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 2,
+                    })
+                    entered = asyncio.Event()
+                    release = asyncio.Event()
+                    observed = []
+                    real_prepare = sessions._prepare_v3_candidate
+
+                    async def held(*args, **kwargs):
+                        result = await real_prepare(*args, **kwargs)
+                        entered.set()
+                        await release.wait()
+                        return result
+
+                    def handler(request):
+                        observed.append(request)
+                        body = json.loads(request.content)
+                        role = body["text"]["format"]["name"]
+                        output = investigation(1) if role == "research_investigator" else skeptic(1)
+                        return httpx.Response(200, json=provider_response(output))
+
+                    with (
+                        synthetic_transport(credential, config, handler),
+                        patch.object(sessions, "_prepare_v3_candidate", side_effect=held),
+                        patch.object(wire_context, "counter_for_model", return_value=TokenCounter("test", len)),
+                        patch("sigma.context_optimization.headroom_codec.encode", side_effect=ValueError),
+                    ):
+                        started = await sessions.start_session(
+                            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                        )
+                        try:
+                            await asyncio.wait_for(entered.wait(), 10)
+                            self.assertEqual(observed, [])
+                            self.assertEqual(sessions._read(str(path), started["id"])["calls_used"], 0)
+                            if action == "stop":
+                                stopped = await asyncio.wait_for(
+                                    sessions.control_session(str(path), started["id"], "stop"), 5
+                                )
+                                self.assertEqual(stopped["status"], "stopped")
+                            else:
+                                saved = sessions._read(str(path), started["id"])
+                                saved["configured_duration_limit_minutes"] = 60
+                                saved["duration_limit_minutes"] = 60
+                                saved["deadline_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+                                sessions._save(str(path), saved)
+                        finally:
+                            release.set()
+                        finished = await wait_for(path, started["id"])
+                    self.assertEqual(observed, [])
+                    self.assertEqual(finished["calls_used"], 0)
+                    self.assertEqual(finished["tokens_reserved"], 0)
 
 
 if __name__ == "__main__":

@@ -100,7 +100,9 @@ class ToonCandidateTests(unittest.TestCase):
         original = '{"x": 1, "y": 2}'
         real_encode = compact_json.encode
         with (
-            patch.object(compact_json, "encode", side_effect=[ValueError("transient"), real_encode(original)]),
+            patch.object(
+                compact_json, "encode", side_effect=[ValueError("transient"), real_encode(original)]
+            ),
             patch.object(toon, "codec", side_effect=ImportError("absent")),
         ):
             standalone = mixed.prepare_candidate(original, compact=True, use_toon=False)
@@ -181,7 +183,8 @@ class ToonCandidateTests(unittest.TestCase):
         self.assertGreater(row["json_stage_saved_tokens"], 0)
         self.assertEqual(row["toon_stage_saved_tokens"], 0)
         self.assertEqual(
-            combined["matched_json_stage_saved_tokens"] + combined["matched_toon_stage_saved_tokens"],
+            combined["matched_json_stage_saved_tokens"]
+            + combined["matched_toon_stage_saved_tokens"],
             combined["matched_saved_tokens"],
         )
 
@@ -193,7 +196,7 @@ class ToonCandidateTests(unittest.TestCase):
                 raise
             self.skipTest("Install toon-format==1.2.0 to exercise the real optional codec")
         original = {
-            "proof": "∫ x² dx\n  Preserve whitespace, braces and quotes: \"{}\"",
+            "proof": '∫ x² dx\n  Preserve whitespace, braces and quotes: "{}"',
             "records": [
                 {
                     "obligation_identifier": f"id-{n}",

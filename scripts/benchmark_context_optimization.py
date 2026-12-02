@@ -24,7 +24,7 @@ def _context(row: dict[str, Any]) -> str:
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
         value = value[0].get("content")
     if not isinstance(value, str):
-        raise ValueError("Expected a single text context")
+        raise TypeError("Expected a single text context")
     return value
 
 
@@ -40,7 +40,7 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             # never gets contradictory measurements across stages/arms.
             token_cache: dict[str, int | None] = {}
 
-            def cached_count(value: str) -> int:
+            def cached_count(value: str, token_cache=token_cache) -> int:
                 if value not in token_cache:
                     from sigma.context_optimization import _measure_tokens
 
@@ -55,6 +55,7 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
                 candidate = prepare_candidate(
                     original, compact=compact, use_toon=use_toon, tokenizer=counter
                 )
+
                 stage = candidate.json_measurement
                 baseline_bytes = stage.baseline_bytes
                 final_bytes = len(candidate.text.encode("utf-8"))
@@ -107,13 +108,12 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
     summaries = {}
     for label, rows in results.items():
         measured = [
-            row for row in rows
-            if all(row[key] is not None for key in (
-                "baseline_tokens", "json_intermediate_tokens", "final_tokens"
-            ))
-        ]
-        comparable = [
-            row for row in measured if (row["line"], row["context_sha256"]) in matched
+            row
+            for row in rows
+            if all(
+                row[key] is not None
+                for key in ("baseline_tokens", "json_intermediate_tokens", "final_tokens")
+            )
         ]
         baseline = sum(row["baseline_bytes"] for row in rows)
         final = sum(row["final_bytes"] for row in rows)
@@ -136,7 +136,8 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             ),
             "matched_saved_tokens": (
                 sum(row["baseline_tokens"] - row["final_tokens"] for row in comparable)
-                if comparable else None
+                if comparable
+                else None
             ),
             "matched_json_stage_saved_tokens": (
                 sum(row["json_stage_saved_tokens"] for row in comparable) if comparable else None
@@ -160,7 +161,8 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             "saved_tokens": token_baseline - token_final if measured else None,
             "toon_applied_requests": sum(row["status"] == "toon_applied" for row in rows),
             "toon_unavailable_requests": sum(
-                row["status"] in {"toon_unavailable", "toon_version_mismatch", "toon_initialization_failed"}
+                row["status"]
+                in {"toon_unavailable", "toon_version_mismatch", "toon_initialization_failed"}
                 for row in rows
             ),
             "rows": rows,

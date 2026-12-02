@@ -4967,6 +4967,8 @@ def _role_request_payload(
     optimization_measurement: dict[str, Any] | None = None,
     apply_optimization: bool = True,
     credential_token: str | None = None,
+    precomputed: tuple[str, str, dict[str, Any]] | None = None,
+    allow_sync_compression: bool = True,
 ) -> dict[str, Any]:
     """Build the exact non-header request body used by a single agent call."""
     # Snapshot, not live preferences: a resumed session or retry must reuse
@@ -5093,10 +5095,27 @@ def _role_request_payload(
                 raise ProjectError("Context optimization is not enabled for bounded research arms")
             _assert_safe_role_request(payload, credential_token)
             baseline_digest = hashlib.sha256(_serialized_role_request(payload)).hexdigest()
-            prepared_text, measurement = wire_context.prepare_input(
-                input_text, optimization, model=str(record.get("model", "")),
-                measure=optimization_measurement is not None,
-            )
+            if optimization.version == 3 and not allow_sync_compression:
+                if precomputed is not None and precomputed[0] == baseline_digest:
+                    prepared_text, measurement = precomputed[1], dict(precomputed[2])
+                else:
+                    prepared_text, measurement = wire_context.prepare_input(
+                        input_text,
+                        optimization,
+                        model=str(record.get("model", "")),
+                        measure=False,
+                    )
+                    measurement.update(
+                        status="fallback",
+                        fallback_reason="preparation_unavailable_or_stale",
+                    )
+            else:
+                prepared_text, measurement = wire_context.prepare_input(
+                    input_text,
+                    optimization,
+                    model=str(record.get("model", "")),
+                    measure=optimization_measurement is not None,
+                )
             candidate = dict(payload)
             if record.get("mode") == "chatgpt":
                 candidate["input"] = [{"role": "user", "content": prepared_text}]
@@ -5122,7 +5141,8 @@ def _role_request_payload(
                 )
                 if optimization.version == 3:
                     measurement.update(
-                        stages=[], stage_statuses=dict.fromkeys(
+                        stages=[],
+                        stage_statuses=dict.fromkeys(
                             ("structural", "headroom", "json"), "fallback"
                         ),
                     )
@@ -5130,6 +5150,10 @@ def _role_request_payload(
                 _assert_safe_role_request(candidate, credential_token)
                 payload = candidate
             if optimization_measurement is not None:
+                if optimization.version == 3:
+                    # Wall time is process-local, not a durable property of the
+                    # exact request. Keep it in offline performance replay only.
+                    measurement.pop("elapsed_seconds", None)
                 optimization_measurement.update(
                     {
                         "version": 1,
@@ -5159,8 +5183,53 @@ def _serialized_role_request(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _automatic_compression_enabled(record: dict[str, Any]) -> bool:
+    from sigma.context_optimization import OptimizationConfig
+
+    config = record.get("context_optimization_config")
+    if config is None:
+        return False
+    selected = OptimizationConfig.from_snapshot(config)
+    return selected.version == 3 and selected.enabled
+
+
+async def _prepare_v3_candidate(
+    record: dict[str, Any],
+    role: str,
+    context: dict[str, Any],
+    token: str | None,
+) -> tuple[str, str, dict[str, Any]] | None:
+    from sigma.context_optimization import OptimizationConfig, wire_context
+    from sigma.context_optimization.background import prepare_bounded
+
+    if not _automatic_compression_enabled(record):
+        return None
+    baseline = _role_request_payload(record, role, context, apply_optimization=False)
+    _assert_safe_role_request(baseline, token)
+    digest = _digest(_serialized_role_request(baseline))
+    raw = baseline["input"]
+    if isinstance(raw, list):
+        raw = raw[0]["content"]
+    if not isinstance(raw, str):
+        raise ProjectError("Unexpected canonical role input")
+    selected = OptimizationConfig.from_snapshot(record["context_optimization_config"])
+    model = str(record["model"])
+    result = await prepare_bounded(
+        lambda: wire_context.prepare_input(raw, selected, model=model, measure=True)
+    )
+    if result is None:
+        return None
+    return digest, result[0], result[1]
+
+
 def _role_input_audit(
-    record: dict[str, Any], role: str, context: dict[str, Any], credential_token: str | None
+    record: dict[str, Any],
+    role: str,
+    context: dict[str, Any],
+    credential_token: str | None,
+    *,
+    precomputed: tuple[str, str, dict[str, Any]] | None = None,
+    allow_sync_compression: bool = True,
 ) -> dict[str, Any]:
     optimization_measurement: dict[str, Any] = {}
     payload = _role_request_payload(
@@ -5169,6 +5238,8 @@ def _role_input_audit(
         context,
         optimization_measurement=optimization_measurement,
         credential_token=credential_token,
+        precomputed=precomputed,
+        allow_sync_compression=allow_sync_compression,
     )
     _assert_safe_role_request(payload, credential_token)
     encoded = _serialized_role_request(payload)
@@ -5377,7 +5448,8 @@ def _optimized_role_payload_for_dispatch(
     if not config.enabled:
         return _role_request_payload(record, role, context)
     steps = [
-        step for step in record.get("steps", [])
+        step
+        for step in record.get("steps", [])
         if isinstance(step, dict) and step.get("id") == step_id
     ]
     if len(steps) != 1 or not isinstance(step_id, str):
@@ -5409,7 +5481,8 @@ def _optimized_role_payload_for_dispatch(
     hard = record.get("hard_budget_ledger")
     if isinstance(hard, dict):
         reservations = [
-            item for item in hard.get("calls", [])
+            item
+            for item in hard.get("calls", [])
             if isinstance(item, dict) and item.get("call_id") == step_id
         ]
         if (
@@ -10836,7 +10909,9 @@ async def _call_provider(
     context.pop("_session_log_request_id", None)
     context.pop("_session_log_attribution", None)
     payload = (
-        _optimized_role_payload_for_dispatch(record, role, context, step_id, credential.get("token"))
+        _optimized_role_payload_for_dispatch(
+            record, role, context, step_id, credential.get("token")
+        )
         if "context_optimization_config" in record
         else _role_request_payload(record, role, context)
     )
@@ -16738,6 +16813,87 @@ async def _service_optional_role_evidence(
         )
 
 
+def _portfolio_dispatch_context(
+    record: dict[str, Any],
+    branch: dict[str, Any],
+    role: str,
+    cycle: int,
+    strategy_id: str,
+    arm_marker: Any,
+    tools: list[dict[str, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """Assemble the same canonical context at preview and final admission."""
+    context = _portfolio_context(record, branch, role, cycle, finalize=False)
+    clipped_prior_attempts = sum(
+        step.get("status") == "incomplete"
+        and step.get("incomplete_reason") == "max_output_tokens"
+        and step.get("role") == role
+        and step.get("cycle") == cycle
+        and step.get("strategy_id") == strategy_id
+        for step in record.get("steps", [])
+    )
+    if clipped_prior_attempts:
+        context["retry_after_clipped_response"] = True
+    prior_role_attempts = [
+        item
+        for item in record.get("steps", [])
+        if item.get("role") == role
+        and item.get("cycle") == cycle
+        and item.get("strategy_id") == strategy_id
+    ]
+    validation_recovery_already_scheduled = any(
+        item.get("validation_recovery_scheduled") is True
+        for item in prior_role_attempts
+    )
+    if (
+        role == "skeptic"
+        and record.get("research_context_version") == 3
+        and arm_marker is None
+        and not _bounded_arm_external_guard(record)
+    ):
+        context["obligation_closure_contract"] = True
+        if any(
+            item.get("id") == _observed_retry_of.get()
+            and item.get("status") == "failed"
+            and item.get("failure_kind") == "response_invalid"
+            and item.get("response_validation_kind") == "research_validation_failure"
+            and item.get("validation_recovery_scheduled") is True
+            for item in prior_role_attempts
+        ):
+            context["retry_after_obligation_validation"] = True
+    if _bounded_arm_external_guard(record):
+        context["execution_tools"] = _bounded_arm_disabled_tools()
+        context["external_evidence_acquisition"] = {
+            "status": "unavailable",
+            "reason": "Bounded experiment arms do not authorize new external retrieval.",
+        }
+    else:
+        context["execution_tools"] = tools
+    human_guidance = _guidance_for_target(record, strategy_id, role)
+    context["human_guidance"] = human_guidance
+    guidance_group = _manifest_source_group(
+        "human_guidance",
+        [item["intervention_id"] for item in human_guidance],
+        "active targeted intervention delivered at this step boundary",
+        "exact_saved_text",
+    )
+    if guidance_group is not None:
+        context["context_manifest"]["sources"].append(guidance_group)
+    _compact_role_context(record, context)
+    _finalize_role_context(record, context)
+    if _json_bytes(context["context_manifest"]) > MAX_CONTEXT_MANIFEST_BYTES:
+        raise _research_context_manifest_guard_error(context)
+    if _json_bytes(context) > _agent_dispatch_guard_bytes(record):
+        raise _research_context_guard_error(
+            context,
+            record=record,
+            phase="portfolio_dispatch",
+            strategy_id=strategy_id,
+            role=role,
+        )
+    return context, validation_recovery_already_scheduled
+
+
 async def _portfolio_role_call(
     session_id: str,
     path: str,
@@ -16886,6 +17042,31 @@ async def _portfolio_role_call(
         if _bounded_arm_external_guard(record_for_preflight)
         else await asyncio.to_thread(execution_capabilities)
     )
+    # Prepare optional compression on a detached snapshot, outside provider
+    # capacity and session locks. Final admission independently reconstructs
+    # canonical context, validates every guard, and accepts only the same digest.
+    precomputed = None
+    if arm_marker is None:
+        preview = _read(path, session_id)
+        if _automatic_compression_enabled(preview) and config["available"]:
+            try:
+                preview_branch = next(
+                    item for item in preview["strategy_runs"]
+                    if item["strategy_id"] == strategy_id
+                )
+                preview_context, _ = _portfolio_dispatch_context(
+                    preview, preview_branch, role, cycle, strategy_id, arm_marker, tools
+                )
+                preview["model"] = str(config["model"])
+                preview["reasoning_effort"] = str(config["reasoning_effort"])
+                precomputed = await _prepare_v3_candidate(
+                    preview, role, preview_context, credential.get("token")
+                )
+            except (ProjectError, ValueError, KeyError, StopIteration):
+                # Preview is advisory, never a grant of dispatch authority.
+                pass
+            view, _guard = _snapshot(path)
+            credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
     async with _portfolio_global_gate(session_id):
@@ -16962,74 +17143,9 @@ async def _portfolio_role_call(
             ):
                 return False
             try:
-                context = _portfolio_context(record, branch, role, cycle, finalize=False)
-                clipped_prior_attempts = sum(
-                    step.get("status") == "incomplete"
-                    and step.get("incomplete_reason") == "max_output_tokens"
-                    and step.get("role") == role
-                    and step.get("cycle") == cycle
-                    and step.get("strategy_id") == strategy_id
-                    for step in record.get("steps", [])
+                context, validation_recovery_already_scheduled = _portfolio_dispatch_context(
+                    record, branch, role, cycle, strategy_id, arm_marker, tools
                 )
-                if clipped_prior_attempts:
-                    context["retry_after_clipped_response"] = True
-                prior_role_attempts = [
-                    item
-                    for item in record.get("steps", [])
-                    if item.get("role") == role
-                    and item.get("cycle") == cycle
-                    and item.get("strategy_id") == strategy_id
-                ]
-                validation_recovery_already_scheduled = any(
-                    item.get("validation_recovery_scheduled") is True
-                    for item in prior_role_attempts
-                )
-                if (
-                    role == "skeptic"
-                    and record.get("research_context_version") == 3
-                    and arm_marker is None
-                    and not _bounded_arm_external_guard(record)
-                ):
-                    context["obligation_closure_contract"] = True
-                    if any(
-                        item.get("id") == _observed_retry_of.get()
-                        and item.get("status") == "failed"
-                        and item.get("failure_kind") == "response_invalid"
-                        and item.get("response_validation_kind") == "research_validation_failure"
-                        and item.get("validation_recovery_scheduled") is True
-                        for item in prior_role_attempts
-                    ):
-                        context["retry_after_obligation_validation"] = True
-                if _bounded_arm_external_guard(record):
-                    context["execution_tools"] = _bounded_arm_disabled_tools()
-                    context["external_evidence_acquisition"] = {
-                        "status": "unavailable",
-                        "reason": "Bounded experiment arms do not authorize new external retrieval.",
-                    }
-                else:
-                    context["execution_tools"] = tools
-                human_guidance = _guidance_for_target(record, strategy_id, role)
-                context["human_guidance"] = human_guidance
-                guidance_group = _manifest_source_group(
-                    "human_guidance",
-                    [item["intervention_id"] for item in human_guidance],
-                    "active targeted intervention delivered at this step boundary",
-                    "exact_saved_text",
-                )
-                if guidance_group is not None:
-                    context["context_manifest"]["sources"].append(guidance_group)
-                _compact_role_context(record, context)
-                _finalize_role_context(record, context)
-                if _json_bytes(context["context_manifest"]) > MAX_CONTEXT_MANIFEST_BYTES:
-                    raise _research_context_manifest_guard_error(context)
-                if _json_bytes(context) > _agent_dispatch_guard_bytes(record):
-                    raise _research_context_guard_error(
-                        context,
-                        record=record,
-                        phase="portfolio_dispatch",
-                        strategy_id=strategy_id,
-                        role=role,
-                    )
             except Exception as exc:  # noqa: BLE001 — fail this strategy branch without losing peers
                 context_blocked = isinstance(exc, ResearchContextLimitError)
                 _record_preflight_failure(record, branch, role, "context_assembly", exc)
@@ -17100,7 +17216,14 @@ async def _portfolio_role_call(
                     _save(path, record)
                     return False
             step_id = str(uuid4())
-            request_audit = _role_input_audit(record, role, context, credential.get("token"))
+            request_audit = _role_input_audit(
+                record,
+                role,
+                context,
+                credential.get("token"),
+                precomputed=precomputed,
+                allow_sync_compression=False,
+            )
             hard_ledger = record.get("hard_budget_ledger")
             prepared_payload = (
                 _prepared_role_payload_from_audit(request_audit)
@@ -17138,6 +17261,20 @@ async def _portfolio_role_call(
                 else min(output_bound, max(1, int(record.get("output_token_limit") or 4000)))
             )
             token_reserve = request_token_bound + estimated_output_tokens
+            # Optional decoding/verification and quoting can consume the last
+            # part of a deadline. Recheck at the irreversible budget boundary.
+            if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
+                record["deadline_at"]
+            ) <= datetime.now(UTC):
+                branch["status"] = "ended"
+                branch["reason"] = "Session duration limit reached before reservation."
+                branch["current_action"] = "Time limit"
+                branch["termination_reason_code"] = "time_limit_reached"
+                _save(path, record)
+                return False
+            if _stop_advisory_requested(record, path):
+                _save(path, record)
+                return False
             if isinstance(hard_ledger, dict):
                 try:
                     budget_reservation = reserve_before_dispatch(
@@ -17410,7 +17547,10 @@ async def _portfolio_role_call(
                         token_reserve,
                         maximum_liability_usd=(
                             _reserve_cost(
-                                record, context, role, estimate=False,
+                                record,
+                                context,
+                                role,
+                                estimate=False,
                                 prepared_payload=prepared_payload,
                             )
                             if prepared_payload is not None
@@ -24151,6 +24291,12 @@ async def _worker(session_id: str, path: str) -> None:
             _event(record, "role.queued", record["message"], role)
             record["updated_at"] = _now()
             _save(path, record)
+            precomputed = None
+            if _automatic_compression_enabled(record):
+                # Legacy admission must not hold provider capacity while encoding.
+                # If the later model/credential preflight changes the canonical
+                # request, the candidate is discarded rather than re-encoded.
+                precomputed = await _prepare_v3_candidate(record, role, context, None)
             gates = await _acquire_gates()
             try:
                 if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
@@ -24186,6 +24332,13 @@ async def _worker(session_id: str, path: str) -> None:
                     _save(path, record)
                     return
                 async with _portfolio_global_gate(session_id):
+                    if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
+                        record["deadline_at"]
+                    ) <= datetime.now(UTC):
+                        record["status"] = "paused"
+                        record["message"] = "Session duration reached before dispatch."
+                        _save(path, record)
+                        return
                     # Recheck *after* the awaited gates, credentials and model
                     # preflight. Nothing is charged or reserved before this
                     # confirmation, even when browser presence was lost mid-wait.
@@ -24197,7 +24350,12 @@ async def _worker(session_id: str, path: str) -> None:
                     # a hosted or test configuration intentionally overrides it.
                     _apply_live_model_selection(record, config)
                     request_audit = _role_input_audit(
-                        record, role, context, credential.get("token")
+                        record,
+                        role,
+                        context,
+                        credential.get("token"),
+                        precomputed=precomputed,
+                        allow_sync_compression=False,
                     )
                     prepared_payload = (
                         _prepared_role_payload_from_audit(request_audit)
@@ -24242,6 +24400,16 @@ async def _worker(session_id: str, path: str) -> None:
                             _event(record, "cost.limit", record["message"])
                             _save(path, record)
                             return
+                    if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
+                        record["deadline_at"]
+                    ) <= datetime.now(UTC):
+                        record["status"] = "paused"
+                        record["message"] = "Session duration reached before reservation."
+                        _save(path, record)
+                        return
+                    if _pause_for_stop_advisory(record, path):
+                        _save(path, record)
+                        return
                     record["calls_used"] += 1
                     record["current_step"] = str(uuid4())
                     record["status"] = "running"

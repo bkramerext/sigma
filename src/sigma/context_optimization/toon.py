@@ -84,7 +84,7 @@ def encode_block(key: str, value: Any, module: Any) -> str:
     original = {key: value}
     encoded = module.dumps(original)
     if not isinstance(encoded, str):
-        raise ValueError("TOON encoder did not return text")
+        raise TypeError("TOON encoder did not return text")
     decoded = module.loads(encoded, strict=True)
     if _typed_signature(decoded) != _typed_signature(original):
         raise ValueError("TOON typed round-trip mismatch")

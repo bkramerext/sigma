@@ -25,12 +25,12 @@ class ContextOptimizationTests(unittest.TestCase):
     def test_preserves_numeric_lexemes_and_strings(self):
         original = (
             ' { "i": 1, "f": 1.0, "z": -0, "n": 1.234567890123456789e-200, '
-            '"b": true, "text": "a b\\t\\n\\\" c", "π": "∫ x² dx", '
+            '"b": true, "text": "a b\\t\\n\\" c", "π": "∫ x² dx", '
             '"rows": [{"x": null}, {}, {"x": ""}], "empty": [] }\n'
         )
         expected = (
             '{"i":1,"f":1.0,"z":-0,"n":1.234567890123456789e-200,'
-            '"b":true,"text":"a b\\t\\n\\\" c","π":"∫ x² dx",'
+            '"b":true,"text":"a b\\t\\n\\" c","π":"∫ x² dx",'
             '"rows":[{"x":null},{},{"x":""}],"empty":[]}'
         )
         result = prepare_context(original, OptimizationConfig(compact_json=True))
@@ -39,7 +39,7 @@ class ContextOptimizationTests(unittest.TestCase):
         self.assertLess(result.measurement.final_bytes, result.measurement.baseline_bytes)
 
     def test_rejects_invalid_or_ambiguous_json(self):
-        for original in ('{"a":1,"a":2}', '{"x":NaN}', '{"x":Infinity}', '[1,]', '[1 2]'):
+        for original in ('{"a":1,"a":2}', '{"x":NaN}', '{"x":Infinity}', "[1,]", "[1 2]"):
             with self.subTest(original=original):
                 result = prepare_context(original, OptimizationConfig(compact_json=True))
                 self.assertEqual(result.text, original)
@@ -54,7 +54,7 @@ class ContextOptimizationTests(unittest.TestCase):
 
     def test_seeded_structural_corpus(self):
         rng = random.Random(1109)
-        values = [None, True, False, 1, 1.0, -0.0, 2**100, "π\n  x\\\"", "", {}, []]
+        values = [None, True, False, 1, 1.0, -0.0, 2**100, 'π\n  x\\"', "", {}, []]
         for _ in range(200):
             original = json.dumps(
                 {"rows": [{"id": i, "value": rng.choice(values)} for i in range(20)]},
@@ -90,8 +90,10 @@ class ContextOptimizationTests(unittest.TestCase):
         ):
             self.assertEqual(OptimizationConfig.from_snapshot(legacy).snapshot(), legacy)
         for invalid in (
-            {"version": True, "compact_json": True}, {"version": 2},
-            {"version": 3, "compression": 1}, {"version": 3, "compression": True, "toon": True},
+            {"version": True, "compact_json": True},
+            {"version": 2},
+            {"version": 3, "compression": 1},
+            {"version": 3, "compression": True, "toon": True},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 OptimizationConfig.from_snapshot(invalid)

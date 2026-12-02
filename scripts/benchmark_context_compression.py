@@ -1,4 +1,5 @@
 """Replay the production v3 compressor offline; output numeric data only."""
+
 from __future__ import annotations
 
 import argparse
@@ -32,10 +33,16 @@ def main() -> None:
     sys.addaudithook(guard)
     if args.require_headroom:
         codec = headroom_codec.load_codec()
-        probe = structural.compact([
-            {"status": "complete", "description": "A repeated descriptive string.", "sequence": i}
-            for i in range(100)
-        ])
+        probe = structural.compact(
+            [
+                {
+                    "status": "complete",
+                    "description": "A repeated descriptive string.",
+                    "sequence": i,
+                }
+                for i in range(100)
+            ]
+        )
         original = structural.compact({"rows": json.loads(probe)})
         candidate = headroom_codec.encode(original, counter.count, codec=codec)
         if candidate == original:
@@ -49,7 +56,7 @@ def main() -> None:
         if isinstance(text, list) and len(text) == 1:
             text = text[0]["content"]
         if not isinstance(text, str):
-            raise ValueError("Unexpected historical request shape")
+            raise TypeError("Unexpected historical request shape")
         start = time.perf_counter()
         result = pipeline.prepare(text, counter.count, measure=True)
         pipeline.verify(text, result.text)
@@ -77,7 +84,8 @@ def main() -> None:
         if previous_tokens != data["final_tokens"] or previous_bytes != data["final_bytes"]:
             raise ValueError("Final accounting mismatch")
         return {
-            **data, "elapsed_seconds": time.perf_counter() - start,
+            **data,
+            "elapsed_seconds": time.perf_counter() - start,
         }
 
     totals = Counter()
@@ -127,19 +135,24 @@ def main() -> None:
         raise ValueError("Aggregate stage accounting mismatch")
     latency.sort()
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    print(json.dumps({
-        "tokenizer": counter.identity,
-        "workers": args.workers,
-        "totals": dict(totals),
-        "saved_tokens": saved,
-        "saved_percent": 100 * saved / totals["baseline_tokens"],
-        "stage_statuses": dict(statuses),
-        "projects": projects,
-        "elapsed_seconds": time.perf_counter() - start,
-        "cpu_seconds": time.process_time() - cpu,
-        "p95_request_seconds": latency[int(.95 * (len(latency) - 1))],
-        "peak_rss_mib": rss / (1024 ** 2 if sys.platform == "darwin" else 1024),
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "tokenizer": counter.identity,
+                "workers": args.workers,
+                "totals": dict(totals),
+                "saved_tokens": saved,
+                "saved_percent": 100 * saved / totals["baseline_tokens"],
+                "stage_statuses": dict(statuses),
+                "projects": projects,
+                "elapsed_seconds": time.perf_counter() - start,
+                "cpu_seconds": time.process_time() - cpu,
+                "p95_request_seconds": latency[int(0.95 * (len(latency) - 1))],
+                "peak_rss_mib": rss / (1024**2 if sys.platform == "darwin" else 1024),
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

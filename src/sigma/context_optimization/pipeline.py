@@ -3,6 +3,7 @@
 Framing separates compressed role context from ordinary JSON. The decoder
 never reruns an encoder or consults preferences.
 """
+
 from __future__ import annotations
 
 import json
@@ -35,7 +36,7 @@ def _decode(text: str) -> tuple[Any, list[tuple[str, str]]]:
         return structural.parse(text), []
     if len(text.encode("utf-8")) > structural.MAX_INPUT_BYTES:
         raise ValueError("Compressed input exceeds decoder limit")
-    data = structural.parse(text[len(HEADER):])
+    data = structural.parse(text[len(HEADER) :])
     stages: list[tuple[str, str]] = []
     if headroom_codec.is_encoded(data):
         stages.append(("headroom", text))
@@ -90,7 +91,7 @@ def prepare(original: str, count: Callable[[str], int] | None, *, measure: bool)
     baseline: int | None = None
     current: int | None = None
     stages: list[dict[str, Any]] = []
-    statuses = dict.fromkeys(("structural", "headroom", "json"), "not_attempted")
+    statuses: dict[str, str] = dict.fromkeys(("structural", "headroom", "json"), "not_attempted")
 
     def measure_tokens(value: str) -> int:
         if count is None:
@@ -108,58 +109,74 @@ def prepare(original: str, count: Callable[[str], int] | None, *, measure: bool)
         verify(original, candidate)
         cost = measure_tokens(candidate)
         if (
-            current is None or cost >= current or _bytes(candidate) > _bytes(text)
+            current is None
+            or cost >= current
+            or _bytes(candidate) > _bytes(text)
             or _escaped_bytes(candidate) > _escaped_bytes(text)
         ):
             statuses[name] = "no_net_savings"
             return
-        stages.append({
-            "name": name,
-            "before_bytes": _bytes(text), "after_bytes": _bytes(candidate),
-            "before_tokens": current, "after_tokens": cost,
-        })
+        stages.append(
+            {
+                "name": name,
+                "before_bytes": _bytes(text),
+                "after_bytes": _bytes(candidate),
+                "before_tokens": current,
+                "after_tokens": cost,
+            }
+        )
         text, current = candidate, cost
         statuses[name] = "applied"
 
     if measure:
         try:
             baseline = current = measure_tokens(original)
-        except Exception:
+        except Exception:  # noqa: BLE001 — optional encoding must retain verified wire
             statuses = dict.fromkeys(statuses, "tokenizer_unavailable")
         if current is not None and _bytes(original) <= structural.MAX_INPUT_BYTES:
             try:
                 candidate = structural.encode(original, measure_tokens)
                 accept("structural", original if candidate == original else HEADER + candidate)
-            except Exception:
+            except Exception:  # noqa: BLE001 — optional encoding must retain verified wire
                 statuses["structural"] = "fallback"
             try:
-                bare = text[len(HEADER):] if is_encoded(text) else text
+                bare = text[len(HEADER) :] if is_encoded(text) else text
                 candidate = headroom_codec.encode(bare, measure_tokens)
                 accept("headroom", text if candidate == bare else HEADER + candidate)
-            except Exception:
+            except Exception:  # noqa: BLE001 — optional encoding must retain verified wire
                 statuses["headroom"] = "fallback"
             if text == original:
                 try:
                     accept("json", compact_json.encode(original))
-                except Exception:
+                except Exception:  # noqa: BLE001 — optional encoding must retain verified wire
                     statuses["json"] = "fallback"
         elif current is not None:
             statuses = dict.fromkeys(statuses, "input_limit")
     status = (
-        "applied" if stages else "fallback" if any(
+        "applied"
+        if stages
+        else "fallback"
+        if any(
             value in ("fallback", "tokenizer_unavailable", "input_limit")
             for value in statuses.values()
-        ) else "unchanged"
+        )
+        else "unchanged"
     )
-    return Prepared(text, {
-        "status": status,
-        "baseline_bytes": _bytes(original),
-        "final_bytes": _bytes(text),
-        "baseline_tokens": baseline,
-        "final_tokens": current,
-        "saved_tokens": baseline - current if baseline is not None and current is not None else None,
-        "elapsed_seconds": perf_counter() - started,
-        "selection_metric": "tokens" if baseline is not None else "unavailable",
-        "stage_statuses": statuses,
-        "stages": stages,
-    })
+    return Prepared(
+        text,
+        {
+            "status": status,
+            "baseline_bytes": _bytes(original),
+            "final_bytes": _bytes(text),
+            "baseline_tokens": baseline,
+            "final_tokens": current,
+            "saved_tokens": baseline - current
+            if baseline is not None and current is not None
+            else None,
+            "elapsed_seconds": perf_counter() - started,
+            "selection_metric": "tokens" if baseline is not None else "unavailable",
+            "stage_statuses": statuses,
+            "stages": stages,
+        },
+    )
+

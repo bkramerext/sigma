@@ -187,13 +187,19 @@ def _clean(value: Any, depth: int = 0) -> Any:
 
 
 def _clean_economics(value: dict[str, Any]) -> dict[str, Any]:
-    """Preserve only fixed numeric accounting categories suppressed by generic redaction.
+    """Preserve fixed numeric accounting fields suppressed by generic redaction.
 
-    The broad secret-key filter intentionally removes arbitrary metadata. Two
-    canonical category names are numeric measurements, not metadata payloads.
-    Restore those only at the exact allocation path and only nonnegative ints.
+    The broad secret-key filter intentionally removes arbitrary metadata and
+    singular token keys. Restore only documented nonnegative integer counts
+    at their exact accounting paths, never arbitrary metadata or strings.
     """
     cleaned = _clean(value)
+    optimization = value.get("context_optimization")
+    clean_optimization = cleaned.get("context_optimization")
+    if isinstance(optimization, dict) and isinstance(clean_optimization, dict):
+        count = optimization.get("token_measured_attempts")
+        if type(count) is int and count >= 0:
+            clean_optimization["token_measured_attempts"] = count
     rows = value.get("attempts")
     if not isinstance(rows, list):
         return cleaned

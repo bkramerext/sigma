@@ -3,6 +3,7 @@
 Only the pinned low-level lossless array path is used. No agent pipeline,
 provider client, CCR retrieval, ML compressor, or TOIN recording.
 """
+
 from __future__ import annotations
 
 import os
@@ -37,8 +38,12 @@ class TabularCodec:
 def _require_offline() -> None:
     # Do not import the optional framework in an unqualified environment.
     # The deployment must set this before any Headroom import.
+    os.environ.setdefault("HEADROOM_OFFLINE", "1")
     if os.environ.get("HEADROOM_OFFLINE") != "1":
         raise ValueError("Headroom offline mode required")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
 
 def _modules() -> tuple[Any, Any]:
@@ -48,15 +53,17 @@ def _modules() -> tuple[Any, Any]:
     return import_module("headroom._core"), import_module("headroom.transforms.compaction_codec")
 
 
-def _safe_expand(wire: str, module: Any) -> Any:
+def _expand_checked(wire: str, module: Any) -> Any:
     if (
-        type(wire) is not str or len(wire.encode("utf-8")) > structural.MAX_INPUT_BYTES
-        or module.contains_removal_marker(wire) or not module.is_compacted(wire)
+        type(wire) is not str
+        or len(wire.encode("utf-8")) > structural.MAX_INPUT_BYTES
+        or module.contains_removal_marker(wire)
+        or not module.is_compacted(wire)
     ):
         raise ValueError("Invalid lossless tabular block")
     # Preflight declared row count and total wire size before expansion.
     # This bounds the third-party parser's row allocation.
-    raw = structural.parse(wire) if wire.startswith('\"') else wire
+    raw = structural.parse(wire) if wire.startswith('"') else wire
     if type(raw) is not str:
         raise ValueError("Invalid tabular string wrapper")
     header = raw.lstrip().split("\n", 1)[0]
@@ -68,11 +75,57 @@ def _safe_expand(wire: str, module: Any) -> Any:
     ending = header.find("}", opening)
     if opening != close + 1 or ending < opening:
         raise ValueError("Invalid tabular schema")
-    columns = header[opening + 1:ending].split(",")
+    columns = header[opening + 1 : ending].split(",")
     if rows > structural.MAX_NODES or rows * len(columns) > structural.MAX_NODES:
         raise ValueError("Tabular cell limit")
     if any(column.count(".") > structural.MAX_DEPTH for column in columns):
         raise ValueError("Tabular field depth limit")
+    # Use the pinned parser to account for actual selected legend values,
+    # including nested JSON cells, before expanding any repeated row objects.
+    parsed = module._parse_header(header)
+    if parsed is None:
+        raise ValueError("Invalid tabular header")
+    schema, declared, dictionary_count = parsed
+    if not 0 <= dictionary_count <= len(schema) or declared != rows:
+        raise ValueError("Invalid tabular dictionary count")
+    _, _, rest = raw.lstrip().partition("\n")
+    legends = {}
+    for _ in range(dictionary_count):
+        line, _, rest = rest.partition("\n")
+        name, sep, encoded = line.partition("=")
+        if not sep or not name.startswith("@") or name[1:] in legends:
+            raise ValueError("Invalid tabular legend")
+        values = structural.parse(encoded)
+        if not isinstance(values, list) or any(type(value) is not str for value in values):
+            raise ValueError("Invalid tabular legend values")
+        legends[name[1:]] = values
+    cells_by_row = module._split_data_rows(rest, declared)
+    if len(cells_by_row) != declared:
+        raise ValueError("Invalid tabular row count")
+    byte_count = 2 + rows * 3
+    node_count = 1 + rows
+    for cells in cells_by_row:
+        if len(cells) > len(schema):
+            raise ValueError("Excess tabular cells")
+        for col, (quoted, cell) in zip(schema, cells, strict=False):
+            if col.name in legends and not quoted and cell not in ("", "null"):
+                index = int(cell)
+                if not 0 <= index < len(legends[col.name]):
+                    raise ValueError("Invalid tabular legend reference")
+                value = legends[col.name][index]
+                present = True
+            else:
+                present, value = module._decode_cell(quoted, cell, col)
+            if not present:
+                continue
+            structural.check_limits(value)
+            # Charge each path component separately (an overestimate for
+            # shared parents), plus exact compact value and all nested nodes.
+            byte_count += len(structural.compact(value).encode("utf-8"))
+            byte_count += sum(len(structural.compact(key).encode("utf-8")) + 5 for key in col.path)
+            node_count += len(col.path) + sum(1 for _ in structural.walk(value))
+            if byte_count > structural.MAX_INPUT_BYTES or node_count > structural.MAX_NODES:
+                raise ValueError("Tabular expanded size limit")
     restored = module.expand_compacted(wire)
     if type(restored) is not list or any(type(row) is not dict for row in restored):
         raise ValueError("Invalid tabular reconstruction")
@@ -80,11 +133,23 @@ def _safe_expand(wire: str, module: Any) -> Any:
     return restored
 
 
+def _safe_expand(wire: str, module: Any) -> Any:
+    """Contain optional decoder runtime errors at the representation boundary."""
+    try:
+        return _expand_checked(wire, module)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Headroom block decoding failed") from exc
+
+
 def load_codec() -> TabularCodec:
     """Build one request-local Rust compressor, with no shared feedback state."""
     core, module = _modules()
     config = core.SmartCrusherConfig(
-        lossless_only=True, enable_ccr_marker=False, use_feedback_hints=False,
+        lossless_only=True,
+        enable_ccr_marker=False,
+        use_feedback_hints=False,
     )
     crusher = core.SmartCrusher.with_compaction_format(config, "csv-schema")
 
@@ -139,15 +204,18 @@ def _order_metadata(original: Any, restored: Any) -> dict[str, Any]:
 
 def _restore_order(data: Any, metadata: Any) -> Any:
     if (
-        type(metadata) is not dict or set(metadata) != {"orders", "exceptions"}
-        or type(metadata["orders"]) is not list or type(metadata["exceptions"]) is not list
+        type(metadata) is not dict
+        or set(metadata) != {"orders", "exceptions"}
+        or type(metadata["orders"]) is not list
+        or type(metadata["exceptions"]) is not list
         or len(metadata["orders"]) + len(metadata["exceptions"]) > structural.MAX_NODES
     ):
         raise ValueError("Invalid field-order metadata")
 
     def check_order(order: Any) -> tuple[str, ...]:
         if (
-            type(order) is not list or any(type(key) is not str for key in order)
+            type(order) is not list
+            or any(type(key) is not str for key in order)
             or len(order) != len(set(order))
         ):
             raise ValueError("Invalid field order")
@@ -163,7 +231,9 @@ def _restore_order(data: Any, metadata: Any) -> Any:
     exceptions: dict[tuple[Any, ...], tuple[str, ...]] = {}
     for entry in metadata["exceptions"]:
         if (
-            type(entry) is not list or len(entry) != 2 or type(entry[0]) is not list
+            type(entry) is not list
+            or len(entry) != 2
+            or type(entry[0]) is not list
             or any(type(key) not in (str, int) for key in entry[0])
         ):
             raise ValueError("Invalid order exception")
@@ -255,7 +325,10 @@ def decode(envelope: Any, *, expand: Callable[[str], Any] | None = None) -> Any:
 
 
 def encode(
-    original: str, count: Callable[[str], int], *, codec: TabularCodec | None = None,
+    original: str,
+    count: Callable[[str], int],
+    *,
+    codec: TabularCodec | None = None,
 ) -> str:
     """Select verified strictly smaller blocks, then verify the whole envelope."""
     if len(original.encode("utf-8")) > structural.MAX_INPUT_BYTES:
@@ -291,10 +364,11 @@ def encode(
                     return None
                 block = {"wire": wire, "order": _order_metadata(structural.parse(source), restored)}
                 compact_json.verify_equivalent(
-                    source, compact(_decode_block(structural.parse(compact(block)), active_codec.expand)),
+                    source,
+                    compact(_decode_block(structural.parse(compact(block)), active_codec.expand)),
                 )
             return block
-        except Exception:
+        except Exception:  # noqa: BLE001 — optional codec/measurement fallback
             return None
 
     def visit(node: Any) -> Any:
@@ -316,16 +390,20 @@ def encode(
     data = visit(obj)
     if compact(data) == compact(obj):
         return original
-    candidate = compact({
-        "codec": CODEC, "instructions": INSTRUCTIONS,
-        "marker": marker, "data": data,
-    })
-    compact_json.verify_equivalent(
-        original, compact(decode(structural.parse(candidate), expand=active_codec.expand)),
+    candidate = compact(
+        {
+            "codec": CODEC,
+            "instructions": INSTRUCTIONS,
+            "marker": marker,
+            "data": data,
+        }
     )
-    if (
-        len(candidate.encode("utf-8")) <= len(original.encode("utf-8"))
-        and count(candidate) < count(original)
+    compact_json.verify_equivalent(
+        original,
+        compact(decode(structural.parse(candidate), expand=active_codec.expand)),
+    )
+    if len(candidate.encode("utf-8")) <= len(original.encode("utf-8")) and count(candidate) < count(
+        original
     ):
         return candidate
     return original

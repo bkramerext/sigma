@@ -15,11 +15,16 @@ def is_mixed(text: str) -> bool:
 
 def decode_context(text: str) -> Any:
     """Decode actual input without consulting preferences or changing its bytes."""
-    if is_mixed(text):
-        return mixed.decode(text, toon.codec())
-    if pipeline.is_encoded(text):
-        return pipeline.decode(text)
-    return json.loads(text)
+    try:
+        if is_mixed(text):
+            return mixed.decode(text, toon.codec())
+        if pipeline.is_encoded(text):
+            return pipeline.decode(text)
+        return json.loads(text)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Context representation unavailable or corrupt") from exc
 
 
 def canonical_text(text: str) -> str:
@@ -52,7 +57,9 @@ def prepare_input(
     counter = counter_for_model(model) if measure and config.enabled else None
     if config.version == 3:
         result = pipeline.prepare(
-            original, counter.count if counter else None, measure=measure and config.enabled,
+            original,
+            counter.count if counter else None,
+            measure=measure and config.enabled,
         )
         return result.text, {
             **result.metadata,
@@ -77,11 +84,23 @@ def prepare_input(
     final_bytes = len(candidate.text.encode("utf-8"))
     baseline_tokens = stage.baseline_tokens
     final_tokens = candidate.final_tokens
-    status = "applied" if candidate.text != original else (
-        "fallback" if stage.status == "fallback" or candidate.toon_status in (
-            "toon_unavailable", "toon_version_mismatch", "toon_initialization_failed",
-            "toon_fallback", "toon_roundtrip_failed", "toon_block_integrity_rejected",
-        ) else "unchanged"
+    status = (
+        "applied"
+        if candidate.text != original
+        else (
+            "fallback"
+            if stage.status == "fallback"
+            or candidate.toon_status
+            in (
+                "toon_unavailable",
+                "toon_version_mismatch",
+                "toon_initialization_failed",
+                "toon_fallback",
+                "toon_roundtrip_failed",
+                "toon_block_integrity_rejected",
+            )
+            else "unchanged"
+        )
     )
     return candidate.text, {
         "status": status,
@@ -91,7 +110,8 @@ def prepare_input(
         "final_tokens": final_tokens,
         "saved_tokens": (
             baseline_tokens - final_tokens
-            if baseline_tokens is not None and final_tokens is not None else None
+            if baseline_tokens is not None and final_tokens is not None
+            else None
         ),
         "tokenizer": stage.tokenizer,
         "elapsed_seconds": candidate.elapsed_seconds,

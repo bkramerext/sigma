@@ -144,9 +144,15 @@ def prepare_candidate(
             else _measure_tokens(tokenizer, text)
         )
         return CandidateResult(
-            text, status, keys, version, perf_counter() - start,
-            baseline.measurement, final_tokens,
-            status if use_toon else "disabled", dict(counts),
+            text,
+            status,
+            keys,
+            version,
+            perf_counter() - start,
+            baseline.measurement,
+            final_tokens,
+            status if use_toon else "disabled",
+            dict(counts),
         )
 
     if not use_toon:
@@ -157,7 +163,7 @@ def prepare_candidate(
         return result(str(exc))
     except ImportError:
         return result("toon_unavailable")
-    except Exception:
+    except Exception:  # noqa: BLE001 — optional codec/measurement fallback
         return result("toon_initialization_failed")
     try:
         original_object = _strict_json(original)
@@ -167,7 +173,9 @@ def prepare_candidate(
         # The JSON-only arm is never silently normalized by TOON. Skip noncanonical
         # formatting/escaping rather than attribute unrelated savings to this stage.
         canonical = json.dumps(
-            original_object, ensure_ascii=False, separators=(",", ":") if compact else None,
+            original_object,
+            ensure_ascii=False,
+            separators=(",", ":") if compact else None,
             allow_nan=False,
         )
         if compact_json._typed_decode(original) != compact_json._typed_decode(canonical):
@@ -184,7 +192,7 @@ def prepare_candidate(
             counts["eligible"] += 1
             try:
                 encoded = toon.encode_block(key, value, module)
-            except Exception:
+            except Exception:  # noqa: BLE001 — optional codec/measurement fallback
                 counts["integrity_rejected"] += 1
                 continue
             candidate_blocks = {**blocks, key: encoded}
@@ -212,12 +220,17 @@ def prepare_candidate(
         candidate = _render(remaining, blocks, compact=compact, order=order)
         try:
             restored = decode(candidate, module)
-        except Exception:
+        except Exception:  # noqa: BLE001 — optional codec/measurement fallback
             return result("toon_roundtrip_failed", version=toon.SUPPORTED_VERSION)
         if (
             toon._typed_signature(restored) != toon._typed_signature(original_object)
-            or json.dumps(restored, ensure_ascii=False, separators=(",", ":") if compact else None,
-                          allow_nan=False) != canonical
+            or json.dumps(
+                restored,
+                ensure_ascii=False,
+                separators=(",", ":") if compact else None,
+                allow_nan=False,
+            )
+            != canonical
             or compact_json._typed_decode(json.dumps(restored, ensure_ascii=False, allow_nan=False))
             != compact_json._typed_decode(original)
         ):
@@ -229,5 +242,5 @@ def prepare_candidate(
             return result("toon_no_net_savings", version=toon.SUPPORTED_VERSION)
         text = candidate
         return result("toon_applied", tuple(blocks), toon.SUPPORTED_VERSION)
-    except Exception:
+    except Exception:  # noqa: BLE001 — optional codec/measurement fallback
         return result("toon_fallback", version=toon.SUPPORTED_VERSION)

@@ -27,9 +27,8 @@ def verified_measurement(
         body = audit["request_body"]
         actual_wire = _wire(body)
         digest = hashlib.sha256(actual_wire).hexdigest()
-        if (
-            audit.get("request_body_sha256") != digest
-            or audit.get("request_body_bytes") != len(actual_wire)
+        if audit.get("request_body_sha256") != digest or audit.get("request_body_bytes") != len(
+            actual_wire
         ):
             return None
         value = body["input"]
@@ -64,8 +63,7 @@ def verified_measurement(
                 or meta.get("version") != 1
                 or meta.get("config") != config.snapshot()
                 or meta.get("scope") != "context_text"
-                or meta.get("baseline_request_sha256")
-                != hashlib.sha256(baseline_wire).hexdigest()
+                or meta.get("baseline_request_sha256") != hashlib.sha256(baseline_wire).hexdigest()
                 or audit.get("reserved_request_sha256") != digest
                 or meta.get("baseline_request_bytes") != len(baseline_wire)
                 or meta.get("final_request_bytes") != len(actual_wire)
@@ -85,7 +83,12 @@ def verified_measurement(
 
         if config.version == 3:
             return _v3_measurement(
-                canonical, actual, meta, status, len(baseline_wire), len(actual_wire),
+                canonical,
+                actual,
+                meta,
+                status,
+                len(baseline_wire),
+                len(actual_wire),
             )
 
         baseline_tokens = final_tokens = saved_tokens = None
@@ -100,11 +103,20 @@ def verified_measurement(
                 json_status = raw_json_status
             raw_toon_status = meta.get("toon_status", "disabled")
             if raw_toon_status in (
-                "disabled", "toon_applied", "toon_unavailable", "toon_version_mismatch",
-                "toon_initialization_failed", "toon_fallback", "toon_roundtrip_failed",
-                "toon_verification_failed", "toon_block_integrity_rejected",
-                "toon_token_count_unavailable", "toon_no_eligible_savings",
-                "toon_no_net_savings", "toon_ineligible", "toon_noncanonical_control",
+                "disabled",
+                "toon_applied",
+                "toon_unavailable",
+                "toon_version_mismatch",
+                "toon_initialization_failed",
+                "toon_fallback",
+                "toon_roundtrip_failed",
+                "toon_verification_failed",
+                "toon_block_integrity_rejected",
+                "toon_token_count_unavailable",
+                "toon_no_eligible_savings",
+                "toon_no_net_savings",
+                "toon_ineligible",
+                "toon_noncanonical_control",
                 "toon_numeric_precision",
             ):
                 toon_status = raw_toon_status
@@ -126,8 +138,15 @@ def verified_measurement(
                     meta.get("json_intermediate_tokens"),
                     meta.get("final_tokens"),
                 )
-                if all(type(value) is int and value >= 0 for value in counts):
-                    before, between, after = counts
+                before, between, after = counts
+                if (
+                    type(before) is int
+                    and before >= 0
+                    and type(between) is int
+                    and between >= 0
+                    and type(after) is int
+                    and after >= 0
+                ):
                     if (
                         meta.get("saved_tokens") == before - after
                         and (config.compact_json or before == between)
@@ -162,8 +181,12 @@ def verified_measurement(
 
 
 def _v3_measurement(
-    original: str, actual: str, meta: Any, status: str,
-    baseline_request_bytes: int, final_request_bytes: int,
+    original: str,
+    actual: str,
+    meta: Any,
+    status: str,
+    baseline_request_bytes: int,
+    final_request_bytes: int,
 ) -> dict[str, Any]:
     stage_names = ("structural", "headroom", "json")
     baseline_size = len(original.encode("utf-8"))
@@ -176,7 +199,9 @@ def _v3_measurement(
         "baseline_request_bytes": baseline_request_bytes,
         "final_request_bytes": final_request_bytes,
         "saved_request_bytes": baseline_request_bytes - final_request_bytes,
-        "baseline_tokens": None, "final_tokens": None, "saved_tokens": None,
+        "baseline_tokens": None,
+        "final_tokens": None,
+        "saved_tokens": None,
         "tokenizer_status": "unavailable",
         "stages": [],
         "stage_statuses": dict.fromkeys(stage_names, "disabled"),
@@ -188,52 +213,75 @@ def _v3_measurement(
     claimed = meta.get("stages")
     statuses = meta.get("stage_statuses")
     if (
-        type(claimed) is not list or len(claimed) != len(wires)
-        or type(statuses) is not dict or set(statuses) != set(stage_names)
-        or any(value not in (
-            "applied", "unchanged", "fallback", "not_attempted", "no_net_savings",
-            "tokenizer_unavailable", "input_limit",
-        ) for value in statuses.values())
-        or {name for name, _ in wires} != {
-            name for name, value in statuses.items() if value == "applied"
-        }
+        type(claimed) is not list
+        or len(claimed) != len(wires)
+        or type(statuses) is not dict
+        or set(statuses) != set(stage_names)
+        or any(
+            value
+            not in (
+                "applied",
+                "unchanged",
+                "fallback",
+                "not_attempted",
+                "no_net_savings",
+                "tokenizer_unavailable",
+                "input_limit",
+            )
+            for value in statuses.values()
+        )
+        or {name for name, _ in wires}
+        != {name for name, value in statuses.items() if value == "applied"}
     ):
         return result
     previous_bytes = baseline_size
     previous_tokens = meta.get("baseline_tokens")
     valid_tokens = type(previous_tokens) is int and previous_tokens >= 0
-    token_start = previous_tokens
+    token_start = previous_tokens if valid_tokens and type(previous_tokens) is int else 0
     stages = []
     for (name, wire), row in zip(wires, claimed, strict=True):
         after_bytes = len(wire.encode("utf-8"))
         if (
-            type(row) is not dict or row.get("name") != name
+            type(row) is not dict
+            or row.get("name") != name
             or row.get("before_bytes") != previous_bytes
-            or row.get("after_bytes") != after_bytes or after_bytes > previous_bytes
+            or row.get("after_bytes") != after_bytes
+            or after_bytes > previous_bytes
         ):
             return result
         after_tokens = row.get("after_tokens")
         if (
-            not valid_tokens or row.get("before_tokens") != previous_tokens
-            or type(after_tokens) is not int or not 0 <= after_tokens < previous_tokens
+            not valid_tokens
+            or type(previous_tokens) is not int
+            or row.get("before_tokens") != previous_tokens
+            or type(after_tokens) is not int
+            or not 0 <= after_tokens < previous_tokens
         ):
             valid_tokens = False
-        stages.append({
-            "name": name, "saved_bytes": previous_bytes - after_bytes,
-            "saved_tokens": previous_tokens - after_tokens if valid_tokens else None,
-        })
+        stages.append(
+            {
+                "name": name,
+                "saved_bytes": previous_bytes - after_bytes,
+                "saved_tokens": previous_tokens - after_tokens
+                if valid_tokens and type(previous_tokens) is int and type(after_tokens) is int
+                else None,
+            }
+        )
         previous_bytes = after_bytes
         previous_tokens = after_tokens
     if previous_bytes != final_size:
         return result
     result.update(stages=stages, stage_statuses=dict(statuses), stage_accounting_verified=True)
     if (
-        valid_tokens and meta.get("tokenizer") == PROXY_IDENTITY
+        valid_tokens
+        and type(previous_tokens) is int
+        and meta.get("tokenizer") == PROXY_IDENTITY
         and meta.get("final_tokens") == previous_tokens
         and meta.get("saved_tokens") == token_start - previous_tokens
     ):
         result.update(
-            baseline_tokens=token_start, final_tokens=previous_tokens,
+            baseline_tokens=token_start,
+            final_tokens=previous_tokens,
             saved_tokens=token_start - previous_tokens,
             tokenizer_status="local_o200k_base_proxy",
         )
@@ -254,13 +302,21 @@ def _summarize_v3_stages(measured: list[dict[str, Any]]) -> dict[str, Any]:
                     item["stage_statuses"].get(name) == "applied" for item in valid
                 ),
                 "saved_bytes": sum(
-                    stage["saved_bytes"] for item in valid for stage in item["stages"]
+                    stage["saved_bytes"]
+                    for item in valid
+                    for stage in item["stages"]
                     if stage["name"] == name
-                ) if valid else None,
+                )
+                if valid
+                else None,
                 "saved_tokens": sum(
-                    stage["saved_tokens"] for item in token_rows for stage in item["stages"]
+                    stage["saved_tokens"]
+                    for item in token_rows
+                    for stage in item["stages"]
                     if stage["name"] == name
-                ) if token_rows else None,
+                )
+                if token_rows
+                else None,
             }
             for name in ("structural", "headroom", "json")
         },
@@ -272,7 +328,8 @@ def summarize(
 ) -> dict[str, Any]:
     role_entries = [entry for entry in entries if entry["role"] in ("investigator", "skeptic")]
     measured = [
-        entry["context_optimization"] for entry in role_entries
+        entry["context_optimization"]
+        for entry in role_entries
         if isinstance(entry.get("context_optimization"), dict)
     ]
     baseline = sum(item["baseline_context_bytes"] for item in measured)
@@ -298,16 +355,27 @@ def summarize(
         ),
         "applied_attempts": sum(item["status"] == "applied" for item in measured),
         "fallback_attempts": sum(item["status"] == "fallback" for item in measured),
-        **(_summarize_v3_stages(measured) if config.version == 3 else {
-        "stage_measured_attempts": len(stage_rows),
-        "json_stage_saved_bytes": (
-            sum(item["json_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
+        **(
+            _summarize_v3_stages(measured)
+            if config.version == 3
+            else {
+                "stage_measured_attempts": len(stage_rows),
+                "json_stage_saved_bytes": (
+                    sum(item["json_stage_saved_bytes"] for item in stage_rows)
+                    if stage_rows
+                    else None
+                ),
+                "toon_stage_saved_bytes": (
+                    sum(item["toon_stage_saved_bytes"] for item in stage_rows)
+                    if stage_rows
+                    else None
+                ),
+                "toon_applied_attempts": sum(
+                    item["toon_status"] == "toon_applied" for item in measured
+                ),
+            }
         ),
-        "toon_stage_saved_bytes": (
-            sum(item["toon_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
-        ),
-        "toon_applied_attempts": sum(item["toon_status"] == "toon_applied" for item in measured),
-        }),
+
         "token_measured_attempts": len(token_rows),
         "estimated_baseline_context_tokens": token_baseline if token_rows else None,
         "estimated_final_context_tokens": token_final if token_rows else None,
@@ -315,13 +383,21 @@ def summarize(
         "saved_tokens_percent": (
             (token_baseline - token_final) * 100 / token_baseline if token_baseline else None
         ),
-        **({
-            "json_stage_saved_tokens": (
-                sum(item["json_stage_saved_tokens"] for item in token_rows) if token_rows else None
-            ),
-            "toon_stage_saved_tokens": (
-                sum(item["toon_stage_saved_tokens"] for item in token_rows) if token_rows else None
-            ),
-        } if config.version != 3 else {}),
+        **(
+            {
+                "json_stage_saved_tokens": (
+                    sum(item["json_stage_saved_tokens"] for item in token_rows)
+                    if token_rows
+                    else None
+                ),
+                "toon_stage_saved_tokens": (
+                    sum(item["toon_stage_saved_tokens"] for item in token_rows)
+                    if token_rows
+                    else None
+                ),
+            }
+            if config.version != 3
+            else {}
+        ),
         "tokenizer_status": "local_o200k_base_proxy" if token_rows else "unavailable",
     }
