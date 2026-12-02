@@ -325,6 +325,22 @@ def test_versioned_source_reuse_replacement_and_integrity() -> None:
             fetch.assert_called_once_with(url)
         assert first["status"] == "retrieved", first
         assert sm.verify_compiled_source(path, session, descriptor, first)
+        # Transfer preserves original receipt bytes while materializing a
+        # destination-local snapshot path.
+        other_session = "33333333-3333-4333-8333-333333333333"
+        other_snapshot = first["snapshot_path"].replace(session, other_session)
+        project_evidence._write(
+            path,
+            {
+                other_snapshot + suffix: project_evidence._read(
+                    path, first["snapshot_path"] + suffix
+                )
+                for suffix in (".json", ".bin")
+            },
+        )
+        assert sm.verify_compiled_source(
+            path, other_session, descriptor, {**first, "snapshot_path": other_snapshot}
+        )
         with patch.object(sm, "_fetch_url") as fetch, patch.object(sm, "read_link") as extract:
             assert sm.compile_entry(path, descriptor, session, version_key=key) == first
             fetch.assert_not_called()

@@ -528,9 +528,7 @@ def _version_snapshot(session_id: str, descriptor: dict, version_key: str) -> st
     ):
         raise ValueError("source_version_identity_mismatch")
     source_id = descriptor["id"].split(":", 1)[1]
-    return (
-        f"artifacts/source_material/snapshots/{session_id}/{source_id}/versions/{version_key}"
-    )
+    return f"artifacts/source_material/snapshots/{session_id}/{source_id}/versions/{version_key}"
 
 
 def _version_ready(row: dict) -> bool:
@@ -563,7 +561,12 @@ def _version_receipt(
         if raw is None or receipt is None or len(raw) > MAX_REMOTE_BYTES:
             raise ValueError("incomplete_source_snapshot")
         saved = json.loads(receipt)
-        row = saved["compiled"]
+        # The receipt is path-independent so independent project/session
+        # copies can retain its original bytes without rewriting evidence.
+        row = {
+            **saved["compiled"],
+            "snapshot_path": raw_member if is_pdf else snapshot,
+        }
         digest = hashlib.sha256(raw).hexdigest()
         if (
             saved["descriptor"] != descriptor
@@ -572,7 +575,7 @@ def _version_receipt(
             or row.get("content_sha256") != digest
             or row.get("source_version_key") != version_key
             or _descriptor_from_entry(row) != descriptor
-            or row.get("snapshot_path") != (raw_member if is_pdf else snapshot)
+            or "snapshot_path" in saved["compiled"]
             or not _version_ready(row)
             or (is_pdf and (digest != descriptor["sha256"] or not raw.startswith(b"%PDF-")))
             or (
@@ -718,7 +721,9 @@ def _compile_versioned_entry(
                             "descriptor": descriptor,
                             "version_key": version_key,
                             "content_sha256": digest,
-                            "compiled": row,
+                            "compiled": {
+                                key: value for key, value in row.items() if key != "snapshot_path"
+                            },
                         },
                         ensure_ascii=False,
                         sort_keys=True,
