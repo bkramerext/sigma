@@ -18,6 +18,7 @@ from typing import Any
 
 from sigma import session_observability as obs
 from sigma.context_optimization import OptimizationConfig, diagnostics as optimization_diagnostics
+from sigma.context_optimization import mixed, wire_context
 
 PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
 DIMENSIONS = (
@@ -97,7 +98,7 @@ def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = json.loads(value)
+        parsed = wire_context.decode_context(value)
     except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
@@ -427,12 +428,20 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
             input_value = input_value[0].get("content")
         if not isinstance(input_value, str):
             return None
-        context = json.loads(input_value)
+        context = wire_context.decode_context(input_value)
         if not isinstance(context, dict):
             return None
-        if json.dumps(context, ensure_ascii=False) == input_value:
+        blocks: dict[str, str] = {}
+        measured_context = context
+        measured_text = input_value
+        if wire_context.is_mixed(input_value):
+            envelope = mixed.parse_envelope(input_value)
+            measured_context = envelope
+            measured_text = input_value[len(mixed.HEADER) :]
+            blocks = envelope["toon_blocks"]
+        if json.dumps(measured_context, ensure_ascii=False) == measured_text:
             compact = False
-        elif _json(context) == input_value:
+        elif _json(measured_context) == measured_text:
             compact = True
         else:
             return None
@@ -447,6 +456,11 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
 
         for key, value in context.items():
             category = _CONTEXT_CATEGORIES.get(key, "other_context")
+            if key in blocks:
+                # The whole encoded block is a measured category. Do not
+                # pretend to know exact per-record reuse in TOON syntax.
+                units.append((category, "", _escaped_bytes(blocks[key], compact=compact)))
+                continue
             if isinstance(value, list):
                 for item in value:
                     add(category, key, item, _escaped_bytes(item, compact=compact))

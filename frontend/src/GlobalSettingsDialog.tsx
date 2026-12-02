@@ -25,7 +25,7 @@ type ResearchConfig = {
   ai_model: string;
   reasoning_effort: string;
   show_advanced_outcome_details: boolean;
-  context_optimization?: { compact_json: boolean };
+  context_optimization?: { compact_json: boolean; toon?: boolean };
 };
 type EthosConfig = { markdown: string; is_override: boolean; version: string; sha256: string };
 type Preference = { allow_unattended_background_execution: boolean; expand_one_project_section_at_a_time: boolean; progress_email: boolean };
@@ -459,10 +459,15 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
             <div>Token optimization</div>
             <label className="project-preference-checkbox">
               <input type="checkbox" checked={config.context_optimization?.compact_json ?? false}
-                onChange={e => setResearch({ context_optimization: { compact_json: e.target.checked } })}/>
+                onChange={e => setResearch({ context_optimization: { compact_json: e.target.checked, toon: config.context_optimization?.toon ?? false } })}/>
               Compact JSON
             </label>
-            <p className="settings-hint">Remove insignificant JSON whitespace from new research sessions. Experimental; existing sessions retain their configuration.</p>
+            <label className="project-preference-checkbox">
+              <input type="checkbox" checked={config.context_optimization?.toon ?? false}
+                onChange={e => setResearch({ context_optimization: { compact_json: config.context_optimization?.compact_json ?? false, toon: e.target.checked } })}/>
+              Selective TOON (experimental)
+            </label>
+            <p className="settings-hint">Reduce serialization overhead in new research sessions. TOON requires the optional official codec and falls back if unavailable or unsuitable. Existing sessions retain their configuration.</p>
           </div>
         </fieldset>}
         {config && tab === 'limits' && <fieldset disabled={busy} className="sigma-global-limits">

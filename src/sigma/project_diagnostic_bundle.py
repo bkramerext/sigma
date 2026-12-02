@@ -152,6 +152,20 @@ def _clean(value: Any, depth: int = 0) -> Any:
     if isinstance(value, list):
         return [_clean(item, depth + 1) for item in value]
     if isinstance(value, str):
+        if value.startswith("SIGMA mixed context "):
+            # Opaque TOON text may encode structured secret fields. Decode it
+            # first and omit rather than leak or corrupt an exact wire.
+            from sigma.context_optimization.wire_context import decode_context, is_mixed
+
+            if not is_mixed(value):
+                return "[OMITTED: unsupported mixed context]"
+            try:
+                decoded = decode_context(value)
+                if _clean(decoded, depth + 1) != decoded:
+                    return "[OMITTED: mixed context contains protected fields]"
+            except (ValueError, RecursionError, BundleError):
+                return "[OMITTED: mixed context unavailable or malformed]"
+            return _SECRET_TEXT.sub("[REDACTED]", value)
         # Role inputs and provider output_text often contain serialized JSON.
         # Parse recursively rather than relying on textual token patterns.
         if value.lstrip().startswith(("{", "[")):

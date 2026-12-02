@@ -17,33 +17,44 @@ from sigma.context_optimization import compact_json
 @dataclass(frozen=True)
 class OptimizationConfig:
     compact_json: bool = False
+    toon: bool = False
+    version: int = 2
 
     def __post_init__(self) -> None:
-        if type(self.compact_json) is not bool:
-            raise ValueError("compact_json must be a boolean")
+        if type(self.compact_json) is not bool or type(self.toon) is not bool:
+            raise ValueError("Optimization flags must be booleans")
+        if type(self.version) is not int or self.version not in (1, 2):
+            raise ValueError("Invalid optimization version")
+        if self.version == 1 and self.toon:
+            raise ValueError("Legacy optimization configuration cannot enable TOON")
+
+    @property
+    def enabled(self) -> bool:
+        return self.compact_json or self.toon
 
     @classmethod
     def from_preferences(cls, value: Any) -> OptimizationConfig:
-        if not isinstance(value, dict) or set(value) - {"compact_json"}:
+        if not isinstance(value, dict) or set(value) - {"compact_json", "toon"}:
             raise ValueError("Invalid context optimization preferences")
-        return cls(compact_json=value.get("compact_json", False))
+        return cls(compact_json=value.get("compact_json", False), toon=value.get("toon", False))
 
     def preferences(self) -> dict[str, bool]:
-        return {"compact_json": self.compact_json}
+        return {"compact_json": self.compact_json, "toon": self.toon}
 
     def snapshot(self) -> dict[str, Any]:
-        return {"version": 1, **self.preferences()}
+        if self.version == 1:
+            return {"version": 1, "compact_json": self.compact_json}
+        return {"version": 2, **self.preferences()}
 
     @classmethod
     def from_snapshot(cls, value: Any) -> OptimizationConfig:
-        if (
-            not isinstance(value, dict)
-            or set(value) != {"version", "compact_json"}
-            or type(value["version"]) is not int
-            or value["version"] != 1
-        ):
+        if not isinstance(value, dict) or type(value.get("version")) is not int:
             raise ValueError("Invalid frozen context optimization configuration")
-        return cls(compact_json=value["compact_json"])
+        if value["version"] == 1 and set(value) == {"version", "compact_json"}:
+            return cls(compact_json=value["compact_json"], version=1)
+        if value["version"] == 2 and set(value) == {"version", "compact_json", "toon"}:
+            return cls(compact_json=value["compact_json"], toon=value["toon"])
+        raise ValueError("Invalid frozen context optimization configuration")
 
 
 @dataclass(frozen=True)

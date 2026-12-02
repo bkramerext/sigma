@@ -5080,26 +5080,28 @@ def _role_request_payload(
     # the unbounded construction used by context compaction measures the same
     # baseline as before; a new encoder must not silently admit more evidence.
     if enforce_limit and apply_optimization and "context_optimization_config" in record:
-        from sigma.context_optimization import OptimizationConfig, prepare_context
+        from sigma.context_optimization import OptimizationConfig, wire_context
 
         try:
             optimization = OptimizationConfig.from_snapshot(record["context_optimization_config"])
         except ValueError as exc:
             raise ProjectError("Invalid frozen context optimization configuration") from exc
-        if optimization.compact_json:
+        if optimization.enabled:
             if rq_bounded_admission.KEY in record:
                 raise ProjectError("Context optimization is not enabled for bounded research arms")
             _assert_safe_role_request(payload, credential_token)
             baseline_digest = hashlib.sha256(_serialized_role_request(payload)).hexdigest()
-            prepared = prepare_context(input_text, optimization)
+            prepared_text, measurement = wire_context.prepare_input(
+                input_text, optimization, model=str(record.get("model", "")),
+                measure=optimization_measurement is not None,
+            )
             candidate = dict(payload)
             if record.get("mode") == "chatgpt":
-                candidate["input"] = [{"role": "user", "content": prepared.text}]
+                candidate["input"] = [{"role": "user", "content": prepared_text}]
             else:
-                candidate["input"] = prepared.text
-            measurement = prepared.measurement.as_metadata()
+                candidate["input"] = prepared_text
             try:
-                _assert_compact_role_equivalence(payload, candidate)
+                _assert_compact_role_equivalence(payload, candidate, config=optimization)
             except ProjectError:
                 # The original passed canonical evidence, byte and credential
                 # guards above. No reservation exists yet: keep those exact
@@ -5110,6 +5112,11 @@ def _role_request_payload(
                     final_bytes=len(input_text.encode("utf-8")),
                     final_tokens=measurement["baseline_tokens"],
                     saved_tokens=0 if measurement["baseline_tokens"] is not None else None,
+                    json_intermediate_bytes=len(input_text.encode("utf-8")),
+                    json_intermediate_tokens=measurement["baseline_tokens"],
+                    json_status="fallback" if optimization.compact_json else "disabled",
+                    toon_status="toon_verification_failed" if optimization.toon else "disabled",
+                    toon_blocks_selected=0,
                 )
             else:
                 _assert_safe_role_request(candidate, credential_token)
@@ -5290,17 +5297,18 @@ def _accepted_pair_verification_outcomes(
 
 
 def _assert_compact_role_equivalence(
-    baseline: dict[str, Any], prepared: dict[str, Any]
+    baseline: dict[str, Any], prepared: dict[str, Any], *, config: Any = None
 ) -> None:
     """Independently verify the only permitted change, without rewriting wire."""
-    from sigma.context_optimization.compact_json import verify_equivalent
+    from sigma.context_optimization import OptimizationConfig, wire_context
 
+    selected = config if config is not None else OptimizationConfig(compact_json=True)
     try:
         original_input = baseline["input"]
         actual_input = prepared["input"]
         normalized = dict(prepared)
         if isinstance(original_input, str) and isinstance(actual_input, str):
-            verify_equivalent(original_input, actual_input)
+            wire_context.verify_context(original_input, actual_input, selected)
             normalized["input"] = original_input
         elif (
             isinstance(original_input, list)
@@ -5313,7 +5321,7 @@ def _assert_compact_role_equivalence(
             and isinstance(actual_input[0].get("content"), str)
         ):
             original_text = original_input[0]["content"]
-            verify_equivalent(original_text, actual_input[0]["content"])
+            wire_context.verify_context(original_text, actual_input[0]["content"], selected)
             normalized["input"] = [{**actual_input[0], "content": original_text}]
         else:
             raise ValueError("Unsupported role input shape")
@@ -5358,7 +5366,7 @@ def _optimized_role_payload_for_dispatch(
         config = OptimizationConfig.from_snapshot(record["context_optimization_config"])
     except ValueError as exc:
         raise ProjectError("Invalid frozen context optimization configuration") from exc
-    if not config.compact_json:
+    if not config.enabled:
         return _role_request_payload(record, role, context)
     steps = [
         step for step in record.get("steps", [])
@@ -5388,7 +5396,7 @@ def _optimized_role_payload_for_dispatch(
         "baseline_request_sha256"
     ):
         raise ProjectError("Canonical role input changed after optimization reservation.")
-    _assert_compact_role_equivalence(baseline, payload)
+    _assert_compact_role_equivalence(baseline, payload, config=config)
     _assert_safe_role_request(payload, credential_token)
     hard = record.get("hard_budget_ledger")
     if isinstance(hard, dict):
@@ -12593,7 +12601,9 @@ def _saved_peer_input_access(record: dict[str, Any], context: dict[str, Any]) ->
     if not isinstance(raw, str):
         return result
     try:
-        supplied = json.loads(raw)
+        from sigma.context_optimization.wire_context import decode_context
+
+        supplied = decode_context(raw)
     except (TypeError, ValueError):
         return result
     if not isinstance(supplied, dict) or supplied.get("cycle") != peer_cycle:
@@ -13260,7 +13270,9 @@ def _accepted_obligation_basis(
             body = body[0].get("content")
         if not isinstance(body, str):
             return "accepted_basis_unavailable"
-        context = json.loads(body)
+        from sigma.context_optimization.wire_context import decode_context
+
+        context = decode_context(body)
         if (
             not isinstance(context, dict)
             or not isinstance(context.get("evidence_catalog"), dict)
@@ -14877,7 +14889,9 @@ def _restore_requested_peers(
                 else None
             )
         try:
-            supplied = json.loads(value) if isinstance(value, str) else {}
+            from sigma.context_optimization.wire_context import decode_context
+
+            supplied = decode_context(value) if isinstance(value, str) else {}
         except ValueError:
             return None
         if (
@@ -15068,7 +15082,9 @@ def _restore_requested_peers(
                         input_value[0].get("content") if isinstance(input_value[0], dict) else None
                     )
                 try:
-                    supplied = json.loads(input_value) if isinstance(input_value, str) else {}
+                    from sigma.context_optimization.wire_context import decode_context
+
+                    supplied = decode_context(input_value) if isinstance(input_value, str) else {}
                 except ValueError:
                     supplied = {}
                 if isinstance(supplied, dict):
@@ -19987,7 +20003,9 @@ def _supervisor_role_observation(step: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, str):
         return observation
     try:
-        context = json.loads(value)
+        from sigma.context_optimization.wire_context import decode_context
+
+        context = decode_context(value)
     except ValueError:
         return observation
     if not isinstance(context, dict):

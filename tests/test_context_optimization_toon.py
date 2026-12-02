@@ -81,7 +81,9 @@ class ToonCandidateTests(unittest.TestCase):
             def loads(self, value, *, strict):
                 return self.result
 
-        frame = mixed.HEADER + '{"json_context":{},"toon_blocks":{"rows":"encoded"}}'
+        frame = mixed.HEADER + (
+            '{"json_context":{},"toon_blocks":{"rows":"encoded"},"key_order":["rows"]}'
+        )
         for value in (
             {"rows": ({"x": 1}, {"x": 2})},
             {"rows": [{1: "x"}, {1: "y"}]},
@@ -234,7 +236,9 @@ class ToonCandidateTests(unittest.TestCase):
         self.assertEqual(module.loads(encoded, strict=True), {"obligation_ledger": rows})
 
     def test_mixed_decoder_rejects_duplicate_field(self):
-        value = mixed.HEADER + '{"json_context":{"a":1},"toon_blocks":{"a":"anything"}}'
+        value = mixed.HEADER + (
+            '{"json_context":{"a":1},"toon_blocks":{"a":"anything"},"key_order":["a"]}'
+        )
         with self.assertRaises(ValueError):
             mixed.decode(value, None)
 
