@@ -58,3 +58,26 @@ live encoder. The official Python implementation is documented at
 https://toon-format.readthedocs.io/en/stable/ and exposes dumps/loads. A mixed
 representation requires auditing all consumers of the exact JSON input before
 live use. Compact JSON retains JSON parsing compatibility.
+
+## Increment 3 — selective TOON evaluation
+
+The optional official Python codec is pinned for evaluation to
+`toon-format==1.2.0` (MIT, Python >=3.10, TOON specification 4.4, no mandatory
+transitive dependencies). It is imported only on explicit candidate use.
+Install it in a disposable benchmark environment, not the production SIGMA
+runtime. Missing/wrong versions are reported as unavailable.
+
+`mixed.py` uses a versioned, unambiguous JSON envelope with separately framed
+TOON strings for uniform top-level primitive-valued record arrays. It verifies
+each block and the whole mixed context; excludes nonfinite/duplicate-key data
+and detects decimal precision loss. Every unchanged proof/source string is
+retained. Select blocks by net token improvement if an explicit tokenizer is
+available, otherwise by UTF-8 byte reduction (not a token estimate). The final
+gate includes the entire mixed-format explanation and envelope.
+
+The replay script now reports all four candidate configurations with matched
+baseline metrics, per-request statuses, codec version and selected fields.
+A missing codec never masquerades as zero-loss, successful TOON. The optional
+real-codec test must run with the pinned package before qualification; skipped
+is not passed. Nested record groups are not yet eligible; no live TOON toggle
+or change to the provider wire has been introduced by this increment.

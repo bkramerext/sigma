@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from sigma.context_optimization import OptimizationConfig, TokenCounter, prepare_context
+from sigma.context_optimization import TokenCounter, _measure_tokens
+from sigma.context_optimization.mixed import prepare_candidate
+
+CONFIGURATIONS = {
+    "000-baseline": (False, False),
+    "100-json": (True, False),
+    "010-toon": (False, True),
+    "110-json-toon": (True, True),
+}
 
 
 def _context(row: dict[str, Any]) -> str:
@@ -21,34 +28,68 @@ def _context(row: dict[str, Any]) -> str:
 
 
 def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
+    results: dict[str, list[dict[str, Any]]] = {key: [] for key in CONFIGURATIONS}
     with path.open(encoding="utf-8") as source:
         for number, line in enumerate(source, start=1):
             if not line.strip():
                 continue
             entry = json.loads(line)
-            result = prepare_context(
-                _context(entry), OptimizationConfig(compact_json=True), tokenizer=tokenizer
-            )
-            rows.append({"line": number, "role": entry.get("role"), **asdict(result.measurement)})
-    measured = [
-        row for row in rows if row["baseline_tokens"] is not None and row["final_tokens"] is not None
-    ]
-    baseline = sum(row["baseline_bytes"] for row in rows)
-    final = sum(row["final_bytes"] for row in rows)
-    token_baseline = sum(row["baseline_tokens"] for row in measured)
-    token_final = sum(row["final_tokens"] for row in measured)
+            original = _context(entry)
+            baseline_tokens = _measure_tokens(tokenizer, original)
+            baseline_bytes = len(original.encode("utf-8"))
+            for label, (compact, use_toon) in CONFIGURATIONS.items():
+                candidate = prepare_candidate(
+                    original, compact=compact, use_toon=use_toon, tokenizer=tokenizer
+                )
+                final_tokens = (
+                    baseline_tokens
+                    if candidate.text == original
+                    else _measure_tokens(tokenizer, candidate.text)
+                )
+                results[label].append(
+                    {
+                        "line": number,
+                        "role": entry.get("role"),
+                        "baseline_bytes": baseline_bytes,
+                        "final_bytes": len(candidate.text.encode("utf-8")),
+                        "baseline_tokens": baseline_tokens,
+                        "final_tokens": final_tokens,
+                        "status": candidate.status,
+                        "toon_blocks": candidate.blocks,
+                        "codec_version": candidate.codec_version,
+                        "elapsed_seconds": candidate.elapsed_seconds,
+                    }
+                )
+    summaries = {}
+    for label, rows in results.items():
+        measured = [
+            row for row in rows
+            if row["baseline_tokens"] is not None and row["final_tokens"] is not None
+        ]
+        baseline = sum(row["baseline_bytes"] for row in rows)
+        final = sum(row["final_bytes"] for row in rows)
+        token_baseline = sum(row["baseline_tokens"] for row in measured)
+        token_final = sum(row["final_tokens"] for row in measured)
+        summaries[label] = {
+            "requests": len(rows),
+            "baseline_bytes": baseline,
+            "final_bytes": final,
+            "saved_bytes": baseline - final,
+            "measured_requests": len(measured),
+            "baseline_tokens": token_baseline if measured else None,
+            "final_tokens": token_final if measured else None,
+            "saved_tokens": token_baseline - token_final if measured else None,
+            "toon_applied_requests": sum(row["status"] == "toon_applied" for row in rows),
+            "toon_unavailable_requests": sum(
+                row["status"] == "toon_unavailable" for row in rows
+            ),
+            "rows": rows,
+        }
     return {
-        "scope": "context text only; excludes provider framing and billing",
-        "requests": len(rows),
-        "baseline_bytes": baseline,
-        "final_bytes": final,
-        "saved_bytes": baseline - final,
-        "measured_requests": len(measured),
-        "baseline_tokens": token_baseline if measured else None,
-        "final_tokens": token_final if measured else None,
-        "saved_tokens": token_baseline - token_final if measured else None,
-        "rows": rows,
+        "scope": "context text including mixed-format framing; excludes provider billing",
+        "selection_metric": "tokens" if tokenizer is not None else "utf8_bytes",
+        "tokenizer": tokenizer.identity if tokenizer is not None else None,
+        "configurations": summaries,
     }
 
 
@@ -59,8 +100,6 @@ def main() -> None:
     args = parser.parse_args()
     tokenizer = None
     if args.encoding:
-        # No default dependency or model-to-tokenizer assumption. This explicit
-        # offline-benchmark option can fetch a vocabulary, never call an LLM.
         import tiktoken  # type: ignore[import-not-found]
 
         encoding = tiktoken.get_encoding(args.encoding)
