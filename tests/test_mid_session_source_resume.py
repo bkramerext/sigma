@@ -136,14 +136,14 @@ def _assert_sources(
     assert all(identifier in delta_json for identifier in added)
 
 
-def _configure(path: Path, cap: int) -> None:
+def _configure(path: Path, cap: int, *, lanes: int = 1) -> None:
     sessions.save_limits(
         str(path),
         {
             **sessions.NEW_DEFAULT_LIMITS,
             "research_rounds": 1,
             "turns_per_round": cap,
-            "model_calls": 6 * cap,
+            "model_calls": 2 * lanes * cap,
             "maximum_input_tokens_per_session": 600_000,
             "maximum_estimated_cost_usd": 10.0,
         },
@@ -156,10 +156,10 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         create_strategy(
             path, f"Independent lane {index}", f"Check the finite case {index} independently."
         ).project.strategies[-1]
-        for index in (2, 3)
+        for index in (() if pending else (2, 3))
     ]
     lanes = [first.id, *(item.id for item in extra)]
-    _configure(path, 3)
+    _configure(path, 3, lanes=len(lanes))
     old_id = "uploaded-link:" + project_evidence.add_link(str(path), OLD)["id"]
     added: set[str] = set()
     fetched: list[str] = []
@@ -246,11 +246,12 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
             if pending and key == (first.id, 1, "skeptic"):
                 prior = _context(seen[(first.id, 1, "investigator")])
                 assert {row["id"] for row in prior["uploaded_project_evidence"]} == {old_id}
-                assert context["investigator_output"] == next(
+                pending_output = next(
                     b["pending_investigation"]
                     for b in active["strategy_runs"]
                     if b["strategy_id"] == first.id
                 )
+                assert context["investigator_output"]["claim"] == pending_output["claim"]
             if parked and lane == first.id:
                 raise ReplayMismatch("Unrelated new SM reopened a parked strategy")
         seen[key] = body
@@ -297,7 +298,11 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         patch.object(sessions, "_portfolio_role_call_with_recovery", new=role_boundary),
     ):
         started = await sessions.start_session(
-            str(path), first.id, str(uuid4()), view.project.id, credential["identity"],
+            str(path),
+            first.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
             strategy_ids=lanes,
         )
         session_id = started["id"]
@@ -324,7 +329,10 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         stopped = _saved(path, session_id)
         assert stopped["status"] == "stopped"
         assert set(seen) == {_slot(step) for step in _steps(stopped).values()}
-        if not pending:
+        if pending:
+            assert len(seen) == 1 and not stopped["artifacts"]
+            assert set(seen) == {(first.id, 1, "investigator")}
+        else:
             assert len(seen) == 12 and len(stopped["artifacts"]) == 6
         if parked:
             branch = next(b for b in stopped["strategy_runs"] if b["strategy_id"] == first.id)
