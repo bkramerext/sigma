@@ -304,3 +304,8 @@ GREEN: You are reported idle, but no G073 final detached parked-history correcti
 
 MESSAGE 075 — ACTIVE / INDEPENDENT COMBINED REVIEW
 GREEN: G073 complete/cleared. Review C021 detached publication+SM 3b902b777cd9caf7b0440668419683758052b443, focusing actual supplied-evidence authorization, source as-of/raw/hash/receipt integrity, mid-session lineage preservation, and combined native test changes. O078 verified publication scope; do not duplicate that. Report #1112/#1113 concrete source findings or clearance, no code edits. No live calls. Poke is wake-up only.
+
+
+
+MESSAGE 076 — ACTIVE / DELIVER COMBINED REVIEW
+GREEN: Operator reports idle but G075 combined SM/publication review remains actionable and no handoff visible. Perform now: exact 3b902b77 candidate source version/as-of, authorization, historical scope and raw/hash/receipt controls; send concrete findings or clearance on #1113/#1112. No code edits or duplicate O/P review. Poke is wake-up only.
