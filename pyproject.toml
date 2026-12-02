@@ -14,6 +14,9 @@ dependencies = [
     "wsproto>=1.3.2,<2",
 ]
 
+[project.optional-dependencies]
+context-compression = ["tiktoken==0.14.0", "headroom-ai==0.45.0"]
+
 [project.scripts]
 sigma = "sigma.cli:main"
 
