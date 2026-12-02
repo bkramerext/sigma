@@ -58,6 +58,16 @@ def check_benchmark() -> None:
     assert steps[1].strict
     assert candidate(steps[0]) == "adaptive"
     assert candidate(steps[2]) is None
+    for filename, suite in (
+        ("test_research_obligation_attention.py", "attention"),
+        ("test_research_iteration_contracts.py", "iteration"),
+        ("test_rq_combined_architecture.py", "combined"),
+        ("test_rq_interval_production.py", "finite"),
+    ):
+        unit = Mandatory(
+            "candidate", "1", f"uv run --locked --no-sync python tests/{filename}", False
+        )
+        assert candidate(unit) == suite
     for unsupported in (
         WORKFLOW.replace("always() && matrix.shard", "success() && matrix.shard"),
         WORKFLOW.replace("Mandatory adaptive", "Unrecognized adaptive"),
@@ -130,7 +140,6 @@ def check_benchmark() -> None:
         failure = run_arm("8", plan, 2, True, root / "failure", {})
         assert not successful(failure)
         assert (root / "failure" / "2.log").read_text() == "final"
-
 
 
 def check_failed_arm_does_not_abort_comparison() -> None:

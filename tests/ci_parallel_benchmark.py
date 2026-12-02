@@ -9,6 +9,7 @@ import argparse
 import json
 import random
 import re
+import resource
 import statistics
 import time
 from dataclasses import dataclass, replace
@@ -27,9 +28,17 @@ from ci_parallel_probe import (
     verify_cases,
 )
 
-# The long-pole suite is the first explicit candidate. Architecture profiles
-# imports other suites through load_tests; its original command is indivisible.
-SPLIT_CANDIDATES = {"test_research_adaptive_schedule.py": "adaptive"}
+# Explicit provisional candidates for the isolated matrix comparison only.
+# Each uses unittest.main with no module/class fixtures found in source.
+# Discovery rejects shared fixtures; a failing or inequivalent arm is ineligible.
+# Architecture profiles uses load_tests; keep its original command indivisible.
+SPLIT_CANDIDATES = {
+    "test_research_adaptive_schedule.py": "adaptive",
+    "test_research_obligation_attention.py": "attention",
+    "test_research_iteration_contracts.py": "iteration",
+    "test_rq_combined_architecture.py": "combined",
+    "test_rq_interval_production.py": "finite",
+}
 
 
 @dataclass(frozen=True)
@@ -145,6 +154,7 @@ def run_arm(
     """One common resource cap; mandatory steps run even after normal failures."""
     output.mkdir(mode=0o700)
     started = time.monotonic()
+    cpu_start = resource.getrusage(resource.RUSAGE_CHILDREN)
     normal = normal_plan(shard)
     results, skipped = run_normal(normal, workers, output)
     mandatory = []
@@ -192,8 +202,12 @@ def run_arm(
                 "results": [row.__dict__ for row in rows],
             }
         )
+    cpu_end = resource.getrusage(resource.RUSAGE_CHILDREN)
     return {
         "wall_seconds": round(time.monotonic() - started, 3),
+        "reaped_child_cpu_seconds": round(
+            cpu_end.ru_utime + cpu_end.ru_stime - cpu_start.ru_utime - cpu_start.ru_stime, 3
+        ),
         "workers": workers,
         "split": split,
         "normal_plan": [list(job.command) for job in normal],

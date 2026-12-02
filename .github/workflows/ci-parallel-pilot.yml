@@ -1,15 +1,15 @@
-name: Part 8 offline parallelism pilot (temporary)
+name: Core matrix offline parallelism pilot (temporary)
 on:
   pull_request:
     types: [synchronize]
 permissions:
   contents: read
 concurrency:
-  group: sigma-part8-pilot-1110
+  group: sigma-core-matrix-pilot-1110
   cancel-in-progress: false
 jobs:
   pilot:
-    name: Part 8 serial vs parallel pilot
+    name: Core serial vs parallel pilot (${{ matrix.shard }}/8)
     # Temporary operator-authorized experiment; remove before merge.
     # A single synchronization starts the counterbalanced comparison.
     if: >-
@@ -17,12 +17,17 @@ jobs:
       github.event.pull_request.number == 1110 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
-      github.event.before == '655c8582a25076932b92b70ebab16c8b8dba5859'
+      github.event.before == 'ecf8c579cb965448bbb872c4a1112639f2ba972c'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1', '2', '3', '4', '5', '6', '7', '8']
     env:
       CI: 'true'
       SIGMA_CLOUD_AUTH_ENABLED: 'false'
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,13 +42,18 @@ jobs:
         with:
           node-version: '22'
       - name: Install locked dependencies
-        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+        run: |
+          if [[ "$SHARD" == "1" || "$SHARD" == "7" ]]; then
+            ./sigma setup
+          else
+            SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+          fi
       - name: Run two counterbalanced isolated comparisons
         shell: bash
         run: |
           set -euo pipefail
           test "$(id -u)" -ne 0
-          pilot_root="$(mktemp -d "$RUNNER_TEMP/sigma-part8-pilot.XXXXXX")"
+          pilot_root="$(mktemp -d "$RUNNER_TEMP/sigma-core-pilot.XXXXXX")"
           mkdir -m 700 "$pilot_root/home"
           # Only fixed OS commands run as root; all repository code runs
           # as the original non-root UID with no inherited credentials.
@@ -56,21 +66,21 @@ jobs:
             exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
               /usr/bin/env -i PATH="$3" HOME="$4/home" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
               UV_OFFLINE=1 PIP_NO_INDEX=1 PYTHONUNBUFFERED=1 \
-              /usr/bin/timeout --signal=TERM --kill-after=15s 33m \
-              /bin/bash -euc "$6" bash "$5" "$4"
+              /usr/bin/timeout --signal=TERM --kill-after=15s 38m \
+              /bin/bash -euc "$6" bash "$5" "$4" "$7"
           ' bash "$(id -u)" "$(id -g)" "$PATH" "$pilot_root" "$PWD" '
             test "$(id -u)" -ne 0
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_probe.py"
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_benchmark.py"
             "$1/.venv/bin/python" "$1/tests/ci_parallel_benchmark.py" \
-              --shard 8 --repeats 2 --execute-isolated-offline \
+              --shard "$3" --repeats 2 --execute-isolated-offline \
               --output "$2/results"
-          '
+          ' "$SHARD"
       - name: Preserve pilot evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sigma-part8-parallel-pilot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sigma-part8-pilot.*/results/
+          name: sigma-core-parallel-pilot-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sigma-core-pilot.*/results/
           if-no-files-found: warn
           retention-days: 7

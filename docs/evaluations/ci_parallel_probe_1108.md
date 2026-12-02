@@ -153,3 +153,53 @@ paired exploratory comparison with ordinary CI gates intact, not permission
 to merge or enable a default parallel scheduler. Operator explicitly
 superseded the earlier additional-paid-run restriction on Dec 2 and requested
 iterative CI experiments until optimizations are tested and chosen.
+
+## Round 3 — successful paired Part 8 experiment
+
+Exact head `ecf8c579cb965448bbb872c4a1112639f2ba972c`, Actions run
+46953802529, job 143722266198, artifact 15646503703. The two counterbalanced
+repetitions passed, with every arm eligible and no failed repeats. These
+are actual hosted measurements from the job log, not projections:
+
+| Workers | Repeat 1 | Repeat 2 | Median | Reduction vs serial |
+|---|---:|---:|---:|---:|
+| 1 | 196.878s | 194.832s | 195.855s | — |
+| 2 | 121.466s | 118.701s | 120.084s | 38.69% |
+| 4 | 93.258s | 93.279s | 93.269s | 52.38% |
+
+The four-worker arm is 2.10x faster for this workload; it is not yet a
+whole-workflow performance claim. Both repetitions preserved benchmark
+manifest/outcome parity. The prior fresh-scenario cleanup race did not
+recur after registering the transcript flush before temp cleanup. All
+eight ordinary core shards, four browser groups and their aggregate, and
+the real PDF gate passed; Ruff reported one extra blank line in the new
+regression test, corrected in the matrix experiment successor.
+
+## Round 4 — all eight core shards
+
+The temporary pilot now runs an eight-job experimental matrix, with the
+same locked setup selection as verify.yml (full frontend setup for 1/7,
+backend-only setup otherwise). Each runner compares the captured normal
+and mandatory plan for its assigned shard at 1, 2, 4 and the resource cap,
+two reversed-order repetitions. Part 8 remains a positive control.
+The four additional explicit split candidates are attention, iteration,
+combined and finite, whose modules use unittest.main and no custom class
+or module fixtures were found by source inspection. Discovery still fails
+closed for custom fixtures. These are provisional isolation candidates,
+not preapproved production parallelism; failed or inequivalent arms
+remain ineligible. All ordinary checks outside the prior explicit
+allowlist, noncandidate mandatory steps, and browser groups remain serial.
+The arm report now includes reaped-child user plus system CPU seconds;
+this is not a process-tree peak-RSS measurement and does not account for
+unreaped/escaped descendants. Peak memory sampling and browser isolation
+remain outstanding. Separate unchanged host safety/setup/cleanup overhead
+is outside the arm timers; actual job timing must be considered for overall
+CI. No required workflows, runner size, shard assignments or gates change.
+
+The hosted runner has exposed four effective cores so far; an actual
+eight-or-more-core Linux environment is still required. The automatic cap
+uses detected CPU and memory; a larger label must be confirmed available
+rather than guessed. Mac host memory discovery is not implemented and
+falls back to a conservative cap of two, so a native Mac run is not yet
+a valid higher-concurrency benchmark. No simulated or extrapolated
+eight-worker timing is claimed.
