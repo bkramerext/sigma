@@ -502,18 +502,21 @@ def test_mid_session_source_lineage_transfer() -> None:
             for key, value in frozen_package.items()
             if key not in {"editorial_guide", "editorial_guide_source_snapshot_sha256"}
         }
-        assert hashlib.sha256(papers._json(parent)).hexdigest() == (
-            frozen_package["editorial_guide_source_snapshot_sha256"]
+        assert (
+            hashlib.sha256(papers._json(parent)).hexdigest()
+            == (frozen_package["editorial_guide_source_snapshot_sha256"])
         )
         imported_paper = papers.get_paper(str(independent), paper_id)
         assert imported_paper["score_status"] == "stale"
         assert imported_paper["score"] is None
-        assert papers._read_one(str(independent), paper_id)["score"]["evaluation_receipt"] == (
-            score["evaluation_receipt"]
+        assert (
+            papers._read_one(str(independent), paper_id)["score"]["evaluation_receipt"]
+            == (score["evaluation_receipt"])
         )
         assert papers.get_pdf(str(independent), paper_id) == pdf
-        assert papers._validate_frozen_snapshot(frozen_package, copied["project_id"])[1] == (
-            imported_paper["snapshot_sha256"]
+        assert (
+            papers._validate_frozen_snapshot(frozen_package, copied["project_id"])[1]
+            == (imported_paper["snapshot_sha256"])
         )
 
 
