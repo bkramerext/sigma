@@ -19,32 +19,47 @@ class OptimizationConfig:
     compact_json: bool = False
     toon: bool = False
     version: int = 2
+    compression: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.compact_json) is not bool or type(self.toon) is not bool:
+        if any(type(flag) is not bool for flag in (self.compact_json, self.toon, self.compression)):
             raise ValueError("Optimization flags must be booleans")
-        if type(self.version) is not int or self.version not in (1, 2):
+        if type(self.version) is not int or self.version not in (1, 2, 3):
             raise ValueError("Invalid optimization version")
         if self.version == 1 and self.toon:
             raise ValueError("Legacy optimization configuration cannot enable TOON")
+        if self.version == 3 and (self.compact_json or self.toon):
+            raise ValueError("Version 3 uses only the compression preference")
+        if self.version != 3 and self.compression:
+            raise ValueError("Legacy configuration cannot enable version 3 compression")
 
     @property
     def enabled(self) -> bool:
-        return self.compact_json or self.toon
+        return self.compression if self.version == 3 else self.compact_json or self.toon
 
     @classmethod
     def from_preferences(cls, value: Any) -> OptimizationConfig:
-        if not isinstance(value, dict) or set(value) - {"compact_json", "toon"}:
+        if not isinstance(value, dict):
             raise ValueError("Invalid context optimization preferences")
-        return cls(compact_json=value.get("compact_json", False), toon=value.get("toon", False))
+        if set(value) == {"compression"} or not value:
+            return cls(version=3, compression=value.get("compression", False))
+        # Legacy experimental settings are accepted on read and migrated to the
+        # single preference. Frozen sessions retain their original version.
+        if set(value) - {"compact_json", "toon"}:
+            raise ValueError("Invalid context optimization preferences")
+        if any(type(flag) is not bool for flag in value.values()):
+            raise ValueError("Invalid legacy optimization preferences")
+        return cls(version=3, compression=any(value.values()))
 
     def preferences(self) -> dict[str, bool]:
-        return {"compact_json": self.compact_json, "toon": self.toon}
+        return {"compression": self.enabled}
 
     def snapshot(self) -> dict[str, Any]:
         if self.version == 1:
             return {"version": 1, "compact_json": self.compact_json}
-        return {"version": 2, **self.preferences()}
+        if self.version == 2:
+            return {"version": 2, "compact_json": self.compact_json, "toon": self.toon}
+        return {"version": 3, "compression": self.compression}
 
     @classmethod
     def from_snapshot(cls, value: Any) -> OptimizationConfig:
@@ -54,6 +69,8 @@ class OptimizationConfig:
             return cls(compact_json=value["compact_json"], version=1)
         if value["version"] == 2 and set(value) == {"version", "compact_json", "toon"}:
             return cls(compact_json=value["compact_json"], toon=value["toon"])
+        if value["version"] == 3 and set(value) == {"version", "compression"}:
+            return cls(version=3, compression=value["compression"])
         raise ValueError("Invalid frozen context optimization configuration")
 
 
