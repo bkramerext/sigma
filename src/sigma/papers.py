@@ -634,24 +634,45 @@ class PaperReaderGuide(BaseModel):
     boundary: str = Field(min_length=25, max_length=500)
 
 
+class PaperPublicationLayout(BaseModel):
+    """Reader-facing structure, separate from the evidence register."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    academic_abstract: bool
+    summary_heading: str | None = Field(max_length=120)
+    framing_heading: str | None = Field(max_length=120)
+    methods_heading: str | None = Field(max_length=120)
+    uncertainty_heading: str | None = Field(max_length=120)
+    conclusion_heading: str | None = Field(max_length=120)
+
+
 class PaperDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=8, max_length=180)
     abstract: str = Field(min_length=80, max_length=1600)
     abstract_claim_ids: list[str] = Field(max_length=30)
-    problem_framing: list[str] = Field(min_length=1, max_length=6)
+    problem_framing: list[str] = Field(max_length=6)
     problem_framing_claim_ids: list[str] = Field(max_length=30)
-    methods: list[str] = Field(min_length=1, max_length=8)
+    methods: list[str] = Field(max_length=8)
     methods_claim_ids: list[str] = Field(max_length=30)
     claims: list[PaperClaim] = Field(min_length=1, max_length=200)
     sections: list[PaperSection] = Field(min_length=1, max_length=MAX_LONG_PAPER_SECTIONS)
-    limitations: list[str] = Field(min_length=1, max_length=12)
+    limitations: list[str] = Field(max_length=12)
     open_obligations: list[str] = Field(max_length=16)
-    conclusions: list[str] = Field(min_length=1, max_length=8)
+    conclusions: list[str] = Field(max_length=8)
     conclusion_claim_ids: list[str] = Field(max_length=30)
     validation_warnings: list[str] = Field(max_length=12)
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
     reader_guide: PaperReaderGuide | None = None
+    publication_layout: PaperPublicationLayout | None = None
+
+    @model_validator(mode="after")
+    def validate_legacy_layout(self) -> PaperDraft:
+        if self.publication_layout is None and not all(
+            (self.problem_framing, self.methods, self.limitations, self.conclusions)
+        ):
+            raise ValueError("Legacy academic layout requires all narrative fields")
+        return self
 
 
 class TeXCorrection(BaseModel):
@@ -715,20 +736,29 @@ class LongPaperPlan(BaseModel):
     title: str = Field(min_length=8, max_length=180)
     abstract: str = Field(min_length=80, max_length=1600)
     abstract_claim_ids: list[str] = Field(max_length=30)
-    problem_framing: list[str] = Field(min_length=1, max_length=6)
+    problem_framing: list[str] = Field(max_length=6)
     problem_framing_claim_ids: list[str] = Field(max_length=30)
-    methods: list[str] = Field(min_length=1, max_length=8)
+    methods: list[str] = Field(max_length=8)
     methods_claim_ids: list[str] = Field(max_length=30)
     claims: list[PaperClaim] = Field(min_length=1, max_length=200)
     sections: list[LongSectionPlan] = Field(min_length=1, max_length=MAX_LONG_PAPER_SECTIONS)
-    limitations: list[str] = Field(min_length=1, max_length=12)
+    limitations: list[str] = Field(max_length=12)
     open_obligations: list[str] = Field(max_length=16)
-    conclusions: list[str] = Field(min_length=1, max_length=8)
+    conclusions: list[str] = Field(max_length=8)
     conclusion_claim_ids: list[str] = Field(max_length=30)
     validation_warnings: list[str] = Field(max_length=12)
     # Defaulted for compatibility with plans saved before diagrams were added.
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
     reader_guide: PaperReaderGuide | None = None
+    publication_layout: PaperPublicationLayout | None = None
+
+    @model_validator(mode="after")
+    def validate_legacy_layout(self) -> LongPaperPlan:
+        if self.publication_layout is None and not all(
+            (self.problem_framing, self.methods, self.limitations, self.conclusions)
+        ):
+            raise ValueError("Legacy academic layout requires all narrative fields")
+        return self
 
 
 FAST_MAX_SECTIONS = 8
@@ -867,7 +897,13 @@ and technical verification details are retained separately in the archived resea
 The opening summary states the motivating question, strongest supported finding or precisely
 bounded unresolved result, and why it matters. Use an abstract only where appropriate; put the
 answer first when the intended reader needs it. Keep the summary proportional to the deliverable;
-do not use it for provenance accounting or process narration. The methods field must describe analysis actually
+do not use it for provenance accounting or process narration. Set publication_layout for a genre that does not call for the legacy academic structure.
+Choose whether an academic abstract is appropriate, and supply reader-facing headings or null
+for untitled prose. With an explicit layout, framing, methods, limitations and conclusions
+may be empty only when unnecessary or when the substantive content is already presented
+elsewhere. Preserve all material uncertainty and open obligations; do not create a separate
+process-ledger section just to repeat them. Use the traditional layout only when appropriate.
+The methods field must describe analysis actually
 performed on saved evidence, not imperatives addressed to the writer (such as "Use",
 "Evaluate", or "Test") or unperformed experiments presented as completed work.
 Supply a reader_guide only if a separate navigation aid materially helps the intended reader;
@@ -5766,17 +5802,17 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
             f"The frozen evidence contains open proof/research obligation(s) requiring reconciliation: {frozen_unlisted} item(s) are not listed by the author and are not presumed resolved; {author_unmatched} author-listed item(s) have no exact frozen-record match. See the obligation reconciliation."
         )
     narrative_links = [
-        ("abstract", draft.abstract_claim_ids),
-        ("problem framing", draft.problem_framing_claim_ids),
-        ("methods", draft.methods_claim_ids),
-        ("conclusions", draft.conclusion_claim_ids),
-        *((f"section {section.heading}", section.claim_ids) for section in draft.sections),
+        ("abstract", draft.abstract_claim_ids, bool(draft.abstract)),
+        ("problem framing", draft.problem_framing_claim_ids, bool(draft.problem_framing)),
+        ("methods", draft.methods_claim_ids, bool(draft.methods)),
+        ("conclusions", draft.conclusion_claim_ids, bool(draft.conclusions)),
+        *((f"section {section.heading}", section.claim_ids, True) for section in draft.sections),
     ]
-    for label, linked_ids in narrative_links:
+    for label, linked_ids, has_narrative in narrative_links:
         invalid = sorted(set(linked_ids) - claim_ids)
         if invalid:
             raise ProjectError(f"{label} names unknown claims: {', '.join(invalid)}")
-        if not linked_ids:
+        if has_narrative and not linked_ids:
             warnings.append(
                 f"The {label} narrative has no linked claim IDs; check it for unsupported factual statements."
             )
@@ -7339,11 +7375,22 @@ def _tex(
     parts.insert(1, r"\title{" + esc(readable_source_text(draft.title)) + "}")
     parts.insert(2, r"\date{}")
     parts.insert(3, r"\author{SIGMA AI-assisted research synthesis}")
-    parts += [
-        r"\begin{abstract}",
-        article_paragraph(draft.abstract),
-        r"\end{abstract}",
-    ]
+    layout = draft.publication_layout
+
+    def narrative_heading(heading: str | None, *, unnumbered: bool = False) -> None:
+        if heading:
+            command = r"\section*{" if unnumbered else r"\section{"
+            parts.append(command + esc(readable_source_text(_publication_heading(heading))) + "}")
+
+    if layout is None or layout.academic_abstract:
+        parts += [
+            r"\begin{abstract}",
+            article_paragraph(draft.abstract),
+            r"\end{abstract}",
+        ]
+    else:
+        narrative_heading(layout.summary_heading, unnumbered=True)
+        parts.append(article_paragraph(draft.abstract) + "\n")
     if draft.reader_guide is not None:
         guide = draft.reader_guide
         parts.extend(
@@ -7361,10 +7408,18 @@ def _tex(
                 r"\end{minipage}}\endgroup\par\medskip",
             ]
         )
-    parts.append(r"\section{" + esc(readable_source_text(opening_heading)) + "}")
-    parts += [article_paragraph(text) + "\n" for text in draft.problem_framing]
-    parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
-    parts += [article_paragraph(text) + "\n" for text in draft.methods]
+    if layout is None:
+        parts.append(r"\section{" + esc(readable_source_text(opening_heading)) + "}")
+        parts += [article_paragraph(text) + "\n" for text in draft.problem_framing]
+        parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
+        parts += [article_paragraph(text) + "\n" for text in draft.methods]
+    else:
+        if draft.problem_framing:
+            narrative_heading(layout.framing_heading)
+            parts += [article_paragraph(text) + "\n" for text in draft.problem_framing]
+        if draft.methods:
+            narrative_heading(layout.methods_heading)
+            parts += [article_paragraph(text) + "\n" for text in draft.methods]
     if material_omissions:
         parts.append(
             prose_text(
@@ -7440,23 +7495,49 @@ def _tex(
         parts.append(r"\end{description}")
         parts.append(r"\end{sloppypar}")
 
-    parts.append(
-        r"\section{Verification status and limitations}" if math_style else r"\section{Limitations}"
-    )
-    parts += (
-        [r"\begin{itemize}"]
-        + [r"\item " + prose_text(item) for item in draft.limitations]
-        + [r"\end{itemize}"]
-    )
-    if draft.open_obligations:
-        parts.append(r"\section{Open obligations}")
+    if layout is None:
+        parts.append(
+            r"\section{Verification status and limitations}" if math_style else r"\section{Limitations}"
+        )
         parts += (
             [r"\begin{itemize}"]
-            + [r"\item " + prose_text(item) for item in draft.open_obligations]
+            + [r"\item " + prose_text(item) for item in draft.limitations]
             + [r"\end{itemize}"]
         )
-    parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
-    parts += [article_paragraph(item) + "\n" for item in draft.conclusions]
+        if draft.open_obligations:
+            parts.append(r"\section{Open obligations}")
+            parts += (
+                [r"\begin{itemize}"]
+                + [r"\item " + prose_text(item) for item in draft.open_obligations]
+                + [r"\end{itemize}"]
+            )
+        parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
+        parts += [article_paragraph(item) + "\n" for item in draft.conclusions]
+    else:
+        # Suppress only exact repetitions already present in the narrative.
+        # Distinct limitations and obligations must remain reader-visible.
+        seen = {
+            " ".join(item.split())
+            for item in [
+                draft.abstract,
+                *draft.problem_framing,
+                *draft.methods,
+                *(paragraph for section in draft.sections for paragraph in section.paragraphs),
+                *draft.conclusions,
+            ]
+        }
+        remaining = []
+        for item in [*draft.limitations, *draft.open_obligations]:
+            normalized = " ".join(item.split())
+            if normalized not in seen:
+                remaining.append(item)
+                seen.add(normalized)
+        if remaining:
+            narrative_heading(layout.uncertainty_heading)
+            parts += [article_paragraph(item) + "\n" for item in remaining]
+        if draft.conclusions:
+            narrative_heading(layout.conclusion_heading)
+            parts += [article_paragraph(item) + "\n" for item in draft.conclusions]
     parts.append(r"\appendix")
     if include_claim_details:
         claim_register()
@@ -9246,6 +9327,7 @@ or document markup."""
         ]
         section_input = {
             "title": long_plan.title,
+            "project_title": str(project_data.get("title", "")),
             "project_question": str(project_data.get("problem", "")),
             "desired_outcomes": str(project_data.get("desired_outcomes", "")),
             "paper_requirements": str(project_data.get("paper_requirements", "")),
@@ -9603,6 +9685,7 @@ or document markup."""
         validation_warnings=warning_items[:12],
         diagrams=long_plan.diagrams if include_diagrams else [],
         reader_guide=long_plan.reader_guide,
+        publication_layout=long_plan.publication_layout,
     )
     unknown = {ref for claim in draft.claims for ref in claim.evidence_refs} - source_ids
     if unknown:
