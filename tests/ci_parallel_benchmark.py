@@ -222,7 +222,7 @@ def main() -> int:
         if step.shard == args.shard
     ]
     cap = capacity(args.workers, 1024)
-    arms = [(1, False), *((n, True) for n in sorted({1, min(2, cap), cap}))]
+    arms = [(1, False), *((n, True) for n in sorted({min(2, cap), cap}))]
     if not args.execute_isolated_offline:
         print(json.dumps({"arms": arms, "mandatory": [step.__dict__ for step in steps]}, indent=2))
         return 0
@@ -257,6 +257,7 @@ def main() -> int:
                 return 1
             duration = float(json.loads(json.dumps(report))["wall_seconds"])
             scores.setdefault(label, []).append(duration)
+            print(f"SIGMA_PARALLEL_PILOT arm={label} seconds={duration:.3f}", flush=True)
         for report in reports:
             for unit in json.loads(json.dumps(report))["mandatory"]:
                 for row in unit["results"]:
