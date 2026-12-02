@@ -74,6 +74,17 @@ class SavedPaperRewindTests(TestCase):
                     }
                 ],
                 "writing_source_selection": "saved-publication",
+                "writing_source_diagnostics": {
+                    "configured_count": 1,
+                    "snapshot_omitted_count": 0,
+                    "filtered_or_capped_count": 0,
+                    "references": [
+                        {
+                            "url": "https://example.org/publication-standards",
+                            "status": "selected_bounded_excerpt",
+                        }
+                    ],
+                },
             },
         }
         pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
@@ -134,6 +145,15 @@ class SavedPaperRewindTests(TestCase):
             self.assertFalse(saved["include_diagrams"])
             self.assertEqual(saved["writing_source_selection"], "saved-publication")
             self.assertEqual(saved["writing_sources"][0]["excerpt"], "Fixture editorial standards.")
+            self.assertEqual(
+                saved["writing_source_diagnostics"]["references"],
+                [
+                    {
+                        "url": "https://example.org/publication-standards",
+                        "status": "selected_bounded_excerpt",
+                    }
+                ],
+            )
             self.assertEqual(saved["progress"]["status"], "paused")
             self.assertIn("ready to resume", saved["progress"]["detail"])
             self.assertEqual(saved["progress"]["stage"], "proofreading")

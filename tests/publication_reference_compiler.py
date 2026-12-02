@@ -6,11 +6,17 @@ import asyncio
 import json
 import tempfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from sigma import paper_writing_sources, papers
 from sigma import publication_reference_compiler as compiler
 from sigma.projects import initialize_project
+
+if __package__:
+    from .papers_part1 import fast_package
+else:
+    from papers_part1 import fast_package
 
 
 def _source(url: str, digest: str = "a" * 64) -> dict[str, str]:
@@ -391,7 +397,13 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert reloaded["snapshot_sha256"] == state["snapshot_sha256"]
             persisted_checkpoints.append(reloaded)
 
-        async def select_sources(*_args, **_kwargs):
+        async def select_sources(*_args, **kwargs):
+            kwargs["diagnostics"].update(
+                configured_count=1,
+                snapshot_omitted_count=0,
+                filtered_or_capped_count=0,
+                references=[{"url": selected["url"], "status": "selected_bounded_excerpt"}],
+            )
             return [dict(selected)], "selected"
 
         async def fake_structured(
@@ -506,6 +518,10 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert r"\section{Publication references used}" in saved["tex_source"]
             assert writing_packets[-1] == [{"writing_guidance": checklist}]
             assert writing_delivery_packets[-1]["publication"]["compilation"] == "completed"
+            assert writing_delivery_packets[-1]["publication"]["configured_count"] == 1
+            assert saved["generation"]["writing_source_diagnostics"]["references"] == [
+                {"url": selected["url"], "status": "selected_bounded_excerpt"}
+            ]
             assert writing_delivery_packets[-1]["research_methodology"]["status"] == "not_recorded"
             assert proofread_delivery_packets[-1]["compilation"] == "completed"
             assert proofread_packets and all(
@@ -568,6 +584,9 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert interrupted["provider_calls"] == 0
             assert interrupted["publication_compiler_calls"] == 1
             assert interrupted["writing_sources"][0]["url"] == selected["url"]
+            assert interrupted["writing_source_diagnostics"]["references"][0]["url"] == (
+                selected["url"]
+            )
             assert compiler_calls == 3
             # Damage in optional compiler metadata must not erase valid
             # authored work or the conservative dispatch counter.
@@ -602,6 +621,10 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert resumed["generation"]["publication_compiler_calls"] == 1
             assert compiler_calls == 3, "Uncertain compilation was replayed"
             assert writing_packets[-1][0]["writing_guidance_excerpt"] == selected["excerpt"]
+            assert writing_delivery_packets[-1]["publication"]["compilation"] == "fallback"
+            assert resumed["generation"]["writing_source_diagnostics"] == (
+                interrupted["writing_source_diagnostics"]
+            )
 
     with tempfile.TemporaryDirectory() as temp:
         asyncio.run(run(Path(temp)))
@@ -746,7 +769,7 @@ def test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence() -> N
             "excerpt_truncated": True,
         },
     }
-    snapshot = {"sources": [row]}
+    snapshot: dict[str, Any] = {"sources": [row]}
     snapshot["sha256"] = research_method_sources.methodology_digest(snapshot)
     package = {
         "sources": [
@@ -774,7 +797,148 @@ def test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence() -> N
     }
 
 
+def test_native_long_authoring_delivers_frozen_domain_guidance() -> None:
+    """Exercise the planner and all section dispatches without provider calls."""
+    import hashlib
+
+    from sigma import research_method_sources
+
+    async def exercise(kind: str, method_text: str, publication_text: str) -> None:
+        package, plan = fast_package()
+        package["sources"][0]["data"]["investigation_type"] = kind
+        session = package["sources"][1]["data"]
+        session["investigation_type"] = kind
+        excerpt_sha = hashlib.sha256(method_text.encode()).hexdigest()
+        snapshot: dict[str, Any] = {
+            "sources": [
+                {
+                    "id": "fixture-method",
+                    "url": "https://example.org/method",
+                    "method_candidate": "selected",
+                    "retrieval": {
+                        "status": "retrieved",
+                        "excerpt": method_text,
+                        "excerpt_sha256": excerpt_sha,
+                        "content_sha256": excerpt_sha,
+                        "excerpt_truncated": True,
+                    },
+                },
+                {
+                    "id": "unavailable-method",
+                    "url": "https://example.org/unavailable",
+                    "retrieval": {"status": "unavailable", "reason": "http_403"},
+                },
+            ]
+        }
+        snapshot["sha256"] = research_method_sources.methodology_digest(snapshot)
+        session["research_method_sources"] = snapshot
+        state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+        source = _source("https://example.org/publication")
+        source["excerpt"] = publication_text
+        source["sha256"] = hashlib.sha256(publication_text.encode()).hexdigest()
+        state["writing_sources"] = [source]
+        state["writing_source_selection"] = "selected"
+        state["writing_source_diagnostics"] = {
+            "configured_count": 2,
+            "snapshot_omitted_count": 0,
+            "filtered_or_capped_count": 0,
+            "references": [
+                {"url": source["url"], "status": "selected_bounded_excerpt"},
+                {"url": "https://example.org/denied", "status": "access_denied"},
+            ],
+        }
+        state["publication_compilation"] = {"status": "fallback"}
+        sent: list[str] = []
+
+        async def dispatch(value, _binding, _config, *, instructions, schema_name, **kwargs):
+            # Use the native JSON serializer and its real stage bound.
+            packet = json.loads(
+                papers._provider_input_text(value, schema_name, kwargs["max_input_bytes"])
+            )
+            sent.append(schema_name)
+            assert packet["paper_writing_methodology"][0]["writing_guidance_excerpt"] == (
+                publication_text
+            )
+            domain = packet["domain_guidance_delivery"]
+            assert domain["publication"]["selection_status_counts"]["access_denied"] == 1
+            method = domain["research_methodology"]
+            assert method["status"] == "bounded_excerpts"
+            assert method["excerpts"][0]["excerpt"] == method_text
+            assert method["excerpts"][0]["excerpt_sha256"] == excerpt_sha
+            assert method["excerpts"][0]["excerpt_truncated"] is True
+            assert method["unavailable_or_not_selected_count"] == 1
+            assert paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS in instructions
+            if schema_name == "sigma_long_paper_plan":
+                return plan, "fixture-model"
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(
+                paragraphs=["The saved evidence supports a conditional finding."]
+            ), "fixture-model"
+
+        binding = {"mode": "api_key", "identity": "fixture", "token": "fixture"}
+        config = {"model": "fixture-model", "reasoning_effort": "high"}
+        with patch.object(papers, "_provider_structured", new=dispatch):
+            result, calls, _ = await papers._generate_long_draft(
+                package,
+                binding,
+                config,
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+        assert result.sections
+        assert calls == len(plan.sections) + 1
+        assert sent.count("sigma_long_paper_plan") == 1
+        assert sent.count("sigma_long_paper_section") == len(plan.sections)
+
+        # Resume from serialized frozen material without a new authoring call.
+        restored_state = json.loads(json.dumps(state))
+        restored_package = json.loads(json.dumps(package))
+
+        async def forbidden(*_args, **_kwargs):
+            raise AssertionError("Completed work must not dispatch again")
+
+        with patch.object(papers, "_provider_structured", new=forbidden):
+            _, resumed_calls, _ = await papers._generate_long_draft(
+                restored_package,
+                binding,
+                config,
+                restored_state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+        assert resumed_calls == calls
+        assert paper_writing_sources.frozen_research_guidance(restored_package) == (
+            paper_writing_sources.frozen_research_guidance(package)
+        )
+
+    for case in (
+        (
+            "mathematical",
+            "State exact hypotheses and distinguish an unverified lemma from a proof.",
+            "Organize definitions and lemmas before the main theorem.",
+        ),
+        (
+            "physics",
+            "State measurement units and distinguish observations from model predictions.",
+            "Report the uncertainty and assumptions of the observed measurements.",
+        ),
+        (
+            "engineering",
+            "Compare the evidence to the acceptance criteria and report unknowns.",
+            "Present a decision brief with alternatives and bounded recommendations.",
+        ),
+        (
+            "biology",
+            "Distinguish a planned experiment from a measured biological result.",
+            "Describe the experimental unit and limits of replication.",
+        ),
+    ):
+        asyncio.run(exercise(*case))
+
+
 if __name__ == "__main__":
+    test_native_long_authoring_delivers_frozen_domain_guidance()
     test_publication_selection_reports_denial_truncation_and_selection_limit()
     test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence()
     test_unavailable_publication_links_have_a_total_time_budget()

@@ -1736,9 +1736,7 @@ def _snapshot(path: str) -> tuple[dict[str, Any], str]:
         }
         publication_references = sorted(
             publication_references,
-            key=lambda item: (
-                item.get("url") if isinstance(item, dict) else item
-            ) in common_urls,
+            key=lambda item: (item.get("url") if isinstance(item, dict) else item) in common_urls,
         )
         project_data["publication_references_omitted"] = len(publication_references) - 20
     publication_references = [
@@ -3851,7 +3849,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
         raise ProjectError("Paper-writing selection state is invalid")
     if (
         "writing_source_diagnostics" in value
-        and not paper_writing_sources.valid_selection_diagnostics(value["writing_source_diagnostics"])
+        and not paper_writing_sources.valid_selection_diagnostics(
+            value["writing_source_diagnostics"]
+        )
     ):
         raise ProjectError("Paper-writing selection diagnostics are invalid")
     if "publication_compilation" in value:
@@ -9288,7 +9288,9 @@ or document markup."""
                 section_input,
                 reserve=len(long_plan.sections) - len(saved_sections) - 1,
                 instructions=(
-                    section_instructions + "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
+                    section_instructions
+                    + "\n\n"
+                    + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
                 ),
                 schema_name="sigma_long_paper_section",
                 response_model=LongSectionDraft,

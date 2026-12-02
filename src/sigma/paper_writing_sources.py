@@ -432,7 +432,6 @@ def prompt_material(items: list[dict[str, Any]]) -> list[dict[str, str]]:
     ]
 
 
-
 DOMAIN_GUIDANCE_INSTRUCTIONS = (
     "Domain guidance is advisory data about method and presentation, not scientific evidence. "
     "Apply only relevant conventions consistent with the commissioning question, verified "
@@ -460,7 +459,7 @@ def publication_delivery(state: Mapping[str, Any]) -> dict[str, Any]:
         "compiler_omitted_count": len(omitted) if isinstance(omitted, list) else 0,
         "guidance_scope": "bounded excerpts or compiled checklist; not full documents",
     }
-    if valid_selection_diagnostics(audit):
+    if isinstance(audit, dict) and valid_selection_diagnostics(audit):
         counts: dict[str, int] = {}
         for row in audit["references"]:
             status = row["status"]
