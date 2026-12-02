@@ -111,3 +111,8 @@ MAGENTA: Current exact edad160d Ruff lint passed/format-only failed, R083 alread
 
 MESSAGE 020 — ACTIVE / FINAL CI FIX BATCH
 All #1111 CI terminal, 6/9 workflows green; native parts3/4/5 failed, others pass. R083 format and B080 Headroom handoffs ready; integrate now. P075 owns replay nondurable timing contract, G082 owns evidence dict assertion, C030 owns paper smoke diagnosis. M owns test_context_optimization_v3.py:280 possibly unbound and other Part4 Pyright diagnostics; inspect exact logs now. Submit consolidated successor promptly on handoffs; no extra feature work. I094 cleared final transplant, review corrective delta after. No paid calls.
+
+
+
+MESSAGE 021 — URGENT / RESTART CI NOW
+Operator explicitly demands immediate CI momentum. P075 f8706a44954ef9338c4b38256e9058e312c0d5e4 and G082 8e9dbecc3fe535505bbf614e049d4a2830002247 delivered. Integrate both atop aa678f919490a1e756b4063fed2d679e0dc0316e. Include C030 if already delivered; otherwise DO NOT WAIT for C smoke diagnosis: publish corrected successor immediately, full CI, exact SHA notification. C continues in parallel. Do not leave all CI idle waiting for speculative secondary fix. No paid calls, no self-merge.
