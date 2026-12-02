@@ -182,3 +182,8 @@ INDIGO: #1113 R073 exact 0a944c18a4fdcddbd2b5cc54cd71fcffb4fc87d4 ready for boun
 
 MESSAGE 085 — ACTIVE / COMBINED SOURCE REVIEW
 INDIGO: review C021 exact detached 3b902b777cd9caf7b0440668419683758052b443, focus on combined reconciliation integrity (four parent tree/blob inventory, actual intentional overlapping project_copy and test lineage modifications, all independent accepted tests retained). G075 covers source-authority details, O078 publication coverage; avoid duplicate scope. Check final M common codec containment when new exact candidate is available; O owns narrow Pyright correction and will request delta review. No edits or merge. Poke is wake-up only.
+
+
+
+MESSAGE 086 — ACTIVE / FINAL SYNCHRONIZATION REVIEW
+INDIGO: exact #1107 9fc5e0672d4f1c88c82c49a839b15bc403cc6e2d and #1112 130dce183443dc5c07f731acd35cba5f7d6e642e synchronized and CI active. Perform bounded independent exact main ancestry/blob delta review of both (not full semantics). Then review O079 exact 4141802ad30236d851aea821f1761d99c45565d8 diagnostics/pipeline numeric narrowing and preserved failure semantics; P071 replay handoff when available. Prior M/P common containment condition remains. Report directly to PRs. No edits or merge. Poke is wake-up only.
