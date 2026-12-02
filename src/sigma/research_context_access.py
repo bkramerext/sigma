@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
@@ -580,9 +580,12 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
 
 
 def paired_investigator_binding(
-    record: Mapping[str, Any], result: Mapping[str, Any]
+    record: Mapping[str, Any],
+    result: Mapping[str, Any],
+    *,
+    decode_audit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any] | None:
-    """Bind the paired Skeptic to a known source version, not its peer's opinion."""
+    """Bind the paired Skeptic to the integrity-checked original input."""
     if not result.get("paired_replay") or result.get("destination_role") != "skeptic":
         return None
     steps = [
@@ -599,9 +602,29 @@ def paired_investigator_binding(
     audit = steps[0].get("provider_input_audit")
     if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
         return None
+    decoded = dict(audit)
+    decoded.pop("request_body", None)
+    decode_audit(decoded)
+    payload = decoded.get("request_body")
+    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(payload, dict):
+        return None
+    value = payload.get("input")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0].get("content")
+    try:
+        supplied = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if (
+        not isinstance(supplied, dict)
+        or supplied.get("cycle") != result.get("destination_cycle")
+        or not isinstance(supplied.get("strategy"), dict)
+        or supplied["strategy"].get("id") != record.get("strategy_id")
+    ):
+        return None
     matches = [
         row
-        for row in audit.get("context_retrieval_outcomes", [])
+        for row in supplied.get("context_retrieval_results", [])
         if isinstance(row, dict)
         and row.get("request_id") == result.get("request_id")
         and row.get("source_digest")
@@ -617,7 +640,12 @@ def ledger_history_requests(
     cycle: int,
 ) -> list[dict[str, Any]]:
     """Recover exact missing origins of open obligations, within existing limits."""
-    if record.get("research_context_version") != 3:
+    if record.get("research_context_version") != 3 or any(
+        row.get("kind") in {"historical_artifact", "historical_query", "peer_artifact"}
+        for row in requests
+    ):
+        # Explicit requests take precedence. The ledger is the bounded
+        # fallback when no role requested saved historical evidence.
         return []
     project, strategy, session = (
         record.get("project_id"),
@@ -634,7 +662,7 @@ def ledger_history_requests(
             break
         if (
             not isinstance(obligation, dict)
-            or obligation.get("status") not in {"blocked", "unresolved"}
+            or obligation.get("status") not in {"actionable", "blocked", "unresolved"}
             or obligation.get("source_artifact_availability")
             not in {
                 "pointer_only_original_not_supplied",
@@ -957,6 +985,7 @@ def select_requested_history(
     resolved: dict[int, tuple[str, tuple[int, dict[str, Any], str] | None]] = {}
     for index, request in enumerate(requests[:MAX_HISTORY_REQUESTS]):
         kind, target = request["kind"], request["target"]
+        bound = request.get("_bound_artifact_id")
         if kind == "historical_artifact":
             resolved[index] = (target, None)
         elif kind == "historical_query":
@@ -966,6 +995,7 @@ def select_requested_history(
                     (match[0], candidate_id, match)
                     for candidate_id, (_, candidate) in by_id.items()
                     if candidate_id not in ambiguous
+                    and (bound is None or bound == candidate_id)
                     and (
                         match := _history_query_span(
                             {key: candidate[key] for key in _HISTORY_FIELDS if key in candidate},
@@ -982,7 +1012,7 @@ def select_requested_history(
     results: list[dict[str, Any]] = []
     remaining = MAX_HISTORY_TOTAL_BYTES
     for index, request in enumerate(requests):
-        result = dict(request)
+        result = {key: value for key, value in request.items() if key != "_bound_artifact_id"}
         kind, target = request["kind"], request["target"]
         if index >= MAX_HISTORY_REQUESTS:
             result["status"] = "omitted_request_budget"
@@ -1028,10 +1058,14 @@ def select_requested_history(
                         result["representation"] = "bounded_saved_extract"
                     if query_span is not None:
                         span = existing.get("retrieval_span", query_span[1])
-                        if any(
-                            span.get(key) != query_span[1].get(key)
-                            for key in ("source_path", "start_character", "end_character", "sha256")
-                        ) or not _span_on_wire(existing, span):
+                        if (
+                            not isinstance(span, dict)
+                            or any(
+                                span.get(key) != query_span[1].get(key)
+                                for key in ("source_path", "start_character", "end_character", "sha256")
+                            )
+                            or not _span_on_wire(existing, span)
+                        ):
                             result["status"] = "omitted_result_budget"
                         else:
                             result["span"] = deepcopy(span)

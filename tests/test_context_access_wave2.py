@@ -231,6 +231,16 @@ def run() -> None:
     assert shared_outcomes[2]["span"] == span
     assert shared_outcomes[3]["span"] == span
     assert shared[0][1]["investigator_output"]["reasoning_steps"][0]["argument"] == extract
+    # A later query match cannot silently replace the source previously
+    # bound to this causal request on the Investigator wire.
+    competitor = {**history, "id": "earlier-sorting-competitor"}
+    _, bound_outcomes = select_requested_history(
+        [{**query, "_bound_artifact_id": "late"}],
+        [("own", competitor), ("own", history)],
+        unavailable_history=False,
+    )
+    assert bound_outcomes[0]["artifact_id"] == "late"
+    assert "_bound_artifact_id" not in bound_outcomes[0]
     supplied = {"prior_artifacts": [rows[0][1]], "context_retrieval_results": outcomes}
     reconcile_retrieval_results(supplied)
     assert outcomes[0]["status"] == "selected_for_dispatch"

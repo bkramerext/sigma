@@ -11390,6 +11390,20 @@ def _attach_requested_history(
             for category, row in candidates
             if category == "own" or row.get("id") not in approved
         ]
+    paired_bindings = {
+        request["request_id"]: binding
+        for request in requests
+        if (
+            binding := paired_investigator_binding(
+                record, request, decode_audit=_expand_role_input_audit
+            )
+        )
+        is not None
+    }
+    for request in requests:
+        binding = paired_bindings.get(request["request_id"])
+        if binding is not None and isinstance(binding.get("artifact_id"), str):
+            request["_bound_artifact_id"] = binding["artifact_id"]
     rows, results = select_requested_history(requests, candidates, unavailable_history=unavailable)
     # PURPLE owns the additive saved-passage service. Until its code is
     # integrated, report unavailable, rather than fabricating or fetching evidence.
@@ -11462,7 +11476,7 @@ def _attach_requested_history(
                     previous.setdefault(identifier, []).append(result)
     for result in results:
         earlier = list(previous.get(result["request_id"], []))
-        paired = paired_investigator_binding(record, result)
+        paired = paired_bindings.get(result["request_id"])
         if paired is not None:
             earlier.append(paired)
         if result.get("kind") == "peer_artifact":
@@ -14903,7 +14917,11 @@ def _restore_requested_peers(
         else:
             restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
         if restored is not None:
-            paired = paired_investigator_binding({**record, "strategy_id": strategy_id}, result)
+            paired = paired_investigator_binding(
+                {**record, "strategy_id": strategy_id},
+                result,
+                decode_audit=_expand_role_input_audit,
+            )
             if paired is not None and any(
                 paired.get(key) != result.get(key) for key in ("artifact_id", "source_digest")
             ):
