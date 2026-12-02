@@ -5073,7 +5073,8 @@ def _role_request_payload(
         payload["max_output_tokens"] = output_limit
     # The context JSON is encoded again in the actual request. Escaping,
     # instructions and the strict schema must fit the conservative guard.
-    body_bytes = len(_serialized_role_request(payload))
+    baseline_wire = _serialized_role_request(payload)
+    body_bytes = len(baseline_wire)
     limit = _agent_wire_guard_bytes(record)
     if enforce_limit and body_bytes > limit and "current_peer_access" in context:
         raise ResearchContextLimitError(
@@ -5095,7 +5096,7 @@ def _role_request_payload(
             if rq_bounded_admission.KEY in record:
                 raise ProjectError("Context optimization is not enabled for bounded research arms")
             _assert_safe_role_request(payload, credential_token)
-            baseline_digest = hashlib.sha256(_serialized_role_request(payload)).hexdigest()
+            baseline_digest = hashlib.sha256(baseline_wire).hexdigest()
             if optimization.version == 3 and not allow_sync_compression:
                 if precomputed is not None and precomputed[0] == baseline_digest:
                     prepared_text, measurement = precomputed[1], dict(precomputed[2])
@@ -5117,39 +5118,43 @@ def _role_request_payload(
                     model=str(record.get("model", "")),
                     measure=optimization_measurement is not None,
                 )
-            candidate = dict(payload)
-            if record.get("mode") == "chatgpt":
-                candidate["input"] = [{"role": "user", "content": prepared_text}]
-            else:
-                candidate["input"] = prepared_text
-            try:
-                _assert_compact_role_equivalence(payload, candidate, config=optimization)
-            except ProjectError:
-                # The original passed canonical evidence, byte and credential
-                # guards above. No reservation exists yet: keep those exact
-                # bytes and discard the failed optional representation.
-                measurement.update(
-                    status="fallback",
-                    fallback_reason="representation_verification_failed",
-                    final_bytes=len(input_text.encode("utf-8")),
-                    final_tokens=measurement["baseline_tokens"],
-                    saved_tokens=0 if measurement["baseline_tokens"] is not None else None,
-                    json_intermediate_bytes=len(input_text.encode("utf-8")),
-                    json_intermediate_tokens=measurement["baseline_tokens"],
-                    json_status="fallback" if optimization.compact_json else "disabled",
-                    toon_status="toon_verification_failed" if optimization.toon else "disabled",
-                    toon_blocks_selected=0,
-                )
-                if optimization.version == 3:
+            # A byte-identical input leaves every field of the already checked
+            # canonical payload untouched. Only changed representations need
+            # a second source-relative verification and credential scan.
+            if prepared_text != input_text:
+                candidate = dict(payload)
+                if record.get("mode") == "chatgpt":
+                    candidate["input"] = [{"role": "user", "content": prepared_text}]
+                else:
+                    candidate["input"] = prepared_text
+                try:
+                    _assert_compact_role_equivalence(payload, candidate, config=optimization)
+                except ProjectError:
+                    # The original passed canonical evidence, byte and credential
+                    # guards above. No reservation exists yet: keep those exact
+                    # bytes and discard the failed optional representation.
                     measurement.update(
-                        stages=[],
-                        stage_statuses=dict.fromkeys(
-                            ("structural", "headroom", "json"), "fallback"
-                        ),
+                        status="fallback",
+                        fallback_reason="representation_verification_failed",
+                        final_bytes=len(input_text.encode("utf-8")),
+                        final_tokens=measurement["baseline_tokens"],
+                        saved_tokens=0 if measurement["baseline_tokens"] is not None else None,
+                        json_intermediate_bytes=len(input_text.encode("utf-8")),
+                        json_intermediate_tokens=measurement["baseline_tokens"],
+                        json_status="fallback" if optimization.compact_json else "disabled",
+                        toon_status="toon_verification_failed" if optimization.toon else "disabled",
+                        toon_blocks_selected=0,
                     )
-            else:
-                _assert_safe_role_request(candidate, credential_token)
-                payload = candidate
+                    if optimization.version == 3:
+                        measurement.update(
+                            stages=[],
+                            stage_statuses=dict.fromkeys(
+                                ("structural", "headroom", "json"), "fallback"
+                            ),
+                        )
+                else:
+                    _assert_safe_role_request(candidate, credential_token)
+                    payload = candidate
             if optimization_measurement is not None:
                 if optimization.version == 3:
                     # Wall time is process-local, not a durable property of the
@@ -5163,7 +5168,11 @@ def _role_request_payload(
                         **measurement,
                         "baseline_request_sha256": baseline_digest,
                         "baseline_request_bytes": body_bytes,
-                        "final_request_bytes": len(_serialized_role_request(payload)),
+                        "final_request_bytes": (
+                            body_bytes
+                            if prepared_text == input_text
+                            else len(_serialized_role_request(payload))
+                        ),
                     }
                 )
     return payload
@@ -17118,7 +17127,9 @@ async def _portfolio_role_call(
             if _automatic_compression_enabled(preview):
                 try:
                     preview_branch = next(
-                        item for item in preview["strategy_runs"] if item["strategy_id"] == strategy_id
+                        item
+                        for item in preview["strategy_runs"]
+                        if item["strategy_id"] == strategy_id
                     )
                     preview_context, *_ = _portfolio_dispatch_context(
                         preview, preview_branch, role, cycle, strategy_id, arm_marker, tools

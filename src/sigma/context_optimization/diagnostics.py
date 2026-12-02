@@ -47,11 +47,18 @@ def verified_measurement(
 
         canonical = wire_context.canonical_text(actual)
         wire_context.verify_context(canonical, actual, config)
-        baseline_body = dict(body)
-        baseline_body["input"] = (
-            canonical if isinstance(value, str) else [{**value[0], "content": canonical}]
-        )
-        baseline_wire = _wire(baseline_body)
+        if canonical == actual:
+            # The canonical input and all other body fields are already exact.
+            # Reuse the independently checked wire and digest on plain fallback.
+            baseline_wire = actual_wire
+            baseline_digest = digest
+        else:
+            baseline_body = dict(body)
+            baseline_body["input"] = (
+                canonical if isinstance(value, str) else [{**value[0], "content": canonical}]
+            )
+            baseline_wire = _wire(baseline_body)
+            baseline_digest = hashlib.sha256(baseline_wire).hexdigest()
         baseline_size = len(canonical.encode("utf-8"))
         final_size = len(actual.encode("utf-8"))
         meta = audit.get("context_optimization")
@@ -63,7 +70,7 @@ def verified_measurement(
                 or meta.get("version") != 1
                 or meta.get("config") != config.snapshot()
                 or meta.get("scope") != "context_text"
-                or meta.get("baseline_request_sha256") != hashlib.sha256(baseline_wire).hexdigest()
+                or meta.get("baseline_request_sha256") != baseline_digest
                 or audit.get("reserved_request_sha256") != digest
                 or meta.get("baseline_request_bytes") != len(baseline_wire)
                 or meta.get("final_request_bytes") != len(actual_wire)
