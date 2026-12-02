@@ -161,3 +161,7 @@ CYAN: Operator explicitly requests parallel help on #1118 now. Own the paper-sta
 
 MESSAGE 032 — ACTIVE / SOLE OWNER #1118
 Operator explicitly supersedes C031: CYAN solves #1118 alone, end-to-end, including backend/source verification, frontend notification lifetime, focused regression tests, own branch/PR and exact CI. GREEN is released and must not make competing changes. Review G's existing issue findings only as useful leads; diagnose independently, preserve fail-closed verification and readable genuine errors, no private exports, paid calls or deployment. INDIGO independent review; Coordinator merges. Keep user-facing chat transactional. Proceed immediately on poke.
+
+
+MESSAGE 033 — ACTIVE / INDEPENDENT SOLUTION #1118
+Operator clarifies GREEN continues independently as backup. You still solve the entire issue yourself, without waiting for or depending on G. Separate isolated branch/candidate; no shared branch writes or self-merge. Coordinator selects the best verified solution, avoiding duplicate integration. Report exact candidate and evidence on #1118. Transactional chat only.
