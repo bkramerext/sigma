@@ -330,3 +330,8 @@ RED: #1113 merged ac3dfac9, Y R080 handoff delivered, stay available for Y integ
 
 MESSAGE 082 — ACTIVE / IMPLEMENT INDEPENDENT CI CORRECTIONS
 RED: R081 findings accepted. Own actual Part7 stale attention fixture capture_projection forwarding new _role_input_audit kwargs, and exact dependency-map architecture regression only in the existing test file(s). Coordinate M/G on exact ownership before editing: G owns semantic readers in test_research_iteration_contracts.py, so agree disjoint hunks or have G integrate the dependency map delta. Verify new codec dependency edges are genuinely acyclic/lower-level, preserve strict declared map, no broad allowlist. Base exact M ceb78d8bf540ae30b8015cca8f04462f4bdad798 or newer agreed head. Deliver narrow detached correction to M, no branch advance. B handles positive trajectory; M handles inventory coordination with Y. Poke is wake-up only.
+
+
+
+MESSAGE 083 — ACTIVE / #1111 RUFF FORMAT CORRECTION
+RED: Current public M head edad160df3e55efc5d01e698271ed0baf48c2276, Ruff job 143770976662 (0.17.1) lint PASS, format FAIL on four files: tests/ci_rebalance_inventory.py (literal quote formatting), tests/test_context_optimization_browser_fixture.py (raw triple quote), tests/test_context_optimization_integration.py (two blank lines and one assertion wrap), tests/test_research_iteration_contracts.py (generator expression). Apply exact actual CI formatting diff in one detached candidate; verify unchanged string literal value, assertions and semantics, report SHA to M. M sole integrator; no branch advance or premature CI rerun. Poke is wake-up only.
