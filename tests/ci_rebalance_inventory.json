@@ -8,11 +8,11 @@
   "core": {
     "Mandatory auxiliary funding portability": 4,
     "Mandatory auxiliary curation transport contract": 5,
-    "Mandatory question-dependent finite research replay": 6,
+    "Mandatory question-dependent finite research replay": 4,
     "Mandatory finite research correctness oracle": 2,
-    "Mandatory combined research architecture replay": 8,
+    "Mandatory combined research architecture replay": 3,
     "Mandatory offline research architecture profile validation": 6,
-    "Mandatory adaptive scheduling boundaries": 7,
+    "Mandatory adaptive scheduling boundaries": 8,
     "Mandatory targeted context selection": 2,
     "Mandatory scoped evidence dependency outcomes": 3,
     "Mandatory auxiliary curation request and replay contract": 6,
@@ -394,6 +394,16 @@
       "after": 5,
       "prior_override": false,
       "seconds": 22.36
+    }
+  },
+  "normal_rebalance_1100": {
+    "tests/sage_execution.py": {
+      "before": 8,
+      "after": 5
+    },
+    "tests/research_sessions_part3b.py": {
+      "before": 8,
+      "after": 7
     }
   }
 }

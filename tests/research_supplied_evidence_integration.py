@@ -40,6 +40,13 @@ async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
             return {
                 **source,
                 "status": "retrieved",
+                "retrieval_status": "retrieved",
+                "extraction_quality": {
+                    "state": "partial" if partial else "adequate",
+                    "reason": "known_incomplete_extract"
+                    if partial
+                    else "no_known_extraction_defect",
+                },
                 "excerpt": excerpt,
                 "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
                 "incomplete_extract": partial,
@@ -72,6 +79,11 @@ async def check_unavailable_sources_are_advisory(*, mixed: bool) -> None:
         assert stage["status"] == "completed"
         assert len(stage["failure_history"]) == (2 if mixed else 1)
         assert stage["failure_history"][0]["cause"] == "http_403"
+        readiness = stage["source_readiness"]
+        assert readiness["gap_count"] == (2 if mixed else 1)
+        assert readiness["ready_count"] == (1 if mixed else 0)
+        assert readiness["status"] == "advisory_gaps"
+        assert readiness["sources"][0]["acquisition_failure_reason"] == "http_403"
         warnings = [
             event for event in saved["events"] if event["kind"] == "source_material.source_failed"
         ]
@@ -593,17 +605,18 @@ def check_robust_link_retrieval() -> None:
             fetch.assert_called_once()
             sleep.assert_not_called()
 
-    with (
-        patch.object(
-            research_supplied_evidence,
-            "_fetch_url_once",
-            side_effect=[ValueError("http_503"), (pdf, "application/pdf", url)],
-        ) as fetch,
-        patch.object(research_supplied_evidence.time, "sleep") as sleep,
-    ):
-        assert research_supplied_evidence._fetch_url(url)[0] == pdf
-        assert fetch.call_count == 2
-        sleep.assert_called_once()
+    for reason in ("http_503", "incomplete_http_document"):
+        with (
+            patch.object(
+                research_supplied_evidence,
+                "_fetch_url_once",
+                side_effect=[ValueError(reason), (pdf, "application/pdf", url)],
+            ) as fetch,
+            patch.object(research_supplied_evidence.time, "sleep") as sleep,
+        ):
+            assert research_supplied_evidence._fetch_url(url)[0] == pdf
+            assert fetch.call_count == 2
+            sleep.assert_called_once()
 
     with (
         patch.object(
@@ -632,6 +645,20 @@ def check_robust_link_retrieval() -> None:
             assert str(exc) == "timed_out"
         else:
             raise AssertionError("Exhausted transient source failures were ignored")
+        assert fetch.call_count == 3
+        assert sleep.call_count == 2
+
+    with (
+        patch.object(
+            research_supplied_evidence,
+            "_fetch_url_once",
+            side_effect=ValueError("incomplete_http_document"),
+        ) as fetch,
+        patch.object(research_supplied_evidence.time, "sleep") as sleep,
+    ):
+        failed = research_supplied_evidence.read_link(url)
+        assert failed["status"] == "unavailable"
+        assert failed["reason"] == "incomplete_http_document"
         assert fetch.call_count == 3
         assert sleep.call_count == 2
 
