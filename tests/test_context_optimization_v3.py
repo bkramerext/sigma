@@ -200,9 +200,7 @@ class V3Tests(unittest.TestCase):
     def test_plain_measurement_cache_is_metadata_bound_and_isolated(self):
         original = example()
         config = OptimizationConfig.for_new_session()
-        _, meta = wire_context.prepare_input(
-            original, config, model="gpt-6.1-sol", measure=False
-        )
+        _, meta = wire_context.prepare_input(original, config, model="gpt-6.1-sol", measure=False)
         body = {"input": original}
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         digest = hashlib.sha256(raw).hexdigest()
