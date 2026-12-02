@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from sigma import project_types
-from sigma.context_optimization import OptimizationConfig
 from sigma.projects import ProjectError
 
 _FILENAME = ".sigma-global-research-settings.json"
@@ -62,7 +61,6 @@ def _defaults() -> dict[str, Any]:
         "ai_model": DEFAULT_MODEL,
         "reasoning_effort": "high",
         "show_advanced_outcome_details": False,
-        "context_optimization": OptimizationConfig().preferences(),
     }
 
 
@@ -125,17 +123,7 @@ def load_config() -> dict[str, Any]:
     if type(advanced) is not bool:
         raise ProjectError("Global Outcome display preference is invalid")
     settings["show_advanced_outcome_details"] = advanced
-    settings["context_optimization"] = _optimization_preferences(
-        raw.get("context_optimization", {})
-    )
     return settings
-
-
-def _optimization_preferences(value: Any) -> dict[str, bool]:
-    try:
-        return OptimizationConfig.from_preferences(value).preferences()
-    except ValueError as exc:
-        raise ProjectError("Invalid context optimization preferences") from exc
 
 
 def load() -> dict[str, Any]:
@@ -187,8 +175,6 @@ def save_config(raw: dict[str, Any], *, flat_limits: bool = False) -> dict[str, 
         if type(raw["show_advanced_outcome_details"]) is not bool:
             raise ProjectError("Outcome preference must be a boolean")
         current["show_advanced_outcome_details"] = raw["show_advanced_outcome_details"]
-    if "context_optimization" in raw:
-        current["context_optimization"] = _optimization_preferences(raw["context_optimization"])
     target = _path()
     # The user-facing settings file has one canonical protocol setting. The
     # old internal limits shape is reconstructed only for historical callers.
