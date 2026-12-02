@@ -10,7 +10,7 @@ import hashlib
 import json
 from typing import Any
 
-from sigma.context_optimization import OptimizationConfig, wire_context
+from sigma.context_optimization import OptimizationConfig, pipeline, wire_context
 from sigma.context_optimization.tokenization import PROXY_IDENTITY
 
 
@@ -82,6 +82,11 @@ def verified_measurement(
             status = "disabled"
         else:
             return None
+
+        if config.version == 3:
+            return _v3_measurement(
+                canonical, actual, meta, status, len(baseline_wire), len(actual_wire),
+            )
 
         baseline_tokens = final_tokens = saved_tokens = None
         json_tokens = toon_tokens = None
@@ -156,6 +161,112 @@ def verified_measurement(
         return None
 
 
+def _v3_measurement(
+    original: str, actual: str, meta: Any, status: str,
+    baseline_request_bytes: int, final_request_bytes: int,
+) -> dict[str, Any]:
+    stage_names = ("structural", "headroom", "json")
+    baseline_size = len(original.encode("utf-8"))
+    final_size = len(actual.encode("utf-8"))
+    result: dict[str, Any] = {
+        "status": status,
+        "baseline_context_bytes": baseline_size,
+        "final_context_bytes": final_size,
+        "saved_context_bytes": baseline_size - final_size,
+        "baseline_request_bytes": baseline_request_bytes,
+        "final_request_bytes": final_request_bytes,
+        "saved_request_bytes": baseline_request_bytes - final_request_bytes,
+        "baseline_tokens": None, "final_tokens": None, "saved_tokens": None,
+        "tokenizer_status": "unavailable",
+        "stages": [],
+        "stage_statuses": dict.fromkeys(stage_names, "disabled"),
+        "stage_accounting_verified": False,
+    }
+    if not isinstance(meta, dict):
+        return result
+    wires = pipeline.stage_wires(original, actual)
+    claimed = meta.get("stages")
+    statuses = meta.get("stage_statuses")
+    if (
+        type(claimed) is not list or len(claimed) != len(wires)
+        or type(statuses) is not dict or set(statuses) != set(stage_names)
+        or any(value not in (
+            "applied", "unchanged", "fallback", "not_attempted", "no_net_savings",
+            "tokenizer_unavailable", "input_limit",
+        ) for value in statuses.values())
+        or {name for name, _ in wires} != {
+            name for name, value in statuses.items() if value == "applied"
+        }
+    ):
+        return result
+    previous_bytes = baseline_size
+    previous_tokens = meta.get("baseline_tokens")
+    valid_tokens = type(previous_tokens) is int and previous_tokens >= 0
+    token_start = previous_tokens
+    stages = []
+    for (name, wire), row in zip(wires, claimed, strict=True):
+        after_bytes = len(wire.encode("utf-8"))
+        if (
+            type(row) is not dict or row.get("name") != name
+            or row.get("before_bytes") != previous_bytes
+            or row.get("after_bytes") != after_bytes or after_bytes > previous_bytes
+        ):
+            return result
+        after_tokens = row.get("after_tokens")
+        if (
+            not valid_tokens or row.get("before_tokens") != previous_tokens
+            or type(after_tokens) is not int or not 0 <= after_tokens < previous_tokens
+        ):
+            valid_tokens = False
+        stages.append({
+            "name": name, "saved_bytes": previous_bytes - after_bytes,
+            "saved_tokens": previous_tokens - after_tokens if valid_tokens else None,
+        })
+        previous_bytes = after_bytes
+        previous_tokens = after_tokens
+    if previous_bytes != final_size:
+        return result
+    result.update(stages=stages, stage_statuses=dict(statuses), stage_accounting_verified=True)
+    if (
+        valid_tokens and meta.get("tokenizer") == PROXY_IDENTITY
+        and meta.get("final_tokens") == previous_tokens
+        and meta.get("saved_tokens") == token_start - previous_tokens
+    ):
+        result.update(
+            baseline_tokens=token_start, final_tokens=previous_tokens,
+            saved_tokens=token_start - previous_tokens,
+            tokenizer_status="local_o200k_base_proxy",
+        )
+    else:
+        for row in stages:
+            row["saved_tokens"] = None
+    return result
+
+
+def _summarize_v3_stages(measured: list[dict[str, Any]]) -> dict[str, Any]:
+    valid = [item for item in measured if item["stage_accounting_verified"]]
+    token_rows = [item for item in valid if item["saved_tokens"] is not None]
+    return {
+        "stage_measured_attempts": len(valid),
+        "stages": {
+            name: {
+                "applied_attempts": sum(
+                    item["stage_statuses"].get(name) == "applied" for item in valid
+                ),
+                "saved_bytes": sum(
+                    stage["saved_bytes"] for item in valid for stage in item["stages"]
+                    if stage["name"] == name
+                ) if valid else None,
+                "saved_tokens": sum(
+                    stage["saved_tokens"] for item in token_rows for stage in item["stages"]
+                    if stage["name"] == name
+                ) if token_rows else None,
+            }
+            for name in ("structural", "headroom", "json")
+        },
+    }
+
+
 def summarize(
     config: OptimizationConfig, entries: list[dict[str, Any]], *, complete: bool
 ) -> dict[str, Any]:
@@ -167,7 +278,7 @@ def summarize(
     baseline = sum(item["baseline_context_bytes"] for item in measured)
     final = sum(item["final_context_bytes"] for item in measured)
     token_rows = [item for item in measured if item["saved_tokens"] is not None]
-    stage_rows = [item for item in measured if item["json_stage_saved_bytes"] is not None]
+    stage_rows = [item for item in measured if item.get("json_stage_saved_bytes") is not None]
     token_baseline = sum(item["baseline_tokens"] for item in token_rows)
     token_final = sum(item["final_tokens"] for item in token_rows)
     return {
@@ -187,6 +298,7 @@ def summarize(
         ),
         "applied_attempts": sum(item["status"] == "applied" for item in measured),
         "fallback_attempts": sum(item["status"] == "fallback" for item in measured),
+        **(_summarize_v3_stages(measured) if config.version == 3 else {
         "stage_measured_attempts": len(stage_rows),
         "json_stage_saved_bytes": (
             sum(item["json_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
@@ -195,6 +307,7 @@ def summarize(
             sum(item["toon_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
         ),
         "toon_applied_attempts": sum(item["toon_status"] == "toon_applied" for item in measured),
+        }),
         "token_measured_attempts": len(token_rows),
         "estimated_baseline_context_tokens": token_baseline if token_rows else None,
         "estimated_final_context_tokens": token_final if token_rows else None,
