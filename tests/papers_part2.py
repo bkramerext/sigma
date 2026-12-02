@@ -3218,6 +3218,7 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
 
 def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
     import hashlib
+    from unittest import TestCase
 
     from sigma import editorial_guide, paper_writing_sources, research_method_sources
     from sigma import publication_reference_compiler as compiler
@@ -3504,19 +3505,26 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     oversized_digest, "fast-fixture", "b" * 64, config["model"], "high"
                 )
                 denied_state.update(copy.deepcopy(guidance_state))
-                try:
-                    await papers._generate_long_draft(
-                        oversized,
-                        binding,
-                        config,
-                        denied_state,
-                        lambda _state: None,
-                        structured_fast_path=True,
-                    )
-                except ProjectError as exc:
-                    assert "exceeds" in str(exc)
-                else:
-                    raise AssertionError("Oversized commission was dispatched")
+                # Each intentional preflight failure emits one warning.
+                # Assert it locally instead of loosening the suite-wide fault budget.
+                with TestCase().assertLogs("sigma.lifecycle", level="WARNING") as rejection:
+                    try:
+                        await papers._generate_long_draft(
+                            oversized,
+                            binding,
+                            config,
+                            denied_state,
+                            lambda _state: None,
+                            structured_fast_path=True,
+                        )
+                    except ProjectError as exc:
+                        assert "exceeds" in str(exc)
+                    else:
+                        raise AssertionError("Oversized commission was dispatched")
+                assert len(rejection.records) == 1
+                assert rejection.records[0].getMessage().startswith(
+                    "paper.section_failed project_id=unknown section=1 error_type=ProjectError "
+                )
                 assert denied_state.get("provider_calls_total", 0) == 0
                 before_denial = len(seen)
                 denied = True

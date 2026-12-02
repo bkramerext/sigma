@@ -479,10 +479,9 @@ def validate_receipt(
         if record is not None:
             if facts.get("snapshot_sha256") != record.get("snapshot_sha256"):
                 return False
-            if (
-                isinstance(record.get("snapshot"), Mapping)
-                and facts.get("commissioned_intent") != commissioned_intent(record)
-            ):
+            if isinstance(record.get("snapshot"), Mapping) and facts.get(
+                "commissioned_intent"
+            ) != commissioned_intent(record):
                 return False
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return False
