@@ -35,6 +35,7 @@ def main_part1() -> None:
     test_review_proofreader_accepts_safe_patch_but_rejects_mutation()
     test_review_fallback_question_and_tex_safety()
     test_publication_preserves_failed_final_skeptic_as_research_limitation()
+    test_reader_boundaries_prioritize_current_and_respect_saved_dispositions()
     test_review_fallback_rejects_process_text_as_claim()
     test_tex_proofreading_preserves_science_and_checkpoints_provider_work()
     test_tex_proofreader_three_passes_with_early_convergence()

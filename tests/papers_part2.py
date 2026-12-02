@@ -3161,9 +3161,7 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         for item in papers._intent_coverage_warnings(ambiguous_draft, project)
     )
     overflow = generated.model_copy(update={"intent_coverage": [tiny] * 48})
-    assert any(
-        "48-item" in item for item in papers._intent_coverage_warnings(overflow, project)
-    )
+    assert any("48-item" in item for item in papers._intent_coverage_warnings(overflow, project))
     invalid = coverage[0].model_copy(update={"excerpt": "Invented commissioning question."})
     broken = generated.model_copy(update={"intent_coverage": [invalid, *coverage[1:]]})
     warnings = papers._intent_coverage_warnings(broken, project)
@@ -3228,7 +3226,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
     ]
     real_client = httpx.AsyncClient
 
-    for domain, deliverable, marker in cases:
+    def check_case(domain: str, deliverable: str, marker: str) -> None:
         package, plan = fast_package(section_count=1)
         project = package["sources"][0]["data"]
         project.update(
@@ -3321,6 +3319,9 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         assert calls == 2 and batches == 0
         assert short_result.intent_coverage == long_result.intent_coverage == [coverage]
         assert papers._intent_coverage_warnings(long_result, project)
+
+    for domain, deliverable, marker in cases:
+        check_case(domain, deliverable, marker)
 
     # A legal character count can exceed the byte bound when encoded.
     # Reject explicitly before making a provider request; never cut off intent.
@@ -5088,6 +5089,85 @@ def test_publication_preserves_failed_final_skeptic_as_research_limitation() -> 
     assert "Author limitation 11." in tex
     assert "planned adversarial review was incomplete" in tex
     assert "call 18" not in tex
+
+
+def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:
+    from sigma import editorial_guide, research_sessions
+
+    old = "Prove that the preliminary identity holds."
+    critical = "Prove that the boundary case holds for every permitted parameter."
+    negative = "No increase was measured at 20 degrees under the untreated condition."
+    session_id = "fixture-session"
+    project_id = "fixture-project"
+
+    def artifact(identifier, day, **fields):
+        return {
+            "id": f"artifact:{session_id}:{identifier}",
+            "kind": "artifact",
+            "data": {
+                "id": identifier,
+                "session_id": session_id,
+                "project_id": project_id,
+                "strategy_id": "fixture-strategy",
+                "created_at": f"2026-01-{day:02d}T00:00:00+00:00",
+                **fields,
+            },
+        }
+
+    sources = [
+        artifact("old", 1, open_obligations=[old]),
+        artifact(
+            "closure",
+            2,
+            obligation_dispositions=[
+                {
+                    "text": old,
+                    "status": "addressed",
+                    "basis_artifact_ids": ["old"],
+                    "basis_step_ids": [],
+                    "rationale": "The exact archived argument supplied the missing step.",
+                }
+            ],
+        ),
+        artifact("early", 3, limitations=[f"Historical caveat {i}." for i in range(30)]),
+        artifact("negative", 4, negative_findings=[negative]),
+        artifact(
+            "critical",
+            5,
+            open_obligations=[critical],
+            objective_review={
+                "obligation_impacts": [
+                    {
+                        "text": critical,
+                        "impact": "objective_blocking",
+                        "rationale": "The universal claim depends on this case.",
+                    }
+                ]
+            },
+        ),
+    ]
+    package = {
+        "project_id": project_id,
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    # Exercise the native lifecycle projection. Only its independent
+    # accepted-wire basis verification seam is controlled in this fixture.
+    with patch.object(
+        research_sessions, "_accepted_obligation_basis", return_value="accepted_exact_wire"
+    ):
+        boundaries = papers._reader_research_boundaries(draft(), package)
+    assert any(critical in item and "objective-blocking" in item for item in boundaries[:2])
+    assert not any(old in item for item in boundaries)
+    assert any(negative in item and "recorded conditions" in item for item in boundaries)
+    assert any("current status not established" in item for item in boundaries)
+    assert "not included" in boundaries[-1]
+    # Without accepted wire, closure is merely reported, not a reason to
+    # suppress the observation.
+    unverified = papers._reader_research_boundaries(draft(), package)
+    assert any(old in item and "lacks accepted verification" in item for item in unverified)
+    tex = papers._tex(draft(), [], "a" * 64, reader_research_boundaries=boundaries)
+    assert critical in tex and negative in tex and old not in tex
 
 
 def test_review_fallback_question_and_tex_safety() -> None:

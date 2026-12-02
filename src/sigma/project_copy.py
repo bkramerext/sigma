@@ -74,9 +74,7 @@ def _rewrite(value: Any, substitutions: dict[str, str]) -> Any:
     return value
 
 
-def _preserve_editorial_guide_lineage(
-    original: dict[str, Any], rebased: dict[str, Any]
-) -> None:
+def _preserve_editorial_guide_lineage(original: dict[str, Any], rebased: dict[str, Any]) -> None:
     """Keep trusted guide bytes fixed and rebind the verified legacy parent digest."""
     if "editorial_guide" not in original:
         return

@@ -277,9 +277,7 @@ class SavedPaperRewindTests(TestCase):
         ]
         self.assertTrue(derived)
         for package in derived:
-            self.assertEqual(
-                package["editorial_guide"], original["snapshot"]["editorial_guide"]
-            )
+            self.assertEqual(package["editorial_guide"], original["snapshot"]["editorial_guide"])
 
     def test_validation_restart_rechecks_draft_without_ai_dispatch(self) -> None:
         with papers.paper_run_scope(uuid4().hex):

@@ -5861,7 +5861,9 @@ def _intent_coverage_warnings(
                 "unmapped; review those exact original spans for material requests."
             )
     if len(paper.intent_coverage) == 48:
-        warnings.append("Author intent mapping reached its 48-item bound; review for omitted requests.")
+        warnings.append(
+            "Author intent mapping reached its 48-item bound; review for omitted requests."
+        )
     return warnings
 
 
@@ -6153,27 +6155,50 @@ def _annotate_research_completion(draft: PaperDraft, package: dict[str, Any]) ->
     return draft.model_copy(update=updated)
 
 
-def _reader_research_boundaries(
-    draft: PaperDraft, package: dict[str, Any]
-) -> list[str]:
-    """Retain omitted saved caveats as attributed, not newly established, facts.
+def _frozen_boundary_ledger(package: dict[str, Any]) -> dict[str, Any]:
+    """Reuse the existing passive lifecycle projection, using only frozen inputs."""
+    from sigma import research_sessions
 
-    Existing author prose is not altered. Exact duplicates are suppressed;
-    semantic equivalence and current relevance require editorial review.
+    sessions = []
+    artifacts = []
+    for source in package["sources"]:
+        data = source.get("data")
+        if not isinstance(data, dict):
+            continue
+        if source["kind"] == "session":
+            sessions.append(data)
+        elif source["kind"] == "artifact" and isinstance(data.get("id"), str):
+            artifact = dict(data)
+            artifact.setdefault("session_id", source["id"].split(":")[1])
+            artifact.setdefault("project_id", package.get("project_id"))
+            artifacts.append(artifact)
+    return research_sessions.obligation_ledger_view(
+        artifacts, accepted_steps=research_sessions._session_obligation_steps(sessions)
+    )
+
+
+def _reader_research_boundaries(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
+    """Select material boundaries without reviving resolved historical notes.
+
+    The ledger's exact identities and accepted dispositions govern current
+    status. Without a matching lifecycle record, a saved note is historical,
+    not a current limitation. Priority is advisory, not a scientific judgment.
     """
+    from sigma import obligation_lifecycle
+
     if "editorial_guide" not in package:
         return []
     notes = _research_completion_limitations(package, all_sessions=True)
     boundaries: list[str] = []
     if any("required evidence was unavailable" in note for note in notes):
         boundaries.append(
-            "Some proposed research directions remain unresolved because required "
-            "evidence was unavailable."
+            "Some earlier research directions were deferred because required evidence "
+            "was unavailable at that time; their present status is not inferred from this history."
         )
     if any("incomplete review" in note for note in notes):
         boundaries.append(
-            "The planned adversarial review was incomplete; surviving findings "
-            "must not be treated as having undergone the full planned review."
+            "The planned adversarial review was incomplete in at least one saved session; "
+            "its findings must not be treated as having undergone the full planned review."
         )
     narrative = [
         draft.abstract,
@@ -6187,43 +6212,107 @@ def _reader_research_boundaries(
     seen = {" ".join(text.split()) for text in narrative}
     boundaries = [text for text in boundaries if " ".join(text.split()) not in seen]
     labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
-    records = _research_integrity_records(package)
-    keys = {
-        "limitations",
-        "caveats",
+    source_data = {source["id"]: source["data"] for source in package["sources"]}
+    cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    ledger = _frozen_boundary_ledger(package)
+    matches: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in ledger["obligations"]:
+        for observation in row.get("original_observations", []):
+            artifact_id = observation.get("artifact_id")
+            text = observation.get("text")
+            if isinstance(artifact_id, str) and isinstance(text, str):
+                key = (artifact_id, " ".join(text.split()))
+                candidates = matches.setdefault(key, [])
+                if row not in candidates:
+                    candidates.append(row)
+    obligation_keys = {
         "open_obligations",
         "proof_obligations",
         "remaining_obligations",
-        "negative_findings",
-        "contradictory_findings",
         "unresolved_objections",
     }
-    omitted = 0
-    for record in records:
-        if record["field"].rsplit("/", 1)[-1] not in keys:
+    finding_keys = {"negative_findings", "contradictory_findings"}
+    keys = obligation_keys | finding_keys | {"limitations", "caveats"}
+    ranked: list[tuple[int, int, str, str]] = []
+    known: set[tuple[str, str]] = set()
+    excluded = 0
+    for record in _research_integrity_records(package):
+        key = record["field"].rsplit("/", 1)[-1]
+        if key not in keys:
             continue
         values = record["content"]
         if isinstance(values, str):
             values = [values]
         if not isinstance(values, list):
             continue
+        ref = record["source_ref"]
+        data = source_data.get(ref, {})
+        data = data if isinstance(data, dict) else {}
+        artifact_id = data.get("id")
+        retracted = bool(data.get("retracted_by_artifact_ids")) or (
+            data.get("coordinator_decision") == "stop_retracted_claim"
+        )
         for text in values:
             if not isinstance(text, str):
                 continue
             normalized = " ".join(text.split())
             if not normalized or normalized in seen:
                 continue
-            seen.add(normalized)
-            if len(boundaries) >= 24 or len(normalized) > 1200:
-                omitted += 1
+            rows = (
+                matches.get((artifact_id, normalized), []) if isinstance(artifact_id, str) else []
+            )
+            row = rows[0] if len(rows) == 1 else {}
+            state = row.get("status")
+            importance = row.get("importance")
+            level = importance.get("level") if isinstance(importance, dict) else None
+            identity = (str(row.get("obligation_id") or ref), normalized)
+            if identity in known:
                 continue
-            label = labels.get(record["source_ref"], "Saved research")
-            boundaries.append(f"{label} recorded: {normalized}")
+            known.add(identity)
+            if (
+                state in obligation_lifecycle.CLOSED_STATES
+                and row.get("justification_status") == "accepted_exact_wire"
+            ):
+                # The authoritative projection has an accepted, scoped closure.
+                # It is preserved in the archive, not promoted to current uncertainty.
+                continue
+            if retracted:
+                excluded += 1
+                continue
+            label = labels.get(ref, "Saved research")
+            if state in obligation_lifecycle.OPEN_STATES and key in obligation_keys:
+                rank = 0 if level == "objective_blocking" else 1
+                if level == "nonblocking_followup":
+                    rank = 4
+                qualifier = "recorded as objective-blocking" if rank == 0 else "recorded as open"
+                if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+                    qualifier = "reported closure lacks accepted verification"
+                sentence = f"{label}: {qualifier}. {normalized}"
+            elif key in finding_keys:
+                rank = 2 if ref in cited else 3
+                sentence = (
+                    f"{label} reported a negative or conflicting finding within its "
+                    f"recorded conditions: {normalized}"
+                )
+            else:
+                rank = 3 if ref in cited else 5
+                sentence = (
+                    f"{label} previously recorded (current status not established): {normalized}"
+                )
+            ranked.append((rank, -len(ranked), normalized, sentence))
+    # Explicit objective blockers outrank generic or historical caveats,
+    # independently of source order. Within a rank, prefer later saved entries.
+    omitted = excluded
+    for _, _, normalized, sentence in sorted(ranked):
+        if len(boundaries) >= 24 or len(normalized) > 1200:
+            omitted += 1
+            continue
+        boundaries.append(sentence)
     if omitted:
         boundaries.append(
-            f"{omitted} additional distinct saved caveat(s), negative findings or unresolved "
-            "questions exceed this bounded presentation; their resolution is not established. "
-            "Review the complete archived evidence before relying on affected conclusions."
+            f"{omitted} additional historical, retracted or unresolved records are not "
+            "included in this bounded presentation. Their current relevance or resolution "
+            "is not inferred; consult the frozen evidence and obligation history."
         )
     return boundaries
 
