@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createElement, useCallback, useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from 'react';
 import DialogDismissButton from './DialogDismissButton';
 import ProjectTypesDialog, { type ProjectTypeRecord, type ProjectTypesSaveState } from './ProjectTypesDialog';
 import RenderedMarkdown from './RenderedMarkdown';
@@ -17,7 +17,7 @@ type LimitSettings = {
   output_tokens_per_call: number;
   maximum_estimated_cost_usd: number | null;
   maximum_input_tokens_per_session: number | null;
-  max_concurrent_sessions: number | string;
+  max_concurrent_sessions: number;
 };
 type ResearchConfig = {
   limits: LimitSettings;
@@ -80,6 +80,36 @@ async function putJson(url: string, payload: unknown): Promise<any> {
 }
 const textValue = (value: number | null | undefined) => value == null ? '' : String(value);
 
+// An input's in-progress text is never part of the settings payload. A
+// complete, valid value commits on blur/Enter; a bad edit simply disappears.
+// Optional ceilings explicitly use an empty value to mean Unlimited.
+type QuietNumberProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'onBlur'> & {
+  value: number | null;
+  onCommit: (value: number | null) => void;
+  allowUnlimited?: boolean;
+};
+function QuietNumberInput({ value, onCommit, allowUnlimited = false, ...props }: QuietNumberProps) {
+  const [draft, setDraft] = useState<{ text: string; badInput: boolean } | null>(null);
+  return <input {...props} type="number" value={draft?.text ?? textValue(value)}
+    onChange={event => setDraft({
+      text: event.currentTarget.value,
+      badInput: event.currentTarget.validity.badInput,
+    })}
+    onBlur={event => {
+      const input = event.currentTarget;
+      // Some browsers expose malformed number text as an empty string. Do
+      // not mistake that for an explicit request to remove a safety ceiling.
+      if (draft !== null && !draft.badInput && !input.validity.badInput) {
+        if (draft.text === '' && allowUnlimited) onCommit(null);
+        else if (draft.text !== '' && input.validity.valid && Number.isFinite(Number(draft.text))) onCommit(Number(draft.text));
+      }
+      setDraft(null);
+    }}
+    onKeyDown={event => {
+      if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+    }}/>;
+}
+
 /** Render persisted project-type icon definitions exactly as New Project does. */
 function ProjectTypeIcon({ item }: { item: ProjectTypeRecord }) {
   if (item.icon.kind === 'data' && item.icon.data_uri) {
@@ -103,7 +133,6 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<Tab>(initialSettingsTab);
   const [config, setConfig] = useState<ResearchConfig | null>(null);
-  const [turnDraft, setTurnDraft] = useState('');
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelsUnavailable, setModelsUnavailable] = useState(false);
   const [durationUnit, setDurationUnit] = useState<DurationUnit>('minutes');
@@ -129,6 +158,8 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
   const [scratchpadError, setScratchpadError] = useState('');
   const savedScratchpad = useRef<ScratchpadEntry[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [closeRequested, setCloseRequested] = useState(false);
+  const closing = useRef(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [typesSaveState, setTypesSaveState] = useState<ProjectTypesSaveState>({ dirty: false, valid: false, busy: false });
@@ -158,7 +189,6 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
         if (controller.signal.aborted) return;
         savedConfigSnapshot.current = JSON.stringify(research);
         setConfig(research);
-        setTurnDraft(String(research.default_turn_limit));
         const minutes = research.limits.session_duration_minutes;
         setDurationUnit(minutes === null ? 'unlimited'
           : minutes % 1440 === 0 ? 'days' : minutes % 60 === 0 ? 'hours' : 'minutes');
@@ -210,9 +240,16 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
       .catch(cause => { if (!controller.signal.aborted) setEthosError(String(cause)); });
     return () => { controller.abort(); element?.removeEventListener("cancel", preventCancel); };
   }, []);
-  const setLimit = (key: keyof LimitSettings, value: number | string | null) => {
+  const setLimit = (key: keyof LimitSettings, value: number | null) => {
     setError(''); setSaved(false);
-    setConfig(current => current ? { ...current, limits: { ...current.limits, [key]: value } } : current);
+    setConfig(current => {
+      if (!current) return current;
+      const limits = { ...current.limits, [key]: value };
+      // A finite input-token ceiling requires a finite cost ceiling. Reject
+      // either edit that would break this backend invariant, not the whole save.
+      if (limits.maximum_input_tokens_per_session !== null && limits.maximum_estimated_cost_usd === null) return current;
+      return { ...current, limits };
+    });
   };
   const setResearch = (patch: Partial<ResearchConfig>) => {
     setError(''); setSaved(false);
@@ -221,60 +258,32 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
   const setPref = (patch: Partial<Preference>) => { setError(''); setSaved(false); setPrefs(current => ({ ...current, ...patch })); };
   const selectedModel = models.find(item => item.id === config?.ai_model);
   const modelEfforts = selectedModel?.efforts ?? [];
-  const modelPairValid = !selectedModel || modelEfforts.includes(config?.reasoning_effort ?? '');
   const hasConfigChanges = loaded && !!config && savedConfigSnapshot.current !== JSON.stringify(config);
   const hasPrefChanges = prefsLoaded && savedPrefsSnapshot.current !== JSON.stringify(prefs);
   const hasOtherChanges = hasConfigChanges || hasPrefChanges;
-  const hasChanges = typesSaveState.dirty || hasOtherChanges;
   const scratchpadChanged = scratchpadLoaded && JSON.stringify(scratchpad) !== JSON.stringify(savedScratchpad.current);
-  const validTurns = /^\d+$/.test(turnDraft) && Number(turnDraft) >= 1 && Number(turnDraft) <= 1200;
-  const validLimits = validTurns && !!config && (['output_tokens_per_call', 'max_concurrent_sessions'] as const)
-    .every(field => Number.isInteger(Number(config.limits[field])) && Number(config.limits[field]) >= 1 && String(config.limits[field]).trim() !== '')
-    && (['session_duration_minutes', 'maximum_input_tokens_per_session'] as const)
-      .every(field => config.limits[field] == null || (Number.isFinite(Number(config.limits[field])) && Number(config.limits[field]) > 0 && String(config.limits[field]).trim() !== ''))
-    && (config.limits.maximum_estimated_cost_usd == null ||
-      (Number.isFinite(Number(config.limits.maximum_estimated_cost_usd)) && Number(config.limits.maximum_estimated_cost_usd) > 0 &&
-      String(config.limits.maximum_estimated_cost_usd).trim() !== ''));
-  // Project Types can be saved independently if another preferences endpoint
-  // is unavailable: never strand changes behind an unrelated Settings fetch.
-  const canSave = hasChanges && !busy && !typesSaveState.busy && !ethosBusy &&
-    (!typesSaveState.dirty || typesSaveState.valid) &&
-    (!hasOtherChanges || (loaded && validLimits && modelPairValid));
+  // An incomplete Project Types transaction must not block other settings.
+  const typesCanSave = typesSaveState.dirty && typesSaveState.valid;
+  const canSave = (typesCanSave || hasOtherChanges) && !busy && !typesSaveState.busy && !ethosBusy;
   async function save(): Promise<boolean> {
     if (!canSave) return false;
     setBusy(true); setError(''); setSaved(false);
     const completed: string[] = [];
     try {
-      if (typesSaveState.dirty) {
+      let typesFailed = false;
+      if (typesCanSave) {
         const didSave = await typesSaveRef.current?.();
-        if (!didSave) return false;
-        completed.push('Project Types');
+        if (didSave) completed.push('Project Types');
+        else typesFailed = true;
       }
       if (!hasOtherChanges) {
+        if (typesFailed) { setError('Project Types could not be saved.'); return false; }
         setSaved(true);
         return true;
       }
-      if (!config) return false;
-      if (hasConfigChanges) {
-        const limits = { ...config.limits };
-        const whole = ['output_tokens_per_call', 'max_concurrent_sessions'] as const;
-        for (const field of whole) {
-          const value = Number(limits[field]);
-          if (!Number.isInteger(value) || value < 1) {
-            setError('Enter positive whole numbers for research limits.');
-            setTab('limits');
-            return false;
-          }
-          (limits as any)[field] = value;
-        }
-        for (const field of ['session_duration_minutes', 'maximum_input_tokens_per_session'] as const) {
-          const raw = limits[field] as number | string | null;
-          (limits as any)[field] = raw === '' || raw === null ? null : Number(raw);
-        }
-        const cost = limits.maximum_estimated_cost_usd as number | string | null;
-        limits.maximum_estimated_cost_usd = cost === '' || cost == null ? null : Number(cost);
+      if (hasConfigChanges && config) {
         const next = await putJson('/api/user-preferences/research-settings', {
-          limits, default_turn_limit: config.default_turn_limit,
+          limits: config.limits, default_turn_limit: config.default_turn_limit,
           ai_model: config.ai_model, reasoning_effort: config.reasoning_effort,
           show_advanced_outcome_details: config.show_advanced_outcome_details,
         }) as ResearchConfig;
@@ -307,9 +316,10 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
         }
         savedPrefsSnapshot.current = JSON.stringify(prefs);
       }
-      setSaved(true);
+      setSaved(!typesFailed);
       window.dispatchEvent(new Event('sigma-global-settings-saved'));
-      return true;
+      if (typesFailed) setError('Project Types could not be saved. Other settings were saved.');
+      return !typesFailed;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       // Never claim atomicity across independent settings endpoints. The
@@ -323,10 +333,10 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
   }
   // Commit validated changes automatically, including embedded Project Types.
   useEffect(() => {
-    if (!canSave || !loaded || error) return;
+    if (!canSave || closeRequested || error) return;
     const handle = window.setTimeout(() => { void save(); }, 650);
     return () => window.clearTimeout(handle);
-  }, [canSave, loaded, config, prefs, typesSaveState, error]);
+  }, [canSave, closeRequested, config, prefs, typesSaveState, error]);
   async function saveScratchpad(): Promise<boolean> {
     if (!scratchpadLoaded || scratchpadBusy || savedScratchpad.current === null) return false;
     setScratchpadBusy(true);
@@ -343,10 +353,10 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
     } finally { setScratchpadBusy(false); }
   }
   useEffect(() => {
-    if (!scratchpadChanged || scratchpadBusy || scratchpadError) return;
+    if (!scratchpadChanged || scratchpadBusy || scratchpadError || closeRequested) return;
     const timer = window.setTimeout(() => { void saveScratchpad(); }, 650);
     return () => window.clearTimeout(timer);
-  }, [scratchpad, scratchpadChanged, scratchpadBusy, scratchpadError]);
+  }, [scratchpad, scratchpadChanged, scratchpadBusy, scratchpadError, closeRequested]);
   async function saveEthos(markdown: string | null) {
     if (ethosBusy) return;
     setEthosBusy(true); setEthosError('');
@@ -360,17 +370,23 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
     } finally { setEthosBusy(false); }
   }
   const changeTab = (next: Tab) => { setTab(next); setError(''); };
-  // Close flushes the last valid change; it never rolls back a saved setting.
-  const cancelAndClose = async () => {
-    if (busy || typesSaveState.busy || ethosBusy || scratchpadBusy) return;
-    if (scratchpadChanged && !await saveScratchpad()) return;
-    if (hasChanges) {
-      if (!canSave) { setError('Finish or correct the current setting before closing.'); return; }
-      if (await save()) onClose();
-      return;
-    }
-    onClose();
+  // Blur first (including Escape), then flush from the next render so a
+  // newly committed valid value cannot be lost to a stale event closure.
+  const cancelAndClose = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && dialog.current?.contains(active)) active.blur();
+    setCloseRequested(true);
   };
+  useEffect(() => {
+    if (!closeRequested || closing.current || busy || typesSaveState.busy || ethosBusy || scratchpadBusy) return;
+    closing.current = true;
+    void (async () => {
+      if (scratchpadChanged) await saveScratchpad();
+      if (canSave) await save();
+      // Incomplete/invalid drafts are local and are discarded on unmount.
+      onClose();
+    })();
+  });
   async function copyEthos() {
     if (!ethos || ethosEditing) return;
     try {
@@ -388,7 +404,7 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
       <header className="settings-header">
         <h2 id="sigma-global-settings-title">User Settings</h2>
         <div className="settings-actions">
-          <DialogDismissButton label="Close Settings" disabled={busy || typesSaveState.busy || ethosBusy || scratchpadBusy} onClick={() => void cancelAndClose()}/>
+          <DialogDismissButton label="Close Settings" onClick={cancelAndClose}/>
         </div>
       </header>
       <nav className="settings-tabs" role="tablist" aria-label="Settings">
@@ -435,7 +451,6 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
                 onChange={reasoning_effort => setResearch({ reasoning_effort })}/>
             </div>
           </div>
-          {!modelPairValid && <p role="alert" className="error">This model does not support the selected Thinking level.</p>}
           {modelsUnavailable && <p className="settings-hint">Model choices are unavailable; your saved settings remain unchanged.</p>}
           <p className="settings-hint">Model and Thinking belong to your account, even in a shared project. Other collaborators cannot change your choices. Existing work keeps its recorded model.</p>
         </fieldset>}
@@ -443,32 +458,28 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
           <div className="sigma-global-limit-row">
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-concurrent">Max concurrent sessions</label>
-              <input id="sigma-global-concurrent" type="number" min={1} max={4} value={config.limits.max_concurrent_sessions}
-                onChange={e => setLimit('max_concurrent_sessions', e.target.value)}/>
+              <QuietNumberInput id="sigma-global-concurrent" min={1} max={4} step={1} value={config.limits.max_concurrent_sessions}
+                onCommit={value => { if (value !== null) setLimit('max_concurrent_sessions', value); }}/>
             </div>
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-default-turns">Turns</label>
-              <input id="sigma-global-default-turns" type="number" min={1} max={1200} step={1}
-                value={turnDraft} aria-invalid={!validTurns} onChange={e => {
-                  const value = e.target.value;
-                  setTurnDraft(value);
-                  if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 1200)
-                    setResearch({ default_turn_limit: Number(value) });
-                }}/>
+              <QuietNumberInput id="sigma-global-default-turns" min={1} max={1200} step={1}
+                value={config.default_turn_limit}
+                onCommit={value => { if (value !== null) setResearch({ default_turn_limit: value }); }}/>
               <p className="settings-hint">Default turns per strategy in new sessions.</p>
-              {!validTurns && <p role="alert" className="error">Enter 1–1200 turns.</p>}
             </div>
           </div>
           <div className="sigma-global-limit-row sigma-global-limit-row--ceilings">
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-duration">Max session duration</label>
               <div className="sigma-global-duration-controls">
-                <input id="sigma-global-duration" type="number" min={1}
+                <QuietNumberInput id="sigma-global-duration" min={1} step={1}
                   max={durationUnit === 'unlimited' ? undefined : Math.floor(10080 / unitMinutes[durationUnit])}
                   readOnly={durationUnit === 'unlimited'}
-                  value={durationUnit === 'unlimited' ? '' : String(Number(config.limits.session_duration_minutes || 0) / unitMinutes[durationUnit])}
-                  onChange={e => setLimit('session_duration_minutes',
-                    e.target.value === '' ? '' : Number(e.target.value) * unitMinutes[durationUnit as Exclude<DurationUnit, 'unlimited'>])}/>
+                  value={durationUnit === 'unlimited' ? null : Number(config.limits.session_duration_minutes || 0) / unitMinutes[durationUnit]}
+                  onCommit={value => {
+                    if (value !== null && durationUnit !== 'unlimited') setLimit('session_duration_minutes', value * unitMinutes[durationUnit]);
+                  }}/>
                 <SigmaSelect className="sigma-duration-unit-select" ariaLabel="Maximum session duration unit"
                   value={durationUnit} options={[
                     { value: 'minutes', label: 'Minutes' }, { value: 'hours', label: 'Hours' },
@@ -484,15 +495,16 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
             </div>
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-input">Max input tokens per session</label>
-              <input id="sigma-global-input" type="number" min={4096} max={1000000} placeholder="Unlimited"
-                value={textValue(config.limits.maximum_input_tokens_per_session)}
-                onChange={e => setLimit('maximum_input_tokens_per_session', e.target.value)}/>
+              <QuietNumberInput id="sigma-global-input" min={4096} max={1000000} step={1} placeholder="Unlimited" allowUnlimited
+                value={config.limits.maximum_input_tokens_per_session}
+                onCommit={value => setLimit('maximum_input_tokens_per_session', value)}/>
+              <p className="settings-hint">A finite input limit requires a cost limit.</p>
             </div>
             <div className="sigma-global-limit-field">
               <label htmlFor="sigma-global-cost">Max estimated cost (USD)</label>
-              <input id="sigma-global-cost" type="number" min={0.01} max={100} step={0.01} placeholder="Unlimited"
-                value={textValue(config.limits.maximum_estimated_cost_usd)}
-                onChange={e => setLimit('maximum_estimated_cost_usd', e.target.value)}/>
+              <QuietNumberInput id="sigma-global-cost" min={0.01} max={100} step={0.01} placeholder="Unlimited" allowUnlimited
+                value={config.limits.maximum_estimated_cost_usd}
+                onCommit={value => setLimit('maximum_estimated_cost_usd', value)}/>
             </div>
           </div>
           <p className="settings-hint sigma-global-limit-footer">Limits apply to new sessions across all your projects. Existing session history is unchanged.</p>
