@@ -121,7 +121,7 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
             value={draft.supervisor_mode}
             options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'heavy', label: mode === 'edit' && !settings.supervisor_steering_policy_version ? 'Heavy (legacy)' : 'Heavy' }]}
             onChange={value => setDraft(current => ({ ...current, supervisor_mode: value as SupervisorMode }))}/>
-          <small className="session-settings-supervisor-help">None observes without nudges. Light intervenes rarely; Medium offers earlier, evidence-qualified nudges; Heavy actively examines progress and intervenes promptly when warranted. Steering changes apply at the next safe review, not by increasing review frequency or thinking level. No mode directs the research.{mode === 'edit' && !settings.supervisor_steering_policy_version && ' Existing sessions retain legacy Heavy until Medium is explicitly selected and saved. Reopen Settings after saving Medium to select the strengthened Heavy.'}</small>
+          <small className="session-settings-supervisor-help">None observes. Light gently prompts clarity. Medium offers earlier, evidence-qualified nudges; Heavy actively examines progress.{mode === 'edit' && !settings.supervisor_steering_policy_version && ' Save Medium, then reopen to unlock strengthened Heavy.'}</small>
         </div>
         <label className="session-settings-check session-settings-brainstorm">
           <span data-tooltip={getHoverText('brainstormMode')}><input type="checkbox" data-tooltip={getHoverText('brainstormMode')} checked={draft.brainstorm_mode}
