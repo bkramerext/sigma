@@ -162,6 +162,7 @@ def _generations(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
     if type(registry.get("active")) is not int or registry["active"] != len(rows) - 1:
         return None
     try:
+        legacy_rows: list[dict[str, Any]] = []
         for number, receipt in enumerate(rows):
             if not isinstance(receipt, dict):
                 return None
@@ -188,6 +189,15 @@ def _generations(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
                     for source, selected in zip(receipt["sources"], descriptors, strict=True)
                 )
             ):
+                return None
+            keyless = [
+                row for row in _materialize(record, receipt) if not row.get("source_version_key")
+            ]
+            if number == 0 and receipt["boundary"].get("kind") == "legacy_frozen_selection":
+                legacy_rows = keyless
+            elif any(row not in legacy_rows for row in keyless):
+                # A newly invented keyless row is not an authenticated modern
+                # acquisition. Only exact originals from migration can recur.
                 return None
     except (TypeError, ValueError, AttributeError, KeyError, ProjectError):
         return None
@@ -294,6 +304,16 @@ def activate(
         for row, spec in zip(sources, selected, strict=True)
     ):
         raise ProjectError("Invalid compiled Source Material identity or extract.")
+    if generation or boundary.get("kind") != "legacy_frozen_selection":
+        legacy_rows = (
+            _materialize(record, existing[0])
+            if existing and existing[0]["boundary"].get("kind") == "legacy_frozen_selection"
+            else []
+        )
+        if any(
+            not row.get("source_version_key") and row not in legacy_rows for row in sources
+        ):
+            raise ProjectError("Unverified keyless Source Material version.")
     project_id, session_id = _scope(record)
     if not all(isinstance(value, str) and value for value in (project_id, session_id)):
         raise ProjectError("Source Material scope missing.")

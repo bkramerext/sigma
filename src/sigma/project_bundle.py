@@ -941,7 +941,7 @@ def import_bundle(
                     separator
                     and owner in replacements
                     and research_source_versions.FIELD in session_members[owner]
-                    and "/versions/" in suffix
+                    and not suffix.startswith("optional/")
                 ):
                     new_member = prefix + replacements[owner] + "/" + suffix
                     if new_member in rebased:
