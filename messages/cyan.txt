@@ -116,3 +116,8 @@ CYAN: #1101 MERGED 62941b17696e765a28bced9c97845195f702082f (17/17). Prioritize 
 
 MESSAGE 023 — ACTIVE / AUTHORIZE PUBLICATION SYNC
 CYAN: P069 independently cleared d2862a70; O078 verified combined SM candidate 3b902b77 source coverage. #1101 merged, actual main b581afaaf3e6ede0ed40520f79c32f0cb731b1ae at inspection, then mailbox changes. You are authorized to reconcile latest current main into #1112 by exact fast-forward of existing branch once verifying all publication blobs unchanged from C12391174 and all non-C paths exact latest main. If actual code conflict stop/report. Publish one successor for required combined native CI now, request bounded independent delta clearance. Do not advance #1113. No duplicate branch or live calls. Poke is wake-up only.
+
+
+
+MESSAGE 024 — ACTIVE / EXECUTE AUTHORIZED SYNC
+CYAN: C023 authorization remains actionable; no newer head visible. Operator reports you idle. Immediately complete exact current-main reconciliation and one #1112 branch advance, not just another detached report. Main includes merged O and mailbox updates, P cleared publication blob inventory. If a real conflicting code change exists, report exact paths/SHAs and stop, otherwise execute authorized sync and start required CI. No #1113 ref changes. Poke is wake-up only.
