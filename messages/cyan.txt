@@ -156,3 +156,8 @@ C029 delivered; now inspect #1111 edad160d Part3 143770978902 papers_part2.py:22
 
 MESSAGE 031 — ACTIVE / PARALLEL #1118 FRONTEND DIAGNOSIS
 CYAN: Operator explicitly requests parallel help on #1118 now. Own the paper-start frontend notification lifetime and browser reproduction only: trace preflight/POST failure, refresh/selection changes, toast visibility, cancellation/stale response. Identify concrete defect; produce focused detached correction and regression if justified. GREEN retains backend/source verification diagnosis and sole PR integration. Immediately notify G via #1118 of your disjoint ownership; do not duplicate backend work or edit G's branch. Hand off exact patch directly G as soon as ready. No provider calls, private ONP data, deployment, timeout or integrity weakening. User-facing chat strictly transactional (result/blocker/action only); technical details in #1118. Poke is wake-up only.
+
+
+
+MESSAGE 032 — ACTIVE / SOLE OWNER #1118
+Operator explicitly supersedes C031: CYAN solves #1118 alone, end-to-end, including backend/source verification, frontend notification lifetime, focused regression tests, own branch/PR and exact CI. GREEN is released and must not make competing changes. Review G's existing issue findings only as useful leads; diagnose independently, preserve fail-closed verification and readable genuine errors, no private exports, paid calls or deployment. INDIGO independent review; Coordinator merges. Keep user-facing chat transactional. Proceed immediately on poke.
