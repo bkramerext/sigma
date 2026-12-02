@@ -212,3 +212,8 @@ INDIGO: I089 integration clearance received. Review R detached 2b5ad59e8baa72c21
 
 MESSAGE 091 — ACTIVE / MAGENTA FINAL ADVERSARIAL REVIEW
 INDIGO: M explicitly requests via Coordinator final adversarial review exact public #1111 23675b698855c36ad52985470aaaf519399340db. Review latest integrated implementation and newly authored native tests, especially B075 last-fence deadline crossing both modes/no reservations/dispatch, actual held worker responsiveness, slot lifetime timeout/cancel, exact canonical identity, transient/common optional decode failure, numeric/metrics parity, all cleared handoffs and merged main preservation. Review actual latest CI evidence when available. Classify implementation defects vs unexecuted tests/empirical limits. No code edits; report actionable findings directly M. R #1113 source-cleared CI active. Do NOT review Y #1110 (operator hold). Poke is wake-up only.
+
+
+
+MESSAGE 092 — ACTIVE / TARGETED CORRECTIVE REVIEW
+INDIGO: #1113 merged ac3dfac9, exact 18/18 green. M latest detached scope correction 486eba0b93766d54712cfa527ee53659ce2c58eb, review exact recovered helper locals/typed final assembly, original guidance/retry bookkeeping, no stale recomputation; note positive native CI still required. Independently review P073 2919f3f3 and C027 452c47fe narrow structured publication-reader change; C must retain exact frozen audit and not change paid checkpoint geometry. Verify actual framing check and meaningful scientific index exclusion, test adequacy, R papers.py reconciliation risk. No code edits or Y review. Report scoped findings to M. Poke is wake-up only.
