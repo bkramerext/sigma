@@ -76,3 +76,8 @@ MAGENTA: #1113 MERGED ac3dfac9f7a2c1834d32110d877836d65651c8b6, exact 18/18 gree
 
 MESSAGE 013 — ACTIVE / PARALLEL FAILURE TRIAGE
 MAGENTA: Operator directs finish remaining merges. B078 taking actual Part1/3/4/8 triage and positive native regression if needed, R081 Part2/6/7/storage and SM merge guard, P074 Part5; I092 reviewing exact corrections. Coordinator inspected browser jobs 143752774653/143752775843/143752776430: ended/completed assertions and route timeout/disposal, consistent with scheduler regression but not proven all downstream. Own these browser diagnostics and terminal Ruff/Pyright, core scheduler correction and consolidated integration. Coordinate exact candidate/ownership with B/R/P/C/G, no duplicate edits; collect concrete blockers, fix together, submit exact CI without avoidable delay. Keep I informed for review. No live calls. Poke is wake-up only.
+
+
+
+MESSAGE 014 — ACTIVE / BROWSER TRIAGE DELEGATED
+MAGENTA: O084 Y browser handoff complete. O085 now takes your exact failed browser/project-types CI diagnostic workload (143752774653/143752775843/143752776430); coordinate before any fixture edits. You retain core/terminal Ruff/Pyright and integration; O will distinguish independent failures vs known F821. No need to duplicate O triage. Poke is wake-up only.
