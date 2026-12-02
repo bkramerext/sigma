@@ -2989,6 +2989,98 @@ def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() ->
         assert preview["incomplete_one_shot"] is True
 
 
+def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
+    from sigma import editorial_guide
+
+    guide = editorial_guide.frozen_snapshot()
+    package, plan = fast_package()
+    project = package["sources"][0]["data"]
+    question = "Study the candidate argument. " * 300 + "Late commissioning question."
+    project.update(
+        {
+            "problem": question,
+            "desired_outcomes": "Explain the exact construction.",
+            "paper_requirements": "Write a decision brief for the commissioning reader.",
+        }
+    )
+    package["editorial_guide"] = guide
+    validated, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
+    assert validated is package and len(digest) == 64
+    assert editorial_guide.instructions(package).endswith(guide["markdown"])
+    assert editorial_guide.instructions({}) == ""
+    corrupt = {**package, "editorial_guide": {**guide, "sha256": "0" * 64}}
+    try:
+        papers._validate_frozen_snapshot(corrupt, "fast-fixture")
+    except ProjectError:
+        pass
+    else:
+        raise AssertionError("Tampered editorial guide accepted")
+    without_guide = {key: value for key, value in package.items() if key != "editorial_guide"}
+    assert papers._paper_long_form(package) == papers._paper_long_form(without_guide)
+
+    layout = papers.PaperPublicationLayout(
+        academic_abstract=False,
+        summary_heading="Decision brief",
+        framing_heading=None,
+        methods_heading=None,
+        uncertainty_heading="Remaining questions",
+        conclusion_heading=None,
+    )
+    plan = plan.model_copy(update={"publication_layout": layout})
+    state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
+
+    async def provider(input_value, _binding, _config, *, schema_name, **kwargs):
+        assert guide["markdown"] in kwargs["instructions"]
+        assert input_value["project_question"] == question
+        assert input_value["desired_outcomes"] == project["desired_outcomes"]
+        assert input_value["paper_requirements"] == project["paper_requirements"]
+        if schema_name == "sigma_long_paper_plan":
+            return plan, "fixture-model"
+        assert schema_name == "sigma_long_paper_section"
+        return papers.LongSectionDraft(
+            paragraphs=["The candidate leaves a material proof obligation."]
+        ), "fixture-model"
+
+    async def exercise():
+        with patch.object(papers, "_provider_structured", new=provider):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+
+    generated, calls, batches = asyncio.run(exercise())
+    assert calls == 1 + len(plan.sections) and batches == 0
+    assert generated.publication_layout == layout
+    revised = generated.model_dump()
+    revised.update(
+        {
+            "problem_framing": [],
+            "problem_framing_claim_ids": [],
+            "methods": [],
+            "methods_claim_ids": [],
+            "limitations": ["The candidate leaves a material proof obligation."],
+            "open_obligations": ["The independent construction check remains unresolved."],
+            "conclusions": [],
+            "conclusion_claim_ids": [],
+        }
+    )
+    brief = papers.PaperDraft.model_validate(revised)
+    tex = papers._tex(brief, [], digest, include_research_details=False)
+    assert r"\section*{Decision brief}" in tex
+    assert r"\begin{abstract}" not in tex
+    assert r"\section{Open obligations}" not in tex
+    assert r"\section{Remaining questions}" in tex
+    assert "The independent construction check remains unresolved." in tex
+    assert tex.count("The candidate leaves a material proof obligation.") == len(plan.sections)
+    legacy = papers._tex(draft(), [], digest, include_research_details=False)
+    assert r"\begin{abstract}" in legacy
+    assert r"\section{Open obligations}" in legacy
+
+
 def test_frozen_snapshot_generation_gate_checks_identity_hash_and_source_uniqueness() -> None:
     package = {
         "schema": "sigma-paper-evidence-v2",
