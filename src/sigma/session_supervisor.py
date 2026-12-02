@@ -92,6 +92,62 @@ is false; when true, provide a nonempty description within that limit.
 """
 
 
+STEERING_V2 = "steering-v2"
+STEERING_KEY = "supervisor_steering_policy_version"
+LEGACY_MODES = frozenset(("none", "light", "heavy"))
+
+
+def steering_v2(settings: Any) -> bool:
+    """Absent version retains the original policy, including historical Heavy."""
+    if not isinstance(settings, dict):
+        return False
+    mode = settings.get("supervisor_mode", "none")
+    versioned = STEERING_KEY in settings
+    if versioned and settings[STEERING_KEY] != STEERING_V2:
+        raise ProjectError("Unknown Supervisor steering policy version")
+    modes = LEGACY_MODES | {"medium"} if versioned else LEGACY_MODES
+    if not isinstance(mode, str) or mode not in modes:
+        raise ProjectError("Invalid Supervisor steering level for saved policy")
+    return versioned
+
+
+def steering_prompt(mode: str, versioned: bool) -> str:
+    """One frozen prompt for both the reservation and actual review transport."""
+    if versioned and mode == "medium":
+        return (
+            "Medium, evidence-qualified process supervision. Compare comparable accepted "
+            "pairs for recurring fixation, unproductive repetition, drift, premature "
+            "abandonment or unsupported certainty. Offer one safe process nudge when two "
+            "comparable pairs establish a recurring material deficiency, or when reliable "
+            "current evidence establishes a clear material process problem. Otherwise "
+            "continue. Missing or truncated evidence, failed calls, low scores, productive "
+            "persistence and independent disagreement alone do not warrant intervention. "
+            "After a received nudge, avoid repeating it without a demonstrated recurring "
+            "problem; choose a different applicable process code or continue."
+        )
+    if versioned and mode == "heavy":
+        return (
+            "Heavy, active evidence-qualified process supervision. At each existing accepted "
+            "pair review, actively examine concrete new progress versus repeated unresolved "
+            "claims or obligations; distinguish changes in evidence and access. Identify "
+            "material current fixation, drift, repetition, premature abandonment or "
+            "unsupported certainty promptly when observable. Offer one existing safe "
+            "process nudge to the appropriate recipient earlier when it would be useful. "
+            "Prefer continue for productive persistence, valid negative results, independent "
+            "disagreement, uncertain access, failed or missing observations, or no useful "
+            "adjustment. Never intervene by cadence or score alone. After a received nudge, "
+            "prefer a different applicable process code or continue with a diagnostic "
+            "observation rather than repeating ineffective guidance."
+        )
+    return (
+        "Heavy, attentive process supervision."
+        if mode == "heavy"
+        else "Light, restrained process supervision."
+        if mode == "light"
+        else "Observation only; never inject nudges, redirects or guidance."
+    )
+
+
 # Exact, non-domain templates. The provider selects a code, never supplies
 # privileged research instructions. Unknown codes fail closed.
 PROCESS_GUIDANCE = {

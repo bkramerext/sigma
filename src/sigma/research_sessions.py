@@ -48,6 +48,7 @@ from sigma import (
     rq_bounded_admission,
     session_log,
     session_observability,
+    session_supervisor,
 )
 from sigma.build_info import build_commit, local_build_mismatch
 from sigma.computational_evidence import inspect_execution_artifacts
@@ -1183,6 +1184,7 @@ def _session_configuration(
         "name",
         "brainstorm_mode",
         "supervisor_mode",
+        session_supervisor.STEERING_KEY,
         "unlimited_turns",
         "turn_limit",
         "single_round_unlimited_turns",
@@ -1196,8 +1198,7 @@ def _session_configuration(
     mode = value.get("supervisor_mode", "none")
     if type(name) is not str or len(name) > 200:
         raise ProjectError("Session name must be at most 200 characters")
-    if type(mode) is not str or mode not in {"none", "light", "heavy"}:
-        raise ProjectError("Steering level must be None, Light, or Heavy")
+    session_supervisor.steering_v2(value)
     for key in ("brainstorm_mode", "unlimited_turns", "single_round_unlimited_turns"):
         if key in value and type(value[key]) is not bool:
             raise ProjectError("Session configuration checkboxes must be boolean")
@@ -1221,11 +1222,65 @@ def _session_configuration(
         "name": name.strip(),
         "brainstorm_mode": value.get("brainstorm_mode", False),
         "supervisor_mode": mode,
+        **(
+            {session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2}
+            if session_supervisor.STEERING_KEY in value
+            else {}
+        ),
         "unlimited_turns": value.get(
             "unlimited_turns", value.get("single_round_unlimited_turns", False)
         ),
         "turn_limit": turn_limit,
     }
+
+
+def _requested_session_configuration(
+    raw: dict[str, Any] | None, *, default_turn_limit: int = 20
+) -> dict[str, Any]:
+    # Medium is a current setting, including for clients omitting the version.
+    # Historical stored settings remain unchanged until an explicit edit.
+    value = dict(raw) if isinstance(raw, dict) else {}
+    if value.get("supervisor_mode") == "medium":
+        value.setdefault(session_supervisor.STEERING_KEY, session_supervisor.STEERING_V2)
+    return _session_configuration(value, default_turn_limit=default_turn_limit)
+
+
+def _edited_session_configuration(
+    raw: dict[str, Any], current: dict[str, Any], *, default_turn_limit: int
+) -> dict[str, Any]:
+    value = dict(raw)
+    key = session_supervisor.STEERING_KEY
+    if key in current:
+        # Older clients may omit the additive field, never silently downgrade.
+        value.setdefault(key, current[key])
+    return _requested_session_configuration(value, default_turn_limit=default_turn_limit)
+
+
+def _same_admission_settings(existing: dict[str, Any], requested: dict[str, Any]) -> bool:
+    saved = _session_configuration(existing.get("session_settings"))
+    # The prospective default is server-owned. An unchanged retry from a
+    # client predating v2 must still identify its original admission.
+    if session_supervisor.STEERING_KEY not in requested:
+        saved.pop(session_supervisor.STEERING_KEY, None)
+    return saved == requested
+
+
+def _effective_steering_v2(record: dict[str, Any]) -> bool:
+    """All ordinary future dispatches use current steering, not historical prompts."""
+    settings = record.get("session_settings")
+    versioned = session_supervisor.steering_v2(settings)
+    return versioned or (
+        isinstance(settings, dict)
+        and rq_bounded_admission.KEY not in record
+        and record.get("supervisor_ceiling_calls") != 0
+    )
+
+
+def _steering_execution_settings(record: dict[str, Any]) -> dict[str, Any]:
+    result = session_observability.execution_settings(record)
+    if _effective_steering_v2(record):
+        result[session_supervisor.STEERING_KEY] = session_supervisor.STEERING_V2
+    return result
 
 
 def _paired_call_limit(limits: dict[str, Any], enabled_count: int) -> int:
@@ -4593,6 +4648,7 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         and "current_peer_access" in context
     )
     supervisor_mode = session_settings.get("supervisor_mode", "none")
+    steering_v2 = session_supervisor.steering_v2(session_settings)
     collaboration_guidance = (
         " BRAINSTORM MODE: You and your peer are two co-investigators. Independently "
         "develop constructive research possibilities as well as examining each other's "
@@ -4618,6 +4674,17 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "self-reflection, not proof validation or a reason to stop. "
         ),
     }.get(supervisor_mode, "")
+    if steering_v2 and supervisor_mode in {"medium", "heavy"}:
+        process_guidance = (
+            " MEDIUM PROCESS SUPERVISION: Reflect on your own progress, assumptions and "
+            "uncertainty; notice fixation, drift or repetition without forcing novelty. "
+            "Independently choose your next research question. "
+            if supervisor_mode == "medium"
+            else " HEAVY PROCESS SUPERVISION: Deliberately distinguish concrete advancement "
+            "from repetition, fixation, drift, unsupported certainty and premature "
+            "abandonment. Reconsider your own reasoning and uncertainty while preserving "
+            "productive persistence and independent choice. "
+        )
     # Brainstorm's second participant remains in the durable reviewer wire
     # slot, but must contribute independently rather than behave as a dedicated
     # adversary. Keep the evidence-review schema and stop safeguards intact.
@@ -4651,7 +4718,7 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             process_guidance = ""  # Independent supervision and Ethos already cover this.
     independent_policy = context.get("agent_role_policy_version") in (1, 2)
     supervisor_guidance = context.get("supervisor_guidance")
-    if context.get("agent_role_policy_version") == 2:
+    if context.get("agent_role_policy_version") == 2 or steering_v2:
         from sigma.session_supervisor import safe_guidance_text
 
         supervisor_guidance = safe_guidance_text(supervisor_guidance)
@@ -4912,7 +4979,9 @@ def _role_request_payload(
     policy_version = record.get("agent_role_policy_version")
     if policy_version in (1, 2):
         instructions_context["agent_role_policy_version"] = policy_version
-    if policy_version == 2 and context.get("supervisor_guidance"):
+    if (
+        policy_version == 2 or session_supervisor.steering_v2(context.get("session_settings"))
+    ) and context.get("supervisor_guidance"):
         from sigma.session_supervisor import safe_guidance_text
 
         if not safe_guidance_text(context["supervisor_guidance"]):
@@ -6472,7 +6541,8 @@ def mock_session(
     """
     if scenario not in {"completed", "failed", "provider-error", "exhausted"}:
         raise ProjectError("Unknown mock research scenario")
-    frozen_session_settings = _session_configuration(session_settings)
+    frozen_session_settings = _requested_session_configuration(session_settings)
+    frozen_session_settings[session_supervisor.STEERING_KEY] = session_supervisor.STEERING_V2
     view, _guard = _snapshot(path)
     from sigma import project_types
 
@@ -7019,7 +7089,31 @@ async def update_session_configuration(
                 current = _session_configuration(
                     record.get("session_settings"), default_turn_limit=old_cycles
                 )
-                new_settings = _session_configuration(settings, default_turn_limit=old_cycles)
+                new_settings = _edited_session_configuration(
+                    settings, current, default_turn_limit=old_cycles
+                )
+                if new_settings.get("supervisor_mode") == "medium" and (
+                    not isinstance(record.get("session_settings"), dict)
+                    or record.get("supervisor_ceiling_calls") == 0
+                ):
+                    raise ProjectError(
+                        "This historical role-only Session has no existing Supervisor review policy."
+                    )
+                if (
+                    new_settings["turn_limit"] == current["turn_limit"]
+                    and new_settings["unlimited_turns"] == current["unlimited_turns"]
+                ):
+                    # A steering/name/brainstorm edit alone grants no new calls,
+                    # deadline, reopening, or continuation authority. The next
+                    # safe review reservation reads the newly saved settings.
+                    record["session_settings"] = new_settings
+                    record["updated_at"] = _now()
+                    _event(record, "session.configuration_changed", "Session settings saved.")
+                    if active and Path(path).suffix in {".sigma", ".json"}:
+                        _save_unlocked(path, record)
+                    else:
+                        _save(path, record)
+                    return _public(record)
                 executed_turns = max(
                     [0]
                     + [
@@ -8375,7 +8469,7 @@ async def start_session(
         raise ProjectError("A bounded preview cannot claim a registered slot")
     if not preview_only:
         require_capacity()
-    frozen_session_settings = _session_configuration(session_settings)
+    frozen_session_settings = _requested_session_configuration(session_settings)
     iteration_contract = os.environ.get("SIGMA_RESEARCH_ITERATION_CONTRACT", CONTRACT_VERSION)
     if iteration_contract not in (CONTRACT_VERSION, LEGACY_VERSION):
         raise ProjectError("Unknown research iteration contract version")
@@ -8443,6 +8537,8 @@ async def start_session(
         }
     else:
         await asyncio.to_thread(project_collaboration.register_owner, view)
+    if arm_marker is not None and session_supervisor.STEERING_KEY in frozen_session_settings:
+        raise ProjectError("Frozen bounded arms retain their original Supervisor steering policy")
     if (
         browser_presence_required
         and not research_preferences.allow_unattended_background_execution()
@@ -8502,7 +8598,7 @@ async def start_session(
             or existing.get("strategy_id") != strategy_id
             or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
             or existing.get("browser_presence_required", False) != browser_presence_required
-            or _session_configuration(existing.get("session_settings")) != frozen_session_settings
+            or not _same_admission_settings(existing, frozen_session_settings)
         ):
             raise ProjectError("Idempotency key is already bound to a different research request")
         if arm_marker is not None:
@@ -8645,8 +8741,7 @@ async def start_session(
                     or existing.get("strategy_id") != strategy_id
                     or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
                     or existing.get("browser_presence_required", False) != browser_presence_required
-                    or _session_configuration(existing.get("session_settings"))
-                    != frozen_session_settings
+                    or not _same_admission_settings(existing, frozen_session_settings)
                 ):
                     raise ProjectError(
                         "Idempotency key is already bound to a different research request"
@@ -8747,6 +8842,10 @@ async def start_session(
                 if limits.get("maximum_input_tokens_per_session") is not None and price is not None
                 else None
             )
+            if arm_marker is None and session_settings is not None:
+                frozen_session_settings[session_supervisor.STEERING_KEY] = (
+                    session_supervisor.STEERING_V2
+                )
             record = {
                 "schema_version": 1,
                 **(
@@ -11653,20 +11752,25 @@ def _agent_context(
             )
     context: dict[str, Any] = {
         "problem": record["problem"],
-        # Keep ordinary role calls byte-for-byte compatible with historical
-        # Sessions. Only behavioral modes belong in the model's context; UI
-        # names and numerical limits are never prompt material.
+        # Only behavioral modes belong in the model's context; UI names and
+        # numerical limits are never prompt material. Frozen experiment arms
+        # retain their original wire; ordinary sessions use current steering.
         **(
             {
                 "session_settings": {
                     "brainstorm_mode": record["session_settings"].get("brainstorm_mode", False),
                     "supervisor_mode": record["session_settings"].get("supervisor_mode", "none"),
+                    **(
+                        {session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2}
+                        if _effective_steering_v2(record)
+                        else {}
+                    ),
                 }
             }
             if isinstance(record.get("session_settings"), dict)
             and (
                 record["session_settings"].get("brainstorm_mode") is True
-                or record["session_settings"].get("supervisor_mode") in {"light", "heavy"}
+                or record["session_settings"].get("supervisor_mode") in {"light", "medium", "heavy"}
             )
             else {}
         ),
@@ -14816,14 +14920,19 @@ def _portfolio_context(
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
         guidance_text = latest_review["assessment"]["guidance"][:700]
-        if record.get("agent_role_policy_version") == 2:
+        safe_process = record.get("agent_role_policy_version") == 2 or _effective_steering_v2(
+            record
+        )
+        if safe_process:
             from sigma.session_supervisor import safe_guidance_text
 
             guidance_text = safe_guidance_text(guidance_text)
         if guidance_text:
             context["supervisor_guidance"] = guidance_text
             review_id = latest_review.get("id")
-            if isinstance(review_id, str) and record.get("agent_role_policy_version") in (1, 2):
+            if isinstance(review_id, str) and (
+                record.get("agent_role_policy_version") in (1, 2) or safe_process
+            ):
                 context["supervisor_guidance_id"] = review_id
     if record.get("scheduler_version") == 2:
         research_round, paired_turn = _paired_round_position(record, cycle)
@@ -16850,7 +16959,7 @@ async def _portfolio_role_call(
             step = {
                 "id": step_id,
                 "backend_build_commit": build_commit(),
-                "execution_settings": session_observability.execution_settings(record),
+                "execution_settings": _steering_execution_settings(record),
                 "resume_sequence": session_observability.resume_sequence(record),
                 "automatic_retry_of": _observed_retry_of.get(),
                 "attempt_id": step_id,
@@ -19770,9 +19879,11 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
         if (
             record.get("status") not in {"running", "queued"}
             or not isinstance(settings, dict)
-            or settings.get("supervisor_mode") not in {"none", "light", "heavy"}
+            or record.get("supervisor_ceiling_calls") == 0
+            or settings.get("supervisor_mode") not in {"none", "light", "medium", "heavy"}
         ):
             return
+        session_supervisor.steering_v2(settings)
         reviews = {
             item.get("pair_key")
             for item in record.get("supervisor_reviews", [])
@@ -19895,10 +20006,11 @@ async def _portfolio_supervisor_call(
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
             mode = settings.get("supervisor_mode") if isinstance(settings, dict) else "none"
-            if mode not in {"none", "light", "heavy"} or record["status"] not in {
-                "running",
-                "queued",
-            }:
+            if (
+                mode not in {"none", "light", "medium", "heavy"}
+                or record["status"] not in {"running", "queued"}
+                or record.get("supervisor_ceiling_calls") == 0
+            ):
                 return
             reviews = record.setdefault("supervisor_reviews", [])
             if any(item.get("pair_key") == pair_key for item in reviews):
@@ -19928,7 +20040,13 @@ async def _portfolio_supervisor_call(
             model = record["model"]
             effort = record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
-            safe_process_policy = record.get("agent_role_policy_version") == 2
+            versioned = _effective_steering_v2(record)
+            if arm_marker is not None and versioned:
+                raise ProjectError(
+                    "Frozen bounded arms retain their original Supervisor steering policy"
+                )
+            safe_process_policy = record.get("agent_role_policy_version") == 2 or versioned
+            repeated_text = session_supervisor.steering_prompt(mode, versioned)
             request_body = json.dumps(
                 {
                     "instructions": session_supervisor.INSTRUCTIONS
@@ -19937,6 +20055,7 @@ async def _portfolio_supervisor_call(
                     ),
                     "objective": objective,
                     "mode": mode,
+                    **({"steering_prompt": repeated_text} if versioned else {}),
                     "messages": pair,
                 },
                 ensure_ascii=False,
@@ -19944,13 +20063,6 @@ async def _portfolio_supervisor_call(
             hard_ledger = record.get("hard_budget_ledger")
             reserved_wire: chat.ReservedSupervisorWire | None = None
             marker_snapshot: str | None = None
-            repeated_text = (
-                "Heavy, attentive process supervision."
-                if mode == "heavy"
-                else "Light, restrained process supervision."
-                if mode == "light"
-                else "Observation only; never inject nudges, redirects or guidance."
-            )
             if "matched_arm_admission" in record or (
                 isinstance(hard_ledger, dict) and hard_ledger.get("strict_output_cap") is True
             ):
@@ -20088,7 +20200,7 @@ async def _portfolio_supervisor_call(
                 "model": model,
                 "reasoning_effort": effort,
                 "backend_build_commit": build_commit(),
-                "execution_settings": session_observability.execution_settings(record),
+                "execution_settings": _steering_execution_settings(record),
                 "input_observation": input_observation,
                 "token_reservation": token_reserve,
                 "budget_reservation": reservation,
@@ -22102,7 +22214,7 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     "model": payload.get("model"),
                     "reasoning_effort": payload.get("reasoning", {}).get("effort"),
                     "backend_build_commit": build_commit(),
-                    "execution_settings": session_observability.execution_settings(record),
+                    "execution_settings": _steering_execution_settings(record),
                 },
                 "request_sha256": hashlib.sha256(encoded).hexdigest(),
                 "token_reservation": token_reserve,
@@ -23773,7 +23885,7 @@ async def _worker(session_id: str, path: str) -> None:
                     step = {
                         "id": record["current_step"],
                         "backend_build_commit": build_commit(),
-                        "execution_settings": session_observability.execution_settings(record),
+                        "execution_settings": _steering_execution_settings(record),
                         "resume_sequence": session_observability.resume_sequence(record),
                         "execution_tools": context.get("execution_tools", []),
                         "cycle": cycle_num,

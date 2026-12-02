@@ -70,6 +70,58 @@ SUPERVISOR_RESPONSE = json.dumps(
 
 
 class SupervisorParserTests(unittest.TestCase):
+    def test_versioned_steering_configuration_and_legacy_wires(self):
+        normalize = research_sessions._session_configuration
+        requested = research_sessions._requested_session_configuration
+        edit = research_sessions._edited_session_configuration
+        key = session_supervisor.STEERING_KEY
+        for mode, legacy_text in (
+            ("none", "Observation only; never inject nudges, redirects or guidance."),
+            ("light", "Light, restrained process supervision."),
+            ("heavy", "Heavy, attentive process supervision."),
+        ):
+            legacy = normalize({"supervisor_mode": mode})
+            self.assertNotIn(key, legacy)
+            self.assertEqual(session_supervisor.steering_prompt(mode, False), legacy_text)
+            unchanged = edit({**legacy, "name": "Renamed"}, legacy, default_turn_limit=20)
+            self.assertNotIn(key, unchanged)
+            context = {"session_settings": legacy}
+            instructions = research_sessions._role_instructions("investigator", context)
+            if mode == "heavy":
+                self.assertIn("HEAVY PROCESS SUPERVISION: In addition to", instructions)
+            if mode == "light":
+                self.assertIn("LIGHT PROCESS SUPERVISION: Quietly", instructions)
+        heavy = normalize({"supervisor_mode": "heavy"})
+        medium = edit({**heavy, "supervisor_mode": "medium"}, heavy, default_turn_limit=20)
+        self.assertEqual(medium[key], "steering-v2")
+        strengthened = edit(heavy, medium, default_turn_limit=20)
+        self.assertEqual(strengthened[key], "steering-v2")
+        self.assertNotEqual(
+            session_supervisor.steering_prompt("heavy", True),
+            session_supervisor.steering_prompt("heavy", False),
+        )
+        self.assertIn("two comparable pairs", session_supervisor.steering_prompt("medium", True))
+        self.assertIn(
+            "At each existing accepted", session_supervisor.steering_prompt("heavy", True)
+        )
+        self.assertEqual(requested({"supervisor_mode": "medium"})[key], "steering-v2")
+        for invalid in (
+            {"supervisor_mode": "medium"},
+            {"supervisor_mode": "heavy", key: "unknown"},
+            {"supervisor_mode": "light", key: None},
+            {"supervisor_mode": [], key: "steering-v2"},
+        ):
+            with self.assertRaises(projects.ProjectError):
+                normalize(invalid)
+        direct = edit({**heavy, key: "steering-v2"}, heavy, default_turn_limit=20)
+        self.assertEqual(direct[key], "steering-v2")
+        historical = {"session_settings": heavy, "supervisor_ceiling_calls": 4}
+        self.assertTrue(research_sessions._effective_steering_v2(historical))
+        self.assertEqual(
+            research_sessions._steering_execution_settings(historical)[key], "steering-v2"
+        )
+        self.assertNotIn(key, historical["session_settings"])
+
     def test_malformed_assessment_rejected_with_fixed_code(self):
         original = json.loads(SUPERVISOR_RESPONSE)
         self.assertEqual(
@@ -437,6 +489,266 @@ class ValidationRecoveryInterruptionTests(
 
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_role_only_rename_cannot_acquire_unreserved_supervisor(self):
+        from provider_replay import ReplayMismatch, synthetic_transport
+
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                    "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                },
+            ),
+        ):
+            path = Path(directory) / "role-only.sigma"
+            view, strategy, credential, config = await setup(path)
+
+            async def defer_worker(*_args, **_kwargs):
+                return None
+
+            async def reject_dispatch(_request):
+                raise ReplayMismatch("Role-only admission test must not dispatch")
+
+            with (
+                synthetic_transport(credential, config, reject_dispatch),
+                patch.object(research_sessions, "_worker", new=defer_worker),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
+            ):
+                started = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                )
+                await asyncio.sleep(0)
+            identifier = started["id"]
+            await research_sessions.control_session(str(path), identifier, "pause")
+            original = research_sessions._read(str(path), identifier)
+            self.assertEqual(original["supervisor_ceiling_calls"], 0)
+            settings = {
+                "name": "Renamed role-only session",
+                "turn_limit": original["cycle_limit"],
+                "supervisor_mode": "none",
+            }
+            renamed = await research_sessions.update_session_configuration(
+                str(path), identifier, settings
+            )
+            self.assertEqual(renamed["call_limit"], original["call_limit"])
+            with self.assertRaisesRegex(projects.ProjectError, "no existing Supervisor"):
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {**settings, "supervisor_mode": "medium"}
+                )
+            saved = research_sessions._read(str(path), identifier)
+            self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+            self.assertNotIn(session_supervisor.STEERING_KEY, saved["session_settings"])
+
+    async def test_live_steering_changes_at_review_boundary_without_extra_calls(self):
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                await self.exercise_live_steering(historical)
+
+    async def exercise_live_steering(self, historical):
+        from provider_replay import synthetic_transport
+
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                    "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                },
+            ),
+        ):
+            path = Path(directory) / "steering.sigma"
+            view, strategy, credential, config = await setup(path)
+            key = session_supervisor.STEERING_KEY
+            received = []
+            role_wires = []
+            identifier = ""
+            first_review = asyncio.Event()
+            release_review = asyncio.Event()
+            second_review = asyncio.Event()
+            release_second = asyncio.Event()
+            third_review = asyncio.Event()
+            release_third = asyncio.Event()
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                if "text" in payload:
+                    role = payload["text"]["format"]["name"]
+                    context = json.loads(payload["input"])
+                    role_wires.append((role, context, payload["instructions"]))
+                    turn = len(role_wires) // 2 + (len(role_wires) % 2)
+                    output = (
+                        investigation(turn) if role == "research_investigator" else skeptic(turn)
+                    )
+                    return httpx.Response(200, json=provider_response(output))
+                received.append(payload)
+                if len(received) == 1:
+                    first_review.set()
+                    await asyncio.wait_for(release_review.wait(), timeout=15)
+                if len(received) == 2:
+                    second_review.set()
+                    await asyncio.wait_for(release_second.wait(), timeout=15)
+                if len(received) == 3:
+                    third_review.set()
+                    await asyncio.wait_for(release_third.wait(), timeout=15)
+                assessment = json.loads(SUPERVISOR_RESPONSE)
+                if len(received) == 2:
+                    assessment.update(action="nudge", recipient="ai_1", guidance="reflect")
+                if len(received) == 3:
+                    assessment.update(action="nudge", recipient="both", guidance="technical prose")
+                if len(received) == 4:
+                    assessment.update(action="nudge", recipient="both", guidance="clarify")
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": config["model"],
+                        "output_text": json.dumps(assessment),
+                        "usage": {"input_tokens": 7, "output_tokens": 2},
+                    },
+                )
+
+            with (
+                synthetic_transport(credential, config, handler),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
+            ):
+                initial_mode = "heavy" if historical else "light"
+                settings = {"turn_limit": 4, "supervisor_mode": initial_mode}
+
+                async def admit():
+                    return await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings=settings,
+                    )
+
+                if historical:
+                    # Reconstruct an unversioned ordinary saved checkpoint
+                    # without modifying any user project or dispatch history.
+                    async def defer_worker(*_args, **_kwargs):
+                        return None
+
+                    with patch.object(research_sessions, "_worker", new=defer_worker):
+                        started = await admit()
+                        await asyncio.sleep(0)
+                    identifier = started["id"]
+                    await research_sessions.control_session(str(path), identifier, "pause")
+                    old = research_sessions._read(str(path), identifier)
+                    self.assertEqual(old["calls_used"], 0)
+                    old["session_settings"].pop(key)
+                    research_sessions._save(str(path), old)
+                    renamed = await research_sessions.update_session_configuration(
+                        str(path), identifier, {**settings, "name": "Historical Heavy"}
+                    )
+                    self.assertNotIn(key, renamed["session_settings"])
+                    self.assertEqual(renamed["call_limit"], old["call_limit"])
+                    await research_sessions.control_session(str(path), identifier, "resume")
+                else:
+                    started = await admit()
+                    identifier = started["id"]
+                    self.assertEqual(started["session_settings"][key], "steering-v2")
+                await asyncio.wait_for(first_review.wait(), timeout=20)
+                first = research_sessions._read(str(path), identifier)
+                cap = first["call_limit"]
+                first_settings = first["supervisor_reviews"][0]["execution_settings"]
+                self.assertEqual(first_settings[key], "steering-v2")
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "medium"}
+                )
+                release_review.set()
+                await asyncio.wait_for(second_review.wait(), timeout=20)
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "heavy"}
+                )
+                release_second.set()
+                await asyncio.wait_for(third_review.wait(), timeout=20)
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "none"}
+                )
+                release_third.set()
+                await wait_for(path, identifier)
+                saved = research_sessions._read(str(path), identifier)
+            self.assertEqual(saved["calls_used"], 12)
+            self.assertEqual(saved["call_limit"], cap)
+            self.assertEqual(len(role_wires), 8)
+            self.assertEqual(len(received), 4)
+            reviews = saved["supervisor_reviews"]
+            modes = (initial_mode, "medium", "heavy", "none")
+            self.assertEqual(
+                [review["execution_settings"]["supervisor_mode"] for review in reviews],
+                list(modes),
+            )
+            self.assertEqual(reviews[0]["execution_settings"], first_settings)
+            if historical:
+                self.assertIn("HEAVY PROCESS SUPERVISION: Deliberately", role_wires[0][2])
+            self.assertTrue(
+                all(review["execution_settings"][key] == "steering-v2" for review in reviews[1:])
+            )
+            for payload, mode in zip(received, modes, strict=True):
+                self.assertTrue(
+                    payload["input"][0]["content"].startswith(
+                        session_supervisor.steering_prompt(mode, True) + "\n\n"
+                    )
+                )
+                self.assertEqual(payload["model"], config["model"])
+                self.assertEqual(payload["reasoning"]["effort"], config["reasoning_effort"])
+                self.assertEqual(
+                    payload["instructions"],
+                    session_supervisor.INSTRUCTIONS + session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS,
+                )
+            self.assertEqual(
+                reviews[1]["assessment"]["guidance"], session_supervisor.PROCESS_GUIDANCE["reflect"]
+            )
+            self.assertIn(session_supervisor.PROCESS_GUIDANCE["reflect"], role_wires[4][2])
+            self.assertNotIn(session_supervisor.PROCESS_GUIDANCE["reflect"], role_wires[5][2])
+            self.assertEqual(reviews[2]["assessment"]["action"], "continue")
+            self.assertEqual(reviews[3]["assessment"]["action"], "continue")
+            self.assertIsNone(reviews[3]["assessment"]["recipient"])
+            self.assertEqual(reviews[3]["assessment"]["guidance"], "")
+            self.assertNotIn("technical prose", role_wires[-1][2])
+            self.assert_copy_roundtrip(path, saved, directory)
+
     async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
         with (
             TemporaryDirectory() as directory,
@@ -858,6 +1170,11 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 [step["iteration_dispatch"] for step in saved["steps"]],
             )
             self.assertEqual(restored["calls_used"], saved["calls_used"])
+            self.assertEqual(restored["session_settings"], saved["session_settings"])
+            self.assertEqual(
+                [review.get("execution_settings") for review in restored["supervisor_reviews"]],
+                [review.get("execution_settings") for review in saved["supervisor_reviews"]],
+            )
 
     async def test_cancel_and_resume_at_committed_boundaries(self):
         with TemporaryDirectory() as directory:

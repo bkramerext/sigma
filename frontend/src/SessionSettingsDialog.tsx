@@ -5,10 +5,11 @@ import DialogDismissButton from './DialogDismissButton';
 import SigmaSelect from './SigmaSelect';
 import './session-settings.css';
 
-export type SupervisorMode = 'none' | 'light' | 'heavy';
+export type SupervisorMode = 'none' | 'light' | 'medium' | 'heavy';
 export type SessionSettings = {
   name: string;
   supervisor_mode: SupervisorMode;
+  supervisor_steering_policy_version?: 'steering-v2';
   unlimited_turns: boolean;
   brainstorm_mode: boolean;
   turn_limit: number;
@@ -118,9 +119,9 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
           <label htmlFor="session-settings-supervisor" tabIndex={0} data-tooltip={getHoverText('steeringLevel')}>Steering level</label>
           <SigmaSelect id="session-settings-supervisor" ariaLabel="Steering level"
             value={draft.supervisor_mode}
-            options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'heavy', label: 'Heavy' }]}
+            options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'heavy', label: 'Heavy' }]}
             onChange={value => setDraft(current => ({ ...current, supervisor_mode: value as SupervisorMode }))}/>
-          <small className="session-settings-supervisor-help">The Supervisor always observes. None offers no nudges; Light gently prompts clarity; Heavy watches more actively for drift and repetition. Neither directs the research.</small>
+          <small className="session-settings-supervisor-help">None observes. Light gently prompts clarity. Medium offers earlier, evidence-qualified nudges; Heavy actively examines progress.</small>
         </div>
         <label className="session-settings-check session-settings-brainstorm">
           <span data-tooltip={getHoverText('brainstormMode')}><input type="checkbox" data-tooltip={getHoverText('brainstormMode')} checked={draft.brainstorm_mode}

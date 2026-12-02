@@ -1188,7 +1188,13 @@ def execution_settings(record: dict[str, Any]) -> dict[str, Any]:
     source = settings if isinstance(settings, dict) else {}
     result = {
         key: source[key]
-        for key in ("brainstorm_mode", "supervisor_mode", "unlimited_turns", "turn_limit")
+        for key in (
+            "brainstorm_mode",
+            "supervisor_mode",
+            "supervisor_steering_policy_version",
+            "unlimited_turns",
+            "turn_limit",
+        )
         if key in source and type(source[key]) in (bool, int, str)
     }
     for key in (
