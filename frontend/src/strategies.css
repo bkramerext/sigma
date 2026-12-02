@@ -816,12 +816,12 @@
 }
 .workspace-page .sessions-pane .research-artifacts { padding: 14px 16px; border: 1px solid #6e583f; border-radius: 7px; background: linear-gradient(120deg,#17212a,#0b1620); }
 .workspace-page .sessions-pane .research-artifacts h3 { color: var(--sigma-copper-foreground); }
-.workspace-page .sessions-pane .research-artifacts details > summary::-webkit-details-marker { display: none; }
-.workspace-page .sessions-pane .research-artifacts details > summary { position: relative; padding-left: 30px; list-style: none; }
-.workspace-page .sessions-pane .research-artifacts details > summary:has(> .disclosure-chevron) { display: flex; align-items: flex-start; gap: 8px; padding-left: 11px; }
-.workspace-page .sessions-pane .research-artifacts details > summary > .disclosure-chevron { align-self: flex-start; margin-top: calc((1lh - 13px) / 2); }
-.workspace-page .sessions-pane .research-artifacts details > summary:not(:has(> .disclosure-chevron))::before { content: ''; position: absolute; left: 12px; top: 16px; width: 7px; height: 7px; border-top: 1.5px solid #c9a16f; border-right: 1.5px solid #c9a16f; transform: rotate(45deg); transition: transform .15s; }
-.workspace-page .sessions-pane .research-artifacts details[open] > summary:not(:has(> .disclosure-chevron))::before { transform: rotate(135deg); }
+.workspace-page .research-artifacts details > summary::-webkit-details-marker { display: none; }
+.workspace-page .research-artifacts details > summary { position: relative; padding-left: 30px; list-style: none; }
+.workspace-page .research-artifacts details > summary:has(> .disclosure-chevron) { display: flex; align-items: flex-start; gap: 8px; padding-left: 11px; }
+.workspace-page .research-artifacts details > summary > .disclosure-chevron { align-self: flex-start; margin-top: calc((1lh - 13px) / 2); }
+.workspace-page .research-artifacts details > summary:not(:has(> .disclosure-chevron))::before { content: ''; position: absolute; left: 12px; top: 16px; width: 7px; height: 7px; border-top: 1.5px solid #c9a16f; border-right: 1.5px solid #c9a16f; transform: rotate(45deg); transition: transform .15s; }
+.workspace-page .research-artifacts details[open] > summary:not(:has(> .disclosure-chevron))::before { transform: rotate(135deg); }
 .workspace-page .sessions-pane .research-activity h3 { margin-bottom: 7px; }
 .workspace-page .sessions-pane .research-activity h3 button { display: inline-flex; align-items: center; gap: 8px; padding: 2px 0; border: 0; background: transparent; box-shadow: none; color: var(--sigma-copper-foreground); font: 500 13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif; text-align: left; }
 .workspace-page .sessions-pane .research-activity .disclosure-chevron { width: 11px; height: 11px; flex-basis: 11px; }
