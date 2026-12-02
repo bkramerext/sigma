@@ -41,13 +41,25 @@ def project_judgment(
     check: str = "met",
     completeness: str = "partial",
     problem: str = "Compare two methods.",
+    anchor: str = "Comparison.",
+    anchor_offset: int = 0,
 ) -> paper_scores.ProjectPaperJudgment:
     value = judgment().model_dump()
     assessment: dict[str, Any] = {
-        field: {"status": "met", "explanation": "The rendered material was assessed."}
+        field: {
+            "status": "met",
+            "material": False,
+            "anchors": [],
+            "explanation": "The rendered material was assessed.",
+        }
         for field in paper_acceptance.CHECK_FIELDS
     }
     assessment["material_uncertainty"]["status"] = check
+    assessment["material_uncertainty"]["material"] = check == "unmet"
+    if check == "unmet":
+        assessment["material_uncertainty"]["anchors"] = [
+            {"page": 1, "start_offset": anchor_offset, "excerpt": anchor}
+        ]
     assessment["research_completeness"] = completeness
     assessment["questions"] = (
         []
@@ -59,6 +71,7 @@ def project_judgment(
                 "excerpt": problem,
                 "status": status,
                 "pages": [1],
+                "anchors": [{"page": 1, "start_offset": anchor_offset, "excerpt": anchor}],
                 "explanation": "The sampled first page records the reader-facing treatment.",
             }
         ]
@@ -504,30 +517,43 @@ def test_score_write_preserves_archived_paper_snapshot() -> None:
         assert papers.get_pdf(str(path), paper_id) == b"%PDF-score-archive"
 
 
-def _fixture_pdf(lines: list[str]) -> bytes:
-    """Minimal real one-page PDF with selectable, positioned ASCII manuscript text."""
-    stream = b"BT /F1 11 Tf 48 740 Td 16 TL\n"
-    for line in lines:
-        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        stream += f"({escaped}) Tj T*\n".encode("ascii")
-    stream += b"ET\n"
+def _fixture_pdf(lines: list[str], extra_pages: list[list[str]] | None = None) -> bytes:
+    """Minimal real PDF with selectable, positioned ASCII manuscript text."""
+    pages = [lines, *(extra_pages or [])]
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(len(pages)))
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream",
     ]
+    for index, page_lines in enumerate(pages):
+        stream = b"BT /F1 11 Tf 48 740 Td 16 TL\n"
+        for line in page_lines:
+            escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            stream += f"({escaped}) Tj T*\n".encode("ascii")
+        stream += b"ET\n"
+        content_id = 5 + 2 * index
+        objects.append(
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+            ).encode()
+        )
+        objects.append(
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream"
+        )
     pdf = b"%PDF-1.4\n"
     offsets = []
     for index, obj in enumerate(objects, 1):
         offsets.append(len(pdf))
         pdf += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
     xref = len(pdf)
-    pdf += b"xref\n0 6\n0000000000 65535 f \n"
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
     pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
-    pdf += f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    pdf += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    ).encode()
     return pdf
 
 
@@ -543,6 +569,12 @@ def test_native_reader_disposition_and_transfer() -> None:
             view = initialize_project(path, "Reader assessment", problem, research_mode=kind)
             paper_id = "a" * 32
             snapshot, digest = papers._snapshot(str(path))
+            # A literal project identity within frozen intent must not be
+            # silently reinterpreted after an independent project copy.
+            if kind == "physics":
+                problem += f" Original reference {view.project.id}."
+                snapshot["sources"][0]["data"]["problem"] = problem
+                digest = hashlib.sha256(papers._json(snapshot)).hexdigest()
             pdf = _fixture_pdf(lines)
             papers._save(
                 str(path),
@@ -578,7 +610,13 @@ def test_native_reader_disposition_and_transfer() -> None:
                 assert lines[0] in page["text"]
                 assert paper_acceptance.INSTRUCTIONS in kwargs["instructions"]
                 assert kwargs["schema_name"] == "sigma_paper_score_v4"
-                return project_judgment(status=status, check=check, problem=problem), "mock"
+                return project_judgment(
+                    status=status,
+                    check=check,
+                    problem=problem,
+                    anchor=lines[0],
+                    anchor_offset=page["text"].index(lines[0]),
+                ), "mock"
 
             auth = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
             with (
@@ -609,48 +647,71 @@ def test_native_reader_disposition_and_transfer() -> None:
                 assert again == score and calls == 1
             assert papers.get_pdf(str(path), paper_id) == pdf
             exported = json.loads(project_transfer.export_project(path))
+            restored_path = Path(directory) / "restored.sigma"
+            project_transfer.import_project(exported, restored_path, independent=False)
+            assert papers.get_paper(str(restored_path), paper_id)["score"] == score
             destination = Path(directory) / "imported.sigma"
             project_transfer.import_project(exported, destination)
             imported = papers.get_paper(str(destination), paper_id)
-            assert imported["score"] == score
+            # Independent identity rebasing changes the frozen snapshot. The
+            # original receipt remains archived but is not a current v4 score.
+            assert imported["score"] is None
+            archived = papers._read_one(str(destination), paper_id)["score"]
+            assert archived["evaluation_receipt"] == score["evaluation_receipt"]
             assert papers.get_pdf(str(destination), paper_id) == pdf
+            if kind == "physics":
+                imported_problem = paper_acceptance.commissioned_intent(imported)["problem"]
+                assert view.project.id not in imported_problem
+                assert imported_problem != problem
 
     for case in (
         (
             "engineering",
             "Compare two methods.",
             ["Both methods were investigated.", "The process followed three stages."],
-            "evasive", "met", "material_failure",
+            "evasive",
+            "met",
+            "material_failure",
         ),
         (
             "engineering",
             "Compare two methods.",
             ["Method A is cheaper in the measured cases.", "Durability remains unmeasured."],
-            "partial", "met", "useful_partial",
+            "partial",
+            "met",
+            "useful_partial",
         ),
         (
             "biology",
             "Does treatment increase growth?",
             ["Treatment always increases growth.", "No experimental observations were made."],
-            "unsupported", "met", "material_failure",
+            "unsupported",
+            "met",
+            "material_failure",
         ),
         (
             "physics",
             "Report measurement uncertainty.",
             ["The observed speed was 3 metres per second.", "No uncertainty is stated."],
-            "direct", "unmet", "material_failure",
+            "direct",
+            "unmet",
+            "material_failure",
         ),
         (
             "mathematical",
             "Prove that the sum of two even integers is even.",
             ["Let a = 2m and b = 2n, for integers m and n.", "a + b = 2(m + n), hence even."],
-            "direct", "met", "useful",
+            "direct",
+            "met",
+            "useful",
         ),
         (
             "default",
             "Describe the appropriate reporting convention.",
             ["The requested guidance was unavailable.", "No convention is claimed."],
-            "unverified", "met", "unverified",
+            "unverified",
+            "met",
+            "unverified",
         ),
     ):
         asyncio.run(exercise(*case))
@@ -683,9 +744,39 @@ def test_reader_locators_late_intent_and_budget() -> None:
         packet,
     )
     assert score["editorial_assessment"]["disposition"] == "useful"
+    assert score["editorial_assessment"]["coverage_status"] == "unverified"
+    assert not paper_scores.quality_eligible(score)
     tampered = copy.deepcopy(score)
     tampered["editorial_assessment"]["questions"][0]["status"] = "unsupported"
     assert paper_scores.validate_score(tampered, "a" * 64) is None
+    tampered = copy.deepcopy(score)
+    tampered["editorial_assessment"]["questions"][0]["anchors"][0]["excerpt"] = "Fabricated"
+    assert paper_scores.validate_score(tampered, "a" * 64) is None
+    tampered = copy.deepcopy(score)
+    tampered["editorial_assessment"]["questions"][0]["start_offset"] = 99
+    assert paper_scores.validate_score(tampered, "a" * 64) is None
+    bad_anchor = copy.deepcopy(value)
+    bad_anchor["questions"][0]["anchors"][0]["excerpt"] = "Not on the page"
+    invalid = paper_acceptance.ReaderAssessment.model_validate(bad_anchor)
+    assert paper_acceptance.assessment_result(invalid, packet)["disposition"] == "unverified"
+    empty_page = copy.deepcopy(packet)
+    empty_page["pdf"]["pages"][0]["text"] = ""
+    assert (
+        paper_acceptance.assessment_result(
+            paper_acceptance.ReaderAssessment.model_validate(value), empty_page
+        )["disposition"]
+        == "unverified"
+    )
+    incomplete_page = copy.deepcopy(packet)
+    incomplete_page["pdf"]["pages"][0]["truncated"] = True
+    partial = paper_acceptance.assessment_result(
+        paper_acceptance.ReaderAssessment.model_validate(value), incomplete_page
+    )
+    assert partial["coverage_status"] == "unverified"
+    ordinary = copy.deepcopy(value)
+    ordinary["voice_and_style"]["status"] = "unmet"
+    ordinary_judgment = paper_acceptance.ReaderAssessment.model_validate(ordinary)
+    assert paper_acceptance.assessment_result(ordinary_judgment, packet)["disposition"] == "useful"
 
     long_intent = "a" * 19_000 + "late material question"
     oversized: dict[str, Any] = {
@@ -705,7 +796,42 @@ def test_reader_locators_late_intent_and_budget() -> None:
         raise AssertionError("Mandatory intent was silently truncated")
 
 
+def test_multipage_sampling_and_explicit_gap() -> None:
+    """Use actual PDF extraction; never infer an omission from unsampled pages."""
+    pdf = _fixture_pdf(
+        ["Method A is measured; durability remains unknown."],
+        [[f"Page {number}: the process was repeated."] for number in range(2, 30)],
+    )
+    record: dict[str, Any] = {
+        "snapshot": {
+            "sources": [
+                {
+                    "kind": "project",
+                    "id": "project:p",
+                    "data": {"problem": "Compare two methods."},
+                }
+            ]
+        }
+    }
+    packet = paper_scores._project_context(record, pdf)
+    assert packet["pdf"]["page_count"] == 29
+    assert packet["pdf"]["additional_pages_omitted"] == 5
+    assert "Method A is measured" in packet["pdf"]["pages"][0]["text"]
+    result = project_judgment(
+        status="explicit_gap", anchor="durability remains unknown.",
+        anchor_offset=packet["pdf"]["pages"][0]["text"].index("durability remains unknown."),
+    ).reader_assessment
+    assessment = paper_acceptance.assessment_result(result, packet)
+    assert assessment["disposition"] == "useful_partial"
+    assert assessment["coverage"]["rendered_text"] == "incomplete"
+    assert assessment["coverage_status"] == "unverified"
+    evasive = result.model_copy(deep=True)
+    evasive.questions[0].status = "evasive"
+    assert paper_acceptance.assessment_result(evasive, packet)["disposition"] == "unverified"
+
+
 def main() -> None:
+    test_multipage_sampling_and_explicit_gap()
     test_native_reader_disposition_and_transfer()
     test_reader_locators_late_intent_and_budget()
     test_scoring_weights_and_normalized_total()

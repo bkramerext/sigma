@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Any, TypedDict
@@ -95,7 +96,9 @@ def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
     ):
         return None
     if version == RUBRIC_VERSION:
-        if not paper_acceptance.valid_assessment(score.get("editorial_assessment")):
+        if not paper_acceptance.validate_receipt(
+            score.get("evaluation_receipt"), score.get("editorial_assessment"), pdf_sha
+        ):
             return None
     elif "editorial_assessment" in score:
         return None
@@ -119,7 +122,10 @@ def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
         weighted_sum += earned * weight
     expected_total = normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values()))
     if version == RUBRIC_VERSION:
-        if type(score.get("weighted_total")) is not int or score["weighted_total"] != expected_total:
+        if (
+            type(score.get("weighted_total")) is not int
+            or score["weighted_total"] != expected_total
+        ):
             return None
         if score["editorial_assessment"]["disposition"] == "material_failure":
             expected_total = min(expected_total, 69)
@@ -132,7 +138,25 @@ def cached_score(record: dict[str, Any]) -> dict[str, Any] | None:
     sha = record.get("pdf_sha256")
     if not isinstance(sha, str) or len(sha) != 64:
         return None
-    return validate_score(record.get("score"), sha)
+    score = validate_score(record.get("score"), sha)
+    if score is not None and score["rubric_version"] == RUBRIC_VERSION:
+        if not paper_acceptance.validate_receipt(
+            score["evaluation_receipt"], score["editorial_assessment"], sha, record
+        ):
+            return None
+    return score
+
+
+def quality_eligible(score: Mapping[str, Any]) -> bool:
+    if score.get("rubric_version") == LEGACY_RUBRIC_VERSION:
+        return True
+    assessment = score.get("editorial_assessment")
+    return (
+        score.get("rubric_version") == RUBRIC_VERSION
+        and isinstance(assessment, dict)
+        and assessment.get("disposition") in ("useful", "useful_partial")
+        and assessment.get("coverage_status") == "bounded_review"
+    )
 
 
 def best_score(summaries: list[dict[str, Any]]) -> int | None:
@@ -142,6 +166,7 @@ def best_score(summaries: list[dict[str, Any]]) -> int | None:
         if item.get("pdf_available")
         and isinstance(item.get("score"), dict)
         and validate_score(item["score"], item.get("pdf_sha256", ""))
+        and quality_eligible(item["score"])
     ]
     return max(scores, default=None)
 
@@ -287,7 +312,35 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
                 }
             )
             budget -= len(excerpt)
+    evidence_ids = {
+        str(row.get("id", ""))[:120]
+        for row in source_rows
+        if row.get("kind") in {"artifact", "session"}
+    }
+    claim_rows = [item for item in (claim_list or []) if isinstance(item, dict)]
+    warnings = record.get("validation_warnings") or []
+    review_warnings = record.get("author_review_warnings") or []
     return {
+        "saved_research_evidence_sampled": any(
+            row["id"] in evidence_ids for row in research_samples
+        ),
+        "initial_sampling_limits": {
+            "research_sources_omitted": max(0, len(source_rows) - len(research_samples)),
+            "research_excerpts_truncated": sum(
+                item["truncated"] == "True" for item in research_samples
+            ),
+            "source_inventory_omitted": max(0, len(source_rows) - 100),
+            "claims_omitted": max(0, len(claim_rows) - 40),
+            "claims_truncated": sum(
+                len(str(item.get("statement", ""))) > 400
+                or len(str(item.get("reasoning", ""))) > 350
+                or len(str(item.get("status", ""))) > 80
+                or len(item.get("evidence_refs", [])) > 15
+                for item in claim_rows[:40]
+            ),
+            "validation_warnings_omitted": max(0, len(warnings) - 20),
+            "author_review_warnings_omitted": max(0, len(review_warnings) - 20),
+        },
         "pdf": _pdf_excerpts(pdf),
         "saved_research_excerpts": research_samples,
         "saved_sources_total": len(source_rows),
@@ -335,6 +388,7 @@ Scores reflect what is substantiated, not the ambition of the topic."""
 def _project_context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     packet = _context(record, pdf)
     packet["commissioned_intent"] = paper_acceptance.commissioned_intent(record)
+    packet["snapshot_sha256"] = record.get("snapshot_sha256")
     draft = record.get("draft")
     if isinstance(draft, dict):
         # Author mappings are not independent acceptance evidence.
@@ -387,12 +441,15 @@ def _make_score(judgment: PaperJudgment, sha: str) -> dict[str, Any]:
 
 
 def _make_project_score(
-    judgment: ProjectPaperJudgment, sha: str, packet: dict[str, Any]
+    judgment: ProjectPaperJudgment, sha: str, packet: dict[str, Any], instructions: str = ""
 ) -> dict[str, Any]:
     score = _make_score(judgment, sha)
     score["rubric_version"] = RUBRIC_VERSION
     assessment = paper_acceptance.assessment_result(judgment.reader_assessment, packet)
     score["editorial_assessment"] = assessment
+    score["evaluation_receipt"] = paper_acceptance.receipt(
+        judgment.reader_assessment, packet, instructions, sha
+    )
     score["weighted_total"] = score["total"]
     if assessment["disposition"] == "material_failure":
         # A known material editorial failure cannot receive the existing
@@ -418,6 +475,8 @@ def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, An
                 "Paper PDF changed while scoring. Retry against the current version."
             )
         record["score"] = score
+        if cached_score(record) is None:
+            raise ProjectError("Paper score does not match the immutable assessment provenance")
         payload = papers._stored_paper_record_json(record)
         if len(payload) > papers.MAX_PAPER_BYTES:
             raise ProjectError("Paper score exceeds the record storage limit")
@@ -559,7 +618,7 @@ async def score_paper(
                     )
                     judgment = ProjectPaperJudgment.model_validate(result)
                     persisted = _save_score(
-                        path, paper_id, _make_project_score(judgment, sha, payload)
+                        path, paper_id, _make_project_score(judgment, sha, payload, instructions)
                     )
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.score_persisted paper_id=%s origin=%s total=%d",

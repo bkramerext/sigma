@@ -23,7 +23,7 @@ import { removeResearchSession } from './session-removal-request';
 import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
 import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunReadyForHandoff, publishedRunStillFinishing, savedPaperAwaitingGenerationFinish, unlistedPublicationIds } from './paper-publication-handoff';
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
-import { activatePaperScoreStep } from './paper-score-action';
+import { activatePaperScoreStep, preferredPaperScore } from './paper-score-action';
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
 import { paperGenerationFailureNotice } from './paper-generation-error';
 import { createRoot } from 'react-dom/client';
@@ -2953,7 +2953,7 @@ function ProjectEmailDialog({ path, projectId, title, onCancel, onSent }: {
   const papersByDate = [...availablePapers].sort((a, b) =>
     b.created_at.localeCompare(a.created_at) || b.paper_version - a.paper_version);
   const selectedPaperId = papersByDate.some(paper => paper.paper_id === paperId)
-    ? paperId : (papersByDate.find(paper => (paper.score?.total ?? 0) >= 50) ?? papersByDate[0])?.paper_id ?? '';
+    ? paperId : (papersByDate.find(paper => preferredPaperScore(paper.score, 50)) ?? papersByDate[0])?.paper_id ?? '';
   const effectiveMode = loaded && !papersByDate.length ? 'project' : mode;
   useEffect(() => {
     if (!dialog.current?.open) {
@@ -3040,7 +3040,7 @@ function ProjectEmailDialog({ path, projectId, title, onCancel, onSent }: {
         {paperLoad === 'error' ? <p className="settings-hint" role="status">Paper list unavailable. Your attachment choice is unchanged. <button type="button" className="text-view-link" disabled={busy} onClick={() => setPaperRetry(value => value + 1)}>Retry</button></p> : loaded && !papersByDate.length ? <p className="email-no-papers">No papers generated.</p> : loaded && papersByDate.length > 0 ? <>
           <label htmlFor="email-project-paper">Generated paper</label>
           <select id="email-project-paper" value={selectedPaperId} disabled={busy || effectiveMode === 'project'} onChange={event => { payloadChanged(); setPaperId(event.target.value); }}>
-            {papersByDate.map(paper => <option key={paper.paper_id} value={paper.paper_id}>{paper.title} (v{paper.paper_version}){(paper.score?.total ?? 0) >= 50 ? ' ★' : ''}</option>)}
+            {papersByDate.map(paper => <option key={paper.paper_id} value={paper.paper_id}>{paper.title} (v{paper.paper_version}){preferredPaperScore(paper.score, 50) ? ' ★' : ''}</option>)}
           </select>
         </> : <p className="settings-hint" role="status">Loading generated papers…</p>}
         {error && <p className="error" role="alert">{error}</p>}
@@ -3055,6 +3055,17 @@ type PaperScore = {
   pdf_sha256: string;
   total: number;
   provisional: boolean;
+  weighted_total?: number;
+  editorial_assessment?: {
+    disposition: string;
+    coverage_status: string;
+    research_completeness: string;
+    guidance_status: string;
+    material_failure_reasons: string[];
+    locator_warnings: string[];
+    coverage: Record<string, string>;
+    checks: Record<string, { status: string; explanation: string; material: boolean }>;
+  };
   categories: Record<'tex_correctness' | 'readability' | 'sustained_answer' | 'research_rigor' | 'evidence' | 'visuals', { earned: number; max: 100; weight: number; explanation: string }>;
 };
 const HIGH_SCORING_PAPER_THRESHOLD = 70;
@@ -3079,9 +3090,20 @@ function PaperScoreDialog({ score, error, onClose }: { score: PaperScore; error:
     </header>
     <div className="settings-body paper-score-body">
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="paper-score-overall" aria-label={`Weighted paper score ${score.total} out of 100`}>
-        <strong>Weighted score</strong><strong className="paper-score-points">{score.total}/100</strong>
+      <div className="paper-score-overall" aria-label={`${score.rubric_version >= 4 ? 'Effective' : 'Weighted'} paper score ${score.total} out of 100`}>
+        <strong>{score.rubric_version >= 4 ? 'Effective score' : 'Weighted score'}</strong><strong className="paper-score-points">{score.total}/100</strong>
       </div>
+      {score.editorial_assessment && <>
+        <p>Weighted category score: {score.weighted_total}/100{score.total !== score.weighted_total && ' · Capped for material failure'}</p>
+        <p><strong>Reader assessment:</strong> {score.editorial_assessment.disposition.replaceAll('_', ' ')} · Coverage: {score.editorial_assessment.coverage_status.replaceAll('_', ' ')} · Research: {score.editorial_assessment.research_completeness}</p>
+        {score.editorial_assessment.coverage_status === 'unverified' && <p className="settings-hint">Editorial coverage is unverified; this score does not qualify for a quality star.</p>}
+        <details><summary>Assessment findings and limitations</summary>
+          {Object.entries(score.editorial_assessment.coverage).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')}: {value.replaceAll('_', ' ')}</p>)}
+          {score.editorial_assessment.material_failure_reasons.map((reason, index) => <p key={`failure-${index}`}>{reason}</p>)}
+          {score.editorial_assessment.locator_warnings.map((warning, index) => <p key={`warning-${index}`}>{warning}</p>)}
+          {Object.entries(score.editorial_assessment.checks).map(([key, value]) => <p key={key}><strong>{key.replaceAll('_', ' ')} ({value.status}):</strong> {value.explanation}</p>)}
+        </details>
+      </>}
       <p className="settings-hint">SIGMA’s research and paper-authoring capabilities are experimental; these provisional scores acknowledge known quality limitations and do not constitute independent scientific verification or human review.</p>
       <div className="paper-score-categories" aria-label="Paper scores">
         {paperScoreCategories.map(({ key, title, standard }) => <details className="paper-score-category" key={key}>
@@ -5700,7 +5722,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         return <article className="saved-paper-card" key={paper.paper_id} data-paper-id={paper.paper_id}>
         <div className="saved-paper-row">
           <div className="saved-paper-heading">
-            <SavedPaperTitle title={`Paper ${paper.paper_version}`} itemLabel="paper" expanded={expandedPaperId === paper.paper_id} controls={`saved-paper-body-${paper.paper_id}`} onToggle={() => { if (expandedPaperId === paper.paper_id) setExpandedPaperId(''); else { setExpandedPaperId(paper.paper_id); if (selected?.paper_id !== paper.paper_id) void openPaper(paper.paper_id); } }} copyName="paper text" copied={copiedPaperId === paper.paper_id} onCopy={() => void copyPaper(paper.paper_id)} copyInTitle={false} badge={paper.score != null && paper.score.total >= HIGH_SCORING_PAPER_THRESHOLD ? <span className="recent-title-annotation recent-title-star paper-title-star" aria-label={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip-follow-cursor="true">★</span> : undefined} beforeCopy={paper.pdf_available ? <a className="paper-real-title paper-title-open-link" data-tooltip-follow-cursor="true" href={`/api/projects/papers/${encodeURIComponent(paper.paper_id)}/pdf?${new URLSearchParams({ path, open_in_browser: 'true' })}`} target="_blank" rel="noopener noreferrer" onClick={event => openReusableTab(event, `sigma-paper:${path}:${paper.paper_id}`)} aria-label={`View paper: ${paper.title} in a browser tab`} data-tooltip="View paper in a new browser tab">{paper.title}</a> : <span className="paper-real-title">{paper.title}</span>}
+            <SavedPaperTitle title={`Paper ${paper.paper_version}`} itemLabel="paper" expanded={expandedPaperId === paper.paper_id} controls={`saved-paper-body-${paper.paper_id}`} onToggle={() => { if (expandedPaperId === paper.paper_id) setExpandedPaperId(''); else { setExpandedPaperId(paper.paper_id); if (selected?.paper_id !== paper.paper_id) void openPaper(paper.paper_id); } }} copyName="paper text" copied={copiedPaperId === paper.paper_id} onCopy={() => void copyPaper(paper.paper_id)} copyInTitle={false} badge={preferredPaperScore(paper.score, HIGH_SCORING_PAPER_THRESHOLD) ? <span className="recent-title-annotation recent-title-star paper-title-star" aria-label={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip-follow-cursor="true">★</span> : undefined} beforeCopy={paper.pdf_available ? <a className="paper-real-title paper-title-open-link" data-tooltip-follow-cursor="true" href={`/api/projects/papers/${encodeURIComponent(paper.paper_id)}/pdf?${new URLSearchParams({ path, open_in_browser: 'true' })}`} target="_blank" rel="noopener noreferrer" onClick={event => openReusableTab(event, `sigma-paper:${path}:${paper.paper_id}`)} aria-label={`View paper: ${paper.title} in a browser tab`} data-tooltip="View paper in a new browser tab">{paper.title}</a> : <span className="paper-real-title">{paper.title}</span>}
               actions={<>
                 {eli5Id === paper.paper_id
                   ? <button type="button" className="ai-paper-eli5-balloon ai-paper-eli5-thanks" aria-label="Thanks for the explanation" data-tooltip="Thanks for the explanation" onClick={() => setEli5Id('')}><svg className="ai-paper-eli5-hooray" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 21 4.7-12 7.3 7.3L3 21Z" fill="currentColor" fillOpacity=".2"/><path d="m3 21 4.7-12 7.3 7.3L3 21ZM7.7 9l7.3 7.3"/><path d="M12 3h.01M20 4h.01M21 14h.01M15 2v2m5 5 2-1m-6 4 2 2m-8-8 1-2M17 7c-2 1-3 3-3 5M7 4c2 0 3 1 4 3"/></svg></button>
@@ -8486,7 +8508,7 @@ function RecentProjects({ onOpen, getCachedView, onNavigateActivity, cacheScope,
             const payload = await response.json();
             if (!response.ok) throw new Error(payload.error ?? 'Could not load paper scores.');
             const papers = Array.isArray(payload.papers) ? payload.papers as PaperSummary[] : [];
-            const scored = papers.filter(paper => paper.pdf_available && paper.score != null)
+            const scored = papers.filter(paper => paper.pdf_available && preferredPaperScore(paper.score, 0))
               .sort((left, right) => (right.score?.total ?? 0) - (left.score?.total ?? 0)
                 || right.paper_version - left.paper_version);
             if (!scored.length) throw new Error('No scored paper with an available PDF was found.');
@@ -8659,7 +8681,7 @@ function SampleProjects({ onOpen, guest = false, active = false }: { onOpen: (vi
       const papers = revealFeaturedPaper ? initialPaperListings.get(copy.path)?.papers ?? [] : [];
       const featured = revealFeaturedPaper && sample.curated
         ? papers.find(paper => paper.paper_id === sample.featured_paper_id && paper.pdf_available)
-        : revealFeaturedPaper ? papers.filter(paper => paper.pdf_available && paper.score != null)
+        : revealFeaturedPaper ? papers.filter(paper => paper.pdf_available && preferredPaperScore(paper.score, 0))
           .sort((left, right) => (right.score?.total ?? 0) - (left.score?.total ?? 0)
             || right.paper_version - left.paper_version)[0] : undefined;
       if (revealFeaturedPaper && !featured) throw new Error('The featured sample paper is unavailable.');
