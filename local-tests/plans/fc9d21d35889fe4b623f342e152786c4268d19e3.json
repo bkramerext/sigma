@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "sha": "fc9d21d35889fe4b623f342e152786c4268d19e3",
+  "branch": "feature/sm-resume-1099",
+  "owner": "RED",
+  "prerequisites": [
+    "python-3.12",
+    "uv",
+    "locked-venv",
+    "zstd"
+  ],
+  "tests": [
+    {
+      "kind": "ruff",
+      "paths": [
+        "src/sigma/paper_scores.py",
+        "src/sigma/papers.py",
+        "src/sigma/project_bundle.py",
+        "src/sigma/project_copy.py",
+        "src/sigma/research_sessions.py",
+        "src/sigma/research_source_projection.py",
+        "src/sigma/research_source_quality.py",
+        "src/sigma/research_source_versions.py",
+        "src/sigma/research_supplied_evidence.py",
+        "tests/project_evidence.py",
+        "tests/research_supplied_evidence_integration.py",
+        "tests/test_mid_session_source_lineage.py",
+        "tests/test_mid_session_source_resume.py",
+        "tests/test_research_iteration_contracts.py",
+        "tests/test_source_quality_projection.py"
+      ]
+    },
+    {
+      "kind": "pyright",
+      "paths": [
+        "src/sigma/paper_scores.py",
+        "src/sigma/papers.py",
+        "src/sigma/project_bundle.py",
+        "src/sigma/project_copy.py",
+        "src/sigma/research_sessions.py",
+        "src/sigma/research_source_projection.py",
+        "src/sigma/research_source_quality.py",
+        "src/sigma/research_source_versions.py",
+        "src/sigma/research_supplied_evidence.py"
+      ]
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_research_iteration_contracts.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_mid_session_source_resume.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/research_supplied_evidence_integration.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_source_quality_projection.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_mid_session_source_lineage.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/project_evidence.py",
+      "args": [
+        "--integrated"
+      ]
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_research_targeted_context.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_context_access_wave2.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_research_evidence_dependencies.py",
+      "args": []
+    }
+  ]
+}
