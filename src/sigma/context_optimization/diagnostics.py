@@ -146,17 +146,15 @@ def verified_measurement(
                     and between >= 0
                     and type(after) is int
                     and after >= 0
+                    and meta.get("saved_tokens") == before - after
+                    and (config.compact_json or before == between)
+                    and (config.toon or between == after)
+                    and (actual != canonical or before == after)
                 ):
-                    if (
-                        meta.get("saved_tokens") == before - after
-                        and (config.compact_json or before == between)
-                        and (config.toon or between == after)
-                        and (actual != canonical or before == after)
-                    ):
-                        baseline_tokens, final_tokens = before, after
-                        saved_tokens = before - after
-                        json_tokens, toon_tokens = before - between, between - after
-                        tokenizer_status = "local_o200k_base_proxy"
+                    baseline_tokens, final_tokens = before, after
+                    saved_tokens = before - after
+                    json_tokens, toon_tokens = before - between, between - after
+                    tokenizer_status = "local_o200k_base_proxy"
         return {
             "status": status,
             "json_status": json_status,

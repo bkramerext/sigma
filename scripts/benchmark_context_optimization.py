@@ -115,9 +115,7 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
                 for key in ("baseline_tokens", "json_intermediate_tokens", "final_tokens")
             )
         ]
-        comparable = [
-            row for row in measured if (row["line"], row["context_sha256"]) in matched
-        ]
+        comparable = [row for row in measured if (row["line"], row["context_sha256"]) in matched]
         baseline = sum(row["baseline_bytes"] for row in rows)
         final = sum(row["final_bytes"] for row in rows)
         token_baseline = sum(row["baseline_tokens"] for row in measured)

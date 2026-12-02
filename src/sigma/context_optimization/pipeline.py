@@ -179,4 +179,3 @@ def prepare(original: str, count: Callable[[str], int] | None, *, measure: bool)
             "stages": stages,
         },
     )
-

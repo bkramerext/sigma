@@ -185,10 +185,12 @@ class V3Tests(unittest.TestCase):
             self.skipTest("optional real decoder is not installed")
         _, module = headroom_codec._modules()
         # One repeated dictionary value would exceed one megabyte if expanded.
-        wire = '[2000]{value:string} __dict:1\n@value=' + json.dumps(["x" * 1000])
+        wire = "[2000]{value:string} __dict:1\n@value=" + json.dumps(["x" * 1000])
         wire += "\n" + "0\n" * 2000
         with (
-            patch.object(module, "expand_compacted", side_effect=AssertionError("expanded")) as expand,
+            patch.object(
+                module, "expand_compacted", side_effect=AssertionError("expanded")
+            ) as expand,
             self.assertRaisesRegex(ValueError, "expanded size limit"),
         ):
             headroom_codec._safe_expand(wire, module)

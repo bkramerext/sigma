@@ -450,13 +450,19 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 {**context, "problem": "Changed evidence"},
                 context,
             ):
-                selected = record if changed is not context else {**record, "reasoning_effort": "low"}
+                selected = (
+                    record if changed is not context else {**record, "reasoning_effort": "low"}
+                )
                 baseline = sessions._role_request_payload(
                     selected, "investigator", changed, apply_optimization=False
                 )
                 audit = sessions._role_input_audit(
-                    selected, "investigator", changed, None,
-                    precomputed=candidate, allow_sync_compression=False,
+                    selected,
+                    "investigator",
+                    changed,
+                    None,
+                    precomputed=candidate,
+                    allow_sync_compression=False,
                 )
                 self.assertEqual(sessions._prepared_role_payload_from_audit(audit), baseline)
                 self.assertEqual(audit["context_optimization"]["status"], "fallback")
@@ -480,12 +486,17 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             }
             with patch.dict("os.environ", env):
-                for action in ("stop", "deadline"):
+                async def exercise(action):
                     path = root / "projects" / f"{action}.sigma"
                     view, strategy, credential, config = await setup(path)
-                    sessions.save_limits(str(path), {
-                        **sessions.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 2,
-                    })
+                    sessions.save_limits(
+                        str(path),
+                        {
+                            **sessions.DEFAULT_LIMITS,
+                            "research_rounds": 1,
+                            "model_calls": 2,
+                        },
+                    )
                     entered = asyncio.Event()
                     release = Event()
                     loop = asyncio.get_running_loop()
@@ -509,16 +520,29 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                     with (
                         synthetic_transport(credential, config, handler),
                         patch.object(wire_context, "prepare_input", side_effect=held),
-                        patch.object(wire_context, "counter_for_model", return_value=TokenCounter("test", len)),
-                        patch("sigma.context_optimization.headroom_codec.encode", side_effect=ValueError),
+                        patch.object(
+                            wire_context,
+                            "counter_for_model",
+                            return_value=TokenCounter("test", len),
+                        ),
+                        patch(
+                            "sigma.context_optimization.headroom_codec.encode",
+                            side_effect=ValueError,
+                        ),
                     ):
                         started = await sessions.start_session(
-                            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                            str(path),
+                            strategy.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
                         )
                         try:
                             await asyncio.wait_for(entered.wait(), 10)
                             self.assertEqual(observed, [])
-                            self.assertEqual(sessions._read(str(path), started["id"])["calls_used"], 0)
+                            self.assertEqual(
+                                sessions._read(str(path), started["id"])["calls_used"], 0
+                            )
                             if action == "stop":
                                 stopped = await asyncio.wait_for(
                                     sessions.control_session(str(path), started["id"], "stop"), 5
@@ -528,7 +552,9 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                                 saved = sessions._read(str(path), started["id"])
                                 saved["configured_duration_limit_minutes"] = 60
                                 saved["duration_limit_minutes"] = 60
-                                saved["deadline_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+                                saved["deadline_at"] = (
+                                    datetime.now(UTC) - timedelta(seconds=1)
+                                ).isoformat()
                                 sessions._save(str(path), saved)
                         finally:
                             release.set()
@@ -536,6 +562,9 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(observed, [])
                     self.assertEqual(finished["calls_used"], 0)
                     self.assertEqual(finished["tokens_reserved"], 0)
+
+                for action in ("stop", "deadline"):
+                    await exercise(action)
 
     async def test_deadline_crossing_during_audit_prevents_reservation_and_dispatch(self):
         from provider_replay import synthetic_transport
@@ -553,7 +582,7 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             }
             with patch.dict("os.environ", env):
-                for legacy in (False, True):
+                async def exercise(legacy):
                     with self.subTest(legacy=legacy):
                         path = root / "projects" / f"legacy-{legacy}.sigma"
                         view, strategy, credential, config = await setup(path)
@@ -640,6 +669,9 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(finished["calls_used"], 0)
                         self.assertEqual(finished["tokens_reserved"], 0)
                         self.assertEqual(finished["steps"], [])
+
+                for legacy in (False, True):
+                    await exercise(legacy)
 
 
 if __name__ == "__main__":
