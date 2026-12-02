@@ -648,7 +648,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                         top, center, lineHeight, width: rect.width, height: rect.height, before,
                         count: arrows.length, arrowTop: rect.top,
                         valid: arrows.length === 1 && style.display === 'flex'
-                            && arrowStyle.alignSelf === 'flex-start'
+                            && ['flex-start', 'flow-start'].includes(arrowStyle.alignSelf)
                             && rect.width > 0 && rect.height > 0
                             && Number.isFinite(lineHeight) && rect.top >= top - 1
                             && center <= top + lineHeight
