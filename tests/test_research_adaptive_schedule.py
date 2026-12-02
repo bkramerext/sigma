@@ -1127,6 +1127,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             if sid == first.id and cycle == 1
                             else "Check the inverse mapping for a boundary counterexample."
                             if sid == first.id and cycle == 2
+                            else "Check an independent finite parity invariant."
+                            if sid == first.id and cycle == 3 and boundary == "interrupted"
                             else ""
                         )
                     return httpx.Response(200, json=provider_response(output))
@@ -1346,30 +1348,125 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         else:
                             await wait_for(path, identifier)
                         self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
-                self.assertEqual(
-                    seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
-                )
-                self.assertEqual(len(seen), 9 if boundary == "interrupted" else 8)
-                self.assertEqual(len(set(seen)), 8)
-                self.assertEqual(final["artifacts"][:3], before["artifacts"])
-                self.assertEqual(final["steps"][:6], before["steps"])
-                self.assertEqual(
-                    final["call_limit"],
-                    updated["call_limit"] + (needed if boundary == "interrupted" else 0),
-                )
-                self.assertEqual(
-                    final["strategy_runs"][1]["adaptive_schedule"],
-                    before["strategy_runs"][1]["adaptive_schedule"],
-                )
-                self.assertEqual(
-                    final["strategy_runs"][1]["artifacts"], before["strategy_runs"][1]["artifacts"]
-                )
-                progress = sessions.get_session(str(path), identifier)["protocol_slot_progress"]
-                self.assertEqual(
-                    (progress["accepted"], progress["skipped"], progress["unstarted"]),
-                    (8, 4, 0),
-                )
-                self.assertEqual(progress["resolved"], progress["target"])
+                    self.assertEqual(
+                        seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
+                    )
+                    self.assertEqual(len(seen), 9 if boundary == "interrupted" else 8)
+                    self.assertEqual(len(set(seen)), 8)
+                    self.assertEqual(final["artifacts"][:3], before["artifacts"])
+                    self.assertEqual(final["steps"][:6], before["steps"])
+                    self.assertEqual(
+                        final["call_limit"],
+                        updated["call_limit"] + (needed if boundary == "interrupted" else 0),
+                    )
+                    self.assertEqual(
+                        final["strategy_runs"][1]["adaptive_schedule"],
+                        before["strategy_runs"][1]["adaptive_schedule"],
+                    )
+                    self.assertEqual(
+                        final["strategy_runs"][1]["artifacts"], before["strategy_runs"][1]["artifacts"]
+                    )
+                    progress = sessions.get_session(str(path), identifier)["protocol_slot_progress"]
+                    self.assertEqual(
+                        (progress["accepted"], progress["skipped"], progress["unstarted"]),
+                        (8, 4, 0),
+                    )
+                    self.assertEqual(progress["resolved"], progress["target"])
+
+                    if boundary == "interrupted":
+                        # A successfully authorized replacement must not make
+                        # its historical unknown liability disappear, nor
+                        # permanently block subsequent authorized new work.
+                        at_three = sessions._read(str(path), identifier)
+                        old_steps = deepcopy(at_three["steps"])
+                        old_artifacts = deepcopy(at_three["artifacts"])
+                        old_calls = deepcopy(at_three["hard_budget_ledger"]["calls"])
+                        old_requests = list(seen)
+                        old_supervisors = len(supervisor_calls)
+                        old_call_count = at_three["calls_used"]
+                        self.assertEqual(
+                            at_three["strategy_runs"][0]["adaptive_schedule"]["state"],
+                            "budget_exhausted",
+                        )
+                        # Exercise a new portable checkpoint, not merely an
+                        # in-memory continuation or another repair of round 3.
+                        imported = Path(directory) / "reconciled-unknown.sigma"
+                        project_transfer.import_project(
+                            json.loads(project_transfer.export_project(path)), imported
+                        )
+                        path = imported
+                        restored = sessions._all(str(path))[0]
+                        identifier = restored["id"]
+                        self.assertEqual(restored["hard_budget_ledger"]["calls"], old_calls)
+                        restored_steps = deepcopy(restored["steps"])
+                        restored_artifacts = deepcopy(restored["artifacts"])
+                        self.assertEqual(
+                            [step["id"] for step in restored_steps],
+                            [step["id"] for step in old_steps],
+                        )
+                        self.assertEqual(
+                            [artifact["id"] for artifact in restored_artifacts],
+                            [artifact["id"] for artifact in old_artifacts],
+                        )
+                        fourth = await sessions.update_session_configuration(
+                            str(path),
+                            identifier,
+                            {**restored["session_settings"], "turn_limit": 4},
+                        )
+                        self.assertEqual(fourth["cycle_limit"], 4)
+                        # Ordinary Resume: no new repair or replacement
+                        # authorization for the previously reconciled call.
+                        await sessions.control_session(str(path), identifier, "resume")
+                        await wait_for(path, identifier)
+                        continued = sessions._read(str(path), identifier)
+                        self.assertEqual(
+                            seen[len(old_requests):],
+                            [(first.id, "investigator", 4), (first.id, "skeptic", 4)],
+                        )
+                        self.assertEqual(seen[: len(old_requests)], old_requests)
+                        self.assertEqual(
+                            continued["calls_used"],
+                            old_call_count + 2 + len(supervisor_calls) - old_supervisors,
+                        )
+                        self.assertEqual(continued["call_limit"], fourth["call_limit"])
+                        self.assertEqual(
+                            continued["steps"][: len(restored_steps)], restored_steps
+                        )
+                        self.assertEqual(
+                            continued["artifacts"][: len(restored_artifacts)], restored_artifacts
+                        )
+                        self.assertEqual(
+                            continued["hard_budget_ledger"]["calls"][: len(old_calls)],
+                            old_calls,
+                        )
+                        retained_unknown = next(
+                            item
+                            for item in continued["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(retained_unknown, unknown)
+                        self.assertEqual(retained_unknown["status"], "unknown")
+                        progress = sessions.get_session(str(path), identifier)[
+                            "protocol_slot_progress"
+                        ]
+                        self.assertEqual(
+                            (progress["accepted"], progress["skipped"], progress["unstarted"]),
+                            (10, 6, 0),
+                        )
+                        self.assertEqual(progress["resolved"], 16)
+                        self.assertEqual(progress["unknown"], 0)
+                        accepted_ids = [
+                            step["id"]
+                            for step in continued["steps"]
+                            if step["status"] == "completed"
+                        ]
+                        self.assertIn(replacement["id"], accepted_ids)
+                        self.assertNotIn(uncertain_id, accepted_ids)
+                        self.assertEqual(len(set(accepted_ids)), 10)
+                        self.assertEqual(len(accepted_ids), 10)
+                        self.assertEqual(
+                            diagnostics(continued)["hard_budget"]["unknown_calls"], 1
+                        )
 
     async def test_fresh_eight_and_imported_historical_extension(self):
         for scenario in ("fresh", "productive", "scientific_exhaustion", "all_exhausted"):
