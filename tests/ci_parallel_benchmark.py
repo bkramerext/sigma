@@ -217,9 +217,9 @@ def signature(report: dict[str, object]) -> object:
                 r["name"],
                 r["body"],
                 r["code"],
-                None if r["manifest"] is None else {
-                    key: value for key, value in r["manifest"].items() if key != "case_seconds"
-                },
+                None
+                if r["manifest"] is None
+                else {key: value for key, value in r["manifest"].items() if key != "case_seconds"},
             )
             for r in row["mandatory"]
         ],
@@ -276,6 +276,7 @@ def main() -> int:
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     rng = random.Random(args.seed)
     scores: dict[str, list[float]] = {}
+    failed: dict[str, list[int]] = {}
     case_seconds: dict[str, float] = {}
     reference = None
     # First serial arm calibrates case-level longest-first scheduling. Reverse
@@ -292,14 +293,16 @@ def main() -> int:
             report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
             (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             if not successful(report):
-                print(f"Failed arm: {directory}")
-                return 1
+                print(f"Failed arm: {directory}", flush=True)
+                failed.setdefault(label, []).append(repeat)
+                continue
             value = signature(report)
-            if reference is None:
+            if reference is None and not split:
                 reference = value
-            elif reference != value:
-                print(f"Serial/parallel equivalence failed: {directory}")
-                return 1
+            if reference is None or reference != value:
+                print(f"Serial/parallel equivalence failed: {directory}", flush=True)
+                failed.setdefault(label, []).append(repeat)
+                continue
             duration = float(json.loads(json.dumps(report))["wall_seconds"])
             scores.setdefault(label, []).append(duration)
             print(f"SIGMA_PARALLEL_PILOT arm={label} seconds={duration:.3f}", flush=True)
@@ -307,13 +310,20 @@ def main() -> int:
                 for unit in json.loads(json.dumps(report))["mandatory"]:
                     if unit["manifest"] is not None:
                         case_seconds.update(unit["manifest"]["case_seconds"])
-    summary = {
-        name: {"samples": values, "median": statistics.median(values)}
-        for name, values in scores.items()
-    }
+    summary = {}
+    for workers, split in arms:
+        name = f"{workers}-{'split' if split else 'serial'}"
+        values = scores.get(name, [])
+        failures = failed.get(name, [])
+        summary[name] = {
+            "samples": values,
+            "median": statistics.median(values) if values else None,
+            "failed_repeats": failures,
+            "eligible": not failures and len(values) == args.repeats,
+        }
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

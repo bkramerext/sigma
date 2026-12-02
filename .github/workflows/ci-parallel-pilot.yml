@@ -17,7 +17,7 @@ jobs:
       github.event.pull_request.number == 1110 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
-      github.event.before == 'f418d59b72cc0de957cf5ed11161f9ac355cffa5'
+      github.event.before == '655c8582a25076932b92b70ebab16c8b8dba5859'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:

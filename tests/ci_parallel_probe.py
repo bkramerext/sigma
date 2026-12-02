@@ -347,7 +347,9 @@ def run_cases(suite: str, selected: str | None) -> int:
                     "failures": sorted(test.id() for test, _ in result.failures),
                     "errors": sorted(test.id() for test, _ in result.errors),
                     "expected_failures": sorted(test.id() for test, _ in result.expectedFailures),
-                    "unexpected_successes": sorted(test.id() for test in result.unexpectedSuccesses),
+                    "unexpected_successes": sorted(
+                        test.id() for test in result.unexpectedSuccesses
+                    ),
                 },
                 "ran": result.testsRun,
                 "skipped": len(result.skipped),

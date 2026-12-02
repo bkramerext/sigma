@@ -9,6 +9,7 @@ from ci_parallel_benchmark import (
     Mandatory,
     benchmark_arms,
     candidate,
+    main,
     mandatory_plan,
     run_arm,
     signature,
@@ -131,6 +132,51 @@ def check_benchmark() -> None:
         assert (root / "failure" / "2.log").read_text() == "final"
 
 
+
+def check_failed_arm_does_not_abort_comparison() -> None:
+    calls = []
+
+    def fake_arm(shard, steps, workers, split, output, case_seconds):
+        output.mkdir()
+        calls.append((workers, split))
+        return {
+            "wall_seconds": 10.0 / workers,
+            "normal_plan": [["normal"]],
+            "normal_results": [{"index": 0, "command": ["normal"], "code": int(workers == 4)}],
+            "skipped": [],
+            "mandatory": [],
+        }
+
+    with TemporaryDirectory() as tmp:
+        output = Path(tmp) / "comparison"
+        argv = [
+            "benchmark",
+            "--shard",
+            "8",
+            "--repeats",
+            "2",
+            "--execute-isolated-offline",
+            "--output",
+            str(output),
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch("ci_parallel_benchmark.mandatory_plan", return_value=[]),
+            patch("ci_parallel_benchmark.capacity", return_value=4),
+            patch("ci_parallel_benchmark.run_arm", side_effect=fake_arm),
+        ):
+            assert main() == 1
+        assert sorted(calls) == [(1, False)] * 2 + [(2, True)] * 2 + [(4, True)] * 2
+        summary = json.loads((output / "summary.json").read_text())
+        assert summary["1-serial"]["eligible"]
+        assert summary["2-split"]["eligible"]
+        assert not summary["4-split"]["eligible"]
+        assert summary["4-split"]["failed_repeats"] == [0, 1]
+        assert summary["4-split"]["median"] is None
+        assert len(list(output.glob("repeat-*/report.json"))) == 6
+
+
 if __name__ == "__main__":
     check_benchmark()
+    check_failed_arm_does_not_abort_comparison()
     print("PASS complete mandatory plan parsing, equivalence, scheduling and failure continuation")

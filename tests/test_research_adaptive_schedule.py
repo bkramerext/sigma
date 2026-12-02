@@ -6,7 +6,7 @@ import io
 import json
 import os
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import AsyncExitStack, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
@@ -1554,13 +1554,17 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
         # worker against a benign provider-free transport. The three earlier
         # known rejections and historical 90-attempt high-water mark are
         # explicitly reconstructed fixture metadata, not private export data.
-        with (
-            TemporaryDirectory() as directory,
-            patch(
-                "sigma.global_research_settings._path",
-                return_value=Path(directory) / "research-settings.json",
-            ),
-        ):
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            cleanup.enter_context(
+                patch(
+                    "sigma.global_research_settings._path",
+                    return_value=Path(directory) / "research-settings.json",
+                )
+            )
+            # Research workers settle before assertions, but transcript writes
+            # are queued independently. Drain them before deleting the fixture.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "history.sigma"
             view, first, credential, config = await setup(path)
             second = create_strategy(
