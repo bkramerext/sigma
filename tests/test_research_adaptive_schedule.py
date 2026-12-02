@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -1350,14 +1351,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertNotEqual(replacement["id"], uncertain_id)
                         self.assertEqual(final["calls_used"], len(seen) + len(supervisor_calls))
-                        prior_requests = len(seen) + len(supervisor_calls)
-                        try:
-                            await sessions.control_session(str(path), identifier, "resume")
-                        except ProjectError:
-                            pass
-                        else:
-                            await wait_for(path, identifier)
-                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                        # The existing roster is settled; the later explicit
+                        # Resume authorizes a new turn, not a replay of turn 3.
+                        plan, error = sessions._protocol_completion_recovery_plan(final)
+                        self.assertIsNone(plan)
+                        self.assertEqual(
+                            error, "No missing configured Investigator/Skeptic turns remain."
+                        )
                     self.assertEqual(
                         seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
                     )
@@ -1579,6 +1579,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 "Test a nontrivial composition of the two maps.",
                 "Check the exceptional degenerate input.",
                 "Examine the remaining coefficient identity.",
+                "Test the separate finite symmetry invariant.",
+                "Compare two independent enumerations of the boundary set.",
             ]
 
             async def handler(request):
@@ -1742,13 +1744,32 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertEqual(updated["cycle_limit"], turn)
                         self.assertEqual(updated["call_limit"], 90)
-                        try:
-                            await sessions.control_session(str(path), identifier, "resume")
-                        except ProjectError:
-                            if not (all_exhausted and turn == 8):
-                                raise
-                        else:
-                            await wait_for(path, identifier, timeout_seconds=45)
+                        if turn == 7:
+                            # The historical terminal clock exists, but the old
+                            # lifecycle omitted stopped_at. Inactive time is
+                            # not authorization for new active execution time.
+                            historical = sessions._read(str(path), identifier)
+                            terminal = datetime.now(UTC) - timedelta(hours=2)
+                            started = terminal - timedelta(minutes=20)
+                            historical.update(
+                                status="ended",
+                                created_at=started.isoformat(),
+                                started_at=started.isoformat(),
+                                updated_at=terminal.isoformat(),
+                                deadline_at=(terminal + timedelta(seconds=138)).isoformat(),
+                                observability_clock={
+                                    "version": 1,
+                                    "active_seconds": 1200.0,
+                                    "active_since": None,
+                                    "active_uncertain": False,
+                                    "inactive_since": terminal.isoformat(),
+                                    "terminal_at": terminal.isoformat(),
+                                },
+                            )
+                            historical.pop("stopped_at", None)
+                            sessions._save(str(path), historical)
+                        await sessions.control_session(str(path), identifier, "resume")
+                        await wait_for(path, identifier, timeout_seconds=45)
                         final = sessions._read(str(path), identifier)
                         checkpoint = sessions.get_session(str(path), identifier)
                         progress = checkpoint["protocol_slot_progress"]
@@ -1760,6 +1781,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(progress["target"], 6 * turn)
                         self.assertEqual(progress["skipped"], 6 * turn - expected_roles)
                         self.assertEqual(progress["resolved"], 6 * turn)
+                        self.assertEqual(progress["resolved_turns"], turn)
+                        self.assertEqual(checkpoint["protocol_resolved_cycle"], turn)
+                        if turn == 7 and not all_exhausted:
+                            self.assertGreaterEqual(final["stopped_duration_seconds"], 7200)
+                            self.assertEqual(
+                                final.get("protocol_completion_time_extensions", []), []
+                            )
                         for key in ("unstarted", "failed", "cancelled", "in_progress", "unknown"):
                             self.assertEqual(progress[key], 0, key)
                         self.assertEqual(final["calls_used"], expected_attempts)
@@ -1810,16 +1838,6 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             f"accepted={expected_roles} attempts={expected_attempts} "
                             f"skipped={progress['skipped']}"
                         )
-                    # Repeated Resume cannot replay accepted slots or
-                    # manufacture a new direction for the exhausted sibling.
-                    calls_before = len(seen) + len(supervisors)
-                    try:
-                        await sessions.control_session(str(path), identifier, "resume")
-                    except ProjectError:
-                        pass
-                    else:
-                        await wait_for(path, identifier, timeout_seconds=30)
-                    self.assertEqual(len(seen) + len(supervisors), calls_before)
                 else:
                     final = before
 
@@ -1860,6 +1878,50 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     for warning in warnings:
                         self.assertEqual(warning["completed_turns"], 6)
                         self.assertEqual(warning["configured_turn_limit"], 7)
+
+                # Explicit Resume is a new turn authorization, even when the
+                # unattended watermark was lowered below admitted history.
+                lowered = await sessions.update_session_configuration(
+                    str(path),
+                    identifier,
+                    {**final["session_settings"], "turn_limit": 7},
+                )
+                self.assertEqual(lowered["cycle_limit"], 8)
+                self.assertEqual(lowered["session_settings"]["turn_limit"], 7)
+                continuing = 0 if all_exhausted else (2 if exhausted else 3)
+                for turn in (9, 10):
+                    previous = sessions._read(str(path), identifier)
+                    saved_requests = list(seen)
+                    saved_steps = deepcopy(previous["steps"])
+                    saved_artifacts = deepcopy(previous["artifacts"])
+                    saved_calls = deepcopy(previous["hard_budget_ledger"]["calls"])
+                    await sessions.control_session(str(path), identifier, "resume")
+                    await wait_for(path, identifier, timeout_seconds=45)
+                    final = sessions._read(str(path), identifier)
+                    public = sessions.get_session(str(path), identifier)
+                    progress = public["protocol_slot_progress"]
+                    expected_roles = target + 2 * continuing * (turn - 8)
+                    self.assertEqual(final["session_settings"]["turn_limit"], 7)
+                    self.assertEqual(final["cycle_limit"], turn)
+                    self.assertEqual(public["protocol_resolved_cycle"], turn)
+                    self.assertEqual(progress["target"], 6 * turn)
+                    self.assertEqual(progress["accepted"], expected_roles)
+                    self.assertEqual(progress["skipped"], 6 * turn - expected_roles)
+                    self.assertEqual(progress["resolved"], 6 * turn)
+                    self.assertEqual(progress["resolved_turns"], turn)
+                    self.assertEqual(progress["unstarted"], 0)
+                    self.assertEqual(
+                        final["calls_used"], expected_roles + expected_roles // 2 + (0 if fresh else 3)
+                    )
+                    self.assertEqual(len(seen), expected_roles)
+                    self.assertEqual(len(set(seen)), expected_roles)
+                    self.assertEqual(seen[: len(saved_requests)], saved_requests)
+                    self.assertEqual(final["steps"][: len(saved_steps)], saved_steps)
+                    self.assertEqual(final["artifacts"][: len(saved_artifacts)], saved_artifacts)
+                    self.assertEqual(
+                        final["hard_budget_ledger"]["calls"][: len(saved_calls)], saved_calls
+                    )
+                    self.assertEqual(len(supervisors), expected_roles // 2)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
