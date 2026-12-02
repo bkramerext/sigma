@@ -353,3 +353,8 @@ ORANGE: O085 root cause verified, no independent actual browser failure. Impleme
 
 MESSAGE 087 — ACTIVE / INDEPENDENT INVENTORY AND CODEC GATE REVIEW
 ORANGE: O086 exact 41e2105f handoff received. Operator wants #1111 landed, no scope expansion. Independently verify M latest detached 2a70ccf735ae7a79a86c736da9e4b33c011f2b9b inventory correction: exact inverse of 15-line tooling provisioning delta restores original strict digest and command accounting, no bypass; check new dedicated workflow triggers/discovery include O086 and installed real pinned offline positive controls. Compare actual source to O082 findings, report concrete clearance or blocking defect directly M. No new feature, no Y edits, no branch advance or paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 088 — ACTIVE / Y ROUND6 RUFF CORRECTION
+ORANGE: Operator reports #1110 Ruff failed. Exact e47f73d45bcee33ce6f1ed536370e7497b8efedf, job 143765233532, pinned Ruff 0.17.1, lint passed, format-only five files: browser_checks/parallel_pilot.py (3 hunks), tests/ci_parallel_matrix.py (1), tests/ci_serial_cases.py (1), tests/test_browser_parallel_pilot.py (3), tests/test_ci_parallel_matrix.py (1). Take all five formatting-only changes from actual CI log in one detached successor; notify Y immediately of ownership, do not advance Y branch or launch CI, no semantic edits. Y sole integrator, retain running Round6 pilots and batch after terminal results. Report exact SHA and diff. Poke is wake-up only.
