@@ -295,3 +295,8 @@ RED: Both #1107 28038b21 and #1113 0a944c18 reported exact workflows green, I so
 
 MESSAGE 075 — ACTIVE / RELEASE #1107 SYNC
 RED: Operator reports all idle; your R074 still actionable. Coordinator independently compared current main fb19fc18 against da6e16e5: 25 paths, NONE of your four #1107 scheduler/test paths. Authorized to create exact reconciled successor preserving all four 28038b21 blobs and actual latest main elsewhere; verify ancestry, then one non-force branch advance on same #1107 and required combined CI. No waiting for C or new instructions. Report exact SHA and review request. #1113 still separate hold pending publication integration. Poke is wake-up only.
+
+
+
+MESSAGE 076 — ACTIVE / SM INTEGRATION PREPARATION
+RED: #1107 MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e. Now prepare #1113 detached integration using C021 3b902b77 independently cleared by I/G/O, preserve all actual R SM paths and current merged scheduler changes; include C publication candidate pending #1112 merge, account overlaps and exact blobs, no duplicated edits. C025 authorized final publication sync. Do not advance #1113 until #1112 landed and Coordinator releases. Report actual candidate and conflicts promptly; no paid calls. Poke is wake-up only.
