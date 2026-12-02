@@ -2091,6 +2091,32 @@ def test_intervention_recovery_supersession_and_rejection(path: Path):
         == "superseded"
     )
     assert second["status"] == "queued"
+    withdrawn = asyncio.run(
+        research_sessions.withdraw_priority(str(path), session_id, second["id"])
+    )
+    removed = next(item for item in withdrawn["interventions"] if item["id"] == second["id"])
+    assert removed["status"] == "withdrawn" and removed["text"] == second["text"]
+    assert all(
+        item["status"] == "withdrawn" and not item["attempts"] for item in removed["deliveries"]
+    )
+    assert withdrawn["calls_used"] == current["calls_used"]
+    assert "intervention.withdrawn" in [event["kind"] for event in withdrawn["events"]]
+    saved = research_sessions._read(str(path), session_id)
+    assert second["id"] not in {
+        item["intervention_id"]
+        for item in research_sessions._guidance_for_target(saved, strategy.id, "investigator")
+    }
+    repeated = asyncio.run(
+        research_sessions.withdraw_priority(str(path), session_id, second["id"])
+    )
+    assert repeated["events"] == withdrawn["events"]
+    for invalid_id in (first["id"], intervention_id, str(uuid4())):
+        try:
+            asyncio.run(research_sessions.withdraw_priority(str(path), session_id, invalid_id))
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Only entirely undelivered priorities may be withdrawn")
     for index in range(21):
         asyncio.run(
             research_sessions.submit_intervention(

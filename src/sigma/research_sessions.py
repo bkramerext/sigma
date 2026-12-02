@@ -827,7 +827,7 @@ def _session_state_lock(session_id: str) -> asyncio.Lock:
 
 
 def _refresh_intervention_status(intervention: dict[str, Any]) -> None:
-    if intervention.get("status") in {"rejected", "superseded"}:
+    if intervention.get("status") in {"rejected", "superseded", "withdrawn"}:
         return
     deliveries = intervention.get("deliveries", [])
     states = [item.get("status") for item in deliveries]
@@ -848,7 +848,7 @@ def _guidance_for_target(
 ) -> list[dict[str, Any]]:
     guidance = []
     for intervention in record.get("interventions", []):
-        if intervention.get("status") in {"rejected", "superseded"}:
+        if intervention.get("status") in {"rejected", "superseded", "withdrawn"}:
             continue
         delivery = next(
             (
@@ -7391,6 +7391,46 @@ async def submit_intervention(
             record,
             "intervention.accepted",
             f"Human {kind} feedback {intervention_id} accepted and added for {len(selected_ids)} strategies and {len(roles)} agent role(s).",
+        )
+        record["updated_at"] = now
+        _save(record["project_path"], record)
+        return _public(record)
+
+
+async def withdraw_priority(path: str, session_id: str, intervention_id: str) -> dict[str, Any]:
+    """Withdraw an entirely undelivered priority without erasing its audit."""
+    async with _session_state_lock(session_id):
+        record = _recover(_read(path, session_id))
+        if rq_bounded_admission.KEY in record:
+            raise ProjectError("Bounded arm does not permit human intervention changes")
+        entry = next(
+            (item for item in record.get("interventions", []) if item.get("id") == intervention_id),
+            None,
+        )
+        if entry is None or entry.get("kind") != "priority":
+            raise ProjectError("Priority not found in this research session.")
+        if entry.get("status") == "withdrawn":
+            return _public(record)
+        deliveries = entry.get("deliveries", [])
+        if (
+            entry.get("status") != "queued"
+            or not deliveries
+            or any(item.get("status") != "queued" or item.get("attempts") for item in deliveries)
+            or any(
+                intervention_id in step.get("human_intervention_ids", [])
+                for step in record.get("steps", [])
+            )
+        ):
+            raise ProjectError("Only an entirely undelivered priority can be removed.")
+        now = _now()
+        entry["status"] = "withdrawn"
+        entry["withdrawn_at"] = now
+        for delivery in deliveries:
+            delivery["status"] = "withdrawn"
+        _event(
+            record,
+            "intervention.withdrawn",
+            f"Human priority {intervention_id} was explicitly withdrawn before delivery.",
         )
         record["updated_at"] = now
         _save(record["project_path"], record)

@@ -586,6 +586,8 @@
 .workspace-page .human-intervention-history { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
 .workspace-page .human-intervention-history > li { min-width: 0; padding: 8px 10px; border-left: 2px solid #b47c49; background: #0b1721; overflow-wrap: anywhere; }
 .workspace-page .human-intervention-history > li > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: 4px 12px; color: var(--sigma-copper-foreground); font-size: 11px; text-transform: capitalize; }
+.workspace-page .human-intervention-history > li > .human-intervention-card-heading { align-items: flex-start; flex-wrap: nowrap; }
+.workspace-page .human-intervention-card-heading > .session-notice-dismiss { margin-left: auto; }
 .workspace-page .human-intervention-history p { margin: 4px 0; color: #c4d0da; font-size: 12px; }
 .workspace-page .human-intervention-history small { display: block; color: #9eacb7; font-size: 10px; }
 .workspace-page .human-intervention-history ul { display: grid; gap: 4px; margin: 5px 0 0; padding: 0; list-style: none; }

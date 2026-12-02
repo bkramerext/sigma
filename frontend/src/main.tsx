@@ -971,9 +971,9 @@ function sessionNoticeKey(session: ResearchSession): string {
   return `${session.id}:${(hash >>> 0).toString(16)}`;
 }
 
-function SessionNoticeDismiss({ number, onDismiss, label }: { number: number; onDismiss: () => void; label?: string }) {
+function SessionNoticeDismiss({ number, onDismiss, label, disabled }: { number: number; onDismiss: () => void; label?: string; disabled?: boolean }) {
   return <button type="button" className="session-notice-dismiss" aria-label={label ?? `Dismiss notices for Session ${number}`}
-    data-tooltip={label ?? `Dismiss Session ${number} notices`} onClick={onDismiss}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>;
+    data-tooltip={label ?? `Dismiss Session ${number} notices`} disabled={disabled} onClick={onDismiss}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>;
 }
 
 // An in-flow exit slot: the notice slides through its own bottom edge
@@ -1106,6 +1106,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const [targetAgentRole, setTargetAgentRole] = useState<'investigator' | 'skeptic'>('investigator');
   const [interventionBusy, setInterventionBusy] = useState(false);
   const [interventionError, setInterventionError] = useState('');
+  const [withdrawingPriority, setWithdrawingPriority] = useState<string | null>(null);
   useEffect(() => {
     setActivityExpanded(collapseGeneration === 0 && (session.status === 'queued' || session.status === 'running'));
   }, [session.status]);
@@ -1157,6 +1158,18 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
   const canIntervene = !guest && supportsIntervention && interventionWindowOpen
     && interventionCount.filter(item => item.status !== 'rejected').length < 24
     && interventionCount.length < 32;
+  const visibleInterventions = interventionCount.filter(item => item.status !== 'withdrawn');
+  const removablePriority = (item: ResearchIntervention) => !guest && item.kind === 'priority' && item.status === 'queued'
+    && item.deliveries.length > 0 && item.deliveries.every(delivery => delivery.status === 'queued' && !delivery.attempts.length);
+  async function withdrawPriority(item: ResearchIntervention) {
+    if (withdrawingPriority || busy || !removablePriority(item)) return;
+    setWithdrawingPriority(item.id);
+    try {
+      await post<ResearchSession>(`research-sessions/${session.id}/interventions/${item.id}/withdraw`, { path });
+      await onInterventionSaved(session.id);
+    } catch (cause) { reportRequestFailure(errorMessage(cause)); }
+    finally { setWithdrawingPriority(null); }
+  }
   async function submitIntervention(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const agentRoles = [targetAgentRole];
@@ -1374,8 +1387,8 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
           <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
           {interventionError && <p className="error" role="alert">{interventionError}</p>}
         </form>}
-        {!!session.interventions?.length && <ol className="human-intervention-history">{session.interventions.slice(-8).reverse().map(item => <li key={item.id}>
-          <div><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}</div>
+        {!!visibleInterventions.length && <ol className="human-intervention-history">{visibleInterventions.slice(-8).reverse().map(item => <li key={item.id}>
+          <div className="human-intervention-card-heading"><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}{removablePriority(item) && <SessionNoticeDismiss number={session.session_number} label="Remove priority" disabled={busy || !!withdrawingPriority} onDismiss={() => void withdrawPriority(item)}/>}</div>
           <p>{item.text}</p>
           {item.rejection_reason && <small>{item.rejection_reason}</small>}
           {!!item.deliveries.length && <ul>{item.deliveries.map((delivery, index) => <li key={`${delivery.strategy_id}:${delivery.role}:${index}`}><span>{targetStrategies.find(strategy => strategy.strategy_id === delivery.strategy_id)?.strategy_title ?? 'Strategy'} · {delivery.role}{delivery.target_cycle ? ` · cycle ${delivery.target_cycle === 'next_eligible' ? 'pending' : delivery.target_cycle}` : ''}</span>{delivery.status !== 'queued' && <span>{delivery.status}{delivery.uptake ? ` · ${delivery.uptake}` : ''}</span>}{delivery.rationale && <small>{delivery.rationale}</small>}{delivery.attempts.length > 1 && <small>{delivery.attempts.length} delivery attempts; interrupted attempts remain in the audit.</small>}</li>)}</ul>}
@@ -2255,7 +2268,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   const interventionSaved = useCallback(async (sessionId: string) => {
     await load(sessionId);
-    setAnnouncement('Human feedback added for a later agent step. No provider call was made.');
+    setAnnouncement('Human feedback updated. No provider call was made.');
   }, [load]);
 
   function requestResume(target: ResearchSession, playButton: HTMLButtonElement) {
