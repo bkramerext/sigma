@@ -778,6 +778,36 @@ def _test_economics() -> None:
     assert e["input_tokens"] is None
     assert "changed" not in json.dumps(projected)
     assert "Investigate" not in json.dumps(projected)
+    with (
+        patch.dict(research_metrics._unit_cache, clear=True),
+        patch.object(research_metrics, "_units", wraps=research_metrics._units) as units,
+    ):
+        for _ in range(2):
+            cached = research_metrics.project(
+                {},
+                rows,
+                rows,
+                inventory_complete=True,
+                unrecorded_attempts=0,
+                estimate_cost=lambda model, usage: 0.1,
+            )
+            assert cached == projected
+        # Four accepted attempts, three distinct exact request wires.
+        assert units.call_count == 3
+        altered = deepcopy(first)
+        altered["provider_input_audit"]["request_body"]["input"] = json.dumps(
+            {"prior_artifacts": ["bad"], "objective": "α"}, ensure_ascii=False
+        )
+        # An old declared digest never authorizes a cached wire analysis.
+        research_metrics.project(
+            {},
+            [altered],
+            [altered],
+            inventory_complete=True,
+            unrecorded_attempts=0,
+            estimate_cost=lambda model, usage: 0.1,
+        )
+        assert units.call_count == 4
     malformed = step("f", "investigator", "one", ["new"])
     malformed["token_usage"]["reasoning_tokens"] = 51
     malformed["provider_input_audit"]["request_body_bytes"] += 1

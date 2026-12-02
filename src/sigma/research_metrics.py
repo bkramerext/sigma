@@ -507,7 +507,6 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
         return None
 
 
-
 def _plain_role_wire(body: dict[str, Any]) -> bool:
     """Exclude optional codecs whose availability can change between projections."""
     value = body.get("input")

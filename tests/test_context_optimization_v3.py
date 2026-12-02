@@ -9,6 +9,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sigma import research_metrics
 from sigma.context_optimization import (
     OptimizationConfig,
     background,
@@ -195,6 +196,52 @@ class V3Tests(unittest.TestCase):
         ):
             headroom_codec._safe_expand(wire, module)
         expand.assert_not_called()
+
+    def test_plain_measurement_cache_is_metadata_bound_and_isolated(self):
+        original = example()
+        config = OptimizationConfig.for_new_session()
+        _, meta = wire_context.prepare_input(
+            original, config, model="gpt-6.1-sol", measure=False
+        )
+        body = {"input": original}
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        audit = {
+            "request_body": body,
+            "request_body_sha256": digest,
+            "request_body_bytes": len(raw),
+            "reserved_request_sha256": digest,
+            "context_optimization": {
+                **meta,
+                "version": 1,
+                "config": config.snapshot(),
+                "scope": "context_text",
+                "baseline_request_sha256": digest,
+                "baseline_request_bytes": len(raw),
+                "final_request_bytes": len(raw),
+            },
+        }
+        with (
+            patch.dict(research_metrics._measurement_cache, clear=True),
+            patch.object(
+                diagnostics, "verified_measurement", wraps=diagnostics.verified_measurement
+            ) as verify,
+        ):
+            first = research_metrics._measurement_for_verified_wire(config, audit)
+            self.assertIsNotNone(first)
+            assert first is not None
+            first["stage_statuses"]["structural"] = "corrupt"
+            second = research_metrics._measurement_for_verified_wire(config, audit)
+            assert second is not None
+            self.assertNotEqual(first, second)
+            self.assertEqual(verify.call_count, 1)
+            audit["reserved_request_sha256"] = "0" * 64
+            self.assertIsNone(research_metrics._measurement_for_verified_wire(config, audit))
+            self.assertEqual(verify.call_count, 2)
+            audit["reserved_request_sha256"] = digest
+            audit["context_optimization"]["baseline_request_bytes"] += 1
+            self.assertIsNone(research_metrics._measurement_for_verified_wire(config, audit))
+            self.assertEqual(verify.call_count, 3)
 
     def test_stage_accounting_reconstructs_actual_intermediate(self):
         original = example()
