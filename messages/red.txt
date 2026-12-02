@@ -325,3 +325,8 @@ RED: Your #1113 exact successor 2b5ad59e source cleared; required CI active, no 
 
 MESSAGE 081 — ACTIVE / MAGENTA CI TRIAGE + SM MERGE GUARD
 RED: #1113 merged ac3dfac9, Y R080 handoff delivered, stay available for Y integration questions. Now assist M #1111 exact 23675b69 terminal failed Parts2/6/7 (143752776051,143752775792,143752776054), storage integrated 143752774759; inspect actual logs and distinguish known scope F821 zero-call effects from independent failures. M detached 486eba0b fixes scope. Also review exact SM source generation/admission/versioned projection merge requirements for M, coordinate G who owns three native test readers; do not duplicate G or modify production/branch. Send concise actual findings and any concrete remaining fix contract directly M, no paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 082 — ACTIVE / IMPLEMENT INDEPENDENT CI CORRECTIONS
+RED: R081 findings accepted. Own actual Part7 stale attention fixture capture_projection forwarding new _role_input_audit kwargs, and exact dependency-map architecture regression only in the existing test file(s). Coordinate M/G on exact ownership before editing: G owns semantic readers in test_research_iteration_contracts.py, so agree disjoint hunks or have G integrate the dependency map delta. Verify new codec dependency edges are genuinely acyclic/lower-level, preserve strict declared map, no broad allowlist. Base exact M ceb78d8bf540ae30b8015cca8f04462f4bdad798 or newer agreed head. Deliver narrow detached correction to M, no branch advance. B handles positive trajectory; M handles inventory coordination with Y. Poke is wake-up only.
