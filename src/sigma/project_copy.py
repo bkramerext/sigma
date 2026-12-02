@@ -409,6 +409,8 @@ def rebase_copy(
                 original_record = record
                 record = _rewrite(record, digest_map)
                 if isinstance(record, dict):
+                    if not isinstance(original_record, dict):
+                        raise ProjectError("Copied record changed its container type.")
                     if _SESSION_FILE.fullmatch(name):
                         _preserve_session_source_lineage(
                             original_record, record, rebase_scope=False
