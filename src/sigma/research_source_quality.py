@@ -209,10 +209,18 @@ def source_readiness(sources: list[dict[str, Any]]) -> dict[str, Any]:
         quality = source.get("extraction_quality")
         if not isinstance(quality, Mapping):
             quality = {"state": "unknown", "reason": "legacy_or_uninspected"}
+        ready = (
+            quality.get("state") == "adequate"
+            and source.get("status") != "unavailable"
+            and source.get("retrieval_status") != "unavailable"
+            and source.get("incomplete_extract") is not True
+        )
         rows.append(
             {
                 "id": source.get("id"),
                 "retrieval_status": source.get("retrieval_status", "unknown"),
+                "acquisition_failure_reason": _acquisition_failure_cause(source.get("reason")),
+                "evidence_ready": ready,
                 "quality": quality.get("state", "unknown"),
                 "reason": quality.get("reason"),
                 "incomplete_extract": source.get("incomplete_extract"),
@@ -223,11 +231,14 @@ def source_readiness(sources: list[dict[str, Any]]) -> dict[str, Any]:
                 "inspected_passages": None,
             }
         )
+    gaps = [row["id"] for row in rows if not row["evidence_ready"]]
     return {
         "sources": rows,
-        "material_gaps": [row["id"] for row in rows if row["quality"] != "adequate"],
+        "ready_count": len(rows) - len(gaps),
+        "gap_count": len(gaps),
+        "material_gaps": gaps,
         "status": "advisory_gaps"
-        if any(row["quality"] != "adequate" for row in rows)
+        if gaps
         else "no_known_gaps"
         if rows
         else "no_external_prerequisite_declared",
@@ -785,6 +796,7 @@ _ACQUISITION_FAILURE_CAUSES = {
     "nonstandard_port",
     "private_or_unroutable_address",
     "redirect_unresolved",
+    "source_snapshot_integrity_failed",
     "too_many_redirects",
     "unapproved_external_destination",
     "unsupported_compression",
