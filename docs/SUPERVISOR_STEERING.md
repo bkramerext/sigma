@@ -1,6 +1,6 @@
 # Supervisor steering policies
 
-New ordinary sessions created with Session Settings freeze `supervisor_steering_policy_version: steering-v2` within the saved settings. A missing version means the original policy, including the original Heavy prompt and original bounded-arm profile. Legacy admission requests without Session Settings retain their role-only behavior and call ceiling.
+New ordinary sessions created with Session Settings freeze `supervisor_steering_policy_version: steering-v2` within the saved settings. A missing version means the original policy, including the original Heavy prompt and original bounded-arm profile. Legacy admission requests without Session Settings retain their role-only behavior and call ceiling; a historical role-only record without a Supervisor policy cannot acquire new review authority just by selecting Medium.
 
 | Level | Meaning |
 |---|---|

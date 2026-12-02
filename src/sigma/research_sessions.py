@@ -6955,6 +6955,13 @@ async def update_session_configuration(
                     settings, current, default_turn_limit=old_cycles
                 )
                 if (
+                    new_settings.get("supervisor_mode") == "medium"
+                    and not isinstance(record.get("session_settings"), dict)
+                ):
+                    raise ProjectError(
+                        "This historical role-only Session has no existing Supervisor review policy."
+                    )
+                if (
                     new_settings["turn_limit"] == current["turn_limit"]
                     and new_settings["unlimited_turns"] == current["unlimited_turns"]
                 ):

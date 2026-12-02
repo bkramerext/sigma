@@ -482,6 +482,11 @@ class ValidationRecoveryInterruptionTests(
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_steering_changes_at_review_boundary_without_extra_calls(self):
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                await self.exercise_live_steering(historical)
+
+    async def exercise_live_steering(self, historical):
         from provider_replay import synthetic_transport
 
         with (
@@ -510,6 +515,8 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             release_review = asyncio.Event()
             second_review = asyncio.Event()
             release_second = asyncio.Event()
+            third_review = asyncio.Event()
+            release_third = asyncio.Event()
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -527,11 +534,16 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 if len(received) == 2:
                     second_review.set()
                     await asyncio.wait_for(release_second.wait(), timeout=15)
+                if len(received) == 3:
+                    third_review.set()
+                    await asyncio.wait_for(release_third.wait(), timeout=15)
                 assessment = json.loads(SUPERVISOR_RESPONSE)
                 if len(received) == 2:
                     assessment.update(action="nudge", recipient="ai_1", guidance="reflect")
                 if len(received) == 3:
                     assessment.update(action="nudge", recipient="both", guidance="technical prose")
+                if len(received) == 4:
+                    assessment.update(action="nudge", recipient="both", guidance="clarify")
                 return httpx.Response(
                     200,
                     json={
@@ -556,45 +568,87 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 ),
             ):
-                started = await research_sessions.start_session(
-                    str(path),
-                    strategy.id,
-                    str(uuid4()),
-                    view.project.id,
-                    credential["identity"],
-                    session_settings={"turn_limit": 3, "supervisor_mode": "light"},
-                )
-                identifier = started["id"]
-                self.assertEqual(started["session_settings"][key], "steering-v2")
+                initial_mode = "heavy" if historical else "light"
+                settings = {"turn_limit": 4, "supervisor_mode": initial_mode}
+
+                async def admit():
+                    return await research_sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                        session_settings=settings,
+                    )
+
+                if historical:
+                    # Reconstruct an unversioned ordinary saved checkpoint
+                    # without modifying any user project or dispatch history.
+                    async def defer_worker(*_args, **_kwargs):
+                        return None
+
+                    with patch.object(research_sessions, "_worker", new=defer_worker):
+                        started = await admit()
+                        await asyncio.sleep(0)
+                    identifier = started["id"]
+                    await research_sessions.control_session(str(path), identifier, "pause")
+                    old = research_sessions._read(str(path), identifier)
+                    self.assertEqual(old["calls_used"], 0)
+                    old["session_settings"].pop(key)
+                    research_sessions._save(str(path), old)
+                    renamed = await research_sessions.update_session_configuration(
+                        str(path), identifier, {**settings, "name": "Historical Heavy"}
+                    )
+                    self.assertNotIn(key, renamed["session_settings"])
+                    self.assertEqual(renamed["call_limit"], old["call_limit"])
+                    await research_sessions.control_session(str(path), identifier, "resume")
+                else:
+                    started = await admit()
+                    identifier = started["id"]
+                    self.assertEqual(started["session_settings"][key], "steering-v2")
                 await asyncio.wait_for(first_review.wait(), timeout=20)
                 first = research_sessions._read(str(path), identifier)
                 cap = first["call_limit"]
-                self.assertEqual(first["supervisor_reviews"][0]["execution_settings"][key], "steering-v2")
+                first_settings = first["supervisor_reviews"][0]["execution_settings"]
+                if historical:
+                    self.assertNotIn(key, first_settings)
+                else:
+                    self.assertEqual(first_settings[key], "steering-v2")
                 await research_sessions.update_session_configuration(
-                    str(path), identifier, {"turn_limit": 3, "supervisor_mode": "medium"}
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "medium"}
                 )
                 release_review.set()
                 await asyncio.wait_for(second_review.wait(), timeout=20)
                 await research_sessions.update_session_configuration(
-                    str(path), identifier, {"turn_limit": 3, "supervisor_mode": "heavy"}
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "heavy"}
                 )
                 release_second.set()
+                await asyncio.wait_for(third_review.wait(), timeout=20)
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {"turn_limit": 4, "supervisor_mode": "none"}
+                )
+                release_third.set()
                 await wait_for(path, identifier)
                 saved = research_sessions._read(str(path), identifier)
-            self.assertEqual(saved["calls_used"], 9)
+            self.assertEqual(saved["calls_used"], 12)
             self.assertEqual(saved["call_limit"], cap)
-            self.assertEqual(len(role_wires), 6)
-            self.assertEqual(len(received), 3)
+            self.assertEqual(len(role_wires), 8)
+            self.assertEqual(len(received), 4)
             reviews = saved["supervisor_reviews"]
+            modes = (initial_mode, "medium", "heavy", "none")
             self.assertEqual(
                 [review["execution_settings"]["supervisor_mode"] for review in reviews],
-                ["light", "medium", "heavy"],
+                list(modes),
             )
-            self.assertTrue(all(review["execution_settings"][key] == "steering-v2" for review in reviews))
-            for payload, mode in zip(received, ("light", "medium", "heavy"), strict=True):
+            self.assertEqual(reviews[0]["execution_settings"], first_settings)
+            self.assertTrue(
+                all(review["execution_settings"][key] == "steering-v2" for review in reviews[1:])
+            )
+            for index, (payload, mode) in enumerate(zip(received, modes, strict=True)):
+                versioned = not historical or index > 0
                 self.assertTrue(
                     payload["input"][0]["content"].startswith(
-                        session_supervisor.steering_prompt(mode, True) + "\n\n"
+                        session_supervisor.steering_prompt(mode, versioned) + "\n\n"
                     )
                 )
                 self.assertEqual(payload["model"], config["model"])
@@ -603,10 +657,15 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     payload["instructions"],
                     session_supervisor.INSTRUCTIONS + session_supervisor.SAFE_GUIDANCE_INSTRUCTIONS,
                 )
-            self.assertEqual(reviews[1]["assessment"]["guidance"], session_supervisor.PROCESS_GUIDANCE["reflect"])
+            self.assertEqual(
+                reviews[1]["assessment"]["guidance"], session_supervisor.PROCESS_GUIDANCE["reflect"]
+            )
             self.assertIn(session_supervisor.PROCESS_GUIDANCE["reflect"], role_wires[4][2])
             self.assertNotIn(session_supervisor.PROCESS_GUIDANCE["reflect"], role_wires[5][2])
             self.assertEqual(reviews[2]["assessment"]["action"], "continue")
+            self.assertEqual(reviews[3]["assessment"]["action"], "continue")
+            self.assertIsNone(reviews[3]["assessment"]["recipient"])
+            self.assertEqual(reviews[3]["assessment"]["guidance"], "")
             self.assertNotIn("technical prose", role_wires[-1][2])
             self.assert_copy_roundtrip(path, saved, directory)
 
@@ -1031,6 +1090,11 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 [step["iteration_dispatch"] for step in saved["steps"]],
             )
             self.assertEqual(restored["calls_used"], saved["calls_used"])
+            self.assertEqual(restored["session_settings"], saved["session_settings"])
+            self.assertEqual(
+                [review.get("execution_settings") for review in restored["supervisor_reviews"]],
+                [review.get("execution_settings") for review in saved["supervisor_reviews"]],
+            )
 
     async def test_cancel_and_resume_at_committed_boundaries(self):
         with TemporaryDirectory() as directory:
