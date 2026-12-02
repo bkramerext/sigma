@@ -20,6 +20,7 @@ from sigma import research_sessions as sessions
 from sigma.research_context_access import (
     attach_current_peer,
     deduplicate_dispatch_notes,
+    ledger_history_requests,
     pool_dispatch_notes,
     reconcile_retrieval_results,
     resolve_dispatch_source_excerpt,
@@ -182,6 +183,70 @@ def run() -> None:
     following = role_retrieval_requests(causal, "investigator", 2)
     assert following[0]["request_id"] != first[0]["request_id"]
     assert not role_retrieval_requests(causal, "investigator", 3)
+    carried = [row for row in first if row.get("paired_replay")]
+    assert len(carried) == 1
+    assert carried[0]["request_id"] == following[0]["request_id"]
+    assert carried[0]["destination_role"] == "skeptic"
+
+    late = "generic arithmetic " * 3500 + "distinctive λ boundary witness"
+    history = {
+        "id": "late",
+        "strategy_id": "s",
+        "session_id": "session",
+        "method": "Generic arithmetic",
+        "investigator_output": {
+            "claim": "A finite check",
+            "reasoning_steps": [{"argument": late}],
+        },
+    }
+    query = {"kind": "historical_query", "target": "distinctive boundary witness"}
+    rows, outcomes = select_requested_history([query], [("own", history)], unavailable_history=False)
+    assert outcomes[0]["status"] == "selected_for_dispatch"
+    assert outcomes[0]["representation"] == "bounded_saved_extract"
+    span = outcomes[0]["span"]
+    assert span["source_path"] == ["investigator_output", "reasoning_steps", 0, "argument"]
+    assert span["start_character"] > 16000
+    extract = rows[0][1]["investigator_output"]["reasoning_steps"][0]["argument"]
+    assert extract == late[span["start_character"] : span["end_character"]]
+    assert "distinctive λ boundary witness" in extract
+    supplied = {"prior_artifacts": [rows[0][1]], "context_retrieval_results": outcomes}
+    reconcile_retrieval_results(supplied)
+    assert outcomes[0]["status"] == "selected_for_dispatch"
+    supplied["prior_artifacts"][0]["investigator_output"]["reasoning_steps"][0]["argument"] = (
+        extract.replace("witness", "changed")
+    )
+    reconcile_retrieval_results(supplied)
+    assert outcomes[0]["status"] == "omitted_dispatch_budget"
+
+    authority = {
+        "research_context_version": 3,
+        "project_id": "p",
+        "strategy_id": "s",
+        "id": "session",
+    }
+    obligation = {
+        "obligation_id": "obligation",
+        "status": "unresolved",
+        "source_artifact_availability": "pointer_only_original_not_supplied",
+        "source_artifact_ids": ["late", "foreign"],
+        "source_refs": [
+            {
+                "project_id": "p",
+                "strategy_id": owner,
+                "session_id": "session",
+                "artifact_id": identifier,
+            }
+            for owner, identifier in (("s", "late"), ("other", "foreign"))
+        ],
+    }
+    ledger_context = {"obligation_ledger": [obligation]}
+    left = ledger_history_requests(authority, ledger_context, [], "investigator", 2)
+    right = ledger_history_requests(authority, ledger_context, [], "skeptic", 2)
+    assert len(left) == len(right) == 1
+    assert left[0]["target"] == "late"
+    assert right[0]["request_id"] == left[0]["request_id"]
+    assert right[0]["paired_replay"] is True
+    assert not ledger_history_requests(authority, ledger_context, left, "skeptic", 2)
 
     record = {"mode": "api_key", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     payload = sessions._role_request_payload(record, "investigator", {"problem": 'λ"\\'})
@@ -1114,6 +1179,20 @@ async def _paired_acceptance(path: Path) -> None:
                 expected = ["selected_for_dispatch", "not_found_or_inaccessible"]
                 assert statuses == expected, statuses
                 assert results[0]["artifact_id"] == first_artifact
+                carried = [row for row in retrieval(context, "skeptic") if row.get("paired_replay")]
+                assert [row["status"] for row in carried] == expected
+                investigator_requests = retrieval(contexts[2, "investigator"], "skeptic")
+                assert [row["request_id"] for row in carried] == [
+                    row["request_id"] for row in investigator_requests
+                ]
+                assert carried[0]["source_digest"] == investigator_requests[0]["source_digest"]
+                paired_original = next(
+                    row for row in context["prior_artifacts"] if row["id"] == first_artifact
+                )
+                assert paired_original["investigator_output"]["reasoning_steps"][0]["argument"] == (
+                    argument
+                )
+                assert paired_original["skeptic_output"]["response"] == review
                 assert context["peer_input_access"]["retrieval_status_counts"] == {
                     "selected_for_dispatch": 1,
                     "not_found_or_inaccessible": 1,

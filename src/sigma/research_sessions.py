@@ -155,6 +155,8 @@ from sigma.research_context_access import (
     final_dispatch_inventory,
     finalize_access_manifest,
     history_relevance,
+    ledger_history_requests,
+    paired_investigator_binding,
     peer_retrieval_lineage,
     pool_dispatch_notes,
     pool_dispatch_source_excerpts,
@@ -11336,13 +11338,17 @@ def _attach_requested_history(
 ) -> None:
     """Resolve role requests against authorized, read-only project history."""
     requests = role_retrieval_requests(record, role, cycle)
+    requests.extend(ledger_history_requests(record, context, requests, role, cycle))
     if not requests:
         return
     strategy_id = record.get("strategy_id")
     candidates = [
         ("own", row)
         for row in record.get("artifacts", [])
-        if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+        if isinstance(row, dict)
+        and row.get("strategy_id") == strategy_id
+        and row.get("project_id", record.get("project_id")) == record.get("project_id")
+        and row.get("session_id", record.get("id")) == record.get("id")
     ]
     unavailable = False
     path = record.get("project_path")
@@ -11371,7 +11377,10 @@ def _attach_requested_history(
             candidates.extend(
                 ("prior", row)
                 for row in session.get("artifacts", [])
-                if isinstance(row, dict) and row.get("strategy_id") == strategy_id
+                if isinstance(row, dict)
+                and row.get("strategy_id") == strategy_id
+                and row.get("project_id", session.get("project_id")) == session.get("project_id")
+                and row.get("session_id", session.get("id")) == session.get("id")
             )
     packet = record.get("approved_continuations", {}).get(strategy_id)
     if packet:
@@ -11452,7 +11461,10 @@ def _attach_requested_history(
                 ):
                     previous.setdefault(identifier, []).append(result)
     for result in results:
-        earlier = previous.get(result["request_id"], [])
+        earlier = list(previous.get(result["request_id"], []))
+        paired = paired_investigator_binding(record, result)
+        if paired is not None:
+            earlier.append(paired)
         if result.get("kind") == "peer_artifact":
             # Peer restoration validates its immutable origin-slot lineage after
             # the portfolio context is assembled, not against this local lookup.
@@ -11460,7 +11472,7 @@ def _attach_requested_history(
         if any(
             bound.get(key) and bound.get(key) != result.get(key)
             for bound in earlier
-            for key in ("source_digest", "passage_ids")
+            for key in ("source_digest", "passage_ids", "artifact_id")
         ):
             result["status"] = "source_changed_since_previous_attempt"
     accepted_ids = {
@@ -14891,6 +14903,12 @@ def _restore_requested_peers(
         else:
             restored = requested_peer_argument(result, previous_lineage, lineage, peer_candidates)
         if restored is not None:
+            paired = paired_investigator_binding({**record, "strategy_id": strategy_id}, result)
+            if paired is not None and any(
+                paired.get(key) != result.get(key) for key in ("artifact_id", "source_digest")
+            ):
+                result["status"] = "peer_source_changed"
+                continue
             size = _json_bytes(restored)
             if size > remaining:
                 result["status"] = "omitted_result_budget"
