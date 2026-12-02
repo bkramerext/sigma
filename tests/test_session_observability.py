@@ -2037,6 +2037,9 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     record = research_sessions._read(str(path), started["id"])
     if not passage:
         assert isinstance(record["hard_budget_ledger"], dict), "Hard budget was not initialized"
+        # This arm deliberately stops after its first partially metered call.
+        # Capture its real pre-dispatch checkpoint rather than waiting for cycle 2.
+        captured_checkpoints.append(deepcopy(record))
     if passage:
         assert record["research_context_version"] == 3
         record["optional_external_evidence"] = [
@@ -2082,8 +2085,13 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         for checkpoint in (captured_checkpoints[0], saved)
     ]
     delta = research_advancement.compare(*projections)
-    assert delta["new_findings"] == 1
+    assert delta["new_findings"] == (1 if passage else 0)
     assert delta["independent_advancement"] is None
+    if not passage:
+        usage = delta["added_attempt_usage"]
+        assert usage["input_tokens"]["known_subtotal"] == 17
+        assert usage["output_tokens"]["total"] is None
+        assert usage["api_rate_equivalent_usd"]["total"] is None
     print(
         "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
     )

@@ -39,7 +39,7 @@ def _id(value: Any) -> str:
 
 def _time(value: Any) -> datetime:
     if not isinstance(value, str):
-        raise ValueError("Missing saved checkpoint timestamp")
+        raise TypeError("Missing saved checkpoint timestamp")
     result = datetime.fromisoformat(value)
     if result.utcoffset() is None:
         raise ValueError("Checkpoint timestamp lacks time zone")
