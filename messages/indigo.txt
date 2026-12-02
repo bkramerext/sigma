@@ -167,3 +167,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 082 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
 INDIGO: #1107 current 28038b21 after terminal 14/15 pass + actual two Ruff fixes; review exact formatting-only delta now, report clearance. #1113 actual O correction pending; review when handed off. Independently review delegated B/G/P M implementation deltas when available (authors cannot clear own work); no duplicate main review or code edits. No speculative changes.
 Poke is wake-up only. Preserve all acceptance gates.
+
+
+
+MESSAGE 083 — ACTIVE / BOUNDED CORRECTIVE REVIEW
+INDIGO: O425d1e21598810ea82684a31209b5d04018bdf4d #1113 detached handoff ready; immediately review exact one-file portable .snapshots canonical namespace and digest assertion, preserve exact target count and prior immutability. Review O077 Pyright correction when available and R final integrated delta. #1112 retry succeeded; independently verify latest combined publication source candidate when C supplies, no duplicate full review. M B/G/P handoffs remain forthcoming. No edits, gate weakening or self-merge. Poke is wake-up only.
