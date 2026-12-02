@@ -211,7 +211,7 @@ def test_compiler_funding_guard_preserves_first_writer_call() -> None:
         assert result["provider_calls_attempted"] == 0
         assert result["failure_reason"] == "insufficient_writing_headroom"
         assert compiler.read(path, compiler.fingerprint("pid", "mathematics", sources)) == result
-        assert compiler.guidance(result, sources)[0]["writing_guidance_excerpt"]
+        assert compiler.guidance(result, sources) == paper_writing_sources.prompt_material(sources)
 
     with tempfile.TemporaryDirectory() as temp:
         asyncio.run(exercise(Path(temp) / "publication.json"))
@@ -848,10 +848,11 @@ def test_native_long_authoring_delivers_frozen_domain_guidance() -> None:
     """Exercise the planner and all section dispatches without provider calls."""
     import hashlib
 
-    from sigma import research_method_sources
+    from sigma import editorial_guide, research_method_sources
 
     async def exercise(kind: str, method_text: str, publication_text: str) -> None:
         package, plan = fast_package()
+        package["editorial_guide"] = editorial_guide.frozen_snapshot()
         package["sources"][0]["data"]["investigation_type"] = kind
         session = package["sources"][1]["data"]
         session["investigation_type"] = kind
@@ -924,6 +925,8 @@ def test_native_long_authoring_delivers_frozen_domain_guidance() -> None:
             assert method["excerpts"][0]["excerpt_truncated"] is True
             assert method["unavailable_or_not_selected_count"] == 1
             assert paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS in instructions
+            assert instructions.count(package["editorial_guide"]["markdown"]) == 1
+            assert "editorial_guide" not in packet
             if schema_name == "sigma_long_paper_plan":
                 return plan, "fixture-model"
             assert schema_name == "sigma_long_paper_section"
@@ -993,7 +996,100 @@ def test_native_long_authoring_delivers_frozen_domain_guidance() -> None:
         asyncio.run(exercise(*case))
 
 
+def test_combined_proofreader_preflights_escaped_context() -> None:
+    """Real proofreader state machine: oversized advisory data cannot charge a call."""
+    import hashlib
+
+    tex = "\\documentclass{article}\n\\begin{document}\n\\begin{verbatim}\n"
+    tex += ("\\" * 100 + "\n") * 150
+    tex += "\\end{verbatim}\n\\end{document}\n"
+    assert len(tex) < 16_000
+    sources = []
+    references = []
+    for index in range(3):
+        url = f"https://example.org/{index}/" + "a" * 480
+        source = _source(url)
+        source["excerpt"] = "x" * 3500
+        source["sha256"] = hashlib.sha256(source["excerpt"].encode()).hexdigest()
+        sources.append(source)
+        references.append({"url": url, "status": "selected_bounded_excerpt"})
+        references.append({"url": url + "/denied", "status": "access_denied"})
+
+    async def exercise(limit: int) -> tuple[dict[str, Any], int]:
+        state = {
+            "writing_sources": sources,
+            "writing_source_selection": "selected",
+            "writing_source_diagnostics": {
+                "configured_count": 6,
+                "snapshot_omitted_count": 0,
+                "filtered_or_capped_count": 0,
+                "references": references,
+            },
+            "publication_compilation": {"status": "fallback"},
+        }
+        original = json.dumps(state, sort_keys=True)
+        sent = []
+
+        async def report(*_args, **_kwargs):
+            return None
+
+        async def dispatch(value, _binding, _config, **kwargs):
+            packet = json.loads(
+                papers._provider_input_text(value, kwargs["schema_name"], kwargs["max_input_bytes"])
+            )
+            sent.append(packet)
+            assert packet["exact_tex_chunk"] == tex
+            assert packet["chunk_sha256"] == hashlib.sha256(tex.encode()).hexdigest()
+            assert packet["publication_guidance_delivery"]["selected_count"] == 3
+            assert (
+                packet["publication_guidance_delivery"]["selection_status_counts"]["access_denied"]
+                == 3
+            )
+            assert (
+                packet["diagnostics_omitted"]
+                + packet["editorial_checklist_omitted"]
+                + packet["publication_guidance_delivery"]["selected_lineage_details_not_delivered"]
+                + packet["publication_guidance_delivery"]["omitted_reference_details_not_delivered"]
+            ) > 0
+            return papers.TeXProofreadResult(corrections=[]), "fixture-model"
+
+        with (
+            patch.object(papers, "_save_work"),
+            patch.object(papers, "_compile_pdf"),
+            patch.object(
+                papers,
+                "_tex_static_diagnostics",
+                return_value=["d" * 1000 + str(i) for i in range(20)],
+            ),
+            patch.object(papers, "_provider_structured", new=dispatch),
+            patch.object(papers, "MAX_PROVIDER_INPUT_BYTES", limit),
+        ):
+            final, checkpoint = await papers._proofread_tex_single_pass(
+                tex,
+                state,
+                binding={"mode": "api_key", "token": "fixture"},
+                config={},
+                project_id="fixture",
+                project_path_value="fixture",
+                report=report,
+            )
+        assert final == tex
+        assert (
+            json.dumps({key: state[key] for key in json.loads(original)}, sort_keys=True)
+            == original
+        )
+        return checkpoint, len(sent)
+
+    successful, calls = asyncio.run(exercise(papers.MAX_PROVIDER_INPUT_BYTES))
+    assert calls == successful["provider_calls_attempted"] == 1
+    refused, calls = asyncio.run(exercise(100))
+    assert calls == refused["provider_calls_attempted"] == 0
+    assert refused["status"] == "fallback"
+    assert "exceeds" in refused["fallback_reason"]
+
+
 if __name__ == "__main__":
+    test_combined_proofreader_preflights_escaped_context()
     test_native_long_authoring_delivers_frozen_domain_guidance()
     test_publication_selection_reports_denial_truncation_and_selection_limit()
     test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence()
