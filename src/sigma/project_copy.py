@@ -74,6 +74,25 @@ def _rewrite(value: Any, substitutions: dict[str, str]) -> Any:
     return value
 
 
+def _preserve_editorial_guide_lineage(
+    original: dict[str, Any], rebased: dict[str, Any]
+) -> None:
+    """Keep trusted guide bytes fixed and rebind the verified legacy parent digest."""
+    if "editorial_guide" not in original:
+        return
+    from sigma import editorial_guide
+
+    guide = editorial_guide.validate(original["editorial_guide"])
+    rebased["editorial_guide"] = guide
+    key = "editorial_guide_source_snapshot_sha256"
+    if key in original:
+        parent = {k: v for k, v in original.items() if k not in {"editorial_guide", key}}
+        if hashlib.sha256(_canonical(parent)).hexdigest() != original[key]:
+            raise ProjectError("Copied paper Editorial Guide source snapshot hash mismatch.")
+        rebased_parent = {k: v for k, v in rebased.items() if k not in {"editorial_guide", key}}
+        rebased[key] = hashlib.sha256(_canonical(rebased_parent)).hexdigest()
+
+
 def rebase_copy(
     bundle: dict[str, Any],
     *,
@@ -191,6 +210,7 @@ def rebase_copy(
             package = _rewrite(original_package, substitutions)
             if scrub_record is not None:
                 package = scrub_record(package)
+            _preserve_editorial_guide_lineage(original_package, package)
             encoded = _canonical(package)
             new_digest = hashlib.sha256(encoded).hexdigest()
             digest_map[old_digest] = new_digest
@@ -274,6 +294,7 @@ def rebase_copy(
             if isinstance(data, dict):
                 inline = data.get("snapshot")
                 if isinstance(inline, dict) and inline.get("schema") == "sigma-paper-evidence-v2":
+                    _preserve_editorial_guide_lineage(original_data["snapshot"], inline)
                     digest = hashlib.sha256(_canonical(inline)).hexdigest()
                     old = data.get("snapshot_sha256")
                     if isinstance(old, str):
@@ -281,6 +302,7 @@ def rebase_copy(
                     data["snapshot_sha256"] = digest
                 frozen = data.get("frozen_package")
                 if isinstance(frozen, dict) and frozen.get("schema") == "sigma-paper-evidence-v2":
+                    _preserve_editorial_guide_lineage(original_data["frozen_package"], frozen)
                     digest = hashlib.sha256(_canonical(frozen)).hexdigest()
                     old = data.get("snapshot_sha256")
                     if isinstance(old, str):

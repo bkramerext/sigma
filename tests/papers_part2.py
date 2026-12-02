@@ -3144,7 +3144,26 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert calls == 1 + len(plan.sections) and batches == 0
     assert generated.publication_layout == layout
     assert generated.intent_coverage == coverage
-    assert not papers._intent_coverage_warnings(generated, project)
+    # The final question is mapped, but the long preceding text is not
+    # silently certified just because one valid excerpt was found.
+    assert any("problem" in item for item in papers._intent_coverage_warnings(generated, project))
+    complete_project = {**project, "problem": coverage[0].excerpt}
+    assert not papers._intent_coverage_warnings(generated, complete_project)
+    tiny = coverage[0].model_copy(update={"excerpt": "a", "start_offset": question.index("a")})
+    duplicate = generated.model_copy(update={"intent_coverage": [tiny, tiny, *coverage[1:]]})
+    duplicate_warnings = papers._intent_coverage_warnings(duplicate, project)
+    assert any("overlapping" in item for item in duplicate_warnings)
+    assert any("unmapped" in item and "problem" in item for item in duplicate_warnings)
+    ambiguous = tiny.model_copy(update={"start_offset": None})
+    ambiguous_draft = generated.model_copy(update={"intent_coverage": [ambiguous]})
+    assert any(
+        "invalid excerpt" in item
+        for item in papers._intent_coverage_warnings(ambiguous_draft, project)
+    )
+    overflow = generated.model_copy(update={"intent_coverage": [tiny] * 48})
+    assert any(
+        "48-item" in item for item in papers._intent_coverage_warnings(overflow, project)
+    )
     invalid = coverage[0].model_copy(update={"excerpt": "Invented commissioning question."})
     broken = generated.model_copy(update={"intent_coverage": [invalid, *coverage[1:]]})
     warnings = papers._intent_coverage_warnings(broken, project)
@@ -4896,11 +4915,56 @@ def test_publication_preserves_failed_final_skeptic_as_research_limitation() -> 
     assert papers._research_completion_limitations({"sources": [healthy]}) == []
     from sigma import editorial_guide
 
-    current = {**frozen, "editorial_guide": editorial_guide.frozen_snapshot()}
-    revised = papers._annotate_research_completion(draft(), current)
-    assert any("planned adversarial review was incomplete" in item for item in revised.limitations)
-    assert not any("failed-final" in item or "call 18" in item for item in revised.limitations)
-    assert notes == papers._research_completion_limitations(current)
+    parked = [
+        {
+            "id": f"session-parked-{i}",
+            "kind": "session",
+            "data": {
+                "status": "ended",
+                "adaptive_schedule_version": "adaptive-schedule-v1",
+                "adaptive_schedule_diagnostics": {
+                    "version": "adaptive-schedule-v1",
+                    "strategies": [{"lifecycle": "parked"}],
+                },
+            },
+        }
+        for i in range(4)
+    ]
+    caveat = "The comparison lacks a matched untreated control."
+    negative = "No increase was measured in the second group."
+    obligation = "Check whether the candidate proof also holds at the boundary."
+    session["data"]["limitations"] = [caveat]
+    session["data"]["negative_findings"] = [negative]
+    session["data"]["open_obligations"] = [obligation]
+    current = {
+        "sources": [*parked, session, healthy],
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    crowded = draft().model_copy(
+        update={
+            "limitations": [f"Author limitation {i}." for i in range(12)],
+            "validation_warnings": [f"Author warning {i}." for i in range(12)],
+        }
+    )
+    revised = papers._annotate_research_completion(crowded, current)
+    assert revised == crowded
+    boundaries = papers._reader_research_boundaries(revised, current)
+    assert any("planned adversarial review was incomplete" in item for item in boundaries)
+    assert any("required evidence was unavailable" in item for item in boundaries)
+    assert all(any(text in item for item in boundaries) for text in (caveat, negative, obligation))
+    assert not any("failed-final" in item or "call 18" in item for item in boundaries)
+    tex = papers._tex(
+        revised,
+        [],
+        "a" * 64,
+        include_research_details=False,
+        include_validation_notes=False,
+        reader_research_boundaries=boundaries,
+    )
+    assert all(text in tex for text in (caveat, negative, obligation))
+    assert "Author limitation 11." in tex
+    assert "planned adversarial review was incomplete" in tex
+    assert "call 18" not in tex
 
 
 def test_review_fallback_question_and_tex_safety() -> None:

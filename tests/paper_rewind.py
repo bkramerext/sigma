@@ -237,7 +237,7 @@ class SavedPaperRewindTests(TestCase):
         self.assertEqual(papers.get_pdf(self.path, legacy_id), self.pdf)
 
         # Round-trip the actual archived paper through the supported bundle import.
-        from sigma.project_bundle import restore, snapshot
+        from sigma.project_bundle import import_independent_bundle, restore, snapshot
 
         destination = Path(self.path).parent / "restored.sigma"
         restore(snapshot(Path(self.path)), destination)
@@ -246,6 +246,40 @@ class SavedPaperRewindTests(TestCase):
         self.assertEqual(restored["snapshot_sha256"], original["snapshot_sha256"])
         self.assertEqual(papers.get_pdf(str(destination), self.paper_id), self.pdf)
         self.assertEqual(papers.get_paper(str(destination), legacy_id)["snapshot"], legacy)
+
+        imported = destination.parent / "independent.json"
+        import_independent_bundle(snapshot(Path(self.path)), imported)
+        imported_paper = papers.get_paper(str(imported), self.paper_id, include_tex=False)
+        self.assertNotEqual(imported_paper["project_id"], self.view.project.id)
+        self.assertEqual(
+            imported_paper["snapshot"]["editorial_guide"],
+            original["snapshot"]["editorial_guide"],
+        )
+        self.assertEqual(papers.get_pdf(str(imported), self.paper_id), self.pdf)
+        # The derived rewind snapshots are also present in the copied archive.
+        from sigma.project_bundle import list_files
+
+        archive_names = [
+            name for name in list_files(imported) if name.startswith("artifacts/papers/snapshots/")
+        ]
+        imported_packages = [
+            papers._load_frozen_snapshot(
+                str(imported),
+                Path(name).name.removesuffix(".json.zlib"),
+                imported_paper["project_id"],
+            )
+            for name in archive_names
+        ]
+        derived = [
+            package
+            for package in imported_packages
+            if "editorial_guide_source_snapshot_sha256" in package
+        ]
+        self.assertTrue(derived)
+        for package in derived:
+            self.assertEqual(
+                package["editorial_guide"], original["snapshot"]["editorial_guide"]
+            )
 
     def test_validation_restart_rechecks_draft_without_ai_dispatch(self) -> None:
         with papers.paper_run_scope(uuid4().hex):
