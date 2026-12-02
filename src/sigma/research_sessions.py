@@ -23400,13 +23400,13 @@ def _source_material_role_boundary(record: dict[str, Any]) -> dict[str, Any]:
             }
             for branch in record.get("strategy_runs", [])
         ],
-        "last_accepted_step_ids": [
-            step["id"]
+        "last_accepted_step_ids": {
+            f"{step.get('strategy_id')}:{step['role']}": step["id"]
             for step in record.get("steps", [])
             if step.get("status") == "completed"
             and step.get("role") in {"investigator", "skeptic"}
             and isinstance(step.get("id"), str)
-        ],
+        },
     }
 
 
@@ -23450,8 +23450,11 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
     ):
         return _refresh_undispatched_source_selection(path, record)
 
-    inputs = _capture_source_material_inputs(path)
-    selection = research_source_versions.selection_digest(inputs)
+    try:
+        inputs = _capture_source_material_inputs(path)
+        selection = research_source_versions.selection_digest(inputs)
+    except ValueError as exc:
+        raise ProjectError("Project Source Material selection failed integrity checks.") from exc
     if research_source_versions.FIELD not in record:
         # Avoid introducing a registry merely for an unchanged, settled
         # legacy session. Changed or explicitly retried gaps need a receipt.
@@ -23554,6 +23557,7 @@ def _source_material_candidate_matches(
         and pending.get("attempt_id") == attempt
         and pending.get("selection_sha256") == selection
         and pending.get("parent") == parent
+        and pending.get("generation") == parent + 1
         and active is not None
         and active["generation"] == parent
         and research_source_versions.wire_reference(record) is not None
@@ -23611,6 +23615,11 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                 )
             saved = pending["sources"]
             by_key = {research_source_versions.descriptor_key(row): row for row in saved}
+            keys = {research_source_versions.descriptor_key(row) for row in inputs}
+            if len(by_key) != len(saved) or not set(by_key) <= keys:
+                return _pause_source_material_candidate(
+                    path, record, "Saved Source Material candidate has invalid source membership."
+                )
             source = next(
                 (row for row in inputs if research_source_versions.descriptor_key(row) not in by_key),
                 None,
@@ -23662,7 +23671,10 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                         _save(path, record)
                 except (ProjectError, ValueError) as exc:
                     # Reload: a failed publication must not save a half-mutated in-memory registry.
-                    return _pause_source_material_candidate(path, _read(path, session_id), str(exc))
+                    persisted = _read(path, session_id)
+                    if "pending_source_material" not in persisted:
+                        raise
+                    return _pause_source_material_candidate(path, persisted, str(exc))
                 return True
             key = research_source_versions.descriptor_key(source)
             pending["status"] = "running"
