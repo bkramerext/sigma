@@ -139,3 +139,31 @@ Local pinned Ruff, full repository verification and browser execution
 are not available in this connector workflow. Exact-head CI and INDIGO
 review are required; actual post-change timing remains pending. No
 self-merge; rollback is reverting this single PR through normal gates.
+
+## First measured candidate (#1103)
+
+Exact head `d942c2bf7cd41d945e815a34a58bf4bbf2b00274`, core run
+[46914279914](https://github.com/bkramerext/sigma/actions/runs/46914279914):
+all eight core jobs and PDF passed; browser workflow 46914280172 passed.
+Ruff 46914280217 failed on two SIM114 branch consolidations and one
+formatter change; all three corrected together, retaining byte-exact
+allocator reversal and identical execution plan.
+
+| Part | Execution seconds | Queue seconds | Normal | Mandatory |
+|---|---:|---:|---:|---:|
+|1|138|2|98|13|
+|2|186|68|75|67|
+|3|162|2|95|45|
+|4|185|2|130|34|
+|5|186|2|153|10|
+|6|164|51|91|54|
+|7|170|97|76|67|
+|8|261|2|14|227|
+
+PDF: 50s execution, 2s queue. Core mean execution 181.5s, maximum 261s
+(16.2% below baseline mean max 311.4s), range 138–261s, spread 123s.
+Part 8's single 227s scheduling suite dominates. The measured maximum is
+within the projected cohort P90 (279.9s), not proof of a sustained gain.
+Queue makes Part 7's queue-inclusive 267s slightly longer than Part 8's
+263s. No retuning based on this one observation; next exact-head CI and
+independent review remain required.

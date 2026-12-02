@@ -216,9 +216,7 @@ def check_failures() -> None:
             owner = "1"
         elif "tests/papers_part2.py" in step:
             owner = "3"
-        elif "tests/research_sessions_part2.py" in step:
-            owner = "5"
-        elif "tests/sage_execution.py" in step:
+        elif "tests/research_sessions_part2.py" in step or "tests/sage_execution.py" in step:
             owner = "5"
         elif "tests/research_sessions_part4.py" in step:
             owner = "4"

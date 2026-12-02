@@ -128,14 +128,17 @@ def check_ci_rebalance_inventory() -> None:
     sage = round_1100["tests/sage_execution.py"]
     tooling = _replace_once(
         tooling,
-        f'            elif "tests/sage_execution.py" in step:\n                owner = {sage["after"]}',
+        '            elif "tests/research_sessions_part2.py" in step or '
+        f'"tests/sage_execution.py" in step:\n                owner = {sage["after"]}',
+        '            elif "tests/research_sessions_part2.py" in step:\n'
+        "                owner = 5\n"
         f'            elif "tests/sage_execution.py" in step:\n                owner = {sage["before"]}',
     )
     split = round_1100["tests/research_sessions_part3b.py"]
     tooling = _replace_once(
         tooling,
-        f'                owner = {split["after"]} if extra_half_b else 6',
-        f'                owner = {split["before"]} if extra_half_b else 6',
+        f"                owner = {split['after']} if extra_half_b else 6",
+        f"                owner = {split['before']} if extra_half_b else 6",
     )
     tooling = _replace_once(
         tooling,
