@@ -566,12 +566,46 @@ def main():
                         "status": "completed",
                         "sources": warning_sources,
                     },
+                    scheduler_version=2,
+                    cycle=6,
+                    cycle_limit=8,
+                    protocol_completed_calls=39,
+                    protocol_slot_progress={
+                        "accepted": 36,
+                        "skipped": 4,
+                        "failed": 0,
+                        "cancelled": 0,
+                        "in_progress": 0,
+                        "unstarted": 8,
+                        "unknown": 0,
+                        "target": 48,
+                        "resolved": 40,
+                    },
+                    protocol_attempt_progress={
+                        "role_attempts": 39,
+                        "failed_role_attempts": 3,
+                        "interrupted_role_attempts": 0,
+                        "unknown_role_attempts": 0,
+                        "supervisor_attempts": 18,
+                        "auxiliary_attempts": 0,
+                        "reference_compiler_attempts": 0,
+                        "unrecorded_attempts": 0,
+                        "inventory_complete": True,
+                    },
                 )
                 page.route(
                     "**/api/projects/research-sessions?*",
                     lambda route: route.fulfill(json={"sessions": [warning_session]}),
                 )
                 page.goto(url)
+                # The finite role roster is authoritative even when a legacy
+                # attempt-derived completed count disagrees.
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "40/48 resolved role slots · 36 completed agent calls · 4 skipped · 8 unstarted"
+                )
+                expect(row.locator(".session-progress-inline").first).to_contain_text(
+                    "39 role attempts · 18 Supervisor calls"
+                )
                 warnings = row.locator(".session-source-warning-group")
                 toggle = warnings.get_by_role("button", name="Source Material Warnings (3)")
                 expect(toggle).to_be_visible()

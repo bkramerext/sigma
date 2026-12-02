@@ -7,6 +7,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,6 +33,7 @@ from sigma import (
     research_batch,
     research_context_access,
     research_curation_service,
+    research_slot_progress,
     research_supplied_evidence,
     session_log,
 )
@@ -65,12 +67,14 @@ from sigma.research_budget import (
     abandon_unknown_curation,
     authorize_reference_compiler_recovery_after_unknown,
     authorize_supervisor_recovery_after_unknown,
+    increase_call_limit,
     mark_unknown,
     new_ledger,
     reserve_before_dispatch,
     settle_after_response,
     settle_rejected,
 )
+from sigma.research_budget_extension import reassess_budget_stop
 from sigma.rq_architecture_profiles import profiles
 
 
@@ -102,6 +106,47 @@ def configure_role_only(path, *, cap=3):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_slot_accounting_rejects_false_completion(self):
+        rows = [
+            {"id": role, "role": role, "strategy_id": "a", "cycle": 1, "status": "completed"}
+            for role in ("investigator", "skeptic")
+        ]
+        record = {
+            "scheduler_version": 2,
+            "status": "ended",
+            "cycle_limit": 1,
+            "call_ceiling_cycles": 2,
+            "strategy_ids": ["a"],
+            "strategy_runs": [{"strategy_id": "a", "cycle": 1, "status": "ended"}],
+            "steps": rows,
+        }
+        self.assertEqual(research_slot_progress.project(record)["accepted"], 2)
+        contradictory = deepcopy(record)
+        contradictory["steps"][1]["attempt_status"] = "not_dispatched"
+        self.assertEqual(research_slot_progress.project(contradictory)["unknown"], 1)
+        self.assertFalse(sessions._mark_protocol_complete(contradictory))
+        self.assertIsNone(sessions._protocol_completion_recovery_plan(contradictory)[0])
+        historical = deepcopy(record)
+        historical["steps"].append({**rows[0], "id": "i2", "cycle": 2})
+        progress = research_slot_progress.project(historical)
+        self.assertEqual(progress["accepted"], 2)
+        self.assertEqual(progress["historical_accepted"], 1)
+        foreign = deepcopy(record)
+        foreign["steps"].append({**rows[0], "id": "foreign", "strategy_id": "b"})
+        self.assertIsNone(research_slot_progress.project(foreign))
+        self.assertFalse(sessions._mark_protocol_complete(foreign))
+        stale = {
+            "status": "ended",
+            "last_decision": "stop_budget_exhausted",
+            "cycle": 6,
+            "strategy_title": "Stranded",
+        }
+        at_limit = {**stale, "cycle": 8, "strategy_title": "Reached limit"}
+        terminal = {"cycle": 8, "cycle_limit": 8, "calls_used": 57, "call_limit": 90}
+        code, message = sessions._portfolio_termination(terminal, [stale, at_limit])
+        self.assertEqual(code, "strategy_continuation_unavailable")
+        self.assertIn("Stranded", message)
+
     def test_park_fresh_direction_and_hard_guards(self):
         decision = after_pair(
             checkpoint(),
@@ -1121,6 +1166,43 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(updated["cycle_limit"], 3)
                     self.assertEqual(updated["protocol_slot_progress"]["accepted"], 6)
                     self.assertEqual(updated["protocol_slot_progress"]["skipped"], 4)
+                    checkpoint = sessions._read(str(path), identifier)
+                    branch = checkpoint["strategy_runs"][0]
+                    decision = reassess_budget_stop(checkpoint, branch)
+                    self.assertEqual(decision["state"], "continue")
+                    denied = {
+                        "id": str(uuid4()),
+                        "strategy_id": first.id,
+                        "role": "investigator",
+                        "cycle": 3,
+                        "status": "failed",
+                        "failure_kind": "budget_denied",
+                        "attempt_status": "not_dispatched",
+                        "provider_input_audit": {"status": "prepared_before_dispatch"},
+                    }
+                    checkpoint["steps"].append(denied)
+                    decision = reassess_budget_stop(checkpoint, branch)
+                    self.assertFalse(decision["requires_protocol_recovery"])
+                    plan, error = sessions._protocol_completion_recovery_plan(checkpoint)
+                    self.assertIsNone(error)
+                    self.assertEqual(
+                        plan["branches"][0]["budget_extension"]["question"], decision["question"]
+                    )
+                    uncertain = deepcopy(checkpoint)
+                    uncertain["steps"][-1].update(
+                        status="interrupted",
+                        failure_kind="transport_interrupted",
+                        attempt_status="unknown",
+                        provider_input_audit={"status": "call_interrupted_dispatch_unknown"},
+                    )
+                    plan, error = sessions._protocol_completion_recovery_plan(uncertain)
+                    self.assertIsNone(error)
+                    self.assertEqual(
+                        plan["branches"][0]["recovery_context"]["prior_attempt_ids"], [denied["id"]]
+                    )
+                    self.assertTrue(
+                        plan["branches"][0]["budget_extension"]["requires_protocol_recovery"]
+                    )
                     await sessions.control_session(str(path), identifier, "resume")
                     await wait_for(path, identifier)
                     final = sessions._read(str(path), identifier)
@@ -1145,6 +1227,261 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     (8, 4, 0),
                 )
                 self.assertEqual(progress["resolved"], progress["target"])
+
+    async def test_fresh_eight_and_imported_historical_extension(self):
+        for scenario in ("fresh", "productive", "scientific_exhaustion"):
+            with self.subTest(scenario=scenario):
+                await self._exercise_historical_extension(scenario)
+
+    async def _exercise_historical_extension(self, scenario):
+        # All accepted pairs and Supervisor reviews are generated by the real
+        # worker against a benign provider-free transport. The three earlier
+        # known rejections and historical 90-attempt high-water mark are
+        # explicitly reconstructed fixture metadata, not private export data.
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+        ):
+            path = Path(directory) / "history.sigma"
+            view, first, credential, config = await setup(path)
+            second = create_strategy(
+                path, "Second", "Inspect a finite mapping."
+            ).project.strategies[-1]
+            third = create_strategy(
+                path, "Third", "Compare a different finite construction."
+            ).project.strategies[-1]
+            ids = [first.id, second.id, third.id]
+            fresh = scenario == "fresh"
+            exhausted = scenario == "scientific_exhaustion"
+            cap = 8 if fresh else 6
+            configure_role_only(path, cap=cap)
+            seen = []
+            supervisors = []
+            questions = [
+                "Test the inverse mapping.",
+                "Compare the finite recurrence to a dual construction.",
+                "Check the boundary counterexample.",
+                "Inspect the independent parity invariant.",
+                "Derive the alternate finite enumeration.",
+                "Test a nontrivial composition of the two maps.",
+                "Check the exceptional degenerate input.",
+                "Examine the remaining coefficient identity.",
+            ]
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                if "text" not in payload:
+                    supervisors.append(True)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": config["model"],
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {"type": "output_text", "text": SUPERVISOR_RESPONSE}
+                                    ],
+                                }
+                            ],
+                            "usage": {"input_tokens": 120, "output_tokens": 80},
+                        },
+                    )
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                sid, cycle = context["strategy"]["id"], context["cycle"]
+                slot = (sid, role, cycle)
+                self.assertNotIn(slot, seen, "Accepted role was replayed")
+                seen.append(slot)
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    output["next_question"] = (
+                        "" if exhausted and sid == third.id and cycle >= 6 else questions[cycle - 1]
+                    )
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                        "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                    },
+                ),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                started = await sessions.start_session(
+                    str(path),
+                    first.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                    strategy_ids=ids,
+                    session_settings={"turn_limit": cap, "supervisor_mode": "none"},
+                )
+                identifier = started["id"]
+                await wait_for(path, identifier, timeout_seconds=30)
+                before = sessions._read(str(path), identifier)
+                self.assertEqual(before["calls_used"], 9 * cap)
+                self.assertEqual(before["call_limit"], 9 * cap)
+                self.assertEqual(len(seen), 6 * cap)
+                self.assertEqual(len(supervisors), 3 * cap)
+                self.assertEqual(len(before["artifacts"]), 3 * cap)
+                if not fresh:
+                    seven = await sessions.update_session_configuration(
+                        str(path),
+                        identifier,
+                        {**before["session_settings"], "turn_limit": 7},
+                    )
+                    self.assertEqual(seven["call_limit"], 63)
+                    eight = await sessions.update_session_configuration(
+                        str(path),
+                        identifier,
+                        {**seven["session_settings"], "turn_limit": 8},
+                    )
+                    self.assertEqual(eight["call_limit"], 72)
+                    history = sessions._read(str(path), identifier)
+                    # Reconstruct a previously authorized 90-attempt ceiling
+                    # and three metered earlier rejections. No live path is
+                    # permitted to invent that authorization or those calls.
+                    history["call_limit"] = 90
+                    history["call_ceiling_cycles"] = 10
+                    history["supervisor_ceiling_calls"] = 30
+                    history["call_limit_adjustments"].append(
+                        {
+                            "from": 72,
+                            "to": 90,
+                            "additional_calls": 18,
+                            "purpose": "synthetic historical authorization",
+                        }
+                    )
+                    ledger = history["hard_budget_ledger"]
+                    increase_call_limit(ledger, 90)
+                    for sid in ids:
+                        rejected = {
+                            "id": str(uuid4()),
+                            "strategy_id": sid,
+                            "role": "skeptic",
+                            "cycle": 1,
+                            "status": "failed",
+                            "failure_kind": "response_invalid",
+                            "attempt_status": "usage_estimated",
+                            "hard_budget_status": "settled",
+                            "token_usage_status": "reported",
+                            "token_usage": {"input_tokens": 120, "output_tokens": 80},
+                            "provider_input_audit": {"status": "provider_response_invalid"},
+                        }
+                        reserve_before_dispatch(
+                            ledger, call_id=rejected["id"], request_body=b"synthetic rejection"
+                        )
+                        settle_after_response(
+                            ledger, call_id=rejected["id"], input_tokens=120, output_tokens=80
+                        )
+                        history["steps"].insert(0, rejected)
+                        history["calls_used"] += 1
+                        next(
+                            run for run in history["strategy_runs"] if run["strategy_id"] == sid
+                        )["calls_used"] += 1
+                    sessions._refresh_token_accounting(history)
+                    history["status"] = "stopped"
+                    history["termination_reason_code"] = "round_limit_reached"
+                    sessions._save(str(path), history)
+                    self.assertEqual(history["calls_used"], 57)
+                    self.assertEqual(len(history["steps"]), 39)
+                    self.assertEqual(len(history["supervisor_reviews"]), 18)
+                    # Actual portable bundle import into a new project; the
+                    # saved historical session has no running worker to replay.
+                    imported = Path(directory) / "restored.sigma"
+                    project_transfer.import_project(
+                        json.loads(project_transfer.export_project(path)), imported
+                    )
+                    path = imported
+                    restored = sessions._all(str(path))[0]
+                    identifier = restored["id"]
+                    snapshot = sessions.get_session(str(path), identifier)
+                    progress = snapshot["protocol_slot_progress"]
+                    self.assertEqual((progress["accepted"], progress["unstarted"]), (36, 12))
+                    attempts = snapshot["protocol_attempt_progress"]
+                    self.assertEqual(attempts["role_attempts"], 39)
+                    self.assertEqual(attempts["failed_role_attempts"], 3)
+                    self.assertEqual(attempts["supervisor_attempts"], 18)
+                    saved_ids = [step["id"] for step in restored["steps"]]
+                    saved_artifacts = deepcopy(restored["artifacts"])
+                    saved_ledger = deepcopy(restored["hard_budget_ledger"]["calls"])
+                    self.assertEqual(len(saved_ledger), 57)
+                    await sessions.control_session(str(path), identifier, "resume")
+                    await wait_for(path, identifier, timeout_seconds=30)
+                    final = sessions._read(str(path), identifier)
+                    self.assertEqual([step["id"] for step in final["steps"][:39]], saved_ids)
+                    self.assertEqual(final["artifacts"][:18], saved_artifacts)
+                    self.assertEqual(final["hard_budget_ledger"]["calls"][:57], saved_ledger)
+                    self.assertEqual(final["call_limit"], 90)
+                    # Repeated Resume cannot replay accepted slots or
+                    # manufacture a new direction for the exhausted sibling.
+                    calls_before = len(seen) + len(supervisors)
+                    try:
+                        await sessions.control_session(str(path), identifier, "resume")
+                    except ProjectError:
+                        pass
+                    else:
+                        await wait_for(path, identifier, timeout_seconds=30)
+                    self.assertEqual(len(seen) + len(supervisors), calls_before)
+                else:
+                    final = before
+
+                snapshot = sessions.get_session(str(path), identifier)
+                progress = snapshot["protocol_slot_progress"]
+                target = 44 if exhausted else 48
+                self.assertEqual(progress["accepted"], target)
+                self.assertEqual(progress["skipped"], 48 - target)
+                self.assertEqual(progress["resolved"], 48)
+                for key in ("unstarted", "failed", "cancelled", "in_progress", "unknown"):
+                    self.assertEqual(progress[key], 0, key)
+                self.assertEqual(len(seen), target)
+                self.assertEqual(len(set(seen)), target)
+                self.assertEqual(len(supervisors), target // 2)
+                self.assertEqual(
+                    [run["cycle"] for run in final["strategy_runs"]],
+                    [8, 8, 6] if exhausted else [8, 8, 8],
+                )
+                self.assertEqual(final["calls_used"], target + target // 2 + (0 if fresh else 3))
+                self.assertEqual(
+                    snapshot["protocol_attempt_progress"]["failed_role_attempts"],
+                    0 if fresh else 3,
+                )
+                self.assertEqual(
+                    snapshot["protocol_attempt_progress"]["supervisor_attempts"], target // 2
+                )
+                warnings = [
+                    event["scientific_exhaustion"]
+                    for event in final["events"]
+                    if "scientific_exhaustion" in event
+                ]
+                self.assertEqual(len(warnings), int(exhausted))
+                if exhausted:
+                    self.assertEqual(warnings[0]["strategy_id"], third.id)
+                    self.assertEqual(warnings[0]["completed_turns"], 6)
+                    self.assertEqual(warnings[0]["configured_turn_limit"], 8)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:

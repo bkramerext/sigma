@@ -81,7 +81,9 @@ def reassess_budget_stop(
             return None
         if step_cycle > cycle:
             if role != "investigator" or step.get("status") not in {
-                "failed", "interrupted", "incomplete"
+                "failed",
+                "interrupted",
+                "incomplete",
             }:
                 return None
             later_attempts.append(step)

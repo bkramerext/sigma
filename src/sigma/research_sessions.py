@@ -137,6 +137,7 @@ from sigma.research_budget import (
     authorize_independent_review_after_unknown,
     authorize_reference_compiler_recovery_after_unknown,
     authorize_supervisor_recovery_after_unknown,
+    budget_diagnostics,
     cancel_before_dispatch,
     increase_call_limit,
     mark_unknown,
@@ -5764,7 +5765,9 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
         result["protocol_slot_progress"] = progress
         if progress is not None:
             result["protocol_completed_calls"] = progress["accepted"]
-        elif result.get("session_settings", {}).get("unlimited_turns"):
+        elif isinstance(result.get("session_settings"), dict) and result["session_settings"].get(
+            "unlimited_turns"
+        ):
             result["protocol_completed_calls"] = len(
                 {
                     (step.get("strategy_id"), step.get("role"), step.get("cycle"))
@@ -23073,6 +23076,48 @@ async def _prepare_worker_external_work(
             _save(path, initial)
             return "blocked"
         bounded_external = _bounded_arm_external_guard(initial)
+        extension_pending = any(
+            isinstance(run.get("adaptive_schedule"), dict)
+            and run["adaptive_schedule"].get("extension_basis_artifact_id")
+            and run.get("status") in {"queued", "running"}
+            for run in initial.get("strategy_runs", [])
+        )
+        if extension_pending:
+            # A stale budget stop is not authority to perform paid auxiliary
+            # work. Check the frozen ledger's minimum admission before any
+            # compiler runs; exact role-wire reservations remain authoritative.
+            ledger = initial.get("hard_budget_ledger")
+            denied = (
+                _call_timeout_seconds(initial) <= 0
+                or initial["calls_used"] >= initial["call_limit"]
+                or (
+                    isinstance(ledger, dict)
+                    and (
+                        ledger.get("blocked_reason")
+                        or budget_diagnostics(ledger)["remaining_call_slots"] < 1
+                        or budget_diagnostics(ledger)["remaining_input_tokens"] <= 8192
+                        or budget_diagnostics(ledger)["remaining_cost_bound_usd"] <= 0
+                    )
+                )
+            )
+            if denied:
+                initial["status"] = "paused"
+                initial["current_action"] = "Paused · extension admission"
+                initial["termination_reason_code"] = "session_limit_reached"
+                initial["message"] = (
+                    "The saved continuation cannot be admitted within the current limits. "
+                    "No auxiliary or research provider request was dispatched."
+                )
+                initial["terminal_reason"] = initial["message"]
+                initial["stopped_at"] = _now()
+                initial["updated_at"] = _now()
+                for run in initial.get("strategy_runs", []):
+                    if run.get("status") in {"queued", "running"}:
+                        run["status"] = "paused"
+                        run["current_action"] = "Paused · extension admission"
+                _event(initial, "iteration.extension_admission_blocked", initial["message"])
+                _save(path, initial)
+                return "blocked"
     # All newly started sessions use the branch-aware path, including a
     # one-strategy session. The legacy worker below remains only for
     # persisted records created before per-strategy state existed.
