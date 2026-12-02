@@ -297,7 +297,7 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
         "saved_research_source_inventory": [
             {
                 "id": str(item.get("id", ""))[
-                    :120 if isinstance(item.get("source_material_scope"), dict) else 100
+                    : 120 if isinstance(item.get("source_material_scope"), dict) else 100
                 ],
                 "kind": str(item.get("kind", ""))[:80],
                 **(

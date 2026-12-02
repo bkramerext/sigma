@@ -554,8 +554,7 @@ def verify_legacy_link_snapshot(path: str, session_id: str, compiled: dict) -> s
             or compiled.get("incomplete_extract")
             or not isinstance(excerpt, str)
             or not excerpt.strip()
-            or hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
-            != compiled.get("excerpt_sha256")
+            or hashlib.sha256(excerpt.encode("utf-8")).hexdigest() != compiled.get("excerpt_sha256")
             or hashlib.sha256(raw).hexdigest() != compiled.get("content_sha256")
             or media != compiled.get("content_type")
             or resolved != compiled.get("resolved_url")
@@ -587,7 +586,9 @@ def _version_snapshot(session_id: str, descriptor: dict, version_key: str) -> st
     )
 
 
-def _publish_version_pair(path: str, snapshot: str, raw: bytes, receipt: bytes, is_pdf: bool) -> None:
+def _publish_version_pair(
+    path: str, snapshot: str, raw: bytes, receipt: bytes, is_pdf: bool
+) -> None:
     """Publish a complete new version; never overwrite an existing directory.
 
     Caller holds the project lock and has checked the canonical receipt.
@@ -653,9 +654,7 @@ def _version_ready(row: dict) -> bool:
     )
 
 
-def _version_receipt(
-    path: str, snapshot: str, descriptor: dict, version_key: str
-) -> dict | None:
+def _version_receipt(path: str, snapshot: str, descriptor: dict, version_key: str) -> dict | None:
     """Read one immutable raw/receipt pair under the caller's project lock."""
     is_pdf = "sha256" in descriptor
     raw_member = snapshot + (".pdf" if is_pdf else ".bin")
@@ -793,11 +792,10 @@ def _compile_versioned_entry(
                 result.update(
                     _source_import_metadata(import_metadata, import_metadata.get("retrieved_at"))
                 )
-            if (
-                port is not None
-                and result.get("extraction_quality", {}).get("reason")
-                in {"navigation_or_index_only", "headings_only"}
-            ):
+            if port is not None and result.get("extraction_quality", {}).get("reason") in {
+                "navigation_or_index_only",
+                "headings_only",
+            }:
                 alternatives = _discover_supplied_alternatives(
                     path, session_id, entry, fetched, alternative_transport, port=port
                 )
@@ -838,7 +836,9 @@ def _compile_versioned_entry(
                     "descriptor": descriptor,
                     "version_key": version_key,
                     "content_sha256": digest,
-                    "compiled": {key: value for key, value in row.items() if key != "snapshot_path"},
+                    "compiled": {
+                        key: value for key, value in row.items() if key != "snapshot_path"
+                    },
                 },
                 ensure_ascii=False,
                 sort_keys=True,

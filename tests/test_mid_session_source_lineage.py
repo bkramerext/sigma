@@ -154,13 +154,12 @@ def _paper_snapshot(path: Path, record: dict) -> tuple[dict, str]:
         "project": {"id": record["project_id"], "investigation_type": "default"},
         "research_sessions": [deepcopy(record)],
     }
-    with patch("sigma.api.export_project_view", return_value=view):
-        with patch.object(
-            research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
-        ) as fetch:
-            result = papers._snapshot(str(path))
-            fetch.assert_not_called()
-            return result
+    with patch("sigma.api.export_project_view", return_value=view), patch.object(
+        research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
+    ) as fetch:
+        result = papers._snapshot(str(path))
+        fetch.assert_not_called()
+        return result
 
 
 def _paper_uploads(package: dict) -> list[dict]:
@@ -205,7 +204,9 @@ def test_mid_session_source_lineage_transfer() -> None:
         old_wire = _wire(audit)
         assert literal.encode() in old_wire
         old_passage = old_context["retrieved_source_passages"][0]["id"]
-        assert old_passage in research_source_quality.passage_permissions(old_context, record=record)
+        assert old_passage in research_source_quality.passage_permissions(
+            old_context, record=record
+        )
 
         # Same logical ID with changed URL must not overwrite the first snapshot.
         project_evidence.edit_link(str(path), link["id"], URL_B, expected_url=URL_A)
@@ -224,8 +225,7 @@ def test_mid_session_source_lineage_transfer() -> None:
         assert historic["id"] != unread["id"]
         notes, _ = papers._structured_evidence_index(edited_package)
         assert any(
-            note.evidence_refs == [historic["id"]]
-            and "historical_only/excerpt:" in note.statement
+            note.evidence_refs == [historic["id"]] and "historical_only/excerpt:" in note.statement
             for note in notes
         )
         assert any(
@@ -336,6 +336,7 @@ def test_mid_session_source_lineage_transfer() -> None:
         )
         assert old_receipt in record["source_material_versions"]["generations"]
         member = _save_fixture(path, record)
+        original_session_bytes = (path / member).read_bytes()
 
         # The publication snapshot embeds the full source history. A copy
         # must not silently rehash a package containing corrupted receipts.
@@ -355,6 +356,9 @@ def test_mid_session_source_lineage_transfer() -> None:
         decoded = project_transfer.decode_bundle(payload)
         assert decoded[first["snapshot_path"] + ".bin"] == raw_a
         assert decoded[second["snapshot_path"] + ".bin"] == raw_b
+        # V4 portable JSON embeds parsed values and normalizes whitespace/key
+        # order on decode; require exact content and original wire/raw bytes.
+        assert json.loads(decoded[member]) == json.loads(original_session_bytes)
         assert json.loads(decoded[member])["steps"][0]["provider_input_audit"] == audit
         restored = root / "restore.sigma"
         project_transfer.import_project(payload, restored, independent=False)
@@ -403,7 +407,7 @@ def test_mid_session_source_lineage_transfer() -> None:
             research_source_versions.descriptor(first),
             local,
         )
-        assert (path / member).read_bytes() == decoded[member]
+        assert (path / member).read_bytes() == original_session_bytes
         copied_bundle = project_transfer.decode_bundle(
             json.loads(project_transfer.export_project(independent))
         )
@@ -430,7 +434,8 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
         first_bytes = b"First mathematical premise, supplied in a verified import."
         second_bytes = b"Changed mathematical premise, explicitly imported at the same URL."
         with patch.object(
-            research_supplied_evidence, "_fetch_url",
+            research_supplied_evidence,
+            "_fetch_url",
             return_value=(first_bytes, "text/plain", URL_A),
         ) as fetch:
             imported = research_supplied_evidence.import_link(str(path), URL_A)
@@ -441,7 +446,8 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
             fetch.assert_called_once()
         _activate(record, old, [first])
         with patch.object(
-            research_supplied_evidence, "_fetch_url",
+            research_supplied_evidence,
+            "_fetch_url",
             return_value=(second_bytes, "text/plain", URL_A),
         ) as fetch:
             changed = research_supplied_evidence.import_link(
@@ -455,8 +461,9 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
             imported_sources = _paper_uploads(imported_package)
             assert len(imported_sources) == 2
             pointer = next(row for row in imported_sources if _scope(row) == "current_unread")
-            assert pointer["source_material_scope"]["descriptor"]["import_sha256"] == (
-                new[0]["import_sha256"]
+            assert (
+                pointer["source_material_scope"]["descriptor"]["import_sha256"]
+                == (new[0]["import_sha256"])
             )
             assert not pointer["data"]["excerpt"]
             prior = next(row for row in imported_sources if _scope(row) == "historical_only")
@@ -485,9 +492,7 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
         assert _raw(path, first) == first_bytes
         assert _raw(path, second) == b"tampered"
         # A different source can be unavailable without inventing an extract.
-        project_evidence.edit_link(
-            str(path), imported["entry"]["id"], URL_B, expected_url=URL_A
-        )
+        project_evidence.edit_link(str(path), imported["entry"]["id"], URL_B, expected_url=URL_A)
         selection = _selection(path)
         with patch.object(
             research_supplied_evidence, "_fetch_url", side_effect=ValueError("access_denied")
@@ -499,9 +504,12 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
         readiness = research_source_quality.evidence_gap_advisory(record)
         assert readiness["mandatory"]["gap_count"] == 1
         assert not gap["excerpt"] and gap["excerpt_sha256"] is None
-        assert research_source_quality.lookup_saved_passages(
-            record, query="mathematical premise"
-        )["passages"] == []
+        assert (
+            research_source_quality.lookup_saved_passages(record, query="mathematical premise")[
+                "passages"
+            ]
+            == []
+        )
 
         # The native mandatory size guard must reject rather than truncate.
         too_large = {"excerpt": "x" * 101}
