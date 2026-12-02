@@ -81,3 +81,17 @@ A missing codec never masquerades as zero-loss, successful TOON. The optional
 real-codec test must run with the pinned package before qualification; skipped
 is not passed. Nested record groups are not yet eligible; no live TOON toggle
 or change to the provider wire has been introduced by this increment.
+
+## Indigo review corrections (increment 4)
+
+Compact JSON uses representation-matched byte attribution in the existing
+research metrics. Optimized paid role attempts reuse the audited exact wire for
+actual reservation and transport; the saved audit binds the original canonical
+wire digest and reserved wire digest, including the ordinary hard-ledger row.
+Preflight quotations remain estimates, and dispatch rechecks the original
+canonical evidence/guard path without calling the encoder. This does not enable
+TOON in live research. Mixed evaluation rejects noncanonical formatting controls
+and exact numeric lexeme changes, validates the strict JSON type domain, contains
+optional codec initialization failures and records signed marginal deltas.
+
+Native lifecycle, CI, real-codec replay and tokenizer validation remain required.

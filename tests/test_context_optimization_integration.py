@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from sigma import research_metrics
 from sigma import research_sessions as sessions
 from sigma.context_optimization import OptimizationConfig
 from sigma.projects import ProjectError
@@ -48,6 +49,10 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                     original_wire = sessions._serialized_role_request(baseline)
                     final_wire = sessions._serialized_role_request(optimized)
                     self.assertLess(len(final_wire), len(original_wire))
+                    units = research_metrics._units(optimized, len(final_wire))
+                    self.assertIsNotNone(units)
+                    assert units is not None
+                    self.assertEqual(sum(size for _, _, size in units), len(final_wire))
                     self.assertEqual(
                         audit["request_body_sha256"], hashlib.sha256(final_wire).hexdigest()
                     )
@@ -79,6 +84,51 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                         ),
                         baseline,
                     )
+
+    def test_dispatch_reuses_saved_wire_when_optimizer_becomes_unavailable(self):
+        record = {
+            "mode": "api_key",
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "context_optimization_config": OptimizationConfig(True).snapshot(),
+        }
+        context = {"problem": "Preserve exact  text", "records": [{"id": 1}, {"id": 2}]}
+        audit = sessions._role_input_audit(record, "investigator", context, None)
+        audit["reserved_request_sha256"] = audit["request_body_sha256"]
+        record["steps"] = [
+            {"id": "attempt", "status": "running", "role": "investigator", "provider_input_audit": audit}
+        ]
+        prepared = sessions._prepared_role_payload_from_audit(audit)
+        record["hard_budget_ledger"] = {
+            "calls": [{
+                "call_id": "attempt",
+                "status": "reserved",
+                "request_body_sha256": audit["request_body_sha256"],
+                "request_body_bytes": audit["request_body_bytes"],
+            }]
+        }
+        with patch(
+            "sigma.context_optimization.prepare_context",
+            side_effect=AssertionError("must not re-encode a reserved request"),
+        ):
+            actual = sessions._optimized_role_payload_for_dispatch(
+                record, "investigator", context, "attempt", None
+            )
+            self.assertEqual(prepared, actual)
+            self.assertIsNotNone(
+                sessions._reserve_cost(
+                    record, context, "investigator", prepared_payload=prepared
+                )
+            )
+        with self.assertRaises(ProjectError):
+            sessions._optimized_role_payload_for_dispatch(
+                record, "investigator", {"problem": "changed"}, "attempt", None
+            )
+        record["hard_budget_ledger"]["calls"][0]["request_body_sha256"] = "wrong"
+        with self.assertRaises(ProjectError):
+            sessions._optimized_role_payload_for_dispatch(
+                record, "investigator", context, "attempt", None
+            )
 
     def test_frozen_configuration_cannot_change(self):
         before = {}

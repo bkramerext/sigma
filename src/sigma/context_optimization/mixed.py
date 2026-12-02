@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import Any
 
 from sigma.context_optimization import OptimizationConfig, TokenCounter, _measure_tokens
-from sigma.context_optimization import toon
+from sigma.context_optimization import compact_json, toon
 
 # The framing and all interpretation instructions are included in the measured
 # prompt text. JSON string framing prevents delimiter injection by source text.
@@ -101,31 +101,37 @@ def prepare_candidate(
         return result(baseline.measurement.status)
     try:
         module = toon.codec()
-    except (ImportError, ValueError):
+    except toon.CodecUnavailable as exc:
+        return result(str(exc))
+    except ImportError:
         return result("toon_unavailable")
+    except Exception:
+        return result("toon_initialization_failed")
     try:
         original_object = _strict_json(original)
         if not isinstance(original_object, dict):
             return result("toon_ineligible", version=toon.SUPPORTED_VERSION)
-        # Refuse JSON numeric precision loss before TOON. Compare exact decimal
-        # values (not Python float equality) with the JSON reserialization.
-        from decimal import Decimal
-
-        def decimal_decode(value: str) -> Any:
-            return json.loads(value, parse_float=Decimal)
-
-        if decimal_decode(original) != decimal_decode(
-            json.dumps(original_object, ensure_ascii=False, allow_nan=False)
-        ):
+        # Require exact original numeric lexemes, not Decimal/Python loose equality.
+        # The JSON-only arm is never silently normalized by TOON. Skip noncanonical
+        # formatting/escaping rather than attribute unrelated savings to this stage.
+        canonical = json.dumps(
+            original_object, ensure_ascii=False, separators=(",", ":") if compact else None,
+            allow_nan=False,
+        )
+        if compact_json._typed_decode(original) != compact_json._typed_decode(canonical):
             return result("toon_numeric_precision", version=toon.SUPPORTED_VERSION)
+        if canonical != text:
+            return result("toon_noncanonical_control", version=toon.SUPPORTED_VERSION)
         remaining = dict(original_object)
         blocks: dict[str, str] = {}
+        rejected = 0
         for key, value in original_object.items():
             if not toon.eligible(value):
                 continue
             try:
                 encoded = toon.encode_block(key, value, module)
             except Exception:
+                rejected += 1
                 continue
             candidate_blocks = {**blocks, key: encoded}
             candidate_remaining = {k: v for k, v in remaining.items() if k != key}
@@ -136,10 +142,15 @@ def prepare_candidate(
             if _smaller(candidate, prior, tokenizer):
                 remaining, blocks = candidate_remaining, candidate_blocks
         if not blocks:
-            return result("toon_no_eligible_savings", version=toon.SUPPORTED_VERSION)
+            status = "toon_block_integrity_rejected" if rejected else "toon_no_eligible_savings"
+            return result(status, version=toon.SUPPORTED_VERSION)
         candidate = _render(remaining, blocks, compact=compact)
         restored = decode(candidate, module)
-        if toon._typed_signature(restored) != toon._typed_signature(original_object):
+        if (
+            toon._typed_signature(restored) != toon._typed_signature(original_object)
+            or compact_json._typed_decode(json.dumps(restored, ensure_ascii=False, allow_nan=False))
+            != compact_json._typed_decode(original)
+        ):
             return result("toon_roundtrip_failed", version=toon.SUPPORTED_VERSION)
         if not _smaller(candidate, text, tokenizer):
             return result("toon_no_net_savings", version=toon.SUPPORTED_VERSION)

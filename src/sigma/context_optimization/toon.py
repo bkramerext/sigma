@@ -9,17 +9,45 @@ from typing import Any
 SUPPORTED_VERSION = "1.2.0"
 
 
+class CodecUnavailable(ValueError):
+    """A bounded, non-sensitive reason for optional codec failure."""
+
+
 def codec() -> Any:
     """Import only when the experimental candidate is explicitly requested."""
-    module = import_module("toon_format")
-    if module.__version__ != SUPPORTED_VERSION:
-        raise ValueError("Unsupported TOON candidate version")
-    return module
+    try:
+        module = import_module("toon_format")
+        if getattr(module, "__version__", None) != SUPPORTED_VERSION:
+            raise CodecUnavailable("toon_version_mismatch")
+        if not callable(module.dumps) or not callable(module.loads):
+            raise CodecUnavailable("toon_initialization_failed")
+        return module
+    except CodecUnavailable:
+        raise
+    except ModuleNotFoundError as exc:
+        reason = "toon_unavailable" if exc.name == "toon_format" else "toon_initialization_failed"
+        raise CodecUnavailable(reason) from exc
+    except Exception as exc:
+        raise CodecUnavailable("toon_initialization_failed") from exc
+
+
+def _validate_json_domain(value: Any) -> None:
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("Non-string JSON object key")
+            _validate_json_domain(item)
+    elif type(value) is list:
+        for item in value:
+            _validate_json_domain(item)
+    elif type(value) not in (str, int, float, bool, type(None)):
+        raise ValueError("Non-JSON value type")
 
 
 def _typed_signature(value: Any) -> str:
-    # JSON canonicalization distinguishes bool/int/float, preserves list
-    # order and string values, and rejects nonfinite numbers.
+    # Reject Python coercions before JSON encoding; the serializer distinguishes
+    # bool/int/float, preserves signed floating zero, and rejects nonfinite values.
+    _validate_json_domain(value)
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )

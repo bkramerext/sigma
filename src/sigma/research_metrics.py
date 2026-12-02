@@ -78,9 +78,10 @@ def _wire_bytes(value: Any) -> int:
     return len(_json(value).encode("utf-8"))
 
 
-def _escaped_bytes(value: Any) -> int:
+def _escaped_bytes(value: Any, *, compact: bool = False) -> int:
     # JSON context is itself a string in the request; count its escaping.
-    return _wire_bytes(json.dumps(value, ensure_ascii=False)) - 2
+    separators = (",", ":") if compact else None
+    return _wire_bytes(json.dumps(value, ensure_ascii=False, separators=separators)) - 2
 
 
 def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
@@ -426,7 +427,13 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
         if not isinstance(input_value, str):
             return None
         context = json.loads(input_value)
-        if not isinstance(context, dict) or json.dumps(context, ensure_ascii=False) != input_value:
+        if not isinstance(context, dict):
+            return None
+        if json.dumps(context, ensure_ascii=False) == input_value:
+            compact = False
+        elif _json(context) == input_value:
+            compact = True
+        else:
             return None
         units: list[tuple[str, str, int]] = []
 
@@ -441,9 +448,9 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
             category = _CONTEXT_CATEGORIES.get(key, "other_context")
             if isinstance(value, list):
                 for item in value:
-                    add(category, key, item, _escaped_bytes(item))
+                    add(category, key, item, _escaped_bytes(item, compact=compact))
             else:
-                add(category, key, value, _escaped_bytes(value))
+                add(category, key, value, _escaped_bytes(value, compact=compact))
         for field, category in (("instructions", "instructions"), ("text", "response_schema")):
             if field in body:
                 add(category, field, body[field], _wire_bytes(body[field]))

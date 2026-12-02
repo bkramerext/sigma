@@ -37,10 +37,38 @@ class ToonCandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             toon.encode_block("rows", [{"a": 1}, {"a": 2}], BrokenCodec())
 
+    def test_rejects_non_json_decoder_types(self):
+        for value in ((1, 2), {1: "x"}, {"nested": (1,)}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                toon._typed_signature(value)
+
+    def test_optional_initialization_failure_is_contained(self):
+        with patch.object(toon, "import_module", side_effect=RuntimeError("internal detail")):
+            result = mixed.prepare_candidate('{"x": 1}', compact=True, use_toon=True)
+        self.assertEqual(result.text, '{"x":1}')
+        self.assertEqual(result.status, "toon_initialization_failed")
+        with patch.object(toon, "import_module", return_value=object()):
+            result = mixed.prepare_candidate('{"x": 1}', compact=True, use_toon=True)
+        self.assertEqual(result.status, "toon_version_mismatch")
+
+    def test_original_numeric_lexeme_and_control_are_preserved(self):
+        for source in ('{"x": -0}', '{"x": 1e0}', '{"x": 0.1234567890123456789}'):
+            with self.subTest(source=source), patch.object(toon, "codec", return_value=object()):
+                result = mixed.prepare_candidate(source, compact=False, use_toon=True)
+                self.assertEqual(result.text, source)
+                self.assertEqual(result.status, "toon_numeric_precision")
+        source = '{\n  "x": 1\n}'
+        with patch.object(toon, "codec", return_value=object()):
+            result = mixed.prepare_candidate(source, compact=False, use_toon=True)
+        self.assertEqual(result.text, source)
+        self.assertEqual(result.status, "toon_noncanonical_control")
+
     def test_real_codec_mixed_round_trip(self):
         try:
             module = toon.codec()
-        except ImportError:
+        except toon.CodecUnavailable as exc:
+            if str(exc) != "toon_unavailable":
+                raise
             self.skipTest("Install toon-format==1.2.0 to exercise the real optional codec")
         original = {
             "proof": "∫ x² dx\n  Preserve whitespace, braces and quotes: \"{}\"",

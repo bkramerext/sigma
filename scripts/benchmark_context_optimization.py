@@ -37,6 +37,7 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             original = _context(entry)
             baseline_tokens = _measure_tokens(tokenizer, original)
             baseline_bytes = len(original.encode("utf-8"))
+            stages: dict[str, tuple[int, int | None]] = {}
             for label, (compact, use_toon) in CONFIGURATIONS.items():
                 candidate = prepare_candidate(
                     original, compact=compact, use_toon=use_toon, tokenizer=tokenizer
@@ -46,12 +47,31 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
                     if candidate.text == original
                     else _measure_tokens(tokenizer, candidate.text)
                 )
+                final_bytes = len(candidate.text.encode("utf-8"))
+                stages[label] = (final_bytes, final_tokens)
+                prior_bytes, prior_tokens = (
+                    stages["100-json"] if compact and use_toon else (baseline_bytes, baseline_tokens)
+                )
+                json_final_tokens = prior_tokens if use_toon else final_tokens
                 results[label].append(
                     {
                         "line": number,
                         "role": entry.get("role"),
                         "baseline_bytes": baseline_bytes,
-                        "final_bytes": len(candidate.text.encode("utf-8")),
+                        "final_bytes": final_bytes,
+                        "json_stage_saved_bytes": baseline_bytes - prior_bytes if use_toon else (
+                            baseline_bytes - final_bytes if compact else 0
+                        ),
+                        "toon_stage_saved_bytes": prior_bytes - final_bytes if use_toon else 0,
+                        "json_stage_saved_tokens": (
+                            baseline_tokens - json_final_tokens
+                            if compact and baseline_tokens is not None
+                            and json_final_tokens is not None else None
+                        ),
+                        "toon_stage_saved_tokens": (
+                            prior_tokens - final_tokens if use_toon and prior_tokens is not None
+                            and final_tokens is not None else None
+                        ),
                         "baseline_tokens": baseline_tokens,
                         "final_tokens": final_tokens,
                         "status": candidate.status,
@@ -81,7 +101,8 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             "saved_tokens": token_baseline - token_final if measured else None,
             "toon_applied_requests": sum(row["status"] == "toon_applied" for row in rows),
             "toon_unavailable_requests": sum(
-                row["status"] == "toon_unavailable" for row in rows
+                row["status"] in {"toon_unavailable", "toon_version_mismatch", "toon_initialization_failed"}
+                for row in rows
             ),
             "rows": rows,
         }

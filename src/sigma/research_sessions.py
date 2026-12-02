@@ -4963,6 +4963,8 @@ def _role_request_payload(
     *,
     enforce_limit: bool = True,
     optimization_measurement: dict[str, Any] | None = None,
+    apply_optimization: bool = True,
+    credential_token: str | None = None,
 ) -> dict[str, Any]:
     """Build the exact non-header request body used by a single agent call."""
     # Snapshot, not live preferences: a resumed session or retry must reuse
@@ -5077,7 +5079,7 @@ def _role_request_payload(
     # Preserve the canonical context policy and its byte guards. In particular,
     # the unbounded construction used by context compaction measures the same
     # baseline as before; a new encoder must not silently admit more evidence.
-    if enforce_limit and "context_optimization_config" in record:
+    if enforce_limit and apply_optimization and "context_optimization_config" in record:
         from sigma.context_optimization import OptimizationConfig, prepare_context
 
         try:
@@ -5087,6 +5089,8 @@ def _role_request_payload(
         if optimization.compact_json:
             if rq_bounded_admission.KEY in record:
                 raise ProjectError("Context optimization is not enabled for bounded research arms")
+            _assert_safe_role_request(payload, credential_token)
+            baseline_digest = hashlib.sha256(_serialized_role_request(payload)).hexdigest()
             prepared = prepare_context(input_text, optimization)
             if record.get("mode") == "chatgpt":
                 payload["input"] = [{"role": "user", "content": prepared.text}]
@@ -5099,6 +5103,7 @@ def _role_request_payload(
                         "config": optimization.snapshot(),
                         "scope": "context_text",
                         **prepared.measurement.as_metadata(),
+                        "baseline_request_sha256": baseline_digest,
                         "baseline_request_bytes": body_bytes,
                         "final_request_bytes": len(_serialized_role_request(payload)),
                     }
@@ -5126,7 +5131,11 @@ def _role_input_audit(
 ) -> dict[str, Any]:
     optimization_measurement: dict[str, Any] = {}
     payload = _role_request_payload(
-        record, role, context, optimization_measurement=optimization_measurement
+        record,
+        role,
+        context,
+        optimization_measurement=optimization_measurement,
+        credential_token=credential_token,
     )
     _assert_safe_role_request(payload, credential_token)
     encoded = _serialized_role_request(payload)
@@ -5260,6 +5269,82 @@ def _accepted_pair_verification_outcomes(
             facts, audit, decode_audit=_expand_role_input_audit
         )
     )
+
+
+def _prepared_role_payload_from_audit(audit: dict[str, Any]) -> dict[str, Any]:
+    """Recover the exact prepared wire, without running the optimizer again."""
+    decoded = dict(audit)
+    _expand_role_input_audit(decoded)
+    payload = decoded.get("request_body")
+    if (
+        decoded.get("status") == "audit_unavailable_or_corrupt"
+        or not isinstance(payload, dict)
+        or hashlib.sha256(_serialized_role_request(payload)).hexdigest()
+        != audit.get("request_body_sha256")
+    ):
+        raise ProjectError("Prepared role request is unavailable or corrupt; no request was sent.")
+    return payload
+
+
+def _optimized_role_payload_for_dispatch(
+    record: dict[str, Any],
+    role: str,
+    context: dict[str, Any],
+    step_id: str | None,
+    credential_token: str | None,
+) -> dict[str, Any]:
+    """Bind optimized dispatch to the reserved audit and current canonical context."""
+    from sigma.context_optimization import OptimizationConfig
+
+    try:
+        config = OptimizationConfig.from_snapshot(record["context_optimization_config"])
+    except ValueError as exc:
+        raise ProjectError("Invalid frozen context optimization configuration") from exc
+    if not config.compact_json:
+        return _role_request_payload(record, role, context)
+    steps = [
+        step for step in record.get("steps", [])
+        if isinstance(step, dict) and step.get("id") == step_id
+    ]
+    if len(steps) != 1 or not isinstance(step_id, str):
+        raise ProjectError("Optimized role reservation identity is missing.")
+    step = steps[0]
+    audit = step.get("provider_input_audit")
+    if not isinstance(audit, dict):
+        raise ProjectError("Optimized role audit is missing.")
+    payload = _prepared_role_payload_from_audit(audit)
+    metadata = audit.get("context_optimization")
+    digest = audit.get("request_body_sha256")
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("config") != config.snapshot()
+        or audit.get("reserved_request_sha256") != digest
+        or metadata.get("final_request_bytes") != len(_serialized_role_request(payload))
+    ):
+        raise ProjectError("Optimized role reservation does not match the prepared request.")
+    # Rebuild only the canonical, unoptimized request. Evidence and guard
+    # checks still run, but a transient encoder failure cannot change the wire.
+    baseline = _role_request_payload(record, role, context, apply_optimization=False)
+    _assert_safe_role_request(baseline, credential_token)
+    if hashlib.sha256(_serialized_role_request(baseline)).hexdigest() != metadata.get(
+        "baseline_request_sha256"
+    ):
+        raise ProjectError("Canonical role input changed after optimization reservation.")
+    hard = record.get("hard_budget_ledger")
+    if isinstance(hard, dict):
+        reservations = [
+            item for item in hard.get("calls", [])
+            if isinstance(item, dict) and item.get("call_id") == step_id
+        ]
+        if (
+            len(reservations) != 1
+            or reservations[0].get("status") != "reserved"
+            or reservations[0].get("request_body_sha256") != digest
+            or reservations[0].get("request_body_bytes") != len(_serialized_role_request(payload))
+        ):
+            raise ProjectError("Hard budget reservation does not match optimized role request.")
+    _assert_saved_role_input_matches(record, role, payload, step_id)
+    return payload
 
 
 def _assert_saved_role_input_matches(
@@ -5483,12 +5568,21 @@ def _settle_request_budget(
 
 
 def _reserve_cost(
-    record: dict[str, Any], context: dict[str, Any], role: str, *, estimate: bool = False
+    record: dict[str, Any],
+    context: dict[str, Any],
+    role: str,
+    *,
+    estimate: bool = False,
+    prepared_payload: dict[str, Any] | None = None,
 ) -> float | None:
     prices = TOKEN_PRICES_PER_MILLION.get(record["model"])
     if prices is None:
         return None
-    payload = _role_request_payload(record, role, context)
+    payload = (
+        prepared_payload
+        if prepared_payload is not None
+        else _role_request_payload(record, role, context)
+    )
     input_byte_bound = len(_serialized_role_request(payload)) + 8192
     provider_output_bound = MODEL_OUTPUT_LIMITS.get(str(record.get("model", "")))
     if provider_output_bound is None:
@@ -5516,7 +5610,12 @@ def _reserve_cost(
 
 
 def _call_cost_reservation(
-    record: dict[str, Any], context: dict[str, Any], role: str, hard_ledger: Any
+    record: dict[str, Any],
+    context: dict[str, Any],
+    role: str,
+    hard_ledger: Any,
+    *,
+    prepared_payload: dict[str, Any] | None = None,
 ) -> float | None:
     """Estimate sponsored calls even when the project has no optional cost cap."""
     if isinstance(hard_ledger, dict):
@@ -5528,6 +5627,10 @@ def _call_cost_reservation(
             record.get("mode") == "api_key" and record.get("maximum_estimated_cost_usd") is not None
         )
     ):
+        if prepared_payload is not None:
+            return _reserve_cost(
+                record, context, role, estimate=True, prepared_payload=prepared_payload
+            )
         return _reserve_cost(record, context, role, estimate=True)
     return None
 
@@ -10659,7 +10762,11 @@ async def _call_provider(
     context.pop("_provider_response_audit", None)
     context.pop("_session_log_request_id", None)
     context.pop("_session_log_attribution", None)
-    payload = _role_request_payload(record, role, context)
+    payload = (
+        _optimized_role_payload_for_dispatch(record, role, context, step_id, credential.get("token"))
+        if "context_optimization_config" in record
+        else _role_request_payload(record, role, context)
+    )
     context["_session_log_request_id"] = request_id
     _assert_safe_role_request(payload, credential.get("token"))
     _assert_saved_role_input_matches(record, role, payload, step_id)
@@ -16859,16 +16966,32 @@ async def _portfolio_role_call(
             step_id = str(uuid4())
             request_audit = _role_input_audit(record, role, context, credential.get("token"))
             hard_ledger = record.get("hard_budget_ledger")
-            reserve = None
-            reserve = _call_cost_reservation(record, context, role, hard_ledger)
+            prepared_payload = (
+                _prepared_role_payload_from_audit(request_audit)
+                if "context_optimization" in request_audit
+                else None
+            )
+            reserve = (
+                _call_cost_reservation(
+                    record, context, role, hard_ledger, prepared_payload=prepared_payload
+                )
+                if prepared_payload is not None
+                else _call_cost_reservation(record, context, role, hard_ledger)
+            )
             output_bound = MODEL_OUTPUT_LIMITS.get(str(record.get("model", "")))
             if output_bound is None:
                 raise ProjectError("No safe provider output bound is available for this model.")
-            role_payload = _role_request_payload(record, role, context)
+            role_payload = (
+                prepared_payload
+                if prepared_payload is not None
+                else _role_request_payload(record, role, context)
+            )
             if arm_marker is not None:
                 rq_bounded_admission.validate_saved_arm(record, path)
                 output_bound = role_payload["max_output_tokens"]
             serialized_request = _serialized_role_request(role_payload)
+            if prepared_payload is not None:
+                request_audit["reserved_request_sha256"] = _digest(serialized_request)
             request_token_bound = len(serialized_request) + 8192
             # Hard input/cost budgets reserve the full model output bound.
             # Sponsored user token allowances remain estimated; global dollar
@@ -16930,6 +17053,8 @@ async def _portfolio_role_call(
                     return False
                 if arm_marker is not None:
                     budget_reservation["purpose"] = "role"
+                    budget_reservation["request_body_sha256"] = _digest(serialized_request)
+                elif prepared_payload is not None:
                     budget_reservation["request_body_sha256"] = _digest(serialized_request)
                 request_audit["budget_reservation"] = budget_reservation
                 token_reserve = (
@@ -17147,7 +17272,14 @@ async def _portfolio_role_call(
                         step_id,
                         reserve,
                         token_reserve,
-                        maximum_liability_usd=_reserve_cost(record, context, role, estimate=False),
+                        maximum_liability_usd=(
+                            _reserve_cost(
+                                record, context, role, estimate=False,
+                                prepared_payload=prepared_payload,
+                            )
+                            if prepared_payload is not None
+                            else _reserve_cost(record, context, role, estimate=False)
+                        ),
                     )
                 except cloud_research.CloudResearchUnavailable as exc:
                     record["calls_used"] = max(0, record["calls_used"] - 1)
@@ -23929,11 +24061,24 @@ async def _worker(session_id: str, path: str) -> None:
                     request_audit = _role_input_audit(
                         record, role, context, credential.get("token")
                     )
+                    prepared_payload = (
+                        _prepared_role_payload_from_audit(request_audit)
+                        if "context_optimization" in request_audit
+                        else None
+                    )
+                    if prepared_payload is not None:
+                        request_audit["reserved_request_sha256"] = _digest(
+                            _serialized_role_request(prepared_payload)
+                        )
                     maximum_cost = record.get("maximum_estimated_cost_usd")
                     if (
                         record.get("mode") == "api_key" or record.get("cloud_sponsored") is True
                     ) and maximum_cost is not None:
-                        reserve = _reserve_cost(record, context, role)
+                        reserve = (
+                            _reserve_cost(record, context, role, prepared_payload=prepared_payload)
+                            if prepared_payload is not None
+                            else _reserve_cost(record, context, role)
+                        )
                         current_estimate = record.get("estimated_cost_usd")
                         if (
                             reserve is None
