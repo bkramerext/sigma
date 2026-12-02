@@ -260,10 +260,7 @@ def test_versioned_archive_receipt() -> None:
         import_sha256=None,
     )
     key = versions.descriptor_key(row)
-    stem = (
-        f"artifacts/source_material/snapshots/{session_id}/"
-        f"{'b' * 32}/versions/{key}/source"
-    )
+    stem = f"artifacts/source_material/snapshots/{session_id}/{'b' * 32}/versions/{key}/source"
     row.update(source_version_key=key, snapshot_path=stem)
     record: dict[str, Any] = {"id": session_id, "project_id": project_id}
     versions.activate(record, [row], [row], {"kind": "explicit_resume"})
@@ -361,7 +358,12 @@ def test_redirect_alias_retirement() -> None:
 
 
 def test_frozen_uploaded_source_copy() -> None:
-    project_id, new_id = str(uuid4()), str(uuid4())
+    project_id = str(uuid4())
+    with TemporaryDirectory() as temp:
+        destination = Path(temp) / "copy.sigma"
+        initialize_project(destination, "Copy fixture", "Check the mathematical premise.")
+        project_document = json.loads((destination / "project.json").read_bytes())
+    new_id = project_document["id"]
     session_id = str(uuid4())
     source_path, destination_path = "/tmp/origin.sigma", "/tmp/copy.sigma"
     # Include a different archived package digest literally in evidence, so
@@ -410,7 +412,7 @@ def test_frozen_uploaded_source_copy() -> None:
     digest = hashlib.sha256(encoded).hexdigest()
     archive_path = f"artifacts/papers/snapshots/{digest}.json.zlib"
     records = {
-        "project.json": _canonical({"id": new_id}),
+        "project.json": _canonical(project_document),
         f"research-sessions/{session_id}.json": _canonical(
             {"id": session_id, "project_id": project_id, "status": "stopped"}
         ),
@@ -502,9 +504,10 @@ def test_source_history_storage_refusal() -> None:
         versions.activate(candidate, [], [], {"kind": "explicit_resume"})
         versions.activate(candidate, [row], [row], {"kind": "explicit_resume"})
         assert versions.wire_reference(candidate) != old_ref
-        assert candidate[versions.FIELD]["generations"][:1] == original[versions.FIELD][
-            "generations"
-        ]
+        assert (
+            candidate[versions.FIELD]["generations"][:1]
+            == original[versions.FIELD]["generations"]
+        )
         candidate_size = len(
             (json.dumps(candidate, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
         )
