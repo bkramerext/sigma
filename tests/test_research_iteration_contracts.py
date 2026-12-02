@@ -483,6 +483,73 @@ class ValidationRecoveryInterruptionTests(
 
 
 class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+
+    async def test_role_only_rename_cannot_acquire_unreserved_supervisor(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "sigma.global_research_settings._path",
+                return_value=Path(directory) / "research-settings.json",
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                    "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+                    "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+                    "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                },
+            ),
+        ):
+            path = Path(directory) / "role-only.sigma"
+            view, strategy, credential, config = await setup(path)
+
+            async def defer_worker(*_args, **_kwargs):
+                return None
+
+            with (
+                patch.object(research_sessions, "_worker", new=defer_worker),
+                patch.object(chat, "auth_context", new=AsyncMock(return_value=credential)),
+                patch.object(
+                    chat,
+                    "models",
+                    new=AsyncMock(
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": config["model"], "availability": "available"}],
+                        }
+                    ),
+                ),
+            ):
+                started = await research_sessions.start_session(
+                    str(path),
+                    strategy.id,
+                    str(uuid4()),
+                    view.project.id,
+                    credential["identity"],
+                )
+                await asyncio.sleep(0)
+            identifier = started["id"]
+            await research_sessions.control_session(str(path), identifier, "pause")
+            original = research_sessions._read(str(path), identifier)
+            self.assertEqual(original["supervisor_ceiling_calls"], 0)
+            settings = {
+                "name": "Renamed role-only session",
+                "turn_limit": original["cycle_limit"],
+                "supervisor_mode": "none",
+            }
+            renamed = await research_sessions.update_session_configuration(
+                str(path), identifier, settings
+            )
+            self.assertEqual(renamed["call_limit"], original["call_limit"])
+            with self.assertRaisesRegex(projects.ProjectError, "no existing Supervisor"):
+                await research_sessions.update_session_configuration(
+                    str(path), identifier, {**settings, "supervisor_mode": "medium"}
+                )
+            saved = research_sessions._read(str(path), identifier)
+            self.assertEqual(saved["supervisor_ceiling_calls"], 0)
+            self.assertNotIn(session_supervisor.STEERING_KEY, saved["session_settings"])
+
     async def test_live_steering_changes_at_review_boundary_without_extra_calls(self):
         for historical in (False, True):
             with self.subTest(historical=historical):
