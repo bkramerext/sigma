@@ -502,6 +502,14 @@ def restore_members(files: dict[str, bytes], destination: str | Path) -> None:
     ):
         raise BundleError("Invalid or oversized project members")
     reject_matched_arm_publication(files)
+    from sigma import research_source_versions
+    from sigma.projects import ProjectError
+
+    try:
+        document = json.loads(files["project.json"])
+        research_source_versions.validate_archive(files, document["id"])
+    except (ProjectError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise BundleError("Invalid imported Source Material lineage.") from exc
     destination = Path(destination)
     if os.path.lexists(destination):
         raise BundleError("Project destination already exists")

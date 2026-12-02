@@ -69,6 +69,9 @@ def selection_digest(rows: list[dict[str, Any]]) -> str:
 def _valid_source(row: Any, selected: dict[str, Any]) -> bool:
     if not isinstance(row, dict) or descriptor(row) != selected:
         return False
+    quality = row.get("extraction_quality")
+    if quality is not None and not isinstance(quality, dict):
+        return False
     key = row.get("source_version_key")
     if key is not None and key != descriptor_key(selected):
         return False
@@ -84,11 +87,12 @@ def _valid_source(row: Any, selected: dict[str, Any]) -> bool:
     return bool(
         row.get("status") == "retrieved"
         and isinstance(text, str)
+        and 0 < len(text) <= 512_000
         and text.strip()
         and hashlib.sha256(text.encode()).hexdigest() == row.get("excerpt_sha256")
         and _digest(content)
         and not row.get("incomplete_extract")
-        and row.get("extraction_quality", {}).get("state") not in ("partial", "inadequate")
+        and (quality or {}).get("state") not in ("partial", "inadequate")
         and (not selected.get("sha256") or selected["sha256"] == content)
         and (not selected.get("import_sha256") or selected["import_sha256"] == content)
     )
@@ -121,7 +125,11 @@ def _receipt_scope(
 
 def _generations(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
     registry = record.get(FIELD)
-    if not isinstance(registry, dict) or registry.get("schema") != 1:
+    if (
+        not isinstance(registry, dict)
+        or type(registry.get("schema")) is not int
+        or registry["schema"] != 1
+    ):
         return None
     rows = registry.get("generations")
     if not isinstance(rows, list) or not rows:
@@ -136,6 +144,7 @@ def _generations(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
                 type(receipt.get("generation")) is not int
                 or receipt["generation"] != number
                 or receipt.get("parent") != (number - 1 if number else None)
+                or (number > 0 and type(receipt.get("parent")) is not int)
                 or not _receipt_scope(record, receipt)
                 or not isinstance(receipt.get("boundary"), dict)
                 or not isinstance(receipt.get("descriptors"), list)
@@ -315,7 +324,7 @@ def as_of_rows(
             return []
         # Old bodies predate the receipt; their actual supplied passage rows
         # are checked separately against these original extracts.
-        return _materialize(record, first)
+        return deepcopy(first["sources"])
     if not isinstance(ref, dict) or set(ref) != {"generation", "sha256"}:
         return []
     number = ref.get("generation")
@@ -324,7 +333,7 @@ def as_of_rows(
     receipt = generations[number]
     if receipt["sha256"] != ref["sha256"]:
         return []
-    return _materialize(record, receipt)
+    return deepcopy(receipt["sources"])
 
 
 def reuse_rows(record: Mapping[str, Any], inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -376,6 +385,7 @@ def preserve_copy(
     copied["uploaded_project_evidence"] = rows
     copied["supplied_evidence_compilation"]["sources"] = deepcopy(rows)
 
+
 def valid_historical_reference(
     record: Mapping[str, Any], context: Mapping[str, Any]
 ) -> bool:
@@ -395,3 +405,58 @@ def valid_historical_reference(
         and 0 <= number < len(generations)
         and generations[number]["sha256"] == ref["sha256"]
     )
+
+
+def validate_archive(members: Mapping[str, bytes], project_id: str) -> None:
+    """Validate versioned session lineage and immutable raw receipts on import.
+
+    Legacy extract-only records retain unknown raw provenance. Coherence
+    checks are not authentication against a complete archive rewrite.
+    """
+    for name, raw in members.items():
+        match = re.fullmatch(r"research-sessions/([0-9a-f-]{36})\.json", name)
+        if match is None:
+            continue
+        record = json.loads(raw)
+        if not isinstance(record, dict) or FIELD not in record:
+            continue
+        if record.get("id") != match[1] or record.get("project_id") != project_id:
+            raise ProjectError("Foreign Source Material session in archive.")
+        generations = _generations(record)
+        if generations is None or wire_reference(record) is None:
+            raise ProjectError("Invalid Source Material lineage in archive.")
+        for receipt in generations:
+            for source in _materialize(record, receipt):
+                if source.get("status") != "retrieved":
+                    continue
+                key = source.get("source_version_key")
+                if key is None:
+                    continue  # Legacy exact extract; raw verification not asserted.
+                spec = descriptor(source)
+                if key != descriptor_key(spec):
+                    raise ProjectError("Invalid Source Material version in archive.")
+                source_id = spec["id"].split(":", 1)[1]
+                stem = (
+                    f"artifacts/source_material/snapshots/{record['id']}/"
+                    f"{source_id}/versions/{key}"
+                )
+                binary_name = stem + (".pdf" if "sha256" in spec else ".bin")
+                path = binary_name if "sha256" in spec else stem
+                binary = members.get(binary_name)
+                metadata = members.get(stem + ".json")
+                if binary is None or metadata is None or source.get("snapshot_path") != path:
+                    raise ProjectError("Missing Source Material version bytes in archive.")
+                saved = json.loads(metadata)
+                if not isinstance(saved, dict):
+                    raise ProjectError("Invalid Source Material raw receipt in archive.")
+                digest = hashlib.sha256(binary).hexdigest()
+                if (
+                    saved.get("descriptor") != spec
+                    or saved.get("version_key") != key
+                    or saved.get("content_sha256") != digest
+                    or source.get("content_sha256") != digest
+                    or saved.get("compiled")
+                    != {field: value for field, value in source.items() if field != "snapshot_path"}
+                    or ("sha256" in spec and not binary.startswith(b"%PDF-"))
+                ):
+                    raise ProjectError("Source Material version hash or receipt mismatch in archive.")
