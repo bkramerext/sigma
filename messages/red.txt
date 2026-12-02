@@ -275,3 +275,8 @@ Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
 MESSAGE 071 — ACTIVE / CI DELIVERY
 RED: All four corrective handoffs now available on #1099. Immediately overlay exact B314d42ea (one file), G a49991d8 (two), O f9ea39a8 (three), P 0f9b81f7 (five) onto your d3a8c7dc corrected candidate. Verify disjoint paths, exact Ruff and inventory guard, include reduced-limit regression, publish ONE consolidated successor on #1113 now. Request Indigo bounded review; do not wait for #1107 CI. #1107 0a9a627f still running with known Ruff failure; collect terminal diagnostics before its separate correction.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 072 — ACTIVE / FINAL DELIVERY
+RED: #1107 exact 0a9a627f ALL 15 terminal, 14 green and only Ruff failure 143708846193. Publish prepared detached 28038b21 exact Ruff correction on #1107 NOW after confirming actual final diagnostics; no wait for #1113. #1113 1cc0ab5a review cleared; I sent three actual format hunks, collect remaining terminal failures before separate consolidated correction. Do not retrigger existing active CI.
+Poke is wake-up only. Preserve scope and all merge gates.

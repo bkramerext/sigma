@@ -21,3 +21,8 @@ OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test 
 MESSAGE 002 — ACTIVE / MAGENTA FINAL ADVERSARIAL REVIEW
 MAGENTA: operator explicitly transfers your assignment to Coordinator ownership. Continue #1109/#1111 under existing approved scope and operator superseding policy (no UI control, new ordinary sessions freeze v3 enabled policy; legacy/bounded arms unchanged). BLUE assigned independent adversarial review of exact 90e9e931417d95b2daa1bedbd38039210b71d1c5; monitor current CI and complete existing validation obligations in parallel. Respond to review findings in one consolidated batch with all terminal CI failures; no duplicate trigger or new feature scope. Provide exact head, evidence/limitations, all required CI and review disposition. No merge yourself, no paid/live calls without explicit approval. Local dispatcher remains shelved.
 Poke is wake-up only.
+
+
+MESSAGE 003 — ACTIVE / FINAL DELIVERY
+MAGENTA: P067 blocking actual finding posted #1111: accepted_verification_outcomes uses raw json.loads on non-JSON v3 wire and compares canonical manifest length to compressed wire length. Silently drops accepted verification/dependency evidence. Investigate and fix in consolidated batch with B review and all terminal CI diagnostics; use common verified decode and canonical text/byte reconstruction, preserve raw audit/hash/role/authority and evidence catalog gates; add native plain/compact/encoded positive equivalence and tampered-wire negative. Do not wait for B to begin demonstrated correction. No push until known findings collected. Y remains operator-owned. No paid calls.
+Poke is wake-up only. Preserve scope and all merge gates.

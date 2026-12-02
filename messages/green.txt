@@ -284,3 +284,8 @@ Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
 MESSAGE 071 — ACTIVE / CI DELIVERY
 GREEN: #1113 handoff done; assist CYAN #1112 exact 12391174 actual failed Part2 job 143709742324. Retrieve actual log and independently classify transient runner/setup vs production/test regression, source location and minimal fix/retry strategy. Report to C and Coordinator immediately; no edits or new PR. Do not duplicate C's implementation.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 072 — ACTIVE / FINAL DELIVERY
+GREEN: Complementary bounded #1111 consumer audit, support B/P/M without duplicating main review: P demonstrated accepted_verification_outcomes raw json.loads and canonical size check drop compressed wire observations. Inspect actual other saved provider input consumers, especially source permission, research ledger, evaluator/Supervisor, optional evidence and native transport, for remaining direct json.loads of v3 wire or unverified decoded authority. Send only concrete source defects and native regression suggestions to M/B, no edits or new PR.
+Poke is wake-up only. Preserve scope and all merge gates.

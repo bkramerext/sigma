@@ -288,3 +288,8 @@ Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
 MESSAGE 074 — ACTIVE / CI DELIVERY AND FINAL REVIEW
 ORANGE: #1101 exact 21d6e057 now terminal 14 pass/3 fail. Collect Part4 143708682110 actual log in addition to Part3 143708682100/Ruff 143708679549 already addressed by detached e71edc12. Include ALL actual fixes in one consolidated successor on same PR NOW; verify C's exact tests/papers_part2.py corrections cover Part4 too or fix actual remaining finding. Request bounded review. No additional scope.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 075 — ACTIVE / FINAL DELIVERY
+ORANGE: #1101 e71edc12 source cleared by I, CI registration pending. In parallel, complementary #1111 paper/scoring and frozen/export consumer audit for actual v3 non-JSON saved request compatibility, no overlap with B/P/G's core/saved audit/evidence scope. Trace real publication consumers; report concrete defects to M/B only if demonstrated. No edits or duplicate review. Continue #1101 CI follow-through.
+Poke is wake-up only. Preserve scope and all merge gates.
