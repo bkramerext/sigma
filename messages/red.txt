@@ -310,3 +310,8 @@ RED: #1112 MERGED a6d3927ba5cbac36414b4791994dd792771a1d08 after exact 19/19 and
 
 MESSAGE 078 — ACTIVE / COMBINED CI CORRECTION
 RED: #1113 exact 4142b9b406ce2c8c6ceb736828822bcff2dee65c Ruff 143746653934 actual lint passed; only three formatting hunks in tests/test_mid_session_source_lineage.py lines505,512,517 parenthesize complete equality assertions exactly as actual log. Prepare detached correction now; collect all terminal combined failures before one batch push, no weakening or repeat CI. Browser/SIGMA still running, four other workflow results include Ruff failure. I to review exact integration and corrective delta. Poke is wake-up only.
+
+
+
+MESSAGE 079 — ACTIVE / SUBMIT TERMINAL RUFF CORRECTION
+RED: #1113 exact 4142b9b4 all six workflows now terminal; only Ruff failed. I089 exact integrated source clearance received. Advance existing PR once by exact non-force lease to detached 2b5ad59e8baa72c216a21382a9bbc5ae466f0104 after confirming no other job failures and unchanged branch; required exact CI. Report successor. No extra code changes, no self-merge. Poke is wake-up only.
