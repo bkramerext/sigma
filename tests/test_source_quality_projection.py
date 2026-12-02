@@ -180,10 +180,32 @@ def test_versioned_source_permissions() -> None:
         "A changed mathematical premise.",
         id=source_id,
         url="https://example.test/second",
+        resolved_url="https://example.test/second",
+        content_type="text/plain",
     )
+    try:
+        versions.activate(record, [replacement], [replacement], {"kind": "explicit_resume"})
+    except ProjectError:
+        pass
+    else:
+        raise AssertionError("New keyless acquisition accepted as legacy evidence")
+    replacement["source_version_key"] = versions.descriptor_key(replacement)
     versions.activate(record, [replacement], [replacement], {"kind": "explicit_resume"})
     assert record["steps"][0] == original_step
     assert versions.current_rows(record) == [replacement]
+    # Even a coherently rehashed imported receipt cannot introduce a new
+    # keyless row after migration; only an exact retained original qualifies.
+    forged_registry = deepcopy(record)
+    forged_receipt = forged_registry[versions.FIELD]["generations"][-1]
+    forged_receipt["sources"][0].pop("source_version_key")
+    forged_receipt["sha256"] = versions._hash(
+        {key: value for key, value in forged_receipt.items() if key != "sha256"}
+    )
+    forged_registry["uploaded_project_evidence"] = deepcopy(forged_receipt["sources"])
+    forged_registry["supplied_evidence_compilation"]["sources"] = deepcopy(
+        forged_receipt["sources"]
+    )
+    assert versions.wire_reference(forged_registry) is None
     assert versions.as_of_rows(record, old_context) == [first]
     assert quality.passage_permissions(old_context, record=record) == set()
     assert quality.passage_permissions(old_context, record=record, historical=True) == {old_id}

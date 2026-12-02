@@ -23412,16 +23412,91 @@ def _source_material_role_boundary(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _capture_source_material_inputs(path: str) -> list[dict[str, Any]]:
+def _capture_source_material_inputs(
+    path: str, record: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     from sigma import research_supplied_evidence
     from sigma.projects import project_write_lock
 
     with project_write_lock(path, advance_revision=False):
         entries = project_evidence.evidence_context(path, limit=6000)
-        return [
+        inputs = [
             {**entry, **research_supplied_evidence.source_descriptor(path, entry)}
             for entry in entries
         ]
+        legacy_specs = [
+            {**entry, "import_sha256": None}
+            for entry in inputs
+            if entry.get("import_sha256") is not None
+        ]
+        if research_source_versions.FIELD in record:
+            exact = research_source_versions.reuse_rows(record, inputs)
+            legacy = research_source_versions.reuse_rows(record, legacy_specs)
+        else:
+            exact = []
+            legacy = record.get("uploaded_project_evidence") or []
+        exact_keys = {research_source_versions.descriptor_key(row) for row in exact}
+        prior = {
+            research_source_versions.descriptor_key(row): row
+            for row in legacy
+            if not row.get("source_version_key") and not _source_material_unavailable(row)
+        }
+        equivalences = []
+        for entry in inputs:
+            imported_digest = entry.get("import_sha256")
+            if imported_digest is None or (
+                research_source_versions.descriptor_key(entry) in exact_keys
+            ):
+                continue
+            old_spec = {**entry, "import_sha256": None}
+            old = prior.get(research_source_versions.descriptor_key(old_spec))
+            if (
+                old is None
+                or old.get("content_sha256") != imported_digest
+                or not _source_material_checkpoint_valid(old, old_spec)
+            ):
+                continue
+            # A modern import identity does not prove a change to a legacy
+            # extract. Require its original, locally scoped frozen raw pair,
+            # rather than synthesizing a modern receipt from the old row.
+            snapshot = old.get("snapshot_path")
+            expected = (
+                f"artifacts/source_material/snapshots/{record['id']}/"
+                f"{entry['id'].split(':', 1)[1]}"
+            )
+            if snapshot is None:
+                # No raw proof: keep the new descriptor and compile normally.
+                continue
+            if snapshot != expected:
+                raise ProjectError("Saved legacy Source Material snapshot has invalid scope.")
+            frozen = research_supplied_evidence._read_frozen_link(path, expected, entry["url"])
+            if (
+                frozen is None
+                or hashlib.sha256(frozen[0][0]).hexdigest() != imported_digest
+                or frozen[0][1] != old.get("content_type")
+                or frozen[0][2] != old.get("resolved_url")
+            ):
+                raise ProjectError("Saved legacy Source Material snapshot failed integrity checks.")
+            entry["import_sha256"] = None
+            equivalences.append(
+                {
+                    "source_id": entry["id"],
+                    "verified_import_sha256": imported_digest,
+                    "retained_descriptor_key": research_source_versions.descriptor_key(old_spec),
+                    "qualification": "verified_legacy_frozen_bytes",
+                }
+            )
+        return inputs, equivalences
+
+
+def _source_material_selection_matches(
+    path: str, record: dict[str, Any], pending: dict[str, Any]
+) -> bool:
+    inputs, equivalences = _capture_source_material_inputs(path, record)
+    return (
+        research_source_versions.selection_digest(inputs) == pending["selection_sha256"]
+        and equivalences == pending.get("legacy_import_equivalences", [])
+    )
 
 
 def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> bool:
@@ -23453,7 +23528,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         return _refresh_undispatched_source_selection(path, record)
 
     try:
-        inputs = _capture_source_material_inputs(path)
+        inputs, equivalences = _capture_source_material_inputs(path, record)
         selection = research_source_versions.selection_digest(inputs)
     except ValueError as exc:
         raise ProjectError("Project Source Material selection failed integrity checks.") from exc
@@ -23530,6 +23605,7 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         "generation": receipt["generation"] + 1,
         "parent": receipt["generation"],
         "selection_sha256": selection,
+        "legacy_import_equivalences": equivalences,
         "inputs": inputs,
         "sources": retained,
         "status": "pending",
@@ -23638,9 +23714,7 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                         for row in research_source_versions.reuse_rows(record, inputs)
                         if not row.get("source_version_key")
                     }
-                    if research_source_versions.selection_digest(
-                        _capture_source_material_inputs(path)
-                    ) != selection:
+                    if not _source_material_selection_matches(path, record, pending):
                         raise ProjectError("Project Source Material changed; Resume to select it again.")
                     for item, entry in zip(assembled, inputs, strict=True):
                         if not _source_material_checkpoint_valid(item, entry):
@@ -23661,12 +23735,14 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                             raise ProjectError("Saved Source Material snapshot failed integrity checks.")
                     _bounded_supplied_evidence(assembled)
                     boundary = {**pending["boundary"], "delta": pending["delta"]}
+                    if pending.get("legacy_import_equivalences"):
+                        boundary["legacy_import_equivalences"] = deepcopy(
+                            pending["legacy_import_equivalences"]
+                        )
                     # Hold the project lock across the final roster CAS and
                     # durable publication, not across network/extraction.
                     with project_write_lock(path, advance_revision=False):
-                        if research_source_versions.selection_digest(
-                            _capture_source_material_inputs(path)
-                        ) != selection:
+                        if not _source_material_selection_matches(path, record, pending):
                             raise ProjectError("Project Source Material changed; Resume again.")
                         research_source_versions.activate(record, inputs, assembled, boundary)
                         stage = record["supplied_evidence_compilation"]
@@ -23713,9 +23789,7 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                 return False
             stage = latest["pending_source_material"]
             try:
-                unchanged = research_source_versions.selection_digest(
-                    _capture_source_material_inputs(path)
-                ) == selection
+                unchanged = _source_material_selection_matches(path, latest, stage)
             except (ProjectError, ValueError):
                 unchanged = False
             if not unchanged:
