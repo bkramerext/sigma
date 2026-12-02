@@ -1911,7 +1911,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(progress["resolved_turns"], turn)
                     self.assertEqual(progress["unstarted"], 0)
                     self.assertEqual(
-                        final["calls_used"], expected_roles + expected_roles // 2 + (0 if fresh else 3)
+                        final["calls_used"],
+                        expected_roles + expected_roles // 2 + (0 if fresh else 3),
                     )
                     self.assertEqual(len(seen), expected_roles)
                     self.assertEqual(len(set(seen)), expected_roles)
