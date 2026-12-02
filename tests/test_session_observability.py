@@ -778,6 +778,36 @@ def _test_economics() -> None:
     assert e["input_tokens"] is None
     assert "changed" not in json.dumps(projected)
     assert "Investigate" not in json.dumps(projected)
+    with (
+        patch.dict(research_metrics._unit_cache, clear=True),
+        patch.object(research_metrics, "_units", wraps=research_metrics._units) as units,
+    ):
+        for _ in range(2):
+            cached = research_metrics.project(
+                {},
+                rows,
+                rows,
+                inventory_complete=True,
+                unrecorded_attempts=0,
+                estimate_cost=lambda model, usage: 0.1,
+            )
+            assert cached == projected
+        # Four accepted attempts, three distinct exact request wires.
+        assert units.call_count == 3
+        altered = deepcopy(first)
+        altered["provider_input_audit"]["request_body"]["input"] = json.dumps(
+            {"prior_artifacts": ["bad"], "objective": "α"}, ensure_ascii=False
+        )
+        # An old declared digest never authorizes a cached wire analysis.
+        research_metrics.project(
+            {},
+            [altered],
+            [altered],
+            inventory_complete=True,
+            unrecorded_attempts=0,
+            estimate_cost=lambda model, usage: 0.1,
+        )
+        assert units.call_count == 4
     malformed = step("f", "investigator", "one", ["new"])
     malformed["token_usage"]["reasoning_tokens"] = 51
     malformed["provider_input_audit"]["request_body_bytes"] += 1
@@ -1905,6 +1935,25 @@ def _assert_private_metrics_round_trip(
         ]
     }
     assert project_diagnostic_bundle._clean_economics(numeric) == numeric
+    # The compression coverage count is numeric, not a credential. Keep it
+    # only at the canonical summary path and reject invalid counts/other paths.
+    optimization = projected["context_optimization"]
+    assert type(optimization["token_measured_attempts"]) is int
+    assert 0 <= optimization["token_measured_attempts"] <= optimization["measured_attempts"]
+    assert economics["context_optimization"] == optimization
+    for count in (0, 3):
+        optimization = {"context_optimization": {"token_measured_attempts": count}}
+        assert project_diagnostic_bundle._clean_economics(optimization) == optimization
+    for invalid_count in ("fixture-secret", True, -1, 1.5, None, {"token": "fixture-secret"}):
+        invalid = {"context_optimization": {"token_measured_attempts": invalid_count}}
+        assert project_diagnostic_bundle._clean_economics(invalid) == {"context_optimization": {}}
+    unrelated = {
+        "token_measured_attempts": 3,
+        "context_optimization": {"nested": {"token_measured_attempts": 3}, "token": "secret"},
+    }
+    assert project_diagnostic_bundle._clean_economics(unrelated) == {
+        "context_optimization": {"nested": {}}
+    }
     bad_category = deepcopy(numeric)
     bad_category["attempts"][0]["context_allocation"]["byte_weights"]["audit_metadata"] = (
         "fixture-secret"
@@ -1981,6 +2030,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
     from sigma import research_sessions
+    from sigma.context_optimization.wire_context import decode_context
 
     view, strategy, credential, config = await setup(path)
     limits = {
@@ -2002,7 +2052,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
 
     async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
-        context = json.loads(payload["input"])
+        context = decode_context(payload["input"])
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"]
         calls.append((cycle, role))

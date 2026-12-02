@@ -598,23 +598,44 @@ def _accepted_history_wire(
     decode_audit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any] | None:
     """Decode a completed scoped role's original input, never its summary."""
-    if step.get("status") != "completed" or step.get("strategy_id") != record.get("strategy_id"):
+    from sigma.context_optimization.wire_context import decode_context
+
+    role = step.get("role")
+    if (
+        role not in ("investigator", "skeptic")
+        or step.get("status") != "completed"
+        or step.get("strategy_id") != record.get("strategy_id")
+    ):
         return None
     audit = step.get("provider_input_audit")
-    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
+    if (
+        not isinstance(audit, dict)
+        or audit.get("kind") != "exact_provider_request_body"
+        or audit.get("status") != "provider_response_received"
+    ):
         return None
     decoded = dict(audit)
     decoded.pop("request_body", None)
     decode_audit(decoded)
     payload = decoded.get("request_body")
-    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(payload, dict):
+    if decoded.get("status") != "provider_response_received" or not isinstance(payload, dict):
+        return None
+    schema = payload.get("text")
+    if (
+        not isinstance(schema, dict)
+        or not isinstance(schema.get("format"), dict)
+        or schema["format"].get("name") != f"research_{role}"
+    ):
         return None
     value = payload.get("input")
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
-        value = value[0].get("content")
+        value = value[0].get("content") if value[0].get("role") == "user" else None
+    if not isinstance(value, str):
+        return None
     try:
-        supplied = json.loads(value) if isinstance(value, str) else None
-    except ValueError:
+        supplied = decode_context(value)
+    except (TypeError, ValueError, RecursionError, RuntimeError, OSError, ImportError):
+        # An unavailable optional decoder must not create historical authority.
         return None
     if (
         not isinstance(supplied, dict)

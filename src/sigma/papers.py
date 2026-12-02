@@ -2356,7 +2356,30 @@ def _structured_evidence_index(
         ) -> None:
             nonlocal sequence
             if isinstance(value, dict):
+                # Exact role request bodies are provenance, not findings. In
+                # particular, ChatGPT input has a "content" field which would
+                # otherwise turn framed codec instructions into evidence notes.
+                # Keep existing unframed historical selection unchanged.
+                framed_request = False
+                if path.endswith("/provider_input_audit") and value.get("kind") == (
+                    "exact_provider_request_body"
+                ):
+                    from sigma.context_optimization.pipeline import is_encoded
+
+                    body = value.get("request_body")
+                    wire = body.get("input") if isinstance(body, dict) else None
+                    if isinstance(wire, str):
+                        framed_request = is_encoded(wire)
+                    elif isinstance(wire, list):
+                        framed_request = any(
+                            isinstance(message, dict)
+                            and isinstance(message.get("content"), str)
+                            and is_encoded(message["content"])
+                            for message in wire
+                        )
                 for key, child in value.items():
+                    if framed_request and key == "request_body":
+                        continue
                     name = str(key)
                     lower = name.casefold()
                     child_path = f"{path}/{name}" if path else name

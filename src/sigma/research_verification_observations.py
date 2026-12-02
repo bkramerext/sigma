@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from sigma.context_optimization import OptimizationConfig, wire_context
 from sigma.projects import ProjectError
 from sigma.python_sandbox import get_execution
 from sigma.research_evidence_catalog import (
@@ -558,7 +559,17 @@ def accepted_verification_outcomes(
     if not isinstance(raw, str):
         return ()
     try:
-        context = json.loads(raw)
+        context = wire_context.decode_context(raw)
+        canonical = json.dumps(context, ensure_ascii=False)
+        # The accepted audit validates actual request bytes. Its context
+        # manifest instead describes the canonical, pre-optimization JSON.
+        # Independently check the representation without re-encoding it.
+        config = (
+            OptimizationConfig(toon=True)
+            if wire_context.is_mixed(raw)
+            else OptimizationConfig.for_new_session()
+        )
+        wire_context.verify_context(canonical, raw, config)
         if (
             not isinstance(context, dict)
             or context.get("investigator_step_id") != investigator_step_id
@@ -569,7 +580,8 @@ def accepted_verification_outcomes(
             or not isinstance(context.get("evidence_catalog"), dict)
             or context["evidence_catalog"] != build_catalog(context)
             or not isinstance(context.get("context_manifest"), dict)
-            or context["context_manifest"].get("assembled_context_bytes") != len(raw.encode())
+            or context["context_manifest"].get("assembled_context_bytes")
+            != len(canonical.encode("utf-8"))
         ):
             return ()
         rows = context.get("verification_dependency_outcomes", [])
@@ -588,5 +600,5 @@ def accepted_verification_outcomes(
         if not all(valid_verification_outcome(facts, row) for row in rows):
             return ()
         return tuple(VerificationObservation(**row) for row in rows)
-    except (AttributeError, KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return ()

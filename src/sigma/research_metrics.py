@@ -11,12 +11,17 @@ import hashlib
 import json
 import math
 import re
+from collections import OrderedDict
 from collections.abc import Callable
+from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
+from threading import Lock
 from typing import Any
 
 from sigma import session_observability as obs
+from sigma.context_optimization import OptimizationConfig, mixed, pipeline, wire_context
+from sigma.context_optimization import diagnostics as optimization_diagnostics
 
 PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
 DIMENSIONS = (
@@ -30,6 +35,16 @@ TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_input_tokens", "reasoni
 MAX_FINGERPRINTS = 100_000
 MAX_ANALYZED_WIRE_BYTES = 16_000_000
 MAX_EXPORT_BYTES = 2_000_000
+
+# Cache only bounded derived measurements of verified plain wires, never raw
+# request bodies, receipt authority, or session-relative attribution.
+_MAX_WIRE_CACHE_ENTRIES = 256
+_MAX_CACHED_UNITS = 512
+_wire_cache_lock = Lock()
+_unit_cache: OrderedDict[tuple[str, int], tuple[tuple[str, str, int], ...]] = OrderedDict()
+_measurement_cache: OrderedDict[tuple[str, int, OptimizationConfig, str], dict[str, Any]] = (
+    OrderedDict()
+)
 
 _CONTEXT_CATEGORIES = {
     "objective": "objective_and_strategy",
@@ -78,9 +93,10 @@ def _wire_bytes(value: Any) -> int:
     return len(_json(value).encode("utf-8"))
 
 
-def _escaped_bytes(value: Any) -> int:
+def _escaped_bytes(value: Any, *, compact: bool = False) -> int:
     # JSON context is itself a string in the request; count its escaping.
-    return _wire_bytes(json.dumps(value, ensure_ascii=False)) - 2
+    separators = (",", ":") if compact else None
+    return _wire_bytes(json.dumps(value, ensure_ascii=False, separators=separators)) - 2
 
 
 def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
@@ -95,7 +111,7 @@ def _context_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = json.loads(value)
+        parsed = wire_context.decode_context(value)
     except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
@@ -425,8 +441,37 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
             input_value = input_value[0].get("content")
         if not isinstance(input_value, str):
             return None
-        context = json.loads(input_value)
-        if not isinstance(context, dict) or json.dumps(context, ensure_ascii=False) != input_value:
+        context = wire_context.decode_context(input_value)
+        if not isinstance(context, dict):
+            return None
+        if pipeline.is_encoded(input_value):
+            # Shared dictionaries cross categories. Do not invent attribution or reuse.
+            units = [("wire_overhead_or_unknown", "", _wire_bytes(input_value) - 2)]
+            for field, category in (("instructions", "instructions"), ("text", "response_schema")):
+                if field in body:
+                    fingerprint = hashlib.sha256(
+                        _json([field, body[field]], canonical=True).encode("utf-8")
+                    ).hexdigest()
+                    units.append((category, fingerprint, _wire_bytes(body[field])))
+            residual = expected_bytes - sum(size for _, _, size in units)
+            if residual < 0:
+                return None
+            if residual:
+                units.append(("wire_overhead_or_unknown", "", residual))
+            return units
+        blocks: dict[str, str] = {}
+        measured_context = context
+        measured_text = input_value
+        if wire_context.is_mixed(input_value):
+            envelope = mixed.parse_envelope(input_value)
+            measured_context = envelope
+            measured_text = input_value[len(mixed.HEADER) :]
+            blocks = envelope["toon_blocks"]
+        if json.dumps(measured_context, ensure_ascii=False) == measured_text:
+            compact = False
+        elif _json(measured_context) == measured_text:
+            compact = True
+        else:
             return None
         units: list[tuple[str, str, int]] = []
 
@@ -439,11 +484,16 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
 
         for key, value in context.items():
             category = _CONTEXT_CATEGORIES.get(key, "other_context")
+            if key in blocks:
+                # The whole encoded block is a measured category. Do not
+                # pretend to know exact per-record reuse in TOON syntax.
+                units.append((category, "", _escaped_bytes(blocks[key], compact=compact)))
+                continue
             if isinstance(value, list):
                 for item in value:
-                    add(category, key, item, _escaped_bytes(item))
+                    add(category, key, item, _escaped_bytes(item, compact=compact))
             else:
-                add(category, key, value, _escaped_bytes(value))
+                add(category, key, value, _escaped_bytes(value, compact=compact))
         for field, category in (("instructions", "instructions"), ("text", "response_schema")):
             if field in body:
                 add(category, field, body[field], _wire_bytes(body[field]))
@@ -455,6 +505,74 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
         return units
     except (ValueError, TypeError, RecursionError, UnicodeError):
         return None
+
+
+def _plain_role_wire(body: dict[str, Any]) -> bool:
+    """Exclude optional codecs whose availability can change between projections."""
+    value = body.get("input")
+    if isinstance(value, list):
+        if len(value) != 1 or not isinstance(value[0], dict) or value[0].get("role") != "user":
+            return False
+        value = value[0].get("content")
+    return isinstance(value, str) and value.startswith("{")
+
+
+def _units_for_verified_wire(
+    body: dict[str, Any], size: int, digest: str
+) -> list[tuple[str, str, int]] | None:
+    # Caller has freshly checked exact full wire digest, size and receipt.
+    # Each projection still recomputes history/reuse for its own role/strategy.
+    if not _plain_role_wire(body):
+        return _units(body, size)
+    key = (digest, size)
+    with _wire_cache_lock:
+        cached = _unit_cache.get(key)
+        if cached is not None:
+            _unit_cache.move_to_end(key)
+            return list(cached)
+    units = _units(body, size)
+    if units is not None and len(units) <= _MAX_CACHED_UNITS:
+        with _wire_cache_lock:
+            _unit_cache[key] = tuple(units)
+            _unit_cache.move_to_end(key)
+            while len(_unit_cache) > _MAX_WIRE_CACHE_ENTRIES:
+                _unit_cache.popitem(last=False)
+    return units
+
+
+def _measurement_for_verified_wire(
+    config: OptimizationConfig, audit: dict[str, Any]
+) -> dict[str, Any] | None:
+    # The caller freshly checked the actual full wire. Bind all other inputs
+    # used by verified_measurement, including the exact reservation and stage
+    # metadata; changed or corrupt metadata must never hit a previous result.
+    if not _plain_role_wire(audit["request_body"]):
+        return optimization_diagnostics.verified_measurement(config, audit)
+    try:
+        metadata = _json([audit.get("reserved_request_sha256"), audit.get("context_optimization")])
+        if len(metadata) > 16_384:
+            return optimization_diagnostics.verified_measurement(config, audit)
+        key = (
+            audit["request_body_sha256"],
+            audit["request_body_bytes"],
+            config,
+            hashlib.sha256(metadata.encode("utf-8")).hexdigest(),
+        )
+    except (KeyError, TypeError, ValueError, RecursionError, UnicodeError):
+        return optimization_diagnostics.verified_measurement(config, audit)
+    with _wire_cache_lock:
+        cached = _measurement_cache.get(key)
+        if cached is not None:
+            _measurement_cache.move_to_end(key)
+            return deepcopy(cached)
+    result = optimization_diagnostics.verified_measurement(config, audit)
+    if result is not None:
+        with _wire_cache_lock:
+            _measurement_cache[key] = deepcopy(result)
+            _measurement_cache.move_to_end(key)
+            while len(_measurement_cache) > _MAX_WIRE_CACHE_ENTRIES:
+                _measurement_cache.popitem(last=False)
+    return result
 
 
 def _allocate(total: int, weights: dict[str, int]) -> dict[str, int]:
@@ -596,6 +714,15 @@ def project(
 ) -> dict[str, Any]:
     """Shared passive read model for session diagnostics and offline export."""
     simulated = record.get("simulated") is True or record.get("mode") == "mock"
+    optimization_config = None
+    if "context_optimization_config" in record and not simulated:
+        try:
+            optimization_config = OptimizationConfig.from_snapshot(
+                record["context_optimization_config"]
+            )
+        except ValueError:
+            pass
+    credited_optimization_ids: set[str] = set()
     audits: dict[tuple[str, str], dict[str, Any]] = {}
     for step in expanded_steps:
         identifier = _identifier(step)
@@ -684,18 +811,32 @@ def project(
             size = expanded.get("request_body_bytes")
             if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
                 analyzed_wire_bytes += size
-                verified_wire = (
-                    hashlib.sha256(_json(expanded["request_body"]).encode("utf-8")).hexdigest()
-                    == digest
-                    and _wire_bytes(expanded["request_body"]) == size
+                wire = _json(expanded["request_body"]).encode("utf-8")
+                actual_digest = hashlib.sha256(wire).hexdigest()
+                verified_wire = actual_digest == digest and len(wire) == size
+                units = (
+                    _units_for_verified_wire(expanded["request_body"], size, actual_digest)
+                    if verified_wire
+                    else _units(expanded["request_body"], size)
                 )
-                units = _units(expanded["request_body"], size)
                 if units is not None and not simulated:
                     entry["passage_development"] = passage_development(
                         record, row, expanded["request_body"]
                     )
             else:
                 skipped_wire_attempts += 1
+        if (
+            optimization_config is not None
+            and role in ("investigator", "skeptic")
+            and identifier is not None
+            and identifier not in credited_optimization_ids
+            and verified_wire
+            and expanded is not None
+        ):
+            credited_optimization_ids.add(identifier)
+            measurement = _measurement_for_verified_wire(optimization_config, expanded)
+            if measurement is not None:
+                entry["context_optimization"] = measurement
         if role == "skeptic" and row.get("status") == "completed":
             if (
                 verified_wire
@@ -830,6 +971,15 @@ def project(
             for key, value in groups.items()
         ],
         "attempts": entries,
+        **(
+            {
+                "context_optimization": optimization_diagnostics.summarize(
+                    optimization_config, entries, complete=complete
+                )
+            }
+            if optimization_config is not None
+            else {}
+        ),
         "unattributed_usage": {
             dimension: _summary(
                 [entry for entry in entries if entry[field] == missing], complete=False

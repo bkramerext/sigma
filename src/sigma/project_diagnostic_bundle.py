@@ -152,6 +152,21 @@ def _clean(value: Any, depth: int = 0) -> Any:
     if isinstance(value, list):
         return [_clean(item, depth + 1) for item in value]
     if isinstance(value, str):
+        if value.startswith(("SIGMA mixed context ", "SIGMA compressed context ")):
+            # Opaque TOON text may encode structured secret fields. Decode it
+            # first and omit rather than leak or corrupt an exact wire.
+            from sigma.context_optimization import pipeline
+            from sigma.context_optimization.wire_context import decode_context, is_mixed
+
+            if not (is_mixed(value) or pipeline.is_encoded(value)):
+                return "[OMITTED: unsupported mixed context]"
+            try:
+                decoded = decode_context(value)
+                if _clean(decoded, depth + 1) != decoded:
+                    return "[OMITTED: mixed context contains protected fields]"
+            except (ValueError, RecursionError, BundleError):
+                return "[OMITTED: mixed context unavailable or malformed]"
+            return value if not _SECRET_TEXT.search(value) else "[OMITTED: protected wire]"
         # Role inputs and provider output_text often contain serialized JSON.
         # Parse recursively rather than relying on textual token patterns.
         if value.lstrip().startswith(("{", "[")):
@@ -172,13 +187,19 @@ def _clean(value: Any, depth: int = 0) -> Any:
 
 
 def _clean_economics(value: dict[str, Any]) -> dict[str, Any]:
-    """Preserve only fixed numeric accounting categories suppressed by generic redaction.
+    """Preserve fixed numeric accounting fields suppressed by generic redaction.
 
-    The broad secret-key filter intentionally removes arbitrary metadata. Two
-    canonical category names are numeric measurements, not metadata payloads.
-    Restore those only at the exact allocation path and only nonnegative ints.
+    The broad secret-key filter intentionally removes arbitrary metadata and
+    singular token keys. Restore only documented nonnegative integer counts
+    at their exact accounting paths, never arbitrary metadata or strings.
     """
     cleaned = _clean(value)
+    optimization = value.get("context_optimization")
+    clean_optimization = cleaned.get("context_optimization")
+    if isinstance(optimization, dict) and isinstance(clean_optimization, dict):
+        count = optimization.get("token_measured_attempts")
+        if type(count) is int and count >= 0:
+            clean_optimization["token_measured_attempts"] = count
     rows = value.get("attempts")
     if not isinstance(rows, list):
         return cleaned
