@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from sigma import research_adaptive_schedule as schedule
+from sigma import session_observability
 from sigma.research_budget_extension import reassess_budget_stop
 
 _ROLES = ("investigator", "skeptic")
@@ -219,4 +220,105 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
             cycle > limit and _attempt_disposition(rows, active=False) == "accepted"
             for (_, _, cycle), rows in attempts.items()
         ),
+    }
+
+
+def completion_verified(record: Mapping[str, Any]) -> bool:
+    """Verify finite completion without treating failed v2 projection as legacy.
+
+    Older paired records may contain only the declared strategy roster, limit
+    and role rows. Never use that compatibility path for a malformed v2 record
+    or for unlimited/unknown scheduler versions.
+    """
+    version = record.get("scheduler_version")
+    settings = record.get("session_settings")
+    if isinstance(settings, dict) and settings.get("unlimited_turns"):
+        return False
+    if version == 2:
+        progress = project(record)
+        return progress is not None and progress["accepted"] == progress["target"]
+    if version is not None and (type(version) is not int or version != 1):
+        return False
+    ids = record.get("strategy_ids")
+    limit = record.get("cycle_limit")
+    steps = record.get("steps")
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(not isinstance(sid, str) or not sid for sid in ids)
+        or len(set(ids)) != len(ids)
+        or type(limit) is not int
+        or limit < 1
+        or not isinstance(steps, list)
+    ):
+        return False
+    ceiling = record.get("call_ceiling_cycles", limit)
+    if type(ceiling) is not int or ceiling < limit:
+        return False
+    attempts: dict[Slot, list[dict[str, Any]]] = {}
+    for step in steps:
+        if not isinstance(step, dict):
+            return False
+        role = step.get("role")
+        if role not in _ROLES:
+            continue
+        sid = step.get("strategy_id")
+        cycle = step.get("cycle")
+        if (
+            not isinstance(sid, str)
+            or sid not in ids
+            or type(cycle) is not int
+            or not 1 <= cycle <= ceiling
+        ):
+            return False
+        attempts.setdefault((sid, role, cycle), []).append(step)
+    return all(
+        _attempt_disposition(attempts.get((sid, role, cycle), []), active=False) == "accepted"
+        for sid in ids
+        for cycle in range(1, limit + 1)
+        for role in _ROLES
+    )
+
+
+def attempt_progress(record: Mapping[str, Any]) -> dict[str, int | bool]:
+    """Recorded attempt inventory, separate from mutually exclusive role slots.
+
+    Lifecycle status and dispatch knowledge are independent axes: a failed or
+    interrupted role can also have unknown dispatch. The compiler is separately
+    recorded and is not part of calls_used. Incomplete inventories never imply
+    that recorded subtotals are exact totals.
+    """
+    snapshot = dict(record)
+    attempts, gap = session_observability.attempts(snapshot, include_auxiliary=True)
+    dispatched = [row for row in attempts if row.get("attempt_status") != "not_dispatched"]
+    roles = [row for row in dispatched if row.get("role") in _ROLES]
+    return {
+        "role_attempts": len(roles),
+        "failed_role_attempts": sum(
+            row.get("status") in {"failed", "incomplete"} for row in roles
+        ),
+        "interrupted_role_attempts": sum(
+            row.get("status") in {"interrupted", "cancelled", "canceled"} for row in roles
+        ),
+        "unknown_role_attempts": sum(
+            row.get("attempt_status") in {"unknown", "dispatched_unknown"} for row in roles
+        ),
+        "supervisor_attempts": sum(row.get("role") == "supervisor" for row in dispatched),
+        "auxiliary_attempts": sum(
+            row.get("role") not in {"investigator", "skeptic", "supervisor", "reference_compiler"}
+            for row in dispatched
+        ),
+        "reference_compiler_attempts": sum(
+            row.get("role") == "reference_compiler" for row in dispatched
+        ),
+        "recorded_budget_attempts": sum(
+            row.get("role") != "reference_compiler" for row in dispatched
+        ),
+        "unrecorded_attempts": gap,
+        "inventory_complete": session_observability.inventory_complete(
+            snapshot, attempts, gap, include_auxiliary=True
+        ),
+        "counts_are_recorded": True,
+        "role_status_counts_nonexclusive": True,
+        "calls_used_excludes_reference_compiler": True,
     }

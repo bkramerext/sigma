@@ -408,11 +408,27 @@ def test_finite_role_slot_progress_is_evidence_bound():
         "unknown": 0,
         "target": 36,
         "resolved": 36,
+        "historical_accepted": 0,
     }
     assert record == before
 
     # Lowered limits cannot hide already admitted role slots.
     assert research_slot_progress.project({**record, "cycle_limit": 1}) is None
+    reduced = research_slot_progress.project(
+        {**record, "cycle_limit": 1, "call_ceiling_cycles": 6}
+    )
+    assert reduced == {
+        "accepted": 6,
+        "skipped": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "in_progress": 0,
+        "unstarted": 0,
+        "unknown": 0,
+        "target": 6,
+        "resolved": 6,
+        "historical_accepted": 22,
+    }
     # Contradictory accepted basis records must invalidate future skips as well.
     basis_step = next(row for row in record["steps"] if row["id"] == "a-skeptic-2")
     record["steps"].append(
@@ -483,3 +499,95 @@ def test_finite_role_slot_progress_is_evidence_bound():
         research_slot_progress.project({**record, "session_settings": {"unlimited_turns": True}})
         is None
     )
+
+
+def test_protocol_completion_distinguishes_legacy_and_malformed_finite():
+    from sigma import research_slot_progress
+
+    steps = [
+        {"strategy_id": "a", "role": role, "cycle": 1, "status": "completed"}
+        for role in ("investigator", "skeptic")
+    ]
+    legacy = {"strategy_ids": ["a"], "cycle_limit": 1, "steps": steps}
+    assert research_slot_progress.project(legacy) is None
+    assert research_slot_progress.completion_verified(legacy)
+    assert research_slot_progress.completion_verified({**legacy, "scheduler_version": 1})
+    assert not research_slot_progress.completion_verified({**legacy, "scheduler_version": 9})
+    assert not research_slot_progress.completion_verified({**legacy, "steps": steps[:1]})
+    assert not research_slot_progress.completion_verified(
+        {**legacy, "steps": [*steps, {**steps[0], "attempt_status": "not_dispatched"}]}
+    )
+    malformed = {**legacy, "scheduler_version": 2}
+    assert not research_slot_progress.completion_verified(malformed)
+    finite = {
+        **malformed,
+        "strategy_runs": [{"strategy_id": "a", "cycle": 1, "status": "ended"}],
+    }
+    assert research_slot_progress.completion_verified(finite)
+    assert not research_slot_progress.completion_verified(
+        {**finite, "session_settings": {"unlimited_turns": True}}
+    )
+    assert not research_slot_progress.completion_verified(
+        {**finite, "steps": [*steps, {**steps[0], "strategy_id": "foreign"}]}
+    )
+    assert not research_slot_progress.completion_verified(
+        {**finite, "steps": [{**steps[0], "attempt_status": "not_dispatched"}, steps[1]]}
+    )
+
+
+def test_recorded_attempt_inventory_status_and_knowledge_overlap():
+    from sigma import research_slot_progress
+
+    record = {
+        "calls_used": 4,
+        "steps": [
+            {"id": "i1", "role": "investigator", "status": "completed"},
+            {
+                "id": "s1",
+                "role": "skeptic",
+                "status": "failed",
+                "attempt_status": "unknown",
+            },
+            {
+                "id": "s2",
+                "role": "skeptic",
+                "status": "interrupted",
+                "attempt_status": "dispatched_unknown",
+            },
+            {
+                "id": "s3",
+                "role": "skeptic",
+                "status": "failed",
+                "attempt_status": "not_dispatched",
+            },
+        ],
+        "supervisor_reviews": [{"id": "supervisor", "status": "completed"}],
+        "reference_compilation": {
+            "attempts": [{"number": 1, "status": "completed", "usage_status": "known"}],
+        },
+    }
+    original = deepcopy(record)
+    progress = research_slot_progress.attempt_progress(record)
+    assert progress == {
+        "role_attempts": 3,
+        "failed_role_attempts": 1,
+        "interrupted_role_attempts": 1,
+        "unknown_role_attempts": 2,
+        "supervisor_attempts": 1,
+        "auxiliary_attempts": 0,
+        "reference_compiler_attempts": 1,
+        "recorded_budget_attempts": 4,
+        "unrecorded_attempts": 0,
+        "inventory_complete": True,
+        "counts_are_recorded": True,
+        "role_status_counts_nonexclusive": True,
+        "calls_used_excludes_reference_compiler": True,
+    }
+    assert record == original
+    gap = research_slot_progress.attempt_progress({**record, "calls_used": 6})
+    assert gap["inventory_complete"] is False
+    assert gap["unrecorded_attempts"] == 2 and gap["recorded_budget_attempts"] == 4
+    assert gap["counts_are_recorded"] is True
+    excess = research_slot_progress.attempt_progress({**record, "calls_used": 3})
+    assert excess["inventory_complete"] is False
+    assert excess["unrecorded_attempts"] == 0 and excess["recorded_budget_attempts"] == 4

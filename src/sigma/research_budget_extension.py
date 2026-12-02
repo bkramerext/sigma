@@ -155,7 +155,5 @@ def reassess_budget_stop(
     return {
         **decision,
         "extension_basis_artifact_id": matches[0]["id"],
-        "requires_protocol_recovery": any(
-            not never_dispatched(step) for step in later_attempts
-        ),
+        "requires_protocol_recovery": any(not never_dispatched(step) for step in later_attempts),
     }
