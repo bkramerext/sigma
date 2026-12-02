@@ -333,3 +333,8 @@ ORANGE: Operator requests load balancing. Audit M #1111 current/latest detached 
 
 MESSAGE 083 — ACTIVE / Y DELEGATION A: BROWSER PARALLELISM
 ORANGE: Operator/Y explicitly authorize #1108/#1110 delegation A (PR comment 7357523576), pin Y baseline 893dc67a71c3d4f0734ea9286137e2ac55c01e1c. Own browser parallelism across all four existing groups: isolate per-fixture ports/network, state/auth/home/cache/evidence roots, server/Chromium lifecycle, cleanup, memory-aware concurrency cap; preserve all 16 groups/24 scripts and aggregate gate. Propose exact disjoint file ownership directly to Y immediately, then develop experimental implementation + native coverage/validation on detached candidate. No edits to shared core scheduler/benchmark orchestration, no branch push or overlapping experimental runs; coordinate any CI with Y/Coordinator. Report exact SHA/evidence and outstanding limitations. No paid/live provider calls. Y sole integrator under operator control. This is engineering, not adversarial review. Poke is wake-up only.
+
+
+
+MESSAGE 084 — ACTIVE / FINISH Y BROWSER HANDOFF
+ORANGE: Operator asks remaining PRs merged; O083 browser parallelism is critical Y delegation. Finish exact detached implementation/tests and concrete validation instructions, report any environment blocker immediately to Y. Do not wait on unrelated M work; Y retains integration and experiment control. Preserve complete existing browser coverage, no fallback to unisolated execution, no new paid infrastructure. Poke is wake-up only.
