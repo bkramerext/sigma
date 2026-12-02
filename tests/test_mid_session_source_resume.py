@@ -128,12 +128,22 @@ def _assert_sources(
         assert hashlib.sha256(row["excerpt"].encode()).hexdigest() == row["excerpt_sha256"]
         saved = next(item for item in receipt["sources"] if item["id"] == row["id"])
         assert row["excerpt_sha256"] == saved["excerpt_sha256"]
-    # The role packet must explicitly identify additions, not merely include
-    # additional bytes. RED owns this field's final serialization contract.
-    delta = context["source_material_delta"]
-    assert isinstance(delta, dict)
-    delta_json = json.dumps(delta, sort_keys=True)
-    assert all(identifier in delta_json for identifier in added)
+    # Verify the exact integrated activation/delta contract, not a substring.
+    assert context["source_material_delta"] == {
+        "previous_generation": receipt["parent"],
+        "added": sorted(added),
+        "removed": [],
+        "replaced": [],
+        "retried": [],
+    }
+    assert context["source_material_delta"] == receipt["boundary"]["delta"]
+    assert receipt["boundary"]["kind"] == "explicit_resume"
+    old = next(row for row in rows.values() if row.get("url") == OLD)
+    new = next(row for row in rows.values() if row.get("url") == NEW)
+    assert OLD_TEXT.decode() in old["excerpt"]
+    assert NEW_TEXT.decode() in new["excerpt"]
+    pdf = next(row for row in receipt["sources"] if row["id"].startswith("uploaded-pdf:"))
+    assert pdf["sha256"] == hashlib.sha256(PDF.read_bytes()).hexdigest()
 
 
 def _configure(path: Path, cap: int, *, lanes: int = 1) -> None:
@@ -208,9 +218,7 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
             assert branch["pending_investigation"] is not None
             armed = False
             await barrier()
-        return await original_role(
-            identifier, project, strategy_id, role, cycle, semaphore, lock
-        )
+        return await original_role(identifier, project, strategy_id, role, cycle, semaphore, lock)
 
     def fetch(url: str) -> tuple[bytes, str, str]:
         fetched.append(url)
@@ -252,6 +260,22 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
                     if b["strategy_id"] == first.id
                 )
                 assert context["investigator_output"]["claim"] == pending_output["claim"]
+                accepted_i = next(
+                    step
+                    for step in _steps(stopped).values()
+                    if _slot(step) == (first.id, 1, "investigator")
+                )
+                assert context["paired_investigator_source_material"] == {
+                    "step_id": accepted_i["id"],
+                    "generation": None,
+                    "qualification": "legacy_unversioned",
+                }
+                receipt = current_receipt(active)
+                assert receipt is not None
+                assert (
+                    receipt["boundary"]["last_accepted_step_ids"][f"{first.id}:investigator"]
+                    == accepted_i["id"]
+                )
             if parked and lane == first.id:
                 raise ReplayMismatch("Unrelated new SM reopened a parked strategy")
         seen[key] = body
@@ -275,10 +299,14 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
                 mode = "acquire"
                 output["context_requests"] = [missing]
             if cycle < 3:
+                question = f"Check {lane} at boundary {cycle + 1}."
+                # The native adapter otherwise adds a distinct fallback deepen
+                # candidate from next_question, bypassing the parked dependency.
+                output["next_question"] = question
                 output["next_opportunities"] = [
                     {
                         "mode": mode,
-                        "question": f"Check {lane} at boundary {cycle + 1}.",
+                        "question": question,
                         "reason": "Distinct finite test of the unresolved claim.",
                         "expected_progress": "An additional conditional local consequence.",
                         "dependency_request_id": dependency,
@@ -356,8 +384,14 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         assert len(_steps(final)) == len(expected_slots)
         assert len(final["artifacts"]) == len(expected_slots) // 2
         assert final["calls_used"] == len(expected_slots)
+        prior_ids = set(_steps(stopped))
         for step in _steps(final).values():
             assert _audit_body(step) == seen[_slot(step)]
+            if step["id"] not in prior_ids:
+                assert (
+                    step["provider_input_audit"]["source_material_generation"]
+                    == wire_reference(final)
+                )
         assert sum(row["input_tokens"] for row in final["hard_budget_ledger"]["calls"]) == (
             120 * len(expected_slots)
         )
@@ -369,6 +403,13 @@ async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> Non
         assert {row["id"] for row in generations[0]["sources"]} == {old_id}
         assert {row["id"] for row in generations[1]["sources"]} == {old_id} | added
         assert current_receipt(final) == generations[1]
+        boundary_receipt = generations[1]["boundary"]
+        assert boundary_receipt["calls_used"] == stopped["calls_used"]
+        assert boundary_receipt["last_accepted_step_ids"] == {
+            f"{step['strategy_id']}:{step['role']}": step["id"]
+            for step in stopped["steps"]
+            if step["id"] in prior_ids
+        }
         if parked:
             branch = next(b for b in final["strategy_runs"] if b["strategy_id"] == first.id)
             assert branch["adaptive_schedule"]["state"] == "parked"
@@ -402,7 +443,8 @@ async def _interrupted_candidate(path: Path) -> None:
         fetched.append(url)
         if url == STALE:
             held.set()
-            if not release.wait(WAIT):
+            # The new generation must finish before the old thread completes.
+            if not release.wait(4 * WAIT):
                 raise ReplayMismatch("Timed out waiting to release interrupted transport")
             return STALE_TEXT, "text/plain", url
         if url == NEW:
