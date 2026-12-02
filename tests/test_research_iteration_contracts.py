@@ -413,7 +413,10 @@ class IterationContractTests(unittest.TestCase):
                 "research_obligation_attention",
                 "research_obligation_curation",
             },
-            "research_context_access": {"research_evidence_catalog"},
+            "research_context_access": {
+                "research_evidence_catalog",
+                "research_evidence_dependencies",
+            },
             "research_evidence_catalog": {"continuations", "projects"},
             "research_verification_observations": {
                 "projects",
@@ -444,7 +447,8 @@ class IterationContractTests(unittest.TestCase):
                 "research_obligation_attention",
             },
             "research_reference_content": {"research_source_quality"},
-            "research_source_quality": set(),
+            "research_source_quality": {"research_source_versions"},
+            "research_source_versions": {"projects"},
             "research_supplied_evidence": {
                 "project_evidence",
                 "projects",

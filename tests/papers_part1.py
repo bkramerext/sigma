@@ -654,6 +654,9 @@ def test_chatgpt_schema_rejection_is_actionable_and_redacted() -> None:
 
 
 def test_visual_preference_controls_one_shot_and_long_paper_wire_schemas() -> None:
+    from sigma import editorial_guide
+
+    guide = editorial_guide.frozen_snapshot()
     requests: list[dict] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -679,7 +682,7 @@ def test_visual_preference_controls_one_shot_and_long_paper_wire_schemas() -> No
         async def exercise() -> None:
             calls = [
                 papers._provider(
-                    {"sources": []},
+                    {"sources": [], "editorial_guide": guide},
                     {"mode": "api_key", "token": "fixture"},
                     {"model": "gpt-6.1-sol", "reasoning_effort": "high"},
                 ),
@@ -719,6 +722,9 @@ def test_visual_preference_controls_one_shot_and_long_paper_wire_schemas() -> No
         asyncio.run(exercise())
 
         assert len(requests) == 4  # one attempt per path/stage; no retry/fallback
+        assert guide["markdown"] in requests[0]["instructions"]
+        assert "editorial_guide" not in json.loads(requests[0]["input"])
+        assert guide["markdown"] not in requests[1]["instructions"]
         checked_schema = requests[0]["text"]["format"]["schema"]
         assert "diagrams" in checked_schema["properties"]
         assert "tables" in checked_schema["$defs"]["PaperSection"]["properties"]

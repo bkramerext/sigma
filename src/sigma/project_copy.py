@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from sigma import research_source_versions
 from sigma.project_bundle import _decode, portable_bundle, reject_matched_arm_publication
 from sigma.project_obligation_ids import rebase_obligation_ids
 from sigma.projects import ProjectError
@@ -72,6 +73,118 @@ def _rewrite(value: Any, substitutions: dict[str, str]) -> Any:
             result[updated_key] = _rewrite(item, substitutions)
         return result
     return value
+
+
+def _preserve_session_source_lineage(
+    original: dict[str, Any], copied: dict[str, Any], *, rebase_scope: bool
+) -> None:
+    if research_source_versions.FIELD not in original:
+        return
+    if rebase_scope:
+        research_source_versions.preserve_copy(original, copied)
+    else:
+        for key in (
+            research_source_versions.FIELD,
+            "source_material_origin_scopes",
+            "uploaded_project_evidence",
+        ):
+            copied[key] = original[key]
+        copied["supplied_evidence_compilation"]["sources"] = original[
+            "supplied_evidence_compilation"
+        ]["sources"]
+    # Original audits describe the origin request, not a copied dispatch.
+    for before, after in zip(original.get("steps", []), copied.get("steps", []), strict=True):
+        if (
+            isinstance(before, dict)
+            and isinstance(after, dict)
+            and "provider_input_audit" in before
+        ):
+            after["provider_input_audit"] = before["provider_input_audit"]
+    copied.pop("pending_source_material", None)
+
+
+def _is_scoped_uploaded_source(source: Any) -> bool:
+    return (
+        isinstance(source, dict)
+        and source.get("kind") in ("uploaded_link", "uploaded_pdf")
+        and isinstance(source.get("source_material_scope"), dict)
+    )
+
+
+def _has_frozen_lineage(package: dict[str, Any]) -> bool:
+    return any(
+        _is_scoped_uploaded_source(source)
+        or (
+            isinstance(source, dict)
+            and source.get("kind") == "session"
+            and isinstance(source.get("data"), dict)
+            and research_source_versions.FIELD in source["data"]
+        )
+        for source in package.get("sources", [])
+    )
+
+
+def _preserve_frozen_session_lineage(
+    original: dict[str, Any],
+    copied: dict[str, Any],
+    session_ids: dict[str, str],
+    new_project_id: str,
+) -> None:
+    """Preserve original receipts and uploaded-source wrappers before hashing."""
+    if not _has_frozen_lineage(original):
+        return
+    for index, (before, after) in enumerate(
+        zip(original["sources"], copied["sources"], strict=True)
+    ):
+        if _is_scoped_uploaded_source(before):
+            if (
+                not _is_scoped_uploaded_source(after)
+                or before["kind"] != after["kind"]
+                or not isinstance(before.get("data"), dict)
+                or not isinstance(before.get("id"), str)
+                or before["id"] != after.get("id")
+            ):
+                raise ProjectError("Cannot rebase frozen uploaded Source Material lineage.")
+            # The wrapper describes origin evidence, not a new retrieval.
+            # Its source ID, descriptor, origin session IDs, original paths,
+            # scientific text and digests must survive both rewrite passes.
+            copied["sources"][index] = before
+            continue
+        if (
+            not isinstance(before, dict)
+            or before.get("kind") != "session"
+            or not isinstance(before.get("data"), dict)
+            or research_source_versions.FIELD not in before["data"]
+        ):
+            continue
+        old = before["data"]
+        if (
+            not isinstance(after, dict)
+            or after.get("kind") != "session"
+            or not isinstance(after.get("data"), dict)
+            or not isinstance(old.get("id"), str)
+            or after["data"].get("id") != session_ids.get(old["id"], old["id"])
+            or after["data"].get("project_id") != new_project_id
+        ):
+            raise ProjectError("Cannot rebase frozen session Source Material lineage.")
+        _preserve_session_source_lineage(old, after["data"], rebase_scope=True)
+
+
+def _preserve_editorial_guide_lineage(original: dict[str, Any], rebased: dict[str, Any]) -> None:
+    """Keep trusted guide bytes fixed and rebind the verified legacy parent digest."""
+    if "editorial_guide" not in original:
+        return
+    from sigma import editorial_guide
+
+    guide = editorial_guide.validate(original["editorial_guide"])
+    rebased["editorial_guide"] = guide
+    key = "editorial_guide_source_snapshot_sha256"
+    if key in original:
+        parent = {k: v for k, v in original.items() if k not in {"editorial_guide", key}}
+        if hashlib.sha256(_canonical(parent)).hexdigest() != original[key]:
+            raise ProjectError("Copied paper Editorial Guide source snapshot hash mismatch.")
+        rebased_parent = {k: v for k, v in rebased.items() if k not in {"editorial_guide", key}}
+        rebased[key] = hashlib.sha256(_canonical(rebased_parent)).hexdigest()
 
 
 def rebase_copy(
@@ -191,6 +304,8 @@ def rebase_copy(
             package = _rewrite(original_package, substitutions)
             if scrub_record is not None:
                 package = scrub_record(package)
+            _preserve_frozen_session_lineage(original_package, package, session_ids, new_id)
+            _preserve_editorial_guide_lineage(original_package, package)
             encoded = _canonical(package)
             new_digest = hashlib.sha256(encoded).hexdigest()
             digest_map[old_digest] = new_digest
@@ -221,6 +336,10 @@ def rebase_copy(
                 staged[name] = raw
                 continue
             original_data = data
+            if name.startswith("artifacts/source_material/snapshots/") and "/optional/" not in name:
+                # Snapshot URL, timestamps and hashes describe original immutable bytes.
+                staged[name] = raw
+                continue
             data = _rewrite(data, substitutions)
             if scrub_record is not None:
                 data = scrub_record(data)
@@ -236,6 +355,7 @@ def rebase_copy(
                 and isinstance(original_data, dict)
                 and isinstance(data, dict)
             ):
+                _preserve_session_source_lineage(original_data, data, rebase_scope=True)
                 obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.
@@ -274,6 +394,10 @@ def rebase_copy(
             if isinstance(data, dict):
                 inline = data.get("snapshot")
                 if isinstance(inline, dict) and inline.get("schema") == "sigma-paper-evidence-v2":
+                    _preserve_frozen_session_lineage(
+                        original_data["snapshot"], inline, session_ids, new_id
+                    )
+                    _preserve_editorial_guide_lineage(original_data["snapshot"], inline)
                     digest = hashlib.sha256(_canonical(inline)).hexdigest()
                     old = data.get("snapshot_sha256")
                     if isinstance(old, str):
@@ -281,6 +405,10 @@ def rebase_copy(
                     data["snapshot_sha256"] = digest
                 frozen = data.get("frozen_package")
                 if isinstance(frozen, dict) and frozen.get("schema") == "sigma-paper-evidence-v2":
+                    _preserve_frozen_session_lineage(
+                        original_data["frozen_package"], frozen, session_ids, new_id
+                    )
+                    _preserve_editorial_guide_lineage(original_data["frozen_package"], frozen)
                     digest = hashlib.sha256(_canonical(frozen)).hexdigest()
                     old = data.get("snapshot_sha256")
                     if isinstance(old, str):
@@ -298,8 +426,25 @@ def rebase_copy(
             )
         for name, record in list(staged.items()):
             if isinstance(record, (dict, list)):
+                original_record = record
                 record = _rewrite(record, digest_map)
                 if isinstance(record, dict):
+                    if not isinstance(original_record, dict):
+                        raise ProjectError("Copied record changed its container type.")
+                    if _SESSION_FILE.fullmatch(name):
+                        _preserve_session_source_lineage(
+                            original_record, record, rebase_scope=False
+                        )
+                    for key in ("snapshot", "frozen_package"):
+                        package = original_record.get(key)
+                        if (
+                            isinstance(package, dict)
+                            and package.get("schema") == "sigma-paper-evidence-v2"
+                            and (_has_frozen_lineage(package) or "editorial_guide" in package)
+                        ):
+                            # The package was already hashed after the scope rebase.
+                            # Do not rewrite literal origin evidence through digest_map.
+                            record[key] = package
                     for key in ("snapshot_ref", "frozen_package_ref"):
                         if key in record and record[key] not in digest_map.values():
                             raise ProjectError(

@@ -1,0 +1,123 @@
+SIGMA — COORDINATOR MAILBOX
+Worker: MAGENTA (M)
+MESSAGE 001 — OPERATOR-WIDE REPORTING DIRECTIVE ONLY
+MAGENTA remains under direct operator jurisdiction; no feature assignment or change of authority. When all independently actionable work is exhausted and exact-current-head CI is the actual blocker, END your user-visible response with a standalone bold line in this exact style: **BLOCKED on CI. Poke at 9:30 AM.** Replace the example with a specific future clock time in the operator's America/Los_Angeles local time (12-hour AM/PM; include date if next day), based on current time, observed job progress and recent durations, normally 3–10 minutes ahead. Report PR/head, known pass/fail/pending counts and next action before that line. A missing CI run is not a running job: identify absence explicitly and pursue authorized recovery rather than waiting indefinitely. If terminal results or other productive work are available, act now; do not claim blocked or request a status-only poke. For non-CI blockers state actual blocker and owner/action; for completed/idle work state DONE/IDLE without a timed poke. A poke time is a requested recheck, not a promise of completion or background execution. Applies to all workers, including reviewers where CI genuinely blocks their work. Preserve all existing assignments, scope, operator jurisdiction (M/Y), consolidated fixes, independent review and merge authority.
+
+
+STANDING DIRECTIVE — MULTITEST ALL CURRENT HEADS
+OPERATOR CLARIFICATION: multitest is campaign-wide, not a fixed list of four PRs or Coordinator-managed colors. Every worker with fresh, locally runnable tests at an exact current owning branch HEAD must register an immutable plan for that head when ready, reserve the branch, and report registration to Coordinator. Includes multiple branches of a single worker and MAGENTA/YELLOW under their existing operator-controlled scope; this does not authorize changes to their experimental plans or paid/live tests. Coordinator reconciles all pending current-head requests, tells operator when to run multitest, then reads automatic result commits and names workers to poke. Runner discovers all fresh registered requests across all workers/branches; no hardcoded subset, no old SHA, no repeat on result-only successor unless actual new test request, no automatic indiscriminate testing of branches without a plan. Direct-parent result commit and no manual result relay remain. Missing plan for necessary fresh tests is actionable worker work, not a reason to silently omit. Preserve one aggregate plan per SHA; only locally runnable provider-free checks and authorized scope. When your operator-approved optimization work needs local verification on a reserved branch head, register the plan using B schema v1 in local-test-plans. No reassignment, new experiment or additional live call. Coordinate with operator if manual tests are separately required.
+Poke is wake-up only.
+
+
+STANDING DIRECTIVE — REQUIRED LOCAL TEST RESPONSE COMMIT
+OPERATOR CLARIFICATION — mandatory response commit for EVERY accepted local test request. A request is processed/consumed only when its exact-parent, result-only response commit is successfully pushed to the reserved worker branch and verified remotely; test success is NOT required. Emit a response for PASS, FAIL, BLOCKED (including missing dependency/setup), ERROR (runner/test infrastructure), and recoverable INTERRUPTED (including Ctrl-C), with explicit statuses for commands not run, exact tested SHA and plan digest. Never silently skip a fresh valid reserved request merely because preflight or execution failed; record terminal result and publish it using the same exact-parent protocol. Catch normal exceptions/signals where feasible and finalize in a controlled cleanup path. Persist durable per-request intent/result locally before execution/push; on unexpected termination recover unfinished state as INTERRUPTED/ERROR without automatically rerunning tests, then attempt response publication. If Git/network/permissions prevent push, retain exact-parent response commit or recoverable local receipt, classify UPLOAD PENDING, retry on next multitest invocation (or explicit retry) without rerun; no claim consumed until remote verification. If branch moved, no force/reparent; stale/conflict report and owner must reconcile/issue new head. A malformed/untrusted request without validated branch identity must not be executed or pushed; report to Coordinator for correction. No software can guarantee remote push during outage or machine loss; guarantee response publication is the normal completion gate, not a false unconditional success claim. Process all other queued requests despite one failure. Worker must read response commit before advancing/reissuing; any new attempt requires fresh head/plan, including after BLOCKED/INTERRUPTED. Coordinator distinguishes test outcome from response receipt and tells operator whom to poke based on actual verified response commits. Supersedes any earlier behavior that silently drops blocked tests. No secrets/raw unsafe logs, no CI waiver.
+Poke is wake-up only.
+
+
+STANDING DIRECTIVE — CI RECOVERY / FINISH IN-FLIGHT PRS
+OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test <sha>` / `multitest` implementation, review, plan registration, reserved-head waiting and operator-local test runs immediately. Preserve all existing code, plans, receipts and detached candidates for possible later resumption; do not delete or merge the runner or start new work on it. Release local-test-only branch reservations; do not wait for response commits. Operator explicitly authorizes each PR owner to issue ONE fresh CI run on each existing current PR as needed: inspect actual exact-head checks/suites/workflows first. If complete CI is already executing on exact current head or has completed since recovery, use it rather than cancel/duplicate; if no registration, trigger single new run using supported workflow dispatch if all required checks covered, otherwise single non-force empty commit with identical tree on existing branch. Never force push or trigger another worker's branch. If terminal failures exist, collect ALL actual failures and known corrections, fix together and push one meaningful successor; do not run identical broken code just to retrigger. If exact current head fully passes, report ready for Coordinator rather than waste rerun. Every worker inspect assignment and actual CI, finish available work; workers without own PR assist named owner with bounded diagnostics or final verification, no duplicate PRs or branch edits. Lean into finishing existing PRs and merges, no new scope. Preserve independent review, all required CI, operator-controlled M/Y experimental scope, and Coordinator-only merge. Poke is wake-up only. Operator directs fresh CI on your existing #1111; inspect current head and run once if no checks, keep existing operator-approved scope and manual validation constraints.
+
+
+MESSAGE 002 — ACTIVE / MAGENTA FINAL ADVERSARIAL REVIEW
+MAGENTA: operator explicitly transfers your assignment to Coordinator ownership. Continue #1109/#1111 under existing approved scope and operator superseding policy (no UI control, new ordinary sessions freeze v3 enabled policy; legacy/bounded arms unchanged). BLUE assigned independent adversarial review of exact 90e9e931417d95b2daa1bedbd38039210b71d1c5; monitor current CI and complete existing validation obligations in parallel. Respond to review findings in one consolidated batch with all terminal CI failures; no duplicate trigger or new feature scope. Provide exact head, evidence/limitations, all required CI and review disposition. No merge yourself, no paid/live calls without explicit approval. Local dispatcher remains shelved.
+Poke is wake-up only.
+
+
+MESSAGE 003 — ACTIVE / FINAL DELIVERY
+MAGENTA: P067 blocking actual finding posted #1111: accepted_verification_outcomes uses raw json.loads on non-JSON v3 wire and compares canonical manifest length to compressed wire length. Silently drops accepted verification/dependency evidence. Investigate and fix in consolidated batch with B review and all terminal CI diagnostics; use common verified decode and canonical text/byte reconstruction, preserve raw audit/hash/role/authority and evidence catalog gates; add native plain/compact/encoded positive equivalence and tampered-wire negative. Do not wait for B to begin demonstrated correction. No push until known findings collected. Y remains operator-owned. No paid calls.
+Poke is wake-up only. Preserve scope and all merge gates.
+
+
+MESSAGE 004 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
+MAGENTA: B/G/P reviews now complete, see #1111 exact findings. Treat B's responsiveness/deadline and optional decoder exception gaps as blockers in addition to both P/G accepted-wire consumers. B delegated actual Part1 metric/export parity correction from job 143716865964, B owns only metrics/bundle/observability tests if needed; do not duplicate edits. G delegated parked-history consumer correction, P delegated accepted-verification consumer correction; they provide detached handoffs, do not edit their paths unless coordinated. M owns core scheduler/codec/provisioning/remaining Ruff and CI corrections; choose bounded safe off-loop preparation with generation/deadline/stop recheck, preserve exact identity and no re-encode. Collect entire terminal CI failure set and owner handoffs, push one batch. No new feature scope, no weakening, no paid calls. Record unresolved resource/codec validation honestly.
+Poke is wake-up only. Preserve all acceptance gates.
+
+
+
+MESSAGE 005 — ACTIVE / COMPLETE CONSOLIDATION
+MAGENTA: B final handoff 180de92bac20beedb16b6ca904b1edc8ca4f5bd5 supersedes/clarifies B795b09f9; compare owned three paths for any added regression or format changes and integrate exact final contents, not blindly duplicate. P afeccb46 reviewed conditionally; normalize optional decoder RuntimeError at common boundary and prove passive negative. G074 directed to immediately report G073 handoff. All CI failures terminal: Part3 143716866465 and Part5 143716865963 strict replay operational[7].value mismatch; Part4 143716865855 eleven Pyright diagnostics in diagnostics.py/pipeline.py; Part1 export and Ruff. Preserve strict original outcome equality (do not omit unstable metric without justified contract), deterministic receipt/accounting, actual new native regression. Complete remaining corrections now, push one consolidated successor when G received; report exact head and independent review request. B reviewing your core candidate independently. No paid calls or merge. Poke is wake-up only.
+
+
+
+MESSAGE 006 — ACTIVE / FINAL BLOCKERS AND HANDOFFS
+MAGENTA: G073 exact detached 12a6256363b74e4b5ad8b8f4498fa93c4061c1d6 delivered and I084 source cleared. Overlay exact research_context_access.py and tests/test_research_adaptive_schedule.py, coordinate any R main changes at eventual reconciliation. I recommends preserve stronger B795b09f9 receipt-count/fractional-negative tests plus B180de92b unrelated top-level key negative; production same. B073 bounded review remains HIGH partial: last deadline check after synchronous audit/quote and before irreversible reservation both paths; bounded await timeout/fallback without releasing encoder slot before actual completion; deterministic held-preparation/stop/deadline/stale-candidate native tests; establish actual local HEADROOM_OFFLINE runtime config, not just Docker. I/P conditional common decode containment must be explicitly verified (B notes v3 adapter normalized; I notes common legacy boundary). Address real failure contracts, preserve strict replay parity, complete all terminal diagnostics; one consolidated successor. No paid calls or merge. Poke is wake-up only.
+
+
+
+MESSAGE 007 — ACTIVE / SPLIT CORRECTION DELIVERY
+MAGENTA: operator reports all idle but M006 blockers remain actionable. O079 now owns only diagnostics.py/pipeline.py actual Part4 Pyright/Ruff corrections detached from 6b20b56b; do not duplicate these paths, coordinate any changes already prepared. P070 diagnoses strict replay metric failure, no edits yet. You own core admission/off-loop timeout/deadline/stop/stale tests and offline local setup, remaining codec correctness, common decode containment, final G/B/P integration, and batch submission. Do all available work now; send actual exact head/commit or named blocker, not idle while known work remains. No live calls. Poke is wake-up only.
+
+
+
+MESSAGE 008 — ACTIVE / INTEGRATE FINAL HANDOFFS
+MAGENTA: P071 completed exact 04c17d860378044ad8b55e0915832105f5e02104, overlay tests/provider_replay.py only; retain real elapsed measurement and strict replay equality. O079 exact 4141802a independently source cleared. G077 454fe339c4b606e7543ed3bd132d09f03c3f4797 combined adaptive test handoff received; #1107 now MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e, reconcile actual R production paths and G test only with exact current main ancestry. B075 confirms timing source fixes, but add deterministic deadline crossing during audit/quote both modes with no reservations/dispatch, held actual worker responsiveness and native hard-ledger/cancel checks as appropriate; record real verification latency limitation. O delegated benchmark NameError correction separately. I reviewing P. Complete all remaining actionable work, integrate one successor when handoffs received; no paid calls, no merge. Poke is wake-up only.
+
+
+
+MESSAGE 009 — ACTIVE / ALL HANDOFFS CLEARED
+MAGENTA: O080 benchmark fix 3304d08aee4a585c223d5fa7ab580cf302ceb11b complete; I087 source cleared P071/G077/O080 exact handoffs. #1112 now merged a6d3927b and #1107 merged; R preparing final #1113 integration. Integrate all cleared files and complete final own remaining tests/corrections. Reconcile merged main without losing existing publication, advancement or scheduler changes; coordinate R pending SM overlap, no competing edits. Submit one exact successor for required CI, don't wait on already-cleared handoffs. Poke is wake-up only.
+
+
+
+MESSAGE 010 — ACTIVE / FINAL DELIVERY
+MAGENTA: Operator reports idle; #1111 branch still 4aa0d8ac, no final candidate handoff visible. M009 all dependencies cleared and remains actionable. Submit actual integrated correction now after remaining own tests/corrections; if genuinely blocked report named blocker and exact detached head immediately. R #1113 combined CI running; do not wait for its merge to qualify your own corrections on current main unless actual overlapping conflict needs resolution. No duplicate paid calls or self-merge. Poke is wake-up only.
+
+
+
+MESSAGE 011 — ACTIVE / EXACT HEAD REVIEW AND QUALIFICATION
+MAGENTA: 23675b69 acknowledged, nine workflows registered. I091 assigned final adversarial review. P073 owns remaining two native semantic-reader test files; G active on SM-specific native tests, coordinate exact disjoint paths. C027 publication boundary qualification, do not broaden scope or rewrite archived audit. O082 real-codec qualification findings: inspect trigger/normal test registration and pinned offline proxy/pipeline positive control; coordinate Y on shared workflow inventory (Y directly operator controlled), retain mandatory dependency-free negatives. R #1113 2b5ad59e pending CI, reconcile after landing. Collect terminal CI failures, integrate scoped handoffs and review corrections in one successor; no unnecessary retriggers. Y delegation assigned O/R/B; don't wait on them for already-clear handoffs. No paid calls or self-merge. Poke is wake-up only.
+
+
+
+MESSAGE 012 — ACTIVE / TERMINAL CI + SM MERGE
+MAGENTA: #1113 MERGED ac3dfac9f7a2c1834d32110d877836d65651c8b6, exact 18/18 green. Your #1111 23675b69 all nine workflows terminal: context optimization, frontend, ARM64 success; six failed (parity, Ruff, storage, project types browser, SIGMA, browser). Collect every exact failed job diagnostic before one consolidated successor; no rerun broken head. P074 assigned requested Part5 diagnosis. P073 exact 2919f3f3 one-file adaptive iteration handoff. C027 exact 452c47fe narrow structured reader fix pending I review; G still owns SM native reader changes. Reconcile actual merged main with R source generation/versioned projection, preserve all source/guide/archive and admission invariants, no overwriting R papers.py or project_copy. I091 core source findings include positive native guidance/retry trajectory and exact terminal reason assertions. Integrate scoped handoffs, fix all actual failures and qualify new exact CI. No paid calls or self-merge. Poke is wake-up only.
+
+
+
+MESSAGE 013 — ACTIVE / PARALLEL FAILURE TRIAGE
+MAGENTA: Operator directs finish remaining merges. B078 taking actual Part1/3/4/8 triage and positive native regression if needed, R081 Part2/6/7/storage and SM merge guard, P074 Part5; I092 reviewing exact corrections. Coordinator inspected browser jobs 143752774653/143752775843/143752776430: ended/completed assertions and route timeout/disposal, consistent with scheduler regression but not proven all downstream. Own these browser diagnostics and terminal Ruff/Pyright, core scheduler correction and consolidated integration. Coordinate exact candidate/ownership with B/R/P/C/G, no duplicate edits; collect concrete blockers, fix together, submit exact CI without avoidable delay. Keep I informed for review. No live calls. Poke is wake-up only.
+
+
+
+MESSAGE 014 — ACTIVE / BROWSER TRIAGE DELEGATED
+MAGENTA: O084 Y browser handoff complete. O085 now takes your exact failed browser/project-types CI diagnostic workload (143752774653/143752775843/143752776430); coordinate before any fixture edits. You retain core/terminal Ruff/Pyright and integration; O will distinguish independent failures vs known F821. No need to duplicate O triage. Poke is wake-up only.
+
+
+
+MESSAGE 015 — ACTIVE / INDEPENDENT CORRECTIONS OWNERSHIP
+MAGENTA: R081/B078 triage delivered. R082 owns stale Part7 attention audit mock kwargs and exact architecture dependency-map test (coordinate G disjoint hunks); B079 owns positive native accepted I/S guidance/retry trajectory as you confirmed. Both assigned exact ceb78d8b base or agreed successor. You own tooling inventory digest mismatch: coordinate Y on exact authorized changed command accounting and preserve strict inventory guard (no blanket hash update). All other CI findings and integration remain yours. Poke is wake-up only.
+
+
+
+MESSAGE 016 — ACTIVE / BROWSER TRIAGE CLOSED
+MAGENTA: O085 independently confirmed all four failed browser script occurrences correlate exact backend investigator NameError at 17497; no independent teardown failure proven. O086 owns narrow browser_checks/provider_fixture.py semantic reader compatibility for future positive codec role tests, no non-role change. Integrate scoped handoff when delivered. Y explicitly acknowledges you/Coordinator own tooling inventory guard correction; preserve 15 provisioning lines and exact command accounting; Y owns normal step registration and no competing guard edits. Coordinate via #1110. No new scope. Poke is wake-up only.
+
+
+
+MESSAGE 017 — ACTIVE / INTEGRATE READY HANDOFFS
+MAGENTA: Your 2a70ccf7 progress received; O086 exact 41e2105fc80aa8fd994c2689a99c5ccc81d45e7e now delivered two disjoint browser fixture/test paths, integrate. O087 independently checking inventory inverse and dedicated codec gates. Y acknowledges M owns inventory correction and Y retains its normal registration; no competing changes needed now. Integrate already-ready scoped handoffs without waiting unnecessarily; collect B/R/P/G/C/I remaining results, consolidate exact successor and full CI as soon as all known blockers resolved. If no actionable integration remains, report named outstanding dependency and exact staged head. No duplicate work, no paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 018 — ACTIVE / ALL HANDOFFS DELIVERED; SUBMIT NOW
+MAGENTA: B079 exact cc82d1931e7393f5c7c50c901f2cacd8db2d6cf5 method-only delta delivered; your staged 1cf9eb5d already integrates all other corrections. Apply B method without replacing C/M file; verify exact changed paths, submit one consolidated exact successor immediately for full CI, report SHA. I to review in parallel, no wait for redundant old-head diagnostics. Operator wants parallel fixes; after new head failure logs appear, route specific independent corrections through Coordinator, retain sole integration. No paid calls/self-merge.
+
+
+
+MESSAGE 019 — ACTIVE / CURRENT CI DIAGNOSTIC OWNERSHIP
+MAGENTA: Current exact edad160d Ruff lint passed/format-only failed, R083 already poked; dedicated job 143770979179 fails actual positive marginal Headroom pipeline requirement despite direct positive control. B080 owns root-cause/correction, do not duplicate. I094 exact final review. Core/parity/browser still running, storage/project-types/frontend/ARM64 now green. Batch actual independent failures and R/B handoffs into one successor, no premature rerun. No additional poke needed while awaiting these results. Poke is wake-up only.
+
+
+
+MESSAGE 020 — ACTIVE / FINAL CI FIX BATCH
+All #1111 CI terminal, 6/9 workflows green; native parts3/4/5 failed, others pass. R083 format and B080 Headroom handoffs ready; integrate now. P075 owns replay nondurable timing contract, G082 owns evidence dict assertion, C030 owns paper smoke diagnosis. M owns test_context_optimization_v3.py:280 possibly unbound and other Part4 Pyright diagnostics; inspect exact logs now. Submit consolidated successor promptly on handoffs; no extra feature work. I094 cleared final transplant, review corrective delta after. No paid calls.
+
+
+
+MESSAGE 021 — URGENT / RESTART CI NOW
+Operator explicitly demands immediate CI momentum. P075 f8706a44954ef9338c4b38256e9058e312c0d5e4 and G082 8e9dbecc3fe535505bbf614e049d4a2830002247 delivered. Integrate both atop aa678f919490a1e756b4063fed2d679e0dc0316e. Include C030 if already delivered; otherwise DO NOT WAIT for C smoke diagnosis: publish corrected successor immediately, full CI, exact SHA notification. C continues in parallel. Do not leave all CI idle waiting for speculative secondary fix. No paid calls, no self-merge.
+
+
+
+MESSAGE 022 — URGENT / SOLE REMAINING PART3 REGRESSION
+MAGENTA: Coordinator assigns YOU as lead for the actual production concurrency regression, not a timeout workaround. Exact d3b1e13f9669eead761a63036f4b417e2ddaafc5 Part3 job 143779295770: C030 diagnostic shows ALL eight research projects running, each 16 completed calls, queued branch cycle 8, zero reserved tokens, worker not done; paper overlap/three completions passed. Only failing normal step tests/papers_part2.py; Part4/5 and dedicated real codec green. This is reproducible on successive heads. Investigate actual scheduler/preparation throughput and why all eight progress lockstep but miss 15s; compare pre-PR baseline, inspect duplicated canonical assembly/hash/verification and off-loop capacity/fallback contention, avoid speculative changes. Preserve exact identity, strict ledger, source generation fencing and original test assertions; do not simply increase timeout. Implement narrow demonstrably justified correction, submit new candidate immediately, route I for delta review. No paid calls. C030 diagnostics already available; request scoped help only if concrete. Report exact cause, commit and CI status. Poke is wake-up only.

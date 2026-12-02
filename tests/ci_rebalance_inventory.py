@@ -68,6 +68,25 @@ def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
     assert seen_timing == set(inventory["timed"][kind])
     restored = "".join(blocks)
     if kind == "core":
+        # #1099: reverse exactly the three approved new native registrations.
+        # Their complete names, shards, timing labels and commands are checked;
+        # any omission, relocation or other workflow edit still fails the guard.
+        source_material_steps = (
+            "      - name: Mandatory mid-session Source Material Resume trajectories\n"
+            "        if: ${{ always() && matrix.shard == '5' }}\n"
+            "        shell: bash scripts/ci_timed_step.sh default mandatory-mid-session-source-resume {0}\n"
+            "        run: uv run --locked --no-sync python tests/test_mid_session_source_resume.py\n"
+            "      - name: Mandatory versioned source permission and archive integrity\n"
+            "        if: ${{ always() && matrix.shard == '3' }}\n"
+            "        shell: bash scripts/ci_timed_step.sh default mandatory-source-version-permissions {0}\n"
+            "        run: uv run --locked --no-sync python tests/test_source_quality_projection.py\n"
+            "      - name: Mandatory mid-session Source Material lineage and transfer\n"
+            "        if: ${{ always() && matrix.shard == '3' }}\n"
+            "        shell: bash scripts/ci_timed_step.sh default mandatory-mid-session-source-lineage {0}\n"
+            "        run: uv run --locked --no-sync python tests/test_mid_session_source_lineage.py\n"
+        )
+        following = "      - name: Mandatory targeted context selection\n"
+        restored = _replace_once(restored, source_material_steps + following, following)
         restored = _replace_once(
             restored,
             "          path: |\n"

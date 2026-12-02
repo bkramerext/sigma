@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Any, TypedDict
@@ -19,11 +20,17 @@ from typing import Any, TypedDict
 import pypdfium2
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import memory_guard
+from sigma import (
+    memory_guard,
+    paper_acceptance,
+    paper_writing_sources,
+    publication_reference_compiler,
+)
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 
 RUBRIC_ID = "sigma-paper-quality"
-RUBRIC_VERSION = 3
+RUBRIC_VERSION = 4
+LEGACY_RUBRIC_VERSION = 3
 # Integer percentage weights avoid floating-point rounding of weighted totals.
 # Displayed weights are WEIGHTS[key] / 100 and sum to exactly 1.00.
 WEIGHTS = {
@@ -78,15 +85,29 @@ class PaperJudgment(BaseModel):
     visuals: CategoryJudgment
 
 
-def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
+class ProjectPaperJudgment(PaperJudgment):
+    reader_assessment: paper_acceptance.ReaderAssessment
+
+
+def validate_score(
+    score: Any, pdf_sha: str, record: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     """Reject stale or malformed stored scores, including incorrect totals."""
     if not isinstance(score, dict):
         return None
-    if (score.get("rubric_id"), score.get("rubric_version"), score.get("pdf_sha256")) != (
-        RUBRIC_ID,
-        RUBRIC_VERSION,
-        pdf_sha,
+    version = score.get("rubric_version")
+    if (
+        score.get("rubric_id") != RUBRIC_ID
+        or version not in (LEGACY_RUBRIC_VERSION, RUBRIC_VERSION)
+        or score.get("pdf_sha256") != pdf_sha
     ):
+        return None
+    if version == RUBRIC_VERSION:
+        if not paper_acceptance.validate_receipt(
+            score.get("evaluation_receipt"), score.get("editorial_assessment"), pdf_sha, record
+        ):
+            return None
+    elif "editorial_assessment" in score:
         return None
     rows = score.get("categories")
     if not isinstance(rows, dict) or set(rows) != set(WEIGHTS):
@@ -107,6 +128,14 @@ def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
             return None
         weighted_sum += earned * weight
     expected_total = normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values()))
+    if version == RUBRIC_VERSION:
+        if (
+            type(score.get("weighted_total")) is not int
+            or score["weighted_total"] != expected_total
+        ):
+            return None
+        if score["editorial_assessment"]["disposition"] == "material_failure":
+            expected_total = min(expected_total, 69)
     if type(score.get("total")) is not int or score["total"] != expected_total:
         return None
     return score
@@ -116,16 +145,48 @@ def cached_score(record: dict[str, Any]) -> dict[str, Any] | None:
     sha = record.get("pdf_sha256")
     if not isinstance(sha, str) or len(sha) != 64:
         return None
-    return validate_score(record.get("score"), sha)
+    return validate_score(record.get("score"), sha, record)
+
+
+def score_projection(record: dict[str, Any], *, listing: bool = False) -> dict[str, Any] | None:
+    """Project validated server-side score; never expose the full receipt."""
+    score = cached_score(record)
+    if score is None or score["rubric_version"] != RUBRIC_VERSION:
+        return score
+    result = {key: value for key, value in score.items() if key != "evaluation_receipt"}
+    if listing:
+        assessment = score["editorial_assessment"]
+        result["editorial_assessment"] = {
+            key: assessment[key] for key in ("disposition", "coverage_status")
+        }
+    return result
+
+
+def quality_eligible(score: Mapping[str, Any]) -> bool:
+    if score.get("rubric_version") == LEGACY_RUBRIC_VERSION:
+        return True
+    assessment = score.get("editorial_assessment")
+    return (
+        score.get("rubric_version") == RUBRIC_VERSION
+        and isinstance(assessment, dict)
+        and assessment.get("disposition") in ("useful", "useful_partial")
+        and assessment.get("coverage_status") == "bounded_review"
+    )
 
 
 def best_score(summaries: list[dict[str, Any]]) -> int | None:
+    """Aggregate server-validated listing projections, never untrusted client records."""
     scores = [
         item["score"]["total"]
         for item in summaries
         if item.get("pdf_available")
         and isinstance(item.get("score"), dict)
-        and validate_score(item["score"], item.get("pdf_sha256", ""))
+        and item["score"].get("pdf_sha256") == item.get("pdf_sha256")
+        and (
+            item["score"].get("rubric_version") == RUBRIC_VERSION
+            or validate_score(item["score"], item.get("pdf_sha256", ""))
+        )
+        and quality_eligible(item["score"])
     ]
     return max(scores, default=None)
 
@@ -227,6 +288,7 @@ def _pdf_excerpts(pdf: bytes) -> dict[str, Any]:
     return {
         "page_count": page_count,
         "geometry_warnings": warnings[:20],
+        "geometry_warnings_omitted": max(0, len(warnings) - 20),
         "pages": pages,
         "additional_pages_omitted": max(0, page_count - len(pages)),
     }
@@ -260,18 +322,48 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     for source in ordered:
         if budget <= 0:
             break
-        text = json.dumps(source.get("data"), ensure_ascii=False, default=str)
+        data = source.get("data")
+        scope = source.get("source_material_scope")
+        if isinstance(scope, dict):
+            # Put the disposition before potentially long descriptor/extract
+            # text so the bounded score sample cannot confuse read versions.
+            data = {"source_material_disposition": scope.get("disposition"), "data": data}
+        text = json.dumps(data, ensure_ascii=False, default=str)
         excerpt = text[: min(1600, budget)]
         if excerpt:
             research_samples.append(
                 {
                     "id": str(source.get("id", ""))[:120],
+                    "source_kind": str(source.get("kind", ""))[:80],
                     "data_excerpt": excerpt,
                     "truncated": str(len(text) > len(excerpt)),
                 }
             )
             budget -= len(excerpt)
+    claim_rows = [item for item in (claim_list or []) if isinstance(item, dict)]
+    warnings = record.get("validation_warnings") or []
+    review_warnings = record.get("author_review_warnings") or []
     return {
+        "saved_research_evidence_sampled": paper_acceptance.has_scientific_samples(
+            research_samples
+        ),
+        "initial_sampling_limits": {
+            "research_sources_omitted": max(0, len(source_rows) - len(research_samples)),
+            "research_excerpts_truncated": sum(
+                item["truncated"] == "True" for item in research_samples
+            ),
+            "source_inventory_omitted": max(0, len(source_rows) - 100),
+            "claims_omitted": max(0, len(claim_rows) - 40),
+            "claims_truncated": sum(
+                len(str(item.get("statement", ""))) > 400
+                or len(str(item.get("reasoning", ""))) > 350
+                or len(str(item.get("status", ""))) > 80
+                or len(item.get("evidence_refs", [])) > 15
+                for item in claim_rows[:40]
+            ),
+            "validation_warnings_omitted": max(0, len(warnings) - 20),
+            "author_review_warnings_omitted": max(0, len(review_warnings) - 20),
+        },
         "pdf": _pdf_excerpts(pdf),
         "saved_research_excerpts": research_samples,
         "saved_sources_total": len(source_rows),
@@ -289,7 +381,21 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
         "saved_research_source_inventory": [
-            {"id": str(item.get("id", ""))[:100], "kind": str(item.get("kind", ""))[:80]}
+            {
+                "id": str(item.get("id", ""))[
+                    : 120 if isinstance(item.get("source_material_scope"), dict) else 100
+                ],
+                "kind": str(item.get("kind", ""))[:80],
+                **(
+                    {
+                        "source_material_disposition": item["source_material_scope"].get(
+                            "disposition"
+                        )
+                    }
+                    if isinstance(item.get("source_material_scope"), dict)
+                    else {}
+                ),
+            }
             for item in (sources or [])[:100]
             if isinstance(item, dict)
         ],
@@ -316,6 +422,82 @@ concrete explanations identifying weaknesses and strengths, and no invented obse
 Scores reflect what is substantiated, not the ambition of the topic."""
 
 
+def _project_context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
+    packet = _context(record, pdf)
+    packet["commissioned_intent"] = paper_acceptance.commissioned_intent(record)
+    packet["snapshot_sha256"] = record.get("snapshot_sha256")
+    draft = record.get("draft")
+    if isinstance(draft, dict):
+        # Author mappings are not independent acceptance evidence.
+        packet["author_intent_mapping_present"] = bool(draft.get("intent_coverage"))
+    # Predecessor integration must supply the canonical frozen guide through
+    # its validated instruction contract, never a second resource/loader.
+    snapshot = record.get("snapshot")
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    generation = record.get("generation")
+    generation = generation if isinstance(generation, dict) else {}
+    packet["guidance_status"] = "not_recorded"
+    packet["canonical_guide_compliance"] = "unverified"
+    if "editorial_guide" in snapshot:
+        guide = _validated_guide(snapshot)
+        packet["guidance_status"] = "delivered"
+        packet["editorial_guide_lineage"] = {
+            "version": guide["version"],
+            "sha256": guide["sha256"],
+        }
+    packet["domain_guidance_delivery"] = {
+        "publication": paper_writing_sources.publication_delivery(generation),
+        "research_methodology": paper_writing_sources.frozen_research_guidance(snapshot),
+    }
+    compilation = generation.get("publication_compilation", {})
+    sources = generation.get("writing_sources", [])
+    packet["paper_writing_methodology"] = publication_reference_compiler.guidance(
+        compilation if isinstance(compilation, dict) else {},
+        sources if isinstance(sources, list) else [],
+    )
+    limits = packet.setdefault("initial_sampling_limits", {})
+    pdf_context = packet.get("pdf")
+    if isinstance(pdf_context, dict):
+        limits["geometry_warnings_omitted"] = pdf_context.get("geometry_warnings_omitted", 0)
+    for key in ("publication_requirement_reconciliation", "editorial_overlap_warnings"):
+        rows = record.get(key)
+        if isinstance(rows, list):
+            packet[key] = rows[:20]
+            limits[key + "_omitted"] = max(0, len(rows) - 20)
+    return paper_acceptance.fit_packet(packet)
+
+
+def _validated_guide(snapshot: dict[str, Any]) -> dict[str, str]:
+    # Canonical contract belongs to Orange; legacy snapshots have no guide.
+    from importlib import import_module
+
+    try:
+        guide_module = import_module("sigma.editorial_guide")
+    except ModuleNotFoundError as exc:
+        raise ProjectError("Frozen Editorial Guide validation is unavailable.") from exc
+    return guide_module.validate(snapshot["editorial_guide"])
+
+
+def _project_instructions(record: dict[str, Any]) -> str:
+    snapshot = record.get("snapshot")
+    instructions = (
+        INSTRUCTIONS
+        + "\n\n"
+        + paper_acceptance.INSTRUCTIONS
+        + "\n\n"
+        + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
+        + "\n\nFor supplied Source Material, distinguish historical_only, "
+        "prior_read_matches_selection and current_unread. Historical evidence may support "
+        "recorded findings; it is not a current selection or fresh read. An unread pointer "
+        "or preview is not a research-role read. Check exact version references."
+    )
+    if isinstance(snapshot, dict) and "editorial_guide" in snapshot:
+        from importlib import import_module
+
+        instructions += import_module("sigma.editorial_guide").instructions(snapshot)
+    return instructions
+
+
 def _make_score(judgment: PaperJudgment, sha: str) -> dict[str, Any]:
     categories: dict[str, dict[str, Any]] = {}
     weighted_sum = 0
@@ -332,12 +514,31 @@ def _make_score(judgment: PaperJudgment, sha: str) -> dict[str, Any]:
         weighted_sum += value.earned * weight
     score = {
         "rubric_id": RUBRIC_ID,
-        "rubric_version": RUBRIC_VERSION,
+        "rubric_version": LEGACY_RUBRIC_VERSION,
         "pdf_sha256": sha,
         "categories": categories,
         "total": normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values())),
         "provisional": True,
     }
+    assert validate_score(score, sha) is not None
+    return score
+
+
+def _make_project_score(
+    judgment: ProjectPaperJudgment, sha: str, packet: dict[str, Any], instructions: str = ""
+) -> dict[str, Any]:
+    score = _make_score(judgment, sha)
+    score["rubric_version"] = RUBRIC_VERSION
+    assessment = paper_acceptance.assessment_result(judgment.reader_assessment, packet)
+    score["editorial_assessment"] = assessment
+    score["evaluation_receipt"] = paper_acceptance.receipt(
+        judgment.reader_assessment, packet, instructions, sha
+    )
+    score["weighted_total"] = score["total"]
+    if assessment["disposition"] == "material_failure":
+        # A known material editorial failure cannot receive the existing
+        # high-quality star (70). The six category scores remain inspectable.
+        score["total"] = min(score["total"], 69)
     assert validate_score(score, sha) is not None
     return score
 
@@ -358,6 +559,9 @@ def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, An
                 "Paper PDF changed while scoring. Retry against the current version."
             )
         record["score"] = score
+        projected = score_projection(record)
+        if projected is None:
+            raise ProjectError("Paper score does not match the immutable assessment provenance")
         payload = papers._stored_paper_record_json(record)
         if len(payload) > papers.MAX_PAPER_BYTES:
             raise ProjectError("Paper score exceeds the record storage limit")
@@ -376,7 +580,7 @@ def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, An
                 os.replace(staged, destination)
             finally:
                 staged.unlink(missing_ok=True)
-        return score
+        return projected
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
@@ -439,7 +643,7 @@ async def score_paper(
         raise ProjectError("Project identity changed; reopen and retry")
     if not record["pdf_available"]:
         raise ProjectError("The saved paper PDF is missing or unsafe")
-    previous = cached_score(record)
+    previous = record.get("score")
     if previous is not None and not force:
         return previous
     memory_guard.require_capacity()
@@ -458,7 +662,7 @@ async def score_paper(
         # dispatching a second paid request.
         if not force:
             latest = papers.get_paper(path, paper_id)
-            current = cached_score(latest)
+            current = latest.get("score")
             if current is not None:
                 return current
         task = _tasks.get(key)
@@ -471,7 +675,7 @@ async def score_paper(
                     latest = papers.get_paper(path, paper_id, include_tex=False)
                     if latest["pdf_sha256"] != sha:
                         raise ProjectError("Paper PDF changed while scoring")
-                    saved = cached_score(latest)
+                    saved = latest.get("score")
                     if saved is not None and not force:
                         logging.getLogger("sigma.lifecycle").info(
                             "paper.score_reused paper_id=%s origin=%s",
@@ -479,7 +683,8 @@ async def score_paper(
                             origin,
                         )
                         return saved
-                    payload = _context(latest, papers.get_pdf(path, paper_id))
+                    payload = _project_context(latest, papers.get_pdf(path, paper_id))
+                    instructions = _project_instructions(latest)
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.score_evaluation_started paper_id=%s origin=%s",
                         paper_id,
@@ -489,15 +694,17 @@ async def score_paper(
                         payload,
                         auth,
                         config,
-                        instructions=INSTRUCTIONS,
-                        schema_name="sigma_paper_score_v3",
-                        response_model=PaperJudgment,
-                        max_input_bytes=180000,
+                        instructions=instructions,
+                        schema_name="sigma_paper_score_v4",
+                        response_model=ProjectPaperJudgment,
+                        max_input_bytes=paper_acceptance.MAX_SCORE_INPUT_BYTES,
                         project_id=expected_project_id,
                         project_path_value=path,
                     )
-                    judgment = PaperJudgment.model_validate(result)
-                    persisted = _save_score(path, paper_id, _make_score(judgment, sha))
+                    judgment = ProjectPaperJudgment.model_validate(result)
+                    persisted = _save_score(
+                        path, paper_id, _make_project_score(judgment, sha, payload, instructions)
+                    )
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.score_persisted paper_id=%s origin=%s total=%d",
                         paper_id,

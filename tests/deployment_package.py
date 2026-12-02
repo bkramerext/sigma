@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -15,7 +18,43 @@ from sigma.config_secrets import SecretConfigurationError, secret_value
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_editorial_guide_wheel() -> None:
+    """Exercise the actual built distribution, not the editable source tree."""
+    with tempfile.TemporaryDirectory(prefix="sigma-guide-wheel-") as temporary:
+        directory = Path(temporary)
+        subprocess.run(
+            ["uv", "build", "--wheel", "--offline", "--out-dir", str(directory)],
+            cwd=ROOT,
+            check=True,
+            timeout=90,
+        )
+        (wheel,) = directory.glob("*.whl")
+        with zipfile.ZipFile(wheel) as archive:
+            assert "sigma/EDITORIAL_GUIDE.md" in archive.namelist()
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                (
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from sigma import editorial_guide; "
+                    "guide = editorial_guide.frozen_snapshot(); "
+                    "assert sys.argv[1] in editorial_guide.__file__; "
+                    "assert guide['version'] == '1.0'; "
+                    "assert editorial_guide.instructions({'editorial_guide': guide}).endswith("
+                    "guide['markdown'])"
+                ),
+                str(wheel),
+            ],
+            cwd=directory,
+            check=True,
+            timeout=30,
+        )
+
+
 def main() -> None:
+    check_editorial_guide_wheel()
     backend = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     frontend = (ROOT / "deploy/frontend.Dockerfile").read_text(encoding="utf-8")
     compose = (ROOT / "deploy/compose.yaml").read_text(encoding="utf-8")
