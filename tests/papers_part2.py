@@ -26,6 +26,10 @@ from sigma.api import app
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError, initialize_project, inspect_project, read_project_artifact
 
+# The split runner globally disables optional compiler admission for ordinary
+# paper scenarios. Retain the actual gate before that offline guard is applied.
+_NATIVE_PUBLICATION_HEADROOM = papers._publication_compiler_has_writing_headroom
+
 if __package__:
     from .papers_part1 import draft, fast_package, mock_pdf_inspection
 else:
@@ -3253,7 +3257,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             url = f"https://example.org/editorial/{index}/" + "a" * 400
             prefix = f"Editorial convention {index}: "
             escaped = 'é"\\'
-            excerpt = (prefix + escaped * 3_500)[:paper_writing_sources.MAX_EXCERPT_CHARS]
+            excerpt = (prefix + escaped * 3_500)[: paper_writing_sources.MAX_EXCERPT_CHARS]
             sha = hashlib.sha256(excerpt.encode()).hexdigest()
             writing_sources.append(
                 {
@@ -3287,7 +3291,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     },
                 }
             )
-        methodology = {"sources": method_rows}
+        methodology: dict[str, Any] = {"sources": method_rows}
         methodology["sha256"] = research_method_sources.methodology_digest(methodology)
         session["research_method_sources"] = methodology
         guidance_state = {
@@ -3482,10 +3486,14 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                         )
                         assert boundary_calls == 2
                         active_project = project
-                    assert 210_000 <= max(
-                        stage_sizes["sigma_long_paper_plan"],
-                        stage_sizes["sigma_long_paper_section"],
-                    ) <= 220_000
+                    assert (
+                        210_000
+                        <= max(
+                            stage_sizes["sigma_long_paper_plan"],
+                            stage_sizes["sigma_long_paper_section"],
+                        )
+                        <= 220_000
+                    )
                 # Real authoring preflight: valid character counts can still
                 # exceed the stage byte cap. No HTTP request or counter change.
                 oversized = copy.deepcopy(package)
@@ -3543,6 +3551,11 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         }
         actual_reservation = papers.cloud_research.standalone_call_reservation
         with (
+            patch.object(
+                papers,
+                "_publication_compiler_has_writing_headroom",
+                new=_NATIVE_PUBLICATION_HEADROOM,
+            ),
             patch.object(papers.cloud_research, "billing_enabled", return_value=True),
             patch.object(papers.cloud_research, "snapshot", return_value=funding),
             patch.object(papers.cloud_research, "_admin_has_unlimited_spend", return_value=False),

@@ -241,9 +241,7 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
         return (
             anchor.page in available_pages
             and bool(anchor.excerpt.strip())
-            and available_pages[anchor.page]["text"].startswith(
-                anchor.excerpt, anchor.start_offset
-            )
+            and available_pages[anchor.page]["text"].startswith(anchor.excerpt, anchor.start_offset)
         )
 
     for question in judgment.questions:
@@ -296,16 +294,20 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
         if not all(anchor_valid(anchor) for anchor in check.anchors):
             checks[field]["anchors"] = []
             warnings.append(f"{field}: an invalid optional anchor was discarded.")
-        if check.status == "unmet" and check.material and (
-            pdf_incomplete
-            or not check.anchors
-            or not all(
-                anchor.page in available_pages
-                and bool(anchor.excerpt.strip())
-                and available_pages[anchor.page]["text"].startswith(
-                    anchor.excerpt, anchor.start_offset
+        if (
+            check.status == "unmet"
+            and check.material
+            and (
+                pdf_incomplete
+                or not check.anchors
+                or not all(
+                    anchor.page in available_pages
+                    and bool(anchor.excerpt.strip())
+                    and available_pages[anchor.page]["text"].startswith(
+                        anchor.excerpt, anchor.start_offset
+                    )
+                    for anchor in check.anchors
                 )
-                for anchor in check.anchors
             )
         ):
             checks[field]["status"] = "unverified"
@@ -424,9 +426,7 @@ def receipt(
         )
         if key in packet
     }
-    facts["saved_research_evidence_sampled"] = bool(
-        packet.get("saved_research_evidence_sampled")
-    )
+    facts["saved_research_evidence_sampled"] = bool(packet.get("saved_research_evidence_sampled"))
     payload = _canonical(
         {
             "facts": facts,
@@ -479,9 +479,11 @@ def validate_receipt(
         if record is not None:
             if facts.get("snapshot_sha256") != record.get("snapshot_sha256"):
                 return False
-            if isinstance(record.get("snapshot"), Mapping):
-                if facts.get("commissioned_intent") != commissioned_intent(record):
-                    return False
+            if (
+                isinstance(record.get("snapshot"), Mapping)
+                and facts.get("commissioned_intent") != commissioned_intent(record)
+            ):
+                return False
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return False
     return True

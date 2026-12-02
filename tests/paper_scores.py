@@ -553,8 +553,7 @@ def _fixture_pdf(lines: list[str], extra_pages: list[list[str]] | None = None) -
     pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
     pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
     pdf += (
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-        f"startxref\n{xref}\n%%EOF\n"
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
     ).encode()
     return pdf
 
@@ -667,9 +666,10 @@ def test_native_reader_disposition_and_transfer() -> None:
             assert imported["score"] is None
             archived = papers._read_one(str(destination), paper_id)["score"]
             assert "evaluation_receipt" not in score
-            assert archived["evaluation_receipt"] == papers._read_one(
-                str(path), paper_id
-            )["score"]["evaluation_receipt"]
+            assert (
+                archived["evaluation_receipt"]
+                == papers._read_one(str(path), paper_id)["score"]["evaluation_receipt"]
+            )
             assert imported["score_status"] == "stale"
             assert papers.get_pdf(str(destination), paper_id) == pdf
             if kind == "physics":
@@ -831,7 +831,8 @@ def test_multipage_sampling_and_explicit_gap() -> None:
     assert packet["pdf"]["additional_pages_omitted"] == 5
     assert "Method A is measured" in packet["pdf"]["pages"][0]["text"]
     result = project_judgment(
-        status="explicit_gap", anchor="durability remains unknown.",
+        status="explicit_gap",
+        anchor="durability remains unknown.",
         anchor_offset=packet["pdf"]["pages"][0]["text"].index("durability remains unknown."),
     ).reader_assessment
     assessment = paper_acceptance.assessment_result(result, packet)
@@ -851,7 +852,9 @@ def test_multipage_sampling_and_explicit_gap() -> None:
     assert scoped["editorial_assessment"]["coverage"]["rendered_text"] == "incomplete"
     insufficient = result.model_copy(deep=True)
     insufficient.material_coverage = "insufficient"
-    assert paper_acceptance.assessment_result(insufficient, packet)["coverage_status"] == "unverified"
+    assert (
+        paper_acceptance.assessment_result(insufficient, packet)["coverage_status"] == "unverified"
+    )
     packet["initial_sampling_limits"]["publication_requirement_reconciliation_omitted"] = 1
     assert paper_acceptance.assessment_result(result, packet)["coverage_status"] == "unverified"
     evasive = result.model_copy(deep=True)
@@ -897,13 +900,13 @@ def test_retained_scientific_samples_after_budget_trim() -> None:
     empty_size = len(papers._json(empty))
     for allowance, expected in ((1800, True), (250, False)):
         packet = copy.deepcopy(original)
-        with patch.object(
-            paper_acceptance, "MAX_SCORE_INPUT_BYTES", empty_size + allowance
-        ):
+        with patch.object(paper_acceptance, "MAX_SCORE_INPUT_BYTES", empty_size + allowance):
             paper_acceptance.fit_packet(packet)
         assert packet["evaluation_budget_omissions"]["saved_research_excerpts"] > 0
         assert packet["saved_research_evidence_sampled"] is expected
-        assert paper_acceptance.has_scientific_samples(packet["saved_research_excerpts"]) is expected
+        assert (
+            paper_acceptance.has_scientific_samples(packet["saved_research_excerpts"]) is expected
+        )
         score = paper_scores._make_project_score(result, record["pdf_sha256"], packet)
         assert paper_scores.quality_eligible(score) is expected
         assert score["editorial_assessment"]["coverage"]["research_evidence"] == "incomplete"
@@ -930,7 +933,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "combined.sigma"
             problem = "Compare two methods."
-            view = initialize_project(path, "Method comparison", problem, research_mode="engineering")
+            view = initialize_project(
+                path, "Method comparison", problem, research_mode="engineering"
+            )
             package, _ = papers._snapshot(str(path))
             guide = editorial_guide.frozen_snapshot()
             assert package["editorial_guide"] == guide
@@ -953,7 +958,7 @@ def test_combined_writer_archive_and_reader_score() -> None:
                         },
                     }
                 )
-            methodology = {"sources": method_rows}
+            methodology: dict[str, Any] = {"sources": method_rows}
             methodology["sha256"] = research_method_sources.methodology_digest(methodology)
             session_id = "session:reader-fixture"
             package["sources"].append(
@@ -1003,7 +1008,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 update={
                     "sections": [
                         authored.sections[0].model_copy(
-                            update={"paragraphs": ["Method A is measured; durability remains unknown."]}
+                            update={
+                                "paragraphs": ["Method A is measured; durability remains unknown."]
+                            }
                         ),
                         *authored.sections[1:],
                     ],
@@ -1040,9 +1047,12 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 nonlocal author_calls
                 author_calls += 1
                 assert editorial_guide.instructions(value).endswith(guide["markdown"])
-                assert value["domain_guidance_delivery"]["publication"]["selection_status_counts"][
-                    "access_denied"
-                ] == 3
+                assert (
+                    value["domain_guidance_delivery"]["publication"]["selection_status_counts"][
+                        "access_denied"
+                    ]
+                    == 3
+                )
                 return authored, config["model"]
 
             async def proofread(tex, *_args, **_kwargs):
@@ -1061,7 +1071,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 score_calls += 1
                 assert kwargs["instructions"].endswith(guide["markdown"])
                 packet = json.loads(
-                    papers._provider_input_text(value, kwargs["schema_name"], kwargs["max_input_bytes"])
+                    papers._provider_input_text(
+                        value, kwargs["schema_name"], kwargs["max_input_bytes"]
+                    )
                 )
                 assert packet["guidance_status"] == "delivered"
                 assert packet["editorial_guide_lineage"]["sha256"] == guide["sha256"]
@@ -1070,8 +1082,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 domain = packet["domain_guidance_delivery"]
                 assert domain["publication"]["selection_status_counts"]["access_denied"] == 3
                 assert domain["publication"]["snapshot_omitted_count"] == 1
-                assert domain["publication"]["selected_source_lineage"][0]["excerpt_sha256"] == (
-                    writing_sources[0]["sha256"]
+                assert (
+                    domain["publication"]["selected_source_lineage"][0]["excerpt_sha256"]
+                    == (writing_sources[0]["sha256"])
                 )
                 assert domain["research_methodology"]["status"] == "bounded_excerpts"
                 assert domain["research_methodology"]["eligible_excerpts_omitted"] > 0
@@ -1090,7 +1103,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
                 patch("sigma.proposals.configuration", new=AsyncMock(return_value=config)),
                 patch.object(paper_writing_sources, "select", new=select),
-                patch.object(papers, "_publication_compiler_has_writing_headroom", return_value=False),
+                patch.object(
+                    papers, "_publication_compiler_has_writing_headroom", return_value=False
+                ),
                 patch.object(papers, "_provider", new=author),
                 patch.object(papers, "_provider_structured", new=dispatch),
                 patch.object(papers, "_proofread_tex", new=proofread),
@@ -1104,7 +1119,9 @@ def test_combined_writer_archive_and_reader_score() -> None:
                 assert record["snapshot"]["editorial_guide"] == guide
                 assert record["generation"]["writing_source_diagnostics"] == audit
                 assert record["generation"]["publication_compilation"]["status"] == "fallback"
-                score = await paper_scores.score_paper(str(path), paper_id, "fixture", view.project.id)
+                score = await paper_scores.score_paper(
+                    str(path), paper_id, "fixture", view.project.id
+                )
                 assert author_calls == score_calls == 1
                 assert paper_scores.quality_eligible(score)
                 assert score["editorial_assessment"]["disposition"] == "useful_partial"
