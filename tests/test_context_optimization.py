@@ -78,6 +78,24 @@ class ContextOptimizationTests(unittest.TestCase):
         self.assertIsNone(result.measurement.saved_tokens)
         self.assertEqual(result.measurement.status, "applied")
 
+    def test_snapshot_and_preferences_are_strict(self):
+        config = OptimizationConfig.from_preferences({"compact_json": True})
+        self.assertEqual(OptimizationConfig.from_snapshot(config.snapshot()), config)
+        self.assertEqual(OptimizationConfig.from_preferences({}), OptimizationConfig())
+        for invalid in ({"compact_json": 1}, {"unknown": True}, None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                OptimizationConfig.from_preferences(invalid)
+        for invalid in ({"version": True, "compact_json": True}, {"version": 2}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                OptimizationConfig.from_snapshot(invalid)
+
+    def test_unexpected_encoder_failure_preserves_original(self):
+        original = '{ "x": 1 }'
+        with patch.object(compact_json, "encode", side_effect=RuntimeError("injected")):
+            result = prepare_context(original, OptimizationConfig(compact_json=True))
+        self.assertEqual(result.text, original)
+        self.assertEqual(result.measurement.status, "fallback")
+
     def test_rejects_nonboolean_config(self):
         with self.assertRaises(ValueError):
             OptimizationConfig(compact_json=1)  # type: ignore[arg-type]

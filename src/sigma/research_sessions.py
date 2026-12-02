@@ -4962,6 +4962,7 @@ def _role_request_payload(
     context: dict[str, Any],
     *,
     enforce_limit: bool = True,
+    optimization_measurement: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the exact non-header request body used by a single agent call."""
     # Snapshot, not live preferences: a resumed session or retry must reuse
@@ -5073,6 +5074,35 @@ def _role_request_payload(
             f"(including instructions and schema); limit {limit:,}. "
             "No provider call was made; saved research is preserved."
         )
+    # Preserve the canonical context policy and its byte guards. In particular,
+    # the unbounded construction used by context compaction measures the same
+    # baseline as before; a new encoder must not silently admit more evidence.
+    if enforce_limit and "context_optimization_config" in record:
+        from sigma.context_optimization import OptimizationConfig, prepare_context
+
+        try:
+            optimization = OptimizationConfig.from_snapshot(record["context_optimization_config"])
+        except ValueError as exc:
+            raise ProjectError("Invalid frozen context optimization configuration") from exc
+        if optimization.compact_json:
+            if rq_bounded_admission.KEY in record:
+                raise ProjectError("Context optimization is not enabled for bounded research arms")
+            prepared = prepare_context(input_text, optimization)
+            if record.get("mode") == "chatgpt":
+                payload["input"] = [{"role": "user", "content": prepared.text}]
+            else:
+                payload["input"] = prepared.text
+            if optimization_measurement is not None:
+                optimization_measurement.update(
+                    {
+                        "version": 1,
+                        "config": optimization.snapshot(),
+                        "scope": "context_text",
+                        **prepared.measurement.as_metadata(),
+                        "baseline_request_bytes": body_bytes,
+                        "final_request_bytes": len(_serialized_role_request(payload)),
+                    }
+                )
     return payload
 
 
@@ -5094,7 +5124,10 @@ def _serialized_role_request(payload: dict[str, Any]) -> bytes:
 def _role_input_audit(
     record: dict[str, Any], role: str, context: dict[str, Any], credential_token: str | None
 ) -> dict[str, Any]:
-    payload = _role_request_payload(record, role, context)
+    optimization_measurement: dict[str, Any] = {}
+    payload = _role_request_payload(
+        record, role, context, optimization_measurement=optimization_measurement
+    )
     _assert_safe_role_request(payload, credential_token)
     encoded = _serialized_role_request(payload)
     return {
@@ -5106,6 +5139,7 @@ def _role_input_audit(
         "request_body_sha256": hashlib.sha256(encoded).hexdigest(),
         "request_body_bytes": len(encoded),
         "request_body_byte_limit": _agent_wire_guard_bytes(record),
+        **({"context_optimization": optimization_measurement} if optimization_measurement else {}),
         **(
             {
                 "context_retrieval_outcomes": [
@@ -5640,6 +5674,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         "targeted_context_version",
         "adaptive_schedule_version",
         "verification_dependency_version",
+        "context_optimization_config",
     ):
         if previous.get(field) != updated.get(field):
             raise ProjectError("Research iteration policy configuration cannot change")
@@ -8886,8 +8921,18 @@ async def start_session(
                 frozen_session_settings[session_supervisor.STEERING_KEY] = (
                     session_supervisor.STEERING_V2
                 )
+            optimization_snapshot: dict[str, Any] = {}
+            if arm_marker is None:
+                from sigma import global_research_settings
+                from sigma.context_optimization import OptimizationConfig
+
+                preferences = global_research_settings.load_config()["context_optimization"]
+                optimization = OptimizationConfig.from_preferences(preferences)
+                if optimization.compact_json:
+                    optimization_snapshot = {"context_optimization_config": optimization.snapshot()}
             record = {
                 "schema_version": 1,
+                **optimization_snapshot,
                 **(
                     {"session_settings": frozen_session_settings}
                     if session_settings is not None

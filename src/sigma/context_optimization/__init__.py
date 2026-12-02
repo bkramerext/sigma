@@ -1,13 +1,14 @@
 """Provider-free context optimization and candidate evaluation.
 
-This first increment has no live request integration. Metrics describe the
-context string, not provider billing or the entire request envelope.
+Metrics describe the context string, not provider billing or the entire
+request envelope. The engine owns reservation and dispatch.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 from time import perf_counter
 
 from sigma.context_optimization import compact_json
@@ -20,6 +21,29 @@ class OptimizationConfig:
     def __post_init__(self) -> None:
         if type(self.compact_json) is not bool:
             raise ValueError("compact_json must be a boolean")
+
+    @classmethod
+    def from_preferences(cls, value: Any) -> OptimizationConfig:
+        if not isinstance(value, dict) or set(value) - {"compact_json"}:
+            raise ValueError("Invalid context optimization preferences")
+        return cls(compact_json=value.get("compact_json", False))
+
+    def preferences(self) -> dict[str, bool]:
+        return {"compact_json": self.compact_json}
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"version": 1, **self.preferences()}
+
+    @classmethod
+    def from_snapshot(cls, value: Any) -> OptimizationConfig:
+        if (
+            not isinstance(value, dict)
+            or set(value) != {"version", "compact_json"}
+            or type(value["version"]) is not int
+            or value["version"] != 1
+        ):
+            raise ValueError("Invalid frozen context optimization configuration")
+        return cls(compact_json=value["compact_json"])
 
 
 @dataclass(frozen=True)
@@ -37,6 +61,9 @@ class Measurement:
     tokenizer: str | None
     elapsed_seconds: float
     status: str
+
+    def as_metadata(self) -> dict[str, Any]:
+        return {**asdict(self), "saved_tokens": self.saved_tokens}
 
     @property
     def saved_tokens(self) -> int | None:
@@ -77,7 +104,7 @@ def prepare_context(
         try:
             text = compact_json.encode(original)
             status = "applied" if text != original else "unchanged"
-        except (ValueError, TypeError, RecursionError):
+        except Exception:
             status = "fallback"
         elapsed = perf_counter() - start
     baseline = _measure_tokens(tokenizer, original)

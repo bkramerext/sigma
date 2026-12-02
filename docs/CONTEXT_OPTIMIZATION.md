@@ -39,3 +39,22 @@ Freeze settings at session creation and carry the same prepared wire through
 reservation, validation, logging and dispatch. Do not introduce hidden HTTP
 compression. Runtime losslessness is a hard gate; empirical model quality and
 research capacity will be evaluated on a Pareto frontier as directed by #1109.
+
+## Increment 2 — compact JSON research integration
+
+The experimental Compact JSON checkbox is available in User Settings → Model.
+Per-user preferences are validated by the existing settings API and frozen in
+new ordinary research sessions as `context_optimization_config` (version 1).
+Legacy/all-off sessions and bounded experiment arms retain their original wire.
+The canonical context guard remains unchanged; only the final role input text
+is compacted. The same deterministic preparation occurs during exact-wire
+reservation/audit/dispatch. The existing saved audit records baseline and final
+context/request bytes and status; these are **prepared-request** metrics, not
+proof of dispatch. Token estimates remain null until a compatible tokenizer is
+available. No session aggregation or UI savings line is claimed yet.
+
+TOON remains an evaluation candidate, not an installed dependency or a selectable
+live encoder. The official Python implementation is documented at
+https://toon-format.readthedocs.io/en/stable/ and exposes dumps/loads. A mixed
+representation requires auditing all consumers of the exact JSON input before
+live use. Compact JSON retains JSON parsing compatibility.

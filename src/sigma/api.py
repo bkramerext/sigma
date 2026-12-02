@@ -1699,6 +1699,7 @@ class GlobalResearchSettingsRequest(BaseModel):
     ai_model: str | None = Field(default=None, min_length=1, max_length=128)
     reasoning_effort: str | None = Field(default=None, min_length=1, max_length=40)
     show_advanced_outcome_details: bool | None = None
+    context_optimization: dict[str, bool] | None = None
 
 
 @app.get("/api/user-preferences/research-settings")
