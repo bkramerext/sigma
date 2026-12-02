@@ -6169,7 +6169,8 @@ def _frozen_boundary_ledger(package: dict[str, Any]) -> dict[str, Any]:
             sessions.append(data)
         elif source["kind"] == "artifact" and isinstance(data.get("id"), str):
             artifact = dict(data)
-            artifact.setdefault("session_id", source["id"].split(":")[1])
+            locator = source["id"].split(":", 2)
+            artifact.setdefault("session_id", locator[1] if len(locator) == 3 else None)
             artifact.setdefault("project_id", package.get("project_id"))
             artifacts.append(artifact)
     return research_sessions.obligation_ledger_view(
@@ -6249,8 +6250,11 @@ def _reader_research_boundaries(draft: PaperDraft, package: dict[str, Any]) -> l
         data = source_data.get(ref, {})
         data = data if isinstance(data, dict) else {}
         artifact_id = data.get("id")
-        retracted = bool(data.get("retracted_by_artifact_ids")) or (
-            data.get("coordinator_decision") == "stop_retracted_claim"
+        skeptic = data.get("skeptic_output")
+        retracted = (
+            bool(data.get("retracted_by_artifact_ids"))
+            or data.get("coordinator_decision") == "stop_retracted_claim"
+            or (isinstance(skeptic, dict) and skeptic.get("stop_reason") == "claim_retracted")
         )
         for text in values:
             if not isinstance(text, str):
@@ -6270,7 +6274,8 @@ def _reader_research_boundaries(draft: PaperDraft, package: dict[str, Any]) -> l
                 continue
             known.add(identity)
             if (
-                state in obligation_lifecycle.CLOSED_STATES
+                key in obligation_keys
+                and state in obligation_lifecycle.CLOSED_STATES
                 and row.get("justification_status") == "accepted_exact_wire"
             ):
                 # The authoritative projection has an accepted, scoped closure.
@@ -6287,7 +6292,11 @@ def _reader_research_boundaries(draft: PaperDraft, package: dict[str, Any]) -> l
                 qualifier = "recorded as objective-blocking" if rank == 0 else "recorded as open"
                 if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
                     qualifier = "reported closure lacks accepted verification"
+                scope = row.get("scope_assumptions", [])
+                scope_text = "; ".join(scope) if isinstance(scope, list) else ""
                 sentence = f"{label}: {qualifier}. {normalized}"
+                if scope_text:
+                    sentence += f" Recorded assumptions: {scope_text}."
             elif key in finding_keys:
                 rank = 2 if ref in cited else 3
                 sentence = (
@@ -6303,8 +6312,8 @@ def _reader_research_boundaries(draft: PaperDraft, package: dict[str, Any]) -> l
     # Explicit objective blockers outrank generic or historical caveats,
     # independently of source order. Within a rank, prefer later saved entries.
     omitted = excluded
-    for _, _, normalized, sentence in sorted(ranked):
-        if len(boundaries) >= 24 or len(normalized) > 1200:
+    for _, _, _, sentence in sorted(ranked):
+        if len(boundaries) >= 24 or len(sentence) > 1400:
             omitted += 1
             continue
         boundaries.append(sentence)

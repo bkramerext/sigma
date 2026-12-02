@@ -5168,6 +5168,17 @@ def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -
     assert any(old in item and "lacks accepted verification" in item for item in unverified)
     tex = papers._tex(draft(), [], "a" * 64, reader_research_boundaries=boundaries)
     assert critical in tex and negative in tex and old not in tex
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics)
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds
+        document = pypdfium2.PdfDocument(pdf)
+        extracted = " ".join(
+            " ".join(page.get_textpage().get_text_range().split()) for page in document
+        )
+        assert critical in extracted and negative in extracted and old not in extracted
 
 
 def test_review_fallback_question_and_tex_safety() -> None:
