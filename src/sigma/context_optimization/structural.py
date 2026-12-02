@@ -66,6 +66,30 @@ def _nodes(value: Any) -> list[Any]:
     return nodes
 
 
+def check_limits(data: Any) -> None:
+    """Bound a decoded tree before allocating its complete JSON serialization."""
+    size = 0
+    count = 0
+
+    @lru_cache(maxsize=2048)
+    def text_bytes(value: str) -> int:
+        return len(compact(value).encode("utf-8"))
+
+    for node in walk(data):
+        count += 1
+        if isinstance(node, dict):
+            size += 2 + max(0, len(node) - 1)
+            size += sum(text_bytes(key) + 1 for key in node)
+        elif isinstance(node, list):
+            size += 2 + max(0, len(node) - 1)
+        elif isinstance(node, str):
+            size += text_bytes(node)
+        else:
+            size += len(compact(node).encode("utf-8"))
+        if count > MAX_NODES or size > MAX_INPUT_BYTES:
+            raise ValueError("Structural expansion limit")
+
+
 def _marker(nodes: list[Any], prefix: str) -> str:
     keys = {key for node in nodes if isinstance(node, dict) for key in node}
     while prefix in keys:
@@ -288,6 +312,7 @@ def encode(original: str, count: Callable[[str], int]) -> str:
         return result
 
     best = original
+    original_bytes = len(original.encode("utf-8"))
     best_count = measure(original)
     states: dict[tuple[str, ...], tuple[Any, tuple[str, ...]]] = {(): (obj, ())}
     for arm in ARMS:
@@ -305,7 +330,7 @@ def encode(original: str, count: Callable[[str], int]) -> str:
                 })
                 compact_json.verify_equivalent(original, compact(decode(parse(candidate))))
                 size = measure(candidate)
-                if size < best_count:
+                if size < best_count and len(candidate.encode("utf-8")) <= original_bytes:
                     best, best_count = candidate, size
             states[arm] = (data, layers)
         except (ValueError, TypeError, OverflowError, RecursionError):
