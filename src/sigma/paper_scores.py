@@ -19,11 +19,12 @@ from typing import Any, TypedDict
 import pypdfium2
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import memory_guard
+from sigma import memory_guard, paper_acceptance
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 
 RUBRIC_ID = "sigma-paper-quality"
-RUBRIC_VERSION = 3
+RUBRIC_VERSION = 4
+LEGACY_RUBRIC_VERSION = 3
 # Integer percentage weights avoid floating-point rounding of weighted totals.
 # Displayed weights are WEIGHTS[key] / 100 and sum to exactly 1.00.
 WEIGHTS = {
@@ -78,15 +79,25 @@ class PaperJudgment(BaseModel):
     visuals: CategoryJudgment
 
 
+class ProjectPaperJudgment(PaperJudgment):
+    reader_assessment: paper_acceptance.ReaderAssessment
+
+
 def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
     """Reject stale or malformed stored scores, including incorrect totals."""
     if not isinstance(score, dict):
         return None
-    if (score.get("rubric_id"), score.get("rubric_version"), score.get("pdf_sha256")) != (
-        RUBRIC_ID,
-        RUBRIC_VERSION,
-        pdf_sha,
+    version = score.get("rubric_version")
+    if (
+        score.get("rubric_id") != RUBRIC_ID
+        or version not in (LEGACY_RUBRIC_VERSION, RUBRIC_VERSION)
+        or score.get("pdf_sha256") != pdf_sha
     ):
+        return None
+    if version == RUBRIC_VERSION:
+        if not paper_acceptance.valid_assessment(score.get("editorial_assessment")):
+            return None
+    elif "editorial_assessment" in score:
         return None
     rows = score.get("categories")
     if not isinstance(rows, dict) or set(rows) != set(WEIGHTS):
@@ -107,6 +118,10 @@ def validate_score(score: Any, pdf_sha: str) -> dict[str, Any] | None:
             return None
         weighted_sum += earned * weight
     expected_total = normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values()))
+    if version == RUBRIC_VERSION and score["editorial_assessment"]["disposition"] == (
+        "material_failure"
+    ):
+        expected_total = min(expected_total, 69)
     if type(score.get("total")) is not int or score["total"] != expected_total:
         return None
     return score
@@ -316,6 +331,28 @@ concrete explanations identifying weaknesses and strengths, and no invented obse
 Scores reflect what is substantiated, not the ambition of the topic."""
 
 
+def _project_context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
+    packet = _context(record, pdf)
+    packet["commissioned_intent"] = paper_acceptance.commissioned_intent(record)
+    draft = record.get("draft")
+    if isinstance(draft, dict):
+        # Author mappings are not independent acceptance evidence.
+        packet["author_intent_mapping_present"] = bool(draft.get("intent_coverage"))
+    # Predecessor integration must supply the canonical frozen guide through
+    # its validated instruction contract, never a second resource/loader.
+    packet["guidance_status"] = "not_recorded"
+    return paper_acceptance.fit_packet(packet)
+
+
+def _project_instructions(record: dict[str, Any]) -> str:
+    snapshot = record.get("snapshot")
+    if isinstance(snapshot, dict) and "editorial_guide" in snapshot:
+        raise ProjectError(
+            "Frozen guide scoring integration is not installed; reader assessment remains unverified."
+        )
+    return INSTRUCTIONS + "\n\n" + paper_acceptance.INSTRUCTIONS
+
+
 def _make_score(judgment: PaperJudgment, sha: str) -> dict[str, Any]:
     categories: dict[str, dict[str, Any]] = {}
     weighted_sum = 0
@@ -332,12 +369,27 @@ def _make_score(judgment: PaperJudgment, sha: str) -> dict[str, Any]:
         weighted_sum += value.earned * weight
     score = {
         "rubric_id": RUBRIC_ID,
-        "rubric_version": RUBRIC_VERSION,
+        "rubric_version": LEGACY_RUBRIC_VERSION,
         "pdf_sha256": sha,
         "categories": categories,
         "total": normalize_total(weighted_sum, CATEGORY_MAX * sum(WEIGHTS.values())),
         "provisional": True,
     }
+    assert validate_score(score, sha) is not None
+    return score
+
+
+def _make_project_score(
+    judgment: ProjectPaperJudgment, sha: str, packet: dict[str, Any]
+) -> dict[str, Any]:
+    score = _make_score(judgment, sha)
+    score["rubric_version"] = RUBRIC_VERSION
+    assessment = paper_acceptance.assessment_result(judgment.reader_assessment, packet)
+    score["editorial_assessment"] = assessment
+    if assessment["disposition"] == "material_failure":
+        # A known material editorial failure cannot receive the existing
+        # high-quality star (70). The six category scores remain inspectable.
+        score["total"] = min(score["total"], 69)
     assert validate_score(score, sha) is not None
     return score
 
@@ -479,7 +531,8 @@ async def score_paper(
                             origin,
                         )
                         return saved
-                    payload = _context(latest, papers.get_pdf(path, paper_id))
+                    payload = _project_context(latest, papers.get_pdf(path, paper_id))
+                    instructions = _project_instructions(latest)
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.score_evaluation_started paper_id=%s origin=%s",
                         paper_id,
@@ -489,15 +542,17 @@ async def score_paper(
                         payload,
                         auth,
                         config,
-                        instructions=INSTRUCTIONS,
-                        schema_name="sigma_paper_score_v3",
-                        response_model=PaperJudgment,
-                        max_input_bytes=180000,
+                        instructions=instructions,
+                        schema_name="sigma_paper_score_v4",
+                        response_model=ProjectPaperJudgment,
+                        max_input_bytes=paper_acceptance.MAX_SCORE_INPUT_BYTES,
                         project_id=expected_project_id,
                         project_path_value=path,
                     )
-                    judgment = PaperJudgment.model_validate(result)
-                    persisted = _save_score(path, paper_id, _make_score(judgment, sha))
+                    judgment = ProjectPaperJudgment.model_validate(result)
+                    persisted = _save_score(
+                        path, paper_id, _make_project_score(judgment, sha, payload)
+                    )
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.score_persisted paper_id=%s origin=%s total=%d",
                         paper_id,

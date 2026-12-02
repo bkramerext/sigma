@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-from sigma import paper_scores, papers
+from sigma import paper_acceptance, paper_scores, papers
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -35,10 +35,39 @@ def judgment() -> paper_scores.PaperJudgment:
     )
 
 
+def project_judgment(
+    *, status: str = "unverified", check: str = "met", completeness: str = "partial"
+) -> paper_scores.ProjectPaperJudgment:
+    value = judgment().model_dump()
+    assessment: dict[str, Any] = {
+        field: {"status": "met", "explanation": "The rendered material was assessed."}
+        for field in paper_acceptance.CHECK_FIELDS
+    }
+    assessment["material_uncertainty"]["status"] = check
+    assessment["research_completeness"] = completeness
+    assessment["questions"] = (
+        []
+        if status == "unverified"
+        else [
+            {
+                "source_field": "problem",
+                "start_offset": 0,
+                "excerpt": "Compare two methods.",
+                "status": status,
+                "pages": [1],
+                "explanation": "The sampled first page records the reader-facing treatment.",
+            }
+        ]
+    )
+    value["reader_assessment"] = assessment
+    return paper_scores.ProjectPaperJudgment.model_validate(value)
+
+
 def test_scoring_weights_and_normalized_total() -> None:
     sha = "a" * 64
     score = paper_scores._make_score(judgment(), sha)
-    assert paper_scores.RUBRIC_VERSION == 3
+    assert paper_scores.RUBRIC_VERSION == 4
+    assert score["rubric_version"] == paper_scores.LEGACY_RUBRIC_VERSION == 3
     assert sum(paper_scores.WEIGHTS.values()) == 100
     assert all(weight >= 10 for weight in paper_scores.WEIGHTS.values())
     assert [score["categories"][key]["weight"] for key in paper_scores.WEIGHTS] == [
@@ -89,7 +118,7 @@ def test_scoring_weights_and_normalized_total() -> None:
     assert paper_scores.validate_score(invalid, sha) is None
     invalid = copy.deepcopy(score)
     invalid["rubric_version"] += 1
-    assert paper_scores.validate_score(invalid, sha) is None
+    assert paper_scores.validate_score(invalid, sha) is None  # v4 requires reader assessment
     invalid = copy.deepcopy(score)
     del invalid["categories"]["research_rigor"]
     assert paper_scores.validate_score(invalid, sha) is None
@@ -217,7 +246,7 @@ def test_scoring_is_single_flight_and_cache_hit_avoids_provider() -> None:
                 nonlocal calls
                 calls += 1
                 await asyncio.sleep(0.03)
-                return judgment(), "mock"
+                return project_judgment(), "mock"
 
             with (
                 patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
@@ -287,7 +316,7 @@ def test_stale_scoring_request_rechecks_cache_after_authentication_wait() -> Non
             async def provider(*args: object, **kwargs: object):
                 nonlocal calls
                 calls += 1
-                return judgment(), "mock"
+                return project_judgment(), "mock"
 
             save_score = paper_scores._save_score
 
@@ -341,7 +370,7 @@ def _score_in_separate_worker(
             calls.value += 1
         # Force the other process to contend on the same persisted paper.
         await asyncio.sleep(0.35)
-        return judgment(), "mock"
+        return project_judgment(), "mock"
 
     try:
         assert start.wait(timeout=10)
@@ -471,7 +500,94 @@ def test_score_write_preserves_archived_paper_snapshot() -> None:
         assert papers.get_pdf(str(path), paper_id) == b"%PDF-score-archive"
 
 
+def test_native_reader_disposition_and_transfer() -> None:
+    """Real scoring route, immutable saved PDF, mocked existing provider only."""
+    from sigma import project_transfer
+
+    async def exercise(status: str, check: str, expected: str) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "reader.sigma"
+            view = initialize_project(path, "Compare methods", "Compare two methods.")
+            paper_id = "a" * 32
+            snapshot, digest = papers._snapshot(str(path))
+            pdf = (Path(__file__).parent / "fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+            papers._save(
+                str(path),
+                {
+                    "schema_version": 1,
+                    "paper_id": paper_id,
+                    "project_id": view.project.id,
+                    "created_at": "2026-11-01T00:00:00+00:00",
+                    "snapshot_sha256": digest,
+                    "snapshot": snapshot,
+                    "draft": {"title": "Saved comparison"},
+                    "generation": {},
+                    "validation_warnings": [],
+                },
+                pdf,
+            )
+            calls = 0
+
+            async def dispatch(value, _auth, _config, **kwargs):
+                nonlocal calls
+                calls += 1
+                packet = json.loads(
+                    papers._provider_input_text(value, kwargs["schema_name"], kwargs["max_input_bytes"])
+                )
+                assert packet["commissioned_intent"]["problem"] == "Compare two methods."
+                assert packet["guidance_status"] == "not_recorded"
+                assert packet["pdf"]["pages"][0]["page"] == 1
+                assert paper_acceptance.INSTRUCTIONS in kwargs["instructions"]
+                assert kwargs["schema_name"] == "sigma_paper_score_v4"
+                return project_judgment(status=status, check=check), "mock"
+
+            auth = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+            with (
+                patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
+                patch(
+                    "sigma.proposals.configuration",
+                    new=AsyncMock(
+                        return_value={
+                            "available": True,
+                            "model": "fixture",
+                            "reasoning_effort": "medium",
+                        }
+                    ),
+                ),
+                patch.object(papers, "_provider_structured", new=dispatch),
+            ):
+                score = await paper_scores.score_paper(
+                    str(path), paper_id, "fixture", view.project.id
+                )
+                assert score["editorial_assessment"]["disposition"] == expected
+                assert score["editorial_assessment"]["research_completeness"] == "partial"
+                assert score["total"] == (69 if expected == "material_failure" else 76)
+                assert calls == 1
+                again = await paper_scores.score_paper(
+                    str(path), paper_id, "fixture", view.project.id
+                )
+                assert again == score and calls == 1
+            assert papers.get_pdf(str(path), paper_id) == pdf
+            exported = json.loads(project_transfer.export_project(path))
+            destination = Path(directory) / "imported.sigma"
+            project_transfer.import_project(exported, destination)
+            imported = papers.get_paper(str(destination), paper_id)
+            assert imported["score"] == score
+            assert papers.get_pdf(str(destination), paper_id) == pdf
+
+    for case in (
+        ("evasive", "met", "material_failure"),
+        ("partial", "met", "useful_partial"),
+        ("unsupported", "met", "material_failure"),
+        ("direct", "unmet", "material_failure"),
+        ("direct", "met", "useful"),
+        ("unverified", "met", "unverified"),
+    ):
+        asyncio.run(exercise(*case))
+
+
 def main() -> None:
+    test_native_reader_disposition_and_transfer()
     test_scoring_weights_and_normalized_total()
     test_score_bounds_and_best_known_only()
     test_score_persists_per_version_and_deleted_highest_falls_back()
