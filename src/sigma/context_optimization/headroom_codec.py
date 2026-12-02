@@ -5,8 +5,8 @@ provider client, CCR retrieval, ML compressor, or TOIN recording.
 """
 from __future__ import annotations
 
-from collections import defaultdict
 import os
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -63,8 +63,16 @@ def _safe_expand(wire: str, module: Any) -> Any:
     close = header.find("]")
     if close < 2 or not header[1:close].isdigit():
         raise ValueError("Invalid tabular row count")
-    if int(header[1:close]) > structural.MAX_NODES:
-        raise ValueError("Tabular row limit")
+    rows = int(header[1:close])
+    opening = header.find("{", close)
+    ending = header.find("}", opening)
+    if opening != close + 1 or ending < opening:
+        raise ValueError("Invalid tabular schema")
+    columns = header[opening + 1:ending].split(",")
+    if rows > structural.MAX_NODES or rows * len(columns) > structural.MAX_NODES:
+        raise ValueError("Tabular cell limit")
+    if any(column.count(".") > structural.MAX_DEPTH for column in columns):
+        raise ValueError("Tabular field depth limit")
     restored = module.expand_compacted(wire)
     if type(restored) is not list or any(type(row) is not dict for row in restored):
         raise ValueError("Invalid tabular reconstruction")
