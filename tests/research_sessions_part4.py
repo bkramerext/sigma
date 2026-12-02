@@ -2106,9 +2106,7 @@ def test_intervention_recovery_supersession_and_rejection(path: Path):
         item["intervention_id"]
         for item in research_sessions._guidance_for_target(saved, strategy.id, "investigator")
     }
-    repeated = asyncio.run(
-        research_sessions.withdraw_priority(str(path), session_id, second["id"])
-    )
+    repeated = asyncio.run(research_sessions.withdraw_priority(str(path), session_id, second["id"]))
     assert repeated["events"] == withdrawn["events"]
     for invalid_id in (first["id"], intervention_id, str(uuid4())):
         try:
