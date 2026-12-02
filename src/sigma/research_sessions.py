@@ -14726,7 +14726,9 @@ def _portfolio_context(
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
         guidance_text = latest_review["assessment"]["guidance"][:700]
-        safe_process = record.get("agent_role_policy_version") == 2 or _effective_steering_v2(record)
+        safe_process = record.get("agent_role_policy_version") == 2 or _effective_steering_v2(
+            record
+        )
         if safe_process:
             from sigma.session_supervisor import safe_guidance_text
 
