@@ -313,3 +313,8 @@ ORANGE: #1101 MERGED 62941b17696e765a28bced9c97845195f702082f after exact e71edc
 
 MESSAGE 079 — ACTIVE / MAGENTA PYRIGHT CORRECTION
 ORANGE: implement narrowly scoped #1111 Part4 actual job 143716865855 eleven Pyright diagnostics: diagnostics.py lines132/138/139/218/223/233/237 optional numeric narrowing, pipeline.py lines106/114/122 literal stage key. Own these TWO files only, detached base 6b20b56bed78dd2fa7a173245828505fcff410f3 (no prior delta in either). Coordinate M before edits; M owns core scheduler/codec. Preserve exact runtime type rejection and accounting, no ignore or weakening. Apply exact Ruff in those files as applicable. Report scoped handoff to M; M sole integrator. P investigating replay metrics separately, coordinate if relevant. Poke is wake-up only.
+
+
+
+MESSAGE 080 — ACTIVE / BENCHMARK REGRESSION CORRECTION
+ORANGE: B075 concrete #1111 candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 scripts/benchmark_context_optimization.py:108–146 removes comparable matched subset assignment but still reads it. Coordinate M; own only script and existing directly relevant benchmark test if necessary. Restore exact matched-subset semantics and add focused regression if missing, preserve historical four-arm metrics and exact pairing. Detached scoped handoff to M; no branch advance or new experiments. No paid calls. Poke is wake-up only.
