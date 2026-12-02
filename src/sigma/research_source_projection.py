@@ -127,10 +127,14 @@ def _row(session_id: str, source: dict[str, Any], origin: str) -> dict[str, Any]
 
 
 def _source_rows(record: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    from sigma import research_source_versions
+
     stage = record.get("supplied_evidence_compilation")
     mandatory = stage.get("sources") if isinstance(stage, dict) else None
     if not isinstance(mandatory, list):
         mandatory = record.get("uploaded_project_evidence")
+    if research_source_versions.FIELD in record:
+        mandatory = research_source_versions.historical_rows(record)
     optional = record.get("optional_external_evidence")
     return [
         (row, origin)
@@ -147,7 +151,7 @@ def _step_relations(
     passages = context.get("retrieved_source_passages", [])
     if not isinstance(passages, list):
         return {}, set(), set(), False
-    allowed = quality.passage_permissions(context, record=record)
+    allowed = quality.passage_permissions(context, record=record, historical=True)
     by_id = {
         row["id"]: (
             _identifier(row.get("source_id")),
@@ -200,6 +204,8 @@ def source_quality_view(
     sessions: list[dict[str, Any]], unavailable_session_count: int = 0
 ) -> dict[str, Any]:
     """Project-local saved inventory, with explicit unknown and bounded omissions."""
+    from sigma import research_source_versions
+
     rows: list[dict[str, Any]] = []
     unavailable_audits = 0
     omitted_rows = 0
@@ -213,6 +219,9 @@ def source_quality_view(
         originals = _source_rows(record)
         trusted, _ = quality._trusted_sources(record)
         trusted_keys = {_key(source) for source in trusted}
+        versioned = research_source_versions.FIELD in record
+        active_valid = not versioned or research_source_versions.wire_reference(record) is not None
+        partial = partial or not active_valid
         versions = Counter(_key(source) for source, _ in originals)
         retracted = {
             _key(source)[:2]
@@ -234,6 +243,8 @@ def source_quality_view(
                 row["current_use_status"] = "eligible"
             elif source.get("status") == "unavailable" or row["extraction_state"] == "inadequate":
                 row["current_use_status"] = "unavailable"
+            elif versioned and active_valid and origin == "mandatory":
+                row["current_use_status"] = "historical_currently_inactive"
             selected.setdefault(key, []).append(row)
             rows.append(row)
             partial = partial or row["extraction_state"] == "unknown" or not all(key)
@@ -306,7 +317,9 @@ def source_quality_view(
             for row in group:
                 # If the current frozen version is retracted or conflicting we
                 # cannot reconstruct its as-of permissions from present state.
-                if not verified or row["current_use_status"] != "eligible":
+                if not verified or row["current_use_status"] not in (
+                    "eligible", "historical_currently_inactive"
+                ):
                     continue
                 ids = sorted(supplied.get(key, set()))
                 chosen = set(ids[:MAX_IDS])

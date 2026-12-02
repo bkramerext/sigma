@@ -11,6 +11,7 @@ from typing import Any
 
 from sigma import research_source_projection as projection
 from sigma import research_source_quality as quality
+from sigma import research_source_versions as versions
 
 
 def _sha(value: str) -> str:
@@ -156,5 +157,64 @@ def test_source_quality_view() -> None:
     print("PASS passive exact saved source-quality projection, corruption and omissions")
 
 
+def test_versioned_source_permissions() -> None:
+    source_id = "uploaded-link:" + "a" * 32
+    first = source(
+        "A mathematical premise with λ and original project identity.",
+        id=source_id,
+        url="https://example.test/first",
+    )
+    record = saved_session("session-a", first)
+    record["project_id"] = "project-a"
+    record["uploaded_project_evidence"] = [first]
+    record["supplied_evidence_compilation"]["status"] = "completed"
+    original_step = deepcopy(record["steps"][0])
+    old_context = projection._exact_context(original_step)
+    assert old_context is not None
+    old_id = old_context["retrieved_source_passages"][0]["id"]
+    versions.initialize(record)
+    original_receipt = deepcopy(versions.current_receipt(record))
+    replacement = source(
+        "A changed mathematical premise.",
+        id=source_id,
+        url="https://example.test/second",
+    )
+    versions.activate(record, [replacement], [replacement], {"kind": "explicit_resume"})
+    assert record["steps"][0] == original_step
+    assert versions.current_rows(record) == [replacement]
+    assert versions.as_of_rows(record, old_context) == [first]
+    assert quality.passage_permissions(old_context, record=record) == set()
+    assert quality.passage_permissions(old_context, record=record, historical=True) == {old_id}
+    current_context = {
+        versions.WIRE_FIELD: versions.wire_reference(record),
+        "retrieved_source_passages": quality.query_passages(replacement, "mathematical"),
+    }
+    assert quality.passage_permissions(current_context, record=record)
+    forged = {**old_context, versions.WIRE_FIELD: versions.wire_reference(record)}
+    assert not quality.passage_permissions(forged, record=record)
+    by_version = {row["content_sha256"]: row for row in projection.source_quality_view([record])["rows"]}
+    assert by_version[first["content_sha256"]]["current_use_status"] == "historical_currently_inactive"
+    assert by_version[first["content_sha256"]]["cited_passage_ids"] == [old_id]
+    versions.activate(record, [], [], {"kind": "explicit_resume"})
+    assert quality.lookup_saved_passages(record, query="mathematical")["passages"] == []
+    assert versions.reuse_rows(record, [first]) == [first]
+    versions.activate(record, [first], [first], {"kind": "explicit_resume"})
+    assert versions.current_rows(record) == [first]
+    assert record[versions.FIELD]["generations"][0] == original_receipt
+    damaged = deepcopy(record)
+    damaged[versions.FIELD]["generations"][0]["sources"][0]["excerpt"] = "tampered"
+    assert versions.current_rows(damaged) == []
+    assert not quality.passage_permissions(current_context, record=damaged)
+    copied = deepcopy(record)
+    copied["id"] = "session-b"
+    copied["project_id"] = "project-b"
+    versions.preserve_copy(record, copied)
+    assert copied[versions.FIELD] == record[versions.FIELD]
+    assert versions.current_rows(copied) == [first]
+    assert versions.as_of_rows(copied, old_context) == [first]
+    assert copied["steps"][0] == original_step
+
+
 if __name__ == "__main__":
     test_source_quality_view()
+    test_versioned_source_permissions()

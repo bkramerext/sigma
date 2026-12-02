@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from sigma import research_source_versions
 from sigma.project_bundle import _decode, portable_bundle, reject_matched_arm_publication
 from sigma.project_obligation_ids import rebase_obligation_ids
 from sigma.projects import ProjectError
@@ -221,6 +222,10 @@ def rebase_copy(
                 staged[name] = raw
                 continue
             original_data = data
+            if name.startswith("artifacts/source_material/snapshots/") and "/optional/" not in name:
+                # Snapshot URL, timestamps and hashes describe original immutable bytes.
+                staged[name] = raw
+                continue
             data = _rewrite(data, substitutions)
             if scrub_record is not None:
                 data = scrub_record(data)
@@ -236,6 +241,7 @@ def rebase_copy(
                 and isinstance(original_data, dict)
                 and isinstance(data, dict)
             ):
+                research_source_versions.preserve_copy(original_data, data)
                 obligation_pairs.append((original_data, data))
             if name == "artifacts/research-qa/records.json" and isinstance(data, dict):
                 # An in-flight question belongs to the original provider request.
@@ -298,8 +304,19 @@ def rebase_copy(
             )
         for name, record in list(staged.items()):
             if isinstance(record, (dict, list)):
+                original_record = record
                 record = _rewrite(record, digest_map)
                 if isinstance(record, dict):
+                    if _SESSION_FILE.fullmatch(name) and research_source_versions.FIELD in record:
+                        for key in (
+                            research_source_versions.FIELD,
+                            "source_material_origin_scopes",
+                            "uploaded_project_evidence",
+                        ):
+                            record[key] = original_record[key]
+                        record["supplied_evidence_compilation"]["sources"] = original_record[
+                            "supplied_evidence_compilation"
+                        ]["sources"]
                     for key in ("snapshot_ref", "frozen_package_ref"):
                         if key in record and record[key] not in digest_map.values():
                             raise ProjectError(

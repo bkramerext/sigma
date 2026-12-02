@@ -66,7 +66,7 @@ def selection_digest(rows: list[dict[str, Any]]) -> str:
     return _hash(_descriptors(rows))
 
 
-def _valid_source(row: Any, selected: dict[str, Any], *, legacy: bool) -> bool:
+def _valid_source(row: Any, selected: dict[str, Any]) -> bool:
     if not isinstance(row, dict) or descriptor(row) != selected:
         return False
     key = row.get("source_version_key")
@@ -91,7 +91,6 @@ def _valid_source(row: Any, selected: dict[str, Any], *, legacy: bool) -> bool:
         and row.get("extraction_quality", {}).get("state") not in ("partial", "inadequate")
         and (not selected.get("sha256") or selected["sha256"] == content)
         and (not selected.get("import_sha256") or selected["import_sha256"] == content)
-        and (legacy or key is not None or bool(row.get("snapshot_path")))
     )
 
 
@@ -151,7 +150,7 @@ def _generations(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
                 or receipt.get("selection_sha256") != selection_digest(descriptors)
                 or len(descriptors) != len(receipt["sources"])
                 or not all(
-                    _valid_source(source, selected, legacy=number == 0)
+                    _valid_source(source, selected)
                     for source, selected in zip(receipt["sources"], descriptors, strict=True)
                 )
             ):
@@ -199,9 +198,15 @@ def current_rows(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
 
 def wire_reference(record: Mapping[str, Any]) -> dict[str, Any] | None:
     receipt = current_receipt(record)
-    if receipt is None or current_rows(record) is None:
+    if receipt is None:
         return None
-    if current_rows(record) != _materialize(record, receipt):
+    expected = _materialize(record, receipt)
+    stage = record.get("supplied_evidence_compilation")
+    if (
+        record.get("uploaded_project_evidence") != expected
+        or not isinstance(stage, dict)
+        or stage.get("sources") != expected
+    ):
         return None
     return {"generation": receipt["generation"], "sha256": receipt["sha256"]}
 
@@ -251,7 +256,7 @@ def activate(
     generation = len(existing)
     selected = _descriptors(inputs)
     if len(selected) != len(sources) or not all(
-        _valid_source(row, spec, legacy=generation == 0)
+        _valid_source(row, spec)
         for row, spec in zip(sources, selected, strict=True)
     ):
         raise ProjectError("Invalid compiled Source Material identity or extract.")
@@ -273,7 +278,10 @@ def activate(
     record["uploaded_project_evidence"] = deepcopy(sources)
     stage = record.setdefault("supplied_evidence_compilation", {})
     stage.update(
-        status="completed", sources=deepcopy(sources), total=len(sources), completed_count=len(sources)
+        status="completed",
+        sources=deepcopy(sources),
+        total=len(sources),
+        completed_count=len(sources),
     )
     return deepcopy(receipt)
 
@@ -367,3 +375,23 @@ def preserve_copy(
     rows = _materialize(copied, generations[-1])
     copied["uploaded_project_evidence"] = rows
     copied["supplied_evidence_compilation"]["sources"] = deepcopy(rows)
+
+def valid_historical_reference(
+    record: Mapping[str, Any], context: Mapping[str, Any]
+) -> bool:
+    if FIELD not in record:
+        return True
+    generations = _generations(record)
+    if not generations:
+        return False
+    ref = context.get(WIRE_FIELD)
+    if ref is None:
+        return generations[0]["boundary"].get("kind") == "legacy_frozen_selection"
+    if not isinstance(ref, dict) or set(ref) != {"generation", "sha256"}:
+        return False
+    number = ref.get("generation")
+    return bool(
+        type(number) is int
+        and 0 <= number < len(generations)
+        and generations[number]["sha256"] == ref["sha256"]
+    )
