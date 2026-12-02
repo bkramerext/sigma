@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "sha": "5f1d26da003568a5c509d335ff87e9cf321c0ea0",
+  "branch": "pq/orange-1094",
+  "owner": "ORANGE",
+  "prerequisites": [
+    "python-3.12",
+    "uv",
+    "locked-venv",
+    "tectonic",
+    "zstd"
+  ],
+  "tests": [
+    {
+      "kind": "ruff",
+      "paths": [
+        "src/sigma/editorial_guide.py",
+        "src/sigma/paper_rewind.py",
+        "src/sigma/papers.py",
+        "src/sigma/project_copy.py",
+        "tests/deployment_package.py",
+        "tests/paper_rewind.py",
+        "tests/papers_driver.py",
+        "tests/papers_part1.py",
+        "tests/papers_part2.py",
+        "tests/publication_reference_compiler.py"
+      ]
+    },
+    {
+      "kind": "python",
+      "path": "tests/papers_part1.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/papers_part2.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/paper_rewind.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/publication_reference_compiler.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/deployment_package.py",
+      "args": []
+    }
+  ]
+}
