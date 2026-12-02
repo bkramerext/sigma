@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from sigma import research_adaptive_schedule as schedule
+from sigma.research_budget_extension import reassess_budget_stop
 
 _ROLES = ("investigator", "skeptic")
 Slot = tuple[str, str, int]
@@ -74,7 +75,7 @@ def _deferred_after(
         # A formerly budget-limited accepted proposal can be reclassified
         # without rewriting its immutable artifact. Re-derive the decision
         # from that exact saved pair, not from an untrusted branch label.
-        revised = schedule.reassess_budget_stop(
+        revised = reassess_budget_stop(
             record,
             {**branch, "adaptive_schedule": saved, "last_decision": "stop_budget_exhausted"},
         )
@@ -170,6 +171,9 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
     declared = record.get("strategy_ids")
     if declared is not None and (not isinstance(declared, list) or declared != list(by_id)):
         return None
+    ceiling = record.get("call_ceiling_cycles", limit)
+    if type(ceiling) is not int or ceiling < limit:
+        return None
     attempts: dict[Slot, list[dict[str, Any]]] = {}
     for step in steps:
         if not isinstance(step, dict):
@@ -182,7 +186,7 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
         if not isinstance(sid, str) or sid not in by_id or type(cycle) is not int or cycle < 1:
             return None
         # A reduced ceiling must not silently exclude admitted historical roles.
-        if cycle > limit:
+        if cycle > ceiling:
             return None
         attempts.setdefault((sid, role, cycle), []).append(step)
     counts: dict[str, int] = dict.fromkeys(
@@ -211,4 +215,8 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
         **counts,
         "target": len(by_id) * limit * 2,
         "resolved": counts["accepted"] + counts["skipped"],
+        "historical_accepted": sum(
+            cycle > limit and _attempt_disposition(rows, active=False) == "accepted"
+            for (_, _, cycle), rows in attempts.items()
+        ),
     }

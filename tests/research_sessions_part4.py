@@ -4831,6 +4831,9 @@ def test_paired_round_protocol_requires_every_accepted_role() -> None:
     record = {
         "status": "ended",
         "strategy_ids": ["a", "b", "c"],
+        "strategy_runs": [
+            {"strategy_id": sid, "cycle": 9, "status": "ended"} for sid in ("a", "b", "c")
+        ],
         "cycle_limit": 9,
         "research_round_limit": 3,
         "turns_per_round": 3,

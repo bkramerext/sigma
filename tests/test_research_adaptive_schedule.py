@@ -1053,9 +1053,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     role = payload["text"]["format"]["name"].removeprefix("research_")
                     sid, cycle = context["strategy"]["id"], context["cycle"]
                     seen.append((sid, role, cycle))
-                    output = (
-                        investigation(cycle) if role == "investigator" else skeptic(cycle)
-                    )
+                    output = investigation(cycle) if role == "investigator" else skeptic(cycle)
                     output["next_opportunities"] = []
                     if role == "skeptic":
                         output["prior_opportunity_outcome"] = None
@@ -1118,7 +1116,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     updated = await sessions.update_session_configuration(
                         str(path),
                         identifier,
-                        {**before["session_settings"], "turn_limit": 3},
+                        {**sessions._public(before)["session_settings"], "turn_limit": 3},
                     )
                     self.assertEqual(updated["cycle_limit"], 3)
                     self.assertEqual(updated["protocol_slot_progress"]["accepted"], 6)
@@ -1219,6 +1217,16 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             branch = next(row for row in saved["strategy_runs"] if row["strategy_id"] == first.id)
             self.assertEqual(branch["adaptive_schedule"]["state"], "exhausted")
             self.assertNotEqual(saved.get("termination_reason_code"), "protocol_complete")
+            exhausted = [
+                event["scientific_exhaustion"]
+                for event in saved["events"]
+                if "scientific_exhaustion" in event
+            ]
+            self.assertEqual(len(exhausted), 1)
+            self.assertEqual(exhausted[0]["strategy_id"], first.id)
+            self.assertEqual(exhausted[0]["completed_turns"], 1)
+            self.assertEqual(exhausted[0]["configured_turn_limit"], 2)
+            self.assertEqual(exhausted[0]["reason_code"], "exhausted")
 
 
 class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
