@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 from sigma import research_metrics
 from sigma import research_sessions as sessions
-from sigma.context_optimization import Measurement, OptimizationConfig, PreparedContext, diagnostics
+from sigma.context_optimization import (
+    Measurement, OptimizationConfig, PreparedContext, TokenCounter, diagnostics, pipeline,
+    wire_context,
+)
 from sigma.projects import ProjectError
 
 
@@ -295,6 +298,80 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
         self.assertEqual(result["saved_context_bytes"], measurement["saved_context_bytes"])
         audit["context_optimization"]["baseline_request_bytes"] += 1
         self.assertIsNone(diagnostics.verified_measurement(config, audit))
+
+    def test_v3_real_role_audit_and_dispatch_preserve_prepared_bytes(self):
+        config = OptimizationConfig(version=3, compression=True)
+        context = {
+            "problem": "Preserve exact scientific evidence and source identifiers",
+            "prior_artifacts": [
+                {"id": i, "description": "Repeated research evidence. " * 40}
+                for i in range(20)
+            ],
+        }
+        counter = TokenCounter("test-counter-not-a-model", len)
+        for mode in ("api_key", "chatgpt"):
+            for role in ("investigator", "skeptic"):
+                with self.subTest(mode=mode, role=role):
+                    record = {
+                        "mode": mode, "model": "gpt-6.1-sol", "reasoning_effort": "high",
+                        "context_optimization_config": config.snapshot(),
+                    }
+                    baseline = sessions._role_request_payload(
+                        record, role, context, apply_optimization=False,
+                    )
+                    # Quotes remain canonical: optimization is run only for the actual audit.
+                    with patch.object(pipeline, "prepare", wraps=pipeline.prepare) as prepare:
+                        quote = sessions._role_request_payload(record, role, context)
+                        self.assertEqual(quote, baseline)
+                        with patch.object(wire_context, "counter_for_model", return_value=counter), patch(
+                            "sigma.context_optimization.headroom_codec.encode",
+                            side_effect=RuntimeError("optional encoder unavailable"),
+                        ):
+                            audit = sessions._role_input_audit(record, role, context, None)
+                        self.assertEqual(prepare.call_count, 2)
+                    prepared = sessions._prepared_role_payload_from_audit(audit)
+                    input_text = prepared["input"]
+                    if mode == "chatgpt":
+                        input_text = input_text[0]["content"]
+                    self.assertTrue(pipeline.is_encoded(input_text))
+                    self.assertEqual(wire_context.decode_context(input_text), context)
+                    self.assertLess(
+                        len(sessions._serialized_role_request(prepared)),
+                        len(sessions._serialized_role_request(baseline)),
+                    )
+                    self.assertEqual(
+                        audit["context_optimization"]["stage_statuses"]["structural"], "applied",
+                    )
+                    audit["reserved_request_sha256"] = audit["request_body_sha256"]
+                    record["steps"] = [{
+                        "id": "attempt", "status": "running", "role": role,
+                        "provider_input_audit": audit,
+                    }]
+                    record["hard_budget_ledger"] = {"calls": [{
+                        "call_id": "attempt", "status": "reserved",
+                        "request_body_sha256": audit["request_body_sha256"],
+                        "request_body_bytes": audit["request_body_bytes"],
+                    }]}
+                    with patch.object(
+                        pipeline, "prepare", side_effect=AssertionError("must not re-encode"),
+                    ):
+                        dispatched = sessions._optimized_role_payload_for_dispatch(
+                            record, role, context, "attempt", None,
+                        )
+                    self.assertEqual(
+                        sessions._serialized_role_request(dispatched),
+                        sessions._serialized_role_request(prepared),
+                    )
+                    units = research_metrics._units(prepared, audit["request_body_bytes"])
+                    self.assertIsNotNone(units)
+                    assert units is not None
+                    self.assertEqual(sum(size for _, _, size in units), audit["request_body_bytes"])
+                    sessions._expand_role_input_audit(audit)
+                    measured = diagnostics.verified_measurement(config, audit)
+                    self.assertIsNotNone(measured)
+                    assert measured is not None
+                    self.assertTrue(measured["stage_accounting_verified"])
+                    self.assertGreater(measured["saved_context_bytes"], 0)
 
     def test_frozen_configuration_cannot_change(self):
         before = {}
