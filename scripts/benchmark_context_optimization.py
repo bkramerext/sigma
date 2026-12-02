@@ -89,6 +89,21 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
                         "elapsed_seconds": candidate.elapsed_seconds,
                     }
                 )
+    # Rank realized savings only on the intersection of requests whose
+    # entire stage chain is measured in every arm. Keep arm-local coverage
+    # visible separately; do not mistake a failed candidate measurement for
+    # evidence that the unavailable candidate cannot save tokens.
+    def measured_keys(rows: list[dict[str, Any]]) -> set[tuple[int, str]]:
+        return {
+            (row["line"], row["context_sha256"])
+            for row in rows
+            if all(
+                row[key] is not None
+                for key in ("baseline_tokens", "json_intermediate_tokens", "final_tokens")
+            )
+        }
+
+    matched = set.intersection(*(measured_keys(rows) for rows in results.values()))
     summaries = {}
     for label, rows in results.items():
         measured = [
@@ -96,6 +111,9 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             if all(row[key] is not None for key in (
                 "baseline_tokens", "json_intermediate_tokens", "final_tokens"
             ))
+        ]
+        comparable = [
+            row for row in measured if (row["line"], row["context_sha256"]) in matched
         ]
         baseline = sum(row["baseline_bytes"] for row in rows)
         final = sum(row["final_bytes"] for row in rows)
@@ -109,6 +127,28 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
             "json_stage_saved_bytes": sum(row["json_stage_saved_bytes"] for row in rows),
             "toon_stage_saved_bytes": sum(row["toon_stage_saved_bytes"] for row in rows),
             "measured_requests": len(measured),
+            "matched_measured_requests": len(comparable),
+            "matched_baseline_tokens": (
+                sum(row["baseline_tokens"] for row in comparable) if comparable else None
+            ),
+            "matched_final_tokens": (
+                sum(row["final_tokens"] for row in comparable) if comparable else None
+            ),
+            "matched_saved_tokens": (
+                sum(row["baseline_tokens"] - row["final_tokens"] for row in comparable)
+                if comparable else None
+            ),
+            "matched_json_stage_saved_tokens": (
+                sum(row["json_stage_saved_tokens"] for row in comparable) if comparable else None
+            ),
+            "matched_toon_stage_saved_tokens": (
+                sum(row["toon_stage_saved_tokens"] for row in comparable) if comparable else None
+            ),
+            "toon_measurement_incomplete_requests": sum(
+                row["toon_status"] == "toon_token_count_unavailable"
+                or row["toon_block_counts"]["token_count_unavailable"] > 0
+                for row in rows
+            ),
             "json_stage_saved_tokens": (
                 sum(row["json_stage_saved_tokens"] for row in measured) if measured else None
             ),
@@ -129,6 +169,12 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
         "scope": "context text including mixed-format framing; excludes provider billing",
         "selection_metric": "tokens" if tokenizer is not None else "utf8_bytes",
         "tokenizer": tokenizer.identity if tokenizer is not None else None,
+        "comparative_token_coverage": {
+            "matched_requests": len(matched),
+            "total_requests": len(results["000-baseline"]),
+            "ranking_basis": "matched_saved_tokens" if matched else None,
+            "qualification": "Realized savings only; unmeasured candidate benefit remains unknown.",
+        },
         "configurations": summaries,
     }
 

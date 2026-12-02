@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from sigma import research_metrics
 from sigma import research_sessions as sessions
-from sigma.context_optimization import OptimizationConfig
+from sigma.context_optimization import Measurement, OptimizationConfig, PreparedContext
 from sigma.projects import ProjectError
 
 
@@ -226,6 +226,37 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                         sessions._optimized_role_payload_for_dispatch(
                             record, "investigator", context, "attempt", None
                         )
+
+    def test_pre_reservation_verification_failure_falls_back(self):
+        record = {
+            "mode": "api_key",
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "context_optimization_config": OptimizationConfig(True).snapshot(),
+        }
+        context = {"problem": "Proof", "evidence": ["allowed"]}
+        baseline = sessions._role_request_payload(
+            record, "investigator", context, apply_optimization=False
+        )
+        original = baseline["input"]
+        for text in ("{", original.replace("allowed", "changed"), original + " " * 500):
+            with self.subTest(text=text):
+                bad = PreparedContext(
+                    text,
+                    Measurement(len(original.encode()), len(text.encode()), 20, 5, "test", 0, "applied"),
+                )
+                with patch("sigma.context_optimization.prepare_context", return_value=bad):
+                    audit = sessions._role_input_audit(record, "investigator", context, None)
+                self.assertEqual(sessions._prepared_role_payload_from_audit(audit), baseline)
+                meta = audit["context_optimization"]
+                self.assertEqual(meta["status"], "fallback")
+                self.assertEqual(meta["fallback_reason"], "representation_verification_failed")
+                self.assertEqual(meta["saved_tokens"], 0)
+                self.assertEqual(meta["baseline_request_bytes"], meta["final_request_bytes"])
+        with patch("sigma.context_optimization.prepare_context") as optimizer:
+            with self.assertRaises(ProjectError):
+                sessions._role_input_audit(record, "investigator", context, "allowed")
+            optimizer.assert_not_called()
 
     def test_frozen_configuration_cannot_change(self):
         before = {}

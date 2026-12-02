@@ -82,13 +82,13 @@ def _render(context: dict[str, Any], blocks: dict[str, str], *, compact: bool) -
     )
 
 
-def _smaller(candidate: str, previous: str, tokenizer: TokenCounter | None) -> bool:
+def _smaller(candidate: str, previous: str, tokenizer: TokenCounter | None) -> bool | None:
     if tokenizer is not None:
         candidate_tokens = _measure_tokens(tokenizer, candidate)
         previous_tokens = _measure_tokens(tokenizer, previous)
         if candidate_tokens is not None and previous_tokens is not None:
             return candidate_tokens < previous_tokens
-        return False
+        return None
     return len(candidate.encode("utf-8")) < len(previous.encode("utf-8"))
 
 
@@ -110,6 +110,7 @@ def prepare_candidate(
         "ineligible": 0,
         "integrity_rejected": 0,
         "no_marginal_benefit": 0,
+        "token_count_unavailable": 0,
         "selected_before_final_gate": 0,
     }
 
@@ -170,17 +171,21 @@ def prepare_candidate(
             # the first block; the final gate includes the whole header.
             candidate = _render(candidate_remaining, candidate_blocks, compact=compact)
             prior = _render(remaining, blocks, compact=compact)
-            if _smaller(candidate, prior, tokenizer):
+            benefit = _smaller(candidate, prior, tokenizer)
+            if benefit is None:
+                counts["token_count_unavailable"] += 1
+            elif benefit:
                 remaining, blocks = candidate_remaining, candidate_blocks
                 counts["selected_before_final_gate"] += 1
             else:
                 counts["no_marginal_benefit"] += 1
         if not blocks:
-            status = (
-                "toon_block_integrity_rejected"
-                if counts["integrity_rejected"]
-                else "toon_no_eligible_savings"
-            )
+            if counts["token_count_unavailable"]:
+                status = "toon_token_count_unavailable"
+            elif counts["integrity_rejected"]:
+                status = "toon_block_integrity_rejected"
+            else:
+                status = "toon_no_eligible_savings"
             return result(status, version=toon.SUPPORTED_VERSION)
         candidate = _render(remaining, blocks, compact=compact)
         try:
@@ -193,7 +198,10 @@ def prepare_candidate(
             != compact_json._typed_decode(original)
         ):
             return result("toon_roundtrip_failed", version=toon.SUPPORTED_VERSION)
-        if not _smaller(candidate, text, tokenizer):
+        benefit = _smaller(candidate, text, tokenizer)
+        if benefit is None:
+            return result("toon_token_count_unavailable", version=toon.SUPPORTED_VERSION)
+        if not benefit:
             return result("toon_no_net_savings", version=toon.SUPPORTED_VERSION)
         text = candidate
         return result("toon_applied", tuple(blocks), toon.SUPPORTED_VERSION)

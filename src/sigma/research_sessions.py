@@ -5097,16 +5097,30 @@ def _role_request_payload(
                 candidate["input"] = [{"role": "user", "content": prepared.text}]
             else:
                 candidate["input"] = prepared.text
-            _assert_compact_role_equivalence(payload, candidate)
-            _assert_safe_role_request(candidate, credential_token)
-            payload = candidate
+            measurement = prepared.measurement.as_metadata()
+            try:
+                _assert_compact_role_equivalence(payload, candidate)
+            except ProjectError:
+                # The original passed canonical evidence, byte and credential
+                # guards above. No reservation exists yet: keep those exact
+                # bytes and discard the failed optional representation.
+                measurement.update(
+                    status="fallback",
+                    fallback_reason="representation_verification_failed",
+                    final_bytes=len(input_text.encode("utf-8")),
+                    final_tokens=measurement["baseline_tokens"],
+                    saved_tokens=0 if measurement["baseline_tokens"] is not None else None,
+                )
+            else:
+                _assert_safe_role_request(candidate, credential_token)
+                payload = candidate
             if optimization_measurement is not None:
                 optimization_measurement.update(
                     {
                         "version": 1,
                         "config": optimization.snapshot(),
                         "scope": "context_text",
-                        **prepared.measurement.as_metadata(),
+                        **measurement,
                         "baseline_request_sha256": baseline_digest,
                         "baseline_request_bytes": body_bytes,
                         "final_request_bytes": len(_serialized_role_request(payload)),

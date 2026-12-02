@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from sigma.context_optimization import mixed, toon
+from sigma.context_optimization import TokenCounter, mixed, toon
 
 
 class ToonCandidateTests(unittest.TestCase):
@@ -100,6 +100,26 @@ class ToonCandidateTests(unittest.TestCase):
             combined.json_measurement.baseline_bytes - combined.json_measurement.final_bytes, 0
         )
         self.assertEqual(combined.json_measurement.final_bytes, len(combined.text.encode("utf-8")))
+
+    def test_unknown_candidate_measurement_is_not_no_benefit(self):
+        original = json.dumps({"rows": [{"x": 1}, {"x": 2}]})
+
+        def count(text):
+            if "encoded" in text:
+                raise RuntimeError("unavailable")
+            return len(text)
+
+        with (
+            patch.object(toon, "codec", return_value=object()),
+            patch.object(toon, "encode_block", return_value="encoded"),
+        ):
+            result = mixed.prepare_candidate(
+                original, compact=False, use_toon=True, tokenizer=TokenCounter("test", count)
+            )
+        self.assertEqual(result.text, original)
+        self.assertEqual(result.toon_status, "toon_token_count_unavailable")
+        self.assertEqual(result.block_counts["token_count_unavailable"], 1)
+        self.assertEqual(result.block_counts["no_marginal_benefit"], 0)
 
     def test_real_codec_mixed_round_trip(self):
         try:

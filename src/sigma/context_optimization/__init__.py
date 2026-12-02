@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Any
 from time import perf_counter
+from typing import Any
 
 from sigma.context_optimization import compact_json
 
