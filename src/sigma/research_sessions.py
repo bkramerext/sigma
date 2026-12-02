@@ -9265,8 +9265,24 @@ async def control_session(
                         item = next(row for row in calls if row.get("call_id") == step["id"])
                         if item["status"] == "reserved":
                             mark_unknown(ledger, call_id=step["id"])
-                    if ledger.get("blocked_reason") is None:
+                    reconciled = _reconciled_unknown_role_ids(record)
+                    unresolved = [
+                        step for step in uncertain_steps if step.get("id") not in reconciled
+                    ]
+                    if unresolved and ledger.get("blocked_reason") is None:
                         ledger["blocked_reason"] = "Provider call outcome or usage is unknown"
+                    elif (
+                        not unresolved
+                        and reconciled
+                        and ledger.get("blocked_reason") == "Provider call outcome or usage is unknown"
+                    ):
+                        try:
+                            authorize_independent_review_after_unknown(
+                                ledger, uncertain_call_ids=reconciled
+                            )
+                        except BudgetExceeded:
+                            # Any other unsettled liability remains blocking.
+                            pass
                     _save(path, record)
                 if ledger.get("blocked_reason") not in {
                     None,
@@ -9456,10 +9472,15 @@ async def control_session(
                         }
                         try:
                             authorize_independent_review_after_unknown(
-                                ledger, uncertain_call_ids=review_ids
+                                ledger,
+                                uncertain_call_ids=review_ids | _reconciled_unknown_role_ids(record),
                             )
                         except BudgetExceeded as exc:
                             raise ProjectError(str(exc)) from exc
+                        for item in plan["branches"]:
+                            item["authorized_unknown_ids"] = sorted(
+                                review_ids.intersection(item["recovery_context"]["prior_attempt_ids"])
+                            )
                         _event(
                             record,
                             "session.unknown_review_budget_gate_reconciled",
@@ -9540,6 +9561,11 @@ async def control_session(
                         else:
                             branch["cycle"] = int(item["cycle"])
                         branch["protocol_completion_recovery"] = item["recovery_context"]
+                        branch.pop("protocol_recovery_authorized_unknown_ids", None)
+                        if item.get("authorized_unknown_ids"):
+                            branch["protocol_recovery_authorized_unknown_ids"] = item[
+                                "authorized_unknown_ids"
+                            ]
                         branch["protocol_completion_history"] = branch.get(
                             "protocol_completion_history", []
                         ) + [
@@ -16695,6 +16721,16 @@ async def _portfolio_role_call(
                     policy_version=record.get("iteration_policy_version", LEGACY_VERSION),
                 )
             step["provider_input_audit"] = request_audit
+            recovery = branch.get("protocol_completion_recovery")
+            authorized = branch.get("protocol_recovery_authorized_unknown_ids")
+            if (
+                isinstance(recovery, dict)
+                and recovery.get("role") == role
+                and recovery.get("cycle") == cycle
+                and isinstance(authorized, list)
+                and authorized
+            ):
+                step["protocol_recovery_authorized_unknown_ids"] = list(authorized)
             _record_guidance_delivery(
                 record,
                 strategy_id=strategy_id,
@@ -17495,6 +17531,7 @@ async def _portfolio_role_call(
                 and recovery.get("role") == role
             ):
                 branch.pop("protocol_completion_recovery", None)
+                branch.pop("protocol_recovery_authorized_unknown_ids", None)
             _event(
                 record,
                 "call.completed",
@@ -18225,8 +18262,10 @@ def _portfolio_termination(record: dict[str, Any], runs: list[dict[str, Any]]) -
     if _all_scientifically_exhausted(record):
         return (
             "strategies_terminal_without_research_completion",
-            "Every strategy exhausted its feasible scientific opportunities. "
-            "Saved findings and stopping reasons remain available; no new opportunity was invented.",
+            (
+                "Every strategy exhausted its feasible scientific opportunities. "
+                "Saved findings and stopping reasons remain available; no new opportunity was invented."
+            ),
         )
 
     if time_exhausted:
@@ -18503,6 +18542,86 @@ def _uncredited_transient_failures(record: dict[str, Any]) -> int:
     return max(0, transient_attempts - already_extended)
 
 
+def _reconciled_unknown_role_ids(record: dict[str, Any]) -> set[str]:
+    """Recognize only explicitly authorized unknowns with a settled replacement.
+
+    Authorization is server-owned metadata written to the new attempt, not
+    an inference from an accepted slot. The original unknown row remains
+    untouched and fully charged. Old records without this proof fail closed.
+    """
+    ledger = record.get("hard_budget_ledger")
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("calls"), list):
+        return set()
+    calls = ledger["calls"]
+    steps = record.get("steps", [])
+    if not isinstance(steps, list):
+        return set()
+    reconciled: set[str] = set()
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        prior_ids = step.get("protocol_recovery_authorized_unknown_ids")
+        identifier = step.get("id")
+        role, sid, cycle = step.get("role"), step.get("strategy_id"), step.get("cycle")
+        if (
+            not isinstance(prior_ids, list)
+            or not prior_ids
+            or any(not isinstance(item, str) or not item for item in prior_ids)
+            or len(set(prior_ids)) != len(prior_ids)
+            or not isinstance(identifier, str)
+            or not identifier
+            or role not in ("investigator", "skeptic")
+            or not isinstance(sid, str)
+            or not sid
+            or type(cycle) is not int
+            or cycle < 1
+            or step.get("status") != "completed"
+            or step.get("attempt_status") == "not_dispatched"
+            or step.get("hard_budget_status") != "settled"
+        ):
+            continue
+        matching = [
+            row
+            for row in steps
+            if isinstance(row, dict)
+            and row.get("strategy_id") == sid
+            and row.get("role") == role
+            and row.get("cycle") == cycle
+            and row.get("status") == "completed"
+        ]
+        replacement_rows = [
+            row for row in calls if isinstance(row, dict) and row.get("call_id") == identifier
+        ]
+        if (
+            len(matching) != 1
+            or len(replacement_rows) != 1
+            or replacement_rows[0].get("status") != "settled"
+        ):
+            continue
+        for prior_id in prior_ids:
+            if prior_id == identifier:
+                continue
+            prior = [
+                row for row in steps if isinstance(row, dict) and row.get("id") == prior_id
+            ]
+            old_rows = [
+                row for row in calls if isinstance(row, dict) and row.get("call_id") == prior_id
+            ]
+            if (
+                len(prior) == 1
+                and prior[0] in steps[:index]
+                and prior[0].get("role") == role
+                and prior[0].get("strategy_id") == sid
+                and prior[0].get("cycle") == cycle
+                and prior[0].get("status") in {"interrupted", "failed", "incomplete"}
+                and prior[0].get("attempt_status") == "unknown"
+                and len(old_rows) == 1
+                and old_rows[0].get("status") == "unknown"
+            ):
+                reconciled.add(prior_id)
+    return reconciled
+
+
 def _protocol_completion_recovery_plan(
     record: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -18539,8 +18658,7 @@ def _protocol_completion_recovery_plan(
         if isinstance(step, dict) and step.get("role") in {"investigator", "skeptic"}
     ]
     if any(
-        step.get("status") == "completed" and type(step.get("cycle")) is not int
-        for step in steps
+        step.get("status") == "completed" and type(step.get("cycle")) is not int for step in steps
     ):
         return None, "Accepted research turns contain a non-integer round."
     if any(
@@ -21330,7 +21448,7 @@ def _optional_reference_compilation_headroom(
         role_requests: list[bytes] = []
         for branch in queued:
             role = "skeptic" if branch.get("pending_investigation") is not None else "investigator"
-            cycle = int(branch["cycle"]) + (1 if role == "investigator" else 0)
+            cycle = int(branch.get("cycle", 0)) + (1 if role == "investigator" else 0)
             context = _portfolio_context(record, branch, role, cycle)
             role_estimate = _reserve_cost(record, context, role, estimate=sponsored)
             role_liability = _reserve_cost(record, context, role, estimate=False)
@@ -22401,8 +22519,7 @@ def _scientific_exhaustion_event(
     if (
         len(artifacts) != cycle
         or any(
-            not isinstance(row.get("id"), str)
-            or type(row.get("strategy_cycle")) is not int
+            not isinstance(row.get("id"), str) or type(row.get("strategy_cycle")) is not int
             for row in artifacts
         )
         or {row["id"] for row in artifacts} != set(artifact_ids)
@@ -23194,6 +23311,10 @@ async def _prepare_worker_external_work(
             isinstance(run.get("adaptive_schedule"), dict)
             and run["adaptive_schedule"].get("extension_basis_artifact_id")
             and run.get("status") in {"queued", "running"}
+            for run in initial.get("strategy_runs", [])
+        ) or any(
+            isinstance(decision := adaptive_reassess_budget_stop(initial, run), dict)
+            and decision.get("state") == "continue"
             for run in initial.get("strategy_runs", [])
         )
         if extension_pending:

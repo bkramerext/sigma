@@ -294,9 +294,7 @@ def attempt_progress(record: Mapping[str, Any]) -> dict[str, int | bool]:
     roles = [row for row in dispatched if row.get("role") in _ROLES]
     return {
         "role_attempts": len(roles),
-        "failed_role_attempts": sum(
-            row.get("status") in {"failed", "incomplete"} for row in roles
-        ),
+        "failed_role_attempts": sum(row.get("status") in {"failed", "incomplete"} for row in roles),
         "interrupted_role_attempts": sum(
             row.get("status") in {"interrupted", "cancelled", "canceled"} for row in roles
         ),

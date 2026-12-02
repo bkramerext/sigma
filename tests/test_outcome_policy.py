@@ -414,9 +414,7 @@ def test_finite_role_slot_progress_is_evidence_bound():
 
     # Lowered limits cannot hide already admitted role slots.
     assert research_slot_progress.project({**record, "cycle_limit": 1}) is None
-    reduced = research_slot_progress.project(
-        {**record, "cycle_limit": 1, "call_ceiling_cycles": 6}
-    )
+    reduced = research_slot_progress.project({**record, "cycle_limit": 1, "call_ceiling_cycles": 6})
     assert reduced == {
         "accepted": 6,
         "skipped": 0,
