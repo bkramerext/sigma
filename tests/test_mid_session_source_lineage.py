@@ -24,7 +24,7 @@ from sigma import (
     research_source_versions,
     research_supplied_evidence,
 )
-from sigma.projects import initialize_project, inspect_project
+from sigma.projects import ProjectError, initialize_project, inspect_project
 
 URL_A = "https://example.org/old.txt"
 URL_B = "https://example.org/replacement.txt"
@@ -633,6 +633,37 @@ def test_mid_session_source_import_replacement_and_integrity() -> None:
         assert not legacy["steps"]
 
 
+def test_fresh_paper_preflight_rejects_corrupt_current_import() -> None:
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "paper-preflight.sigma"
+        view = initialize_project(path, "Imported premise", "Compare two benign methods.")
+        payload = b"A benign source describing the measurements and uncertainty."
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", return_value=(payload, "text/plain", URL_A)
+        ) as fetch:
+            result = research_supplied_evidence.import_link(str(path), URL_A)
+            assert result["status"] == "imported"
+            fetch.assert_called_once()
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", side_effect=AssertionError("paper fetch")
+        ) as fetch:
+            preflight = papers.preflight(str(path), expected_project_id=view.project.id)
+            assert preflight["snapshot_sha256"]
+            member = research_supplied_evidence._import_member(URL_A)
+            project_evidence._write(str(path), {member: b"invalid import receipt"})
+            try:
+                papers.preflight(str(path), expected_project_id=view.project.id)
+            except ProjectError as exc:
+                assert "Current Source Material identity cannot be verified." in str(exc)
+                assert "imported source failed its integrity check" in str(exc)
+            else:
+                raise AssertionError("Corrupt imported source admitted to paper preflight")
+            assert project_evidence._read(str(path), member) == b"invalid import receipt"
+            assert not papers.list_papers(str(path))
+            fetch.assert_not_called()
+
+
 if __name__ == "__main__":
+    test_fresh_paper_preflight_rejects_corrupt_current_import()
     test_mid_session_source_lineage_transfer()
     test_mid_session_source_import_replacement_and_integrity()

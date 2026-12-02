@@ -1900,6 +1900,42 @@ with sync_playwright() as playwright:
     expect(paper_row).to_be_visible()
     page.unroute("**/api/projects/papers/fixture-paper-1/rewind**")
 
+    # A fresh-start preflight error has no durable paper run to supply its
+    # failure_reason. A successful reconciliation must not erase the error.
+    paper_fixture.update(checkpoint=False, stopped=False, reset_ready=False)
+    page.reload()
+    new_paper = page.get_by_role("button", name="New paper", exact=True)
+    expect(new_paper).to_be_enabled(timeout=10000)
+    start_error = "Current Source Material identity cannot be verified."
+    before_dispatch = len(dispatched)
+    new_paper.click()
+    page.route(
+        "**/api/projects/papers/preflight?*",
+        lambda route: route.fulfill(status=400, json={"error": start_error}),
+        times=1,
+    )
+    with page.expect_response(
+        lambda response: "/api/projects/proposals/config?" in response.url and response.ok
+    ):
+        page.get_by_role("button", name="Start Paper", exact=True).click()
+    notice = page.get_by_role("alert", name="Paper generation feedback")
+    expect(notice).to_contain_text(start_error)
+    expect(new_paper).to_be_enabled()
+    # The refresh also performs a successful preflight for the unchanged
+    # project. The failure must remain visible and explicitly dismissible.
+    expect(notice).to_be_visible()
+    assert len(dispatched) == before_dispatch, dispatched
+    notice.get_by_role("button", name="Dismiss paper generation notice").click()
+    expect(notice).to_have_count(0)
+
+    # A new attempt can pass preflight and reach the existing POST fixture.
+    new_paper.click()
+    page.get_by_role("button", name="Start Paper", exact=True).click()
+    expect(notice).to_contain_text("Fixture paper dispatch intercepted")
+    assert len(dispatched) == before_dispatch + 1, dispatched
+    expect(notice).not_to_contain_text(start_error)
+    notice.get_by_role("button", name="Dismiss paper generation notice").click()
+
     assert not errors, errors
     browser.close()
 
