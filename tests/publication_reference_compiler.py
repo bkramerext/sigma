@@ -585,8 +585,7 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert interrupted["publication_compiler_calls"] == 1
             assert interrupted["writing_sources"][0]["url"] == selected["url"]
             assert (
-                interrupted["writing_source_diagnostics"]["references"][0]["url"]
-                == selected["url"]
+                interrupted["writing_source_diagnostics"]["references"][0]["url"] == selected["url"]
             )
             assert compiler_calls == 3
             # Damage in optional compiler metadata must not erase valid
@@ -810,9 +809,7 @@ def test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence() -> N
     assert material["excerpts"][0]["excerpt_truncated"] is True
     # A newer denial, unrelated field and untyped historical record must not
     # replace the older usable, explicitly applicable source.
-    denied: dict[str, Any] = {
-        "sources": [{"id": "denied", "retrieval": {"status": "unavailable"}}]
-    }
+    denied: dict[str, Any] = {"sources": [{"id": "denied", "retrieval": {"status": "unavailable"}}]}
     denied["sha256"] = research_method_sources.methodology_digest(denied)
     for ref, kind, source_snapshot in (
         ("session:denied", "physics", denied),
@@ -916,8 +913,9 @@ def test_native_long_authoring_delivers_frozen_domain_guidance() -> None:
             assert domain["publication"]["omitted_references"] == [
                 {"url": "https://example.org/denied", "status": "access_denied"}
             ]
-            assert domain["publication"]["selected_source_lineage"][0]["excerpt_sha256"] == (
-                source["sha256"]
+            assert (
+                domain["publication"]["selected_source_lineage"][0]["excerpt_sha256"]
+                == (source["sha256"])
             )
             method = domain["research_methodology"]
             assert method["status"] == "bounded_excerpts"

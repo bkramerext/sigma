@@ -368,9 +368,7 @@ async def select(
                 diagnostics.update(
                     {
                         **previous_diagnostics,
-                        "references": [
-                            dict(row) for row in previous_diagnostics["references"]
-                        ],
+                        "references": [dict(row) for row in previous_diagnostics["references"]],
                     }
                 )
             return previous, "reused"
@@ -505,13 +503,9 @@ def publication_delivery(state: Mapping[str, Any]) -> dict[str, Any]:
             if _audit_fits([*details, row]):
                 details.append(dict(row))
         result["omitted_references"] = details
-        result["omitted_reference_details_not_delivered"] = (
-            sum(
-                not row["status"].startswith(("selected_", "reused_"))
-                for row in audit["references"]
-            )
-            - len(details)
-        )
+        result["omitted_reference_details_not_delivered"] = sum(
+            not row["status"].startswith(("selected_", "reused_")) for row in audit["references"]
+        ) - len(details)
     else:
         result["selection_diagnostics"] = "not_recorded"
     # Bind delivered or omitted compiler decisions to the selected excerpt hash.
