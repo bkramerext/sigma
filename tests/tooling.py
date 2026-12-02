@@ -781,8 +781,18 @@ def check_browser_pdf_ci_distribution() -> None:
     assert "Browser acceptance (${{ matrix.group }}/4)" in browser_workflow
     assert "Require all four browser groups to pass" in browser_workflow
     assert "needs: browser" in browser_workflow
+    # Validate both the live dispatch and its complete original fixture recipes.
+    serial_workflow = (ROOT / "tests/ci_browser_serial_workflow.yml").read_text(
+        encoding="utf-8"
+    )
+    assert browser_workflow.count("BROWSER_GROUP: ${{ matrix.group }}") == 1
+    dispatch = 'python browser_checks/parallel_pilot.py --group "$BROWSER_GROUP"'
+    assert browser_workflow.count(dispatch) == 1
+    assert "steps.dependencies.outcome == 'success'" in browser_workflow
+    assert "steps.chromium.outcome == 'success'" in browser_workflow
+    assert 'test "$BROWSER_RESULT" = "success"' in browser_workflow
     for group in range(1, 5):
-        assert f"matrix.group == '{group}'" in browser_workflow
+        assert f"matrix.group == '{group}'" in serial_workflow
     scripts = (
         "issue525_project_diagnostics.py",
         "guest_samples.py",
@@ -799,10 +809,13 @@ def check_browser_pdf_ci_distribution() -> None:
         "save_as_contract.py",
     )
     for filename in scripts:
-        assert browser_workflow.count(f"python browser_checks/{filename}") == 1, filename
+        assert serial_workflow.count(f"python browser_checks/{filename}") == 1, filename
     # Both evidence uploads must include the relocated collaboration output.
     assert browser_workflow.count("            /tmp/collaboration-local-accounts.log") == 2
     assert "pipefail" in browser_workflow
+    assert "pipefail" in serial_workflow
+    for evidence in ("report.json", "fixture-*/output.log", "fixture-*/evidence/**"):
+        assert browser_workflow.count(f"sigma-browser-parallel/{evidence}") == 2
 
     pdf_workflow = (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8")
     assert "Two-creator real PDF acceptance" in pdf_workflow

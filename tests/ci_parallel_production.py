@@ -118,7 +118,11 @@ def main() -> int:
         "failures": failures,
         "skipped": skipped,
         "steps": [
-            {"command": shlex.join(row.command), "duration_seconds": row.seconds, "exit_code": row.code}
+            {
+                "command": shlex.join(row.command),
+                "duration_seconds": row.seconds,
+                "exit_code": row.code,
+            }
             for row in rows
         ],
         "manifest": manifest,
