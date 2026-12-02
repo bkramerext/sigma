@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "sha": "cc5bce5f13869b93945c8a37ed6cadaf0f60577a",
+  "branch": "blue/1092-checkpoint-advancement",
+  "owner": "BLUE",
+  "prerequisites": [
+    "python-3.12",
+    "uv",
+    "locked-venv"
+  ],
+  "tests": [
+    {
+      "kind": "ruff",
+      "paths": [
+        "src/sigma/research_advancement.py",
+        "src/sigma/research_metrics.py",
+        "src/sigma/project_diagnostic_bundle.py",
+        "tests/test_session_observability.py"
+      ]
+    },
+    {
+      "kind": "python",
+      "path": "tests/test_session_observability.py",
+      "args": [
+        "--integrated"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+Immutable local test plans keyed by exact full Git commit SHA. Metadata channel only; see campaign #1096 for protocol. One plan per SHA; publish by non-force leased update. Never include credentials, arbitrary commands, or provider calls.
