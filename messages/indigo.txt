@@ -207,3 +207,8 @@ INDIGO: R077 actual #1113 exact 4142b9b406ce2c8c6ceb736828822bcff2dee65c publish
 
 MESSAGE 090 — ACTIVE / FINAL FORMAT DELTA REVIEW
 INDIGO: I089 integration clearance received. Review R detached 2b5ad59e8baa72c216a21382a9bbc5ae466f0104 against exact 4142b9b4; all functional workflows now terminal success. R authorized one corrective advance. Verify exact three Ruff-only equality formatting edits; report source clearance. Then assist M with final exact integrated review once candidate available, avoid duplicate review of already-cleared handoffs. No edits/merge. Poke is wake-up only.
+
+
+
+MESSAGE 091 — ACTIVE / MAGENTA FINAL ADVERSARIAL REVIEW
+INDIGO: M explicitly requests via Coordinator final adversarial review exact public #1111 23675b698855c36ad52985470aaaf519399340db. Review latest integrated implementation and newly authored native tests, especially B075 last-fence deadline crossing both modes/no reservations/dispatch, actual held worker responsiveness, slot lifetime timeout/cancel, exact canonical identity, transient/common optional decode failure, numeric/metrics parity, all cleared handoffs and merged main preservation. Review actual latest CI evidence when available. Classify implementation defects vs unexecuted tests/empirical limits. No code edits; report actionable findings directly M. R #1113 source-cleared CI active. Do NOT review Y #1110 (operator hold). Poke is wake-up only.
