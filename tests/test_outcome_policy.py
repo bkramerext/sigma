@@ -408,6 +408,7 @@ def test_finite_role_slot_progress_is_evidence_bound():
         "unknown": 0,
         "target": 36,
         "resolved": 36,
+        "resolved_turns": 6,
         "historical_accepted": 0,
     }
     assert record == before
@@ -425,6 +426,7 @@ def test_finite_role_slot_progress_is_evidence_bound():
         "unknown": 0,
         "target": 6,
         "resolved": 6,
+        "resolved_turns": 1,
         "historical_accepted": 22,
     }
     # Contradictory accepted basis records must invalidate future skips as well.
