@@ -291,3 +291,39 @@ This is a test-execution projection across independently timed jobs, not
 measured commit-to-green latency; fixed overhead and queue time are excluded.
 Synthetic controls cover partial matrices, rejected arms, missing reports
 and mixed workflow runs. No required workflow is changed.
+
+## Round 5 complete: 893dc67a
+
+All 15 required gates and eight paired experimental jobs passed on PR
+head `893dc67a71c3d4f0734ea9286137e2ac55c01e1c`, workflow run
+46961449294 attempt 1. Every shard measured 1/2/4 workers (actual capacity
+four), twice in reversed order. Part 2/5 fixture and Part 8 cache corrections
+passed all six arms. These timings are the eligible medians from job logs.
+
+| Shard | Serial s | 2 workers s | 4 workers s | Artifact |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 72.693 | 52.469 | 51.837 | 15647964142 |
+| 2 | 87.300 | 81.993 | 79.106 | 15649167188 |
+| 3 | 111.359 | 101.417 | 98.079 | 15650341124 |
+| 4 | 85.796 | 80.582 | 76.984 | 15650136990 |
+| 5 | 62.224 | 60.123 | 59.935 | 15648662301 |
+| 6 | 98.042 | 94.206 | 93.817 | 15647614969 |
+| 7 | 80.033 | 71.429 | 64.572 | 15648099225 |
+| 8 | 265.068 | 168.675 | 133.072 | 15651308105 |
+| Maximum median | 265.068 | 168.675 | 133.072 | |
+| Sum of medians | 862.516 | 710.894 | 657.403 | |
+
+The 4-worker test-execution critical-path reduction is 49.8%; this is
+not a measured end-to-end workflow reduction. The regular Part 8 job
+took 289s on this round, including overhead. Runner variability remains
+material; compare within matched arms rather than across historical runs.
+Operator waived an actual >4-core benchmark; keep CPU/memory-aware
+automatic capacity without a 4/8-worker clamp. Do not claim >4 speedup.
+
+Round 6 combines RED's exact nine-path group qualification and ORANGE's
+two-path experimental browser namespace implementation with resource
+sampling and run-identified artifacts. Native browser and grouped tests
+are unqualified until their new pilot jobs succeed. Group qualification
+runs separately from core comparison; group times must not be attributed
+to the unchanged core timing arm. Both temporary pilot workflows are
+one-shot, and neither replaces a required gate.
