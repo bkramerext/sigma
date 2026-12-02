@@ -41,7 +41,12 @@ rubric classifies new/refinement/correction,
 repetition, administrative, and unknown findings. Only material, supported,
 objective-aligned contributions count. A negative result reported by a saved
 counterexample decision counts as independently supported only when an
-appropriate independent assessment is also present. A missing review remains
+appropriate independent assessment is also present. `negative_results_reported`
+counts new finding IDs only; `revised_negative_results_reported` counts
+substantively revised existing IDs reporting a negative result, and a separate
+field counts newly negative revised IDs. Independently supported negative
+results are partitioned into new-ID and revised-ID counts; a metadata-only
+revision cannot create a new supported negative contribution. A missing review remains
 unknown. Digest binding does not authenticate the reviewer or establish truth.
 Use a genuinely independent reviewer blinded to intervention mode where
 practicable.

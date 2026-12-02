@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -48,8 +49,8 @@ def _time(value: Any) -> datetime:
 
 def _objective_coverage(
     record: dict[str, Any],
-    entries: list[research_continuity.Entry],
-    explicit_changes: list[dict[str, Any]],
+    entries: Sequence[research_continuity.Entry],
+    explicit_changes: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     desired = record.get("desired_outcomes")
     if not isinstance(desired, str) or not desired.strip():
@@ -439,6 +440,10 @@ def compare(
         for key, row in revised.items()
         if row["substantive_sha256"] != after[key]["substantive_sha256"]
     }
+    new_negative_ids = {row["finding_sha256"] for row in new if row["negative_result_reported"]}
+    revised_negative_ids = {
+        key for key in substantive_revised if after[key]["negative_result_reported"]
+    }
     previous_attempts = {row["attempt_sha256"]: row for row in _rows(earlier["attempts"])}
     current_attempts = {row["attempt_sha256"]: row for row in _rows(later["attempts"])}
     added = [row for key, row in current_attempts.items() if key not in previous_attempts]
@@ -494,9 +499,7 @@ def compare(
         selected = []
         for row in verified["evaluation"]["evidence"]:
             key = _id(row["finding_id"])
-            if key in new_ids:
-                selected.append(row)
-            elif key in revised and (
+            if key in new_ids or key in revised and (
                 row.get("earlier_content_sha256") == before[key]["content_sha256"]
                 and row.get("later_content_sha256") == after[key]["content_sha256"]
                 and (
@@ -520,17 +523,21 @@ def compare(
                 else None
             ),
         )
-        negative_ids = {key for key in candidate_ids if after[key]["negative_result_reported"]}
+        supported_ids = {
+            _id(row["finding_id"])
+            for row in selected
+            if row["kind"] in ("new", "refinement", "correction")
+            and row["rigor"] == "supported"
+            and row["importance"] == "material"
+            and row["alignment"] == "objective"
+        }
         independent = {
             "assessed": len(observed),
-            "supported_material_negative_results": sum(
-                _id(row["finding_id"]) in negative_ids
-                and row["kind"] in ("new", "refinement", "correction")
-                and row["rigor"] == "supported"
-                and row["importance"] == "material"
-                and row["alignment"] == "objective"
-                for row in selected
+            "supported_material_negative_results": len(
+                supported_ids & (new_negative_ids | revised_negative_ids)
             ),
+            "supported_material_new_id_negatives": len(supported_ids & new_negative_ids),
+            "supported_material_revised_id_negatives": len(supported_ids & revised_negative_ids),
             "unassessed": len(candidate_ids - observed),
             "revised_findings_assessed": len(observed & set(revised)),
             "material_supported_contributions": evaluation[
@@ -557,7 +564,11 @@ def compare(
             for key, row in sorted(revised.items())
         ],
         "recorded_change_kinds": dict(Counter(row["kind"] for row in new)),
-        "negative_results_reported": sum(row["negative_result_reported"] for row in new),
+        "negative_results_reported": len(new_negative_ids),
+        "revised_negative_results_reported": len(revised_negative_ids),
+        "revised_findings_newly_reporting_negative_result": sum(
+            not before[key]["negative_result_reported"] for key in revised_negative_ids
+        ),
         "new_requirements_assessed": sum(
             row["assessment_reported"] and not first_coverage[key]["assessment_reported"]
             for key, row in last_coverage.items()

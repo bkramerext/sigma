@@ -1833,7 +1833,9 @@ def _assert_partial_measurement(
     )
 
 
-def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None:
+def _assert_private_metrics_round_trip(
+    path: Any, saved: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Capture actual saved production metrics through the private diagnostic archive."""
     from pathlib import Path
 
@@ -1937,7 +1939,8 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         variant_settings={"fixture": "private_archive"},
         reviewed_output_sha256=rq.freeze(output),
     )
-    assert rq.decode_observation(rq.encode_observation(observation)) == observation
+    imported_observation = rq.decode_observation(rq.encode_observation(observation))
+    assert imported_observation == observation
     evaluation = observation["evaluation"]
     assert rq.decode_evaluation(rq.encode_evaluation(evaluation)) == evaluation
     assert observation["output"]["reported_total_tokens"] == output["reported_total_tokens"]
@@ -1966,6 +1969,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     assert members == original
     assert project_bundle._files(source, include_private=False) == original
     print("PASS all private measurement families round-trip, bounds and passive import")
+    return economics["advancement_checkpoint"], imported_observation
 
 
 async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
@@ -2073,7 +2077,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         assert links[0]["inspection_status"] == "unknown"
     else:
         _assert_partial_measurement(partial_receipts, saved, economics)
-    _assert_private_metrics_round_trip(path, saved)
+    imported_checkpoint, imported_observation = _assert_private_metrics_round_trip(path, saved)
     from sigma import research_advancement
 
     assert len(captured_checkpoints) == 1
@@ -2088,6 +2092,15 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     delta = research_advancement.compare(*projections)
     assert delta["new_findings"] == (1 if passage else 0)
     assert delta["independent_advancement"] is None
+    assert imported_checkpoint["reviewed_output_sha256"] == imported_observation[
+        "reviewed_output_sha256"
+    ]
+    reviewed_delta = research_advancement.compare(
+        projections[0], imported_checkpoint, independent_observation=imported_observation
+    )
+    assert reviewed_delta["new_findings"] == delta["new_findings"]
+    assert reviewed_delta["independent_advancement"]["assessed"] == (1 if passage else 0)
+    assert reviewed_delta["independent_advancement"]["material_supported_contributions"] == 0
     if not passage:
         usage = delta["added_attempt_usage"]
         assert usage["input_tokens"]["known_subtotal"] == 17
@@ -2257,6 +2270,7 @@ def _test_advancement_checkpoints() -> None:
     assert independent["unassessed"] == 0
     revised = deepcopy(later)
     revised["artifacts"][0]["claim_or_question"] = "Corrected bound."
+    revised["artifacts"][0]["coordinator_decision"] = "stop_decisive_counterexample"
     revised_economics = projection(revised)
     revised_result = {**revised, "outcome": {"metrics": {"economics": revised_economics}}}
     revised_output = rq_benchmarks.replay_output(revised_result)
@@ -2281,6 +2295,14 @@ def _test_advancement_checkpoints() -> None:
     assert result_with_revision["substantive_revisions_recorded"] == 1
     assert result_with_revision["independent_advancement"]["revised_findings_assessed"] == 1
     assert result_with_revision["independent_advancement"]["material_supported_contributions"] == 2
+    assert result_with_revision["negative_results_reported"] == 1
+    assert result_with_revision["revised_negative_results_reported"] == 1
+    assert result_with_revision["revised_findings_newly_reporting_negative_result"] == 1
+    assert result_with_revision["independent_advancement"]["supported_material_new_id_negatives"] == 1
+    assert (
+        result_with_revision["independent_advancement"]["supported_material_revised_id_negatives"]
+        == 1
+    )
     metadata_only = deepcopy(later)
     metadata_only["artifacts"][0]["note"] = "Administrative metadata only."
     metadata_economics = projection(metadata_only)
@@ -2300,12 +2322,15 @@ def _test_advancement_checkpoints() -> None:
         reviewed_output_sha256=rq_benchmarks.freeze(metadata_output),
     )
     metadata = research_advancement.compare(
-        x, metadata_economics["advancement_checkpoint"], independent_observation=metadata_observation
+        x,
+        metadata_economics["advancement_checkpoint"],
+        independent_observation=metadata_observation,
     )
     assert metadata["earlier_finding_records_revised"] == 1
     assert metadata["substantive_revisions_recorded"] == 0
     assert metadata["independent_advancement"]["revised_findings_assessed"] == 0
     assert metadata["independent_advancement"]["material_supported_contributions"] == 1
+    assert metadata["revised_negative_results_reported"] == 0
     assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
     invalid = deepcopy(y)
     invalid["objective_sha256"] = "foreign"
