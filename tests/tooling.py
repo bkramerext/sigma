@@ -782,9 +782,7 @@ def check_browser_pdf_ci_distribution() -> None:
     assert "Require all four browser groups to pass" in browser_workflow
     assert "needs: browser" in browser_workflow
     # Validate both the live dispatch and its complete original fixture recipes.
-    serial_workflow = (ROOT / "tests/ci_browser_serial_workflow.yml").read_text(
-        encoding="utf-8"
-    )
+    serial_workflow = (ROOT / "tests/ci_browser_serial_workflow.yml").read_text(encoding="utf-8")
     assert browser_workflow.count("BROWSER_GROUP: ${{ matrix.group }}") == 1
     dispatch = 'python browser_checks/parallel_pilot.py --group "$BROWSER_GROUP"'
     assert browser_workflow.count(dispatch) == 1
