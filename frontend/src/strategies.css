@@ -745,6 +745,8 @@
 .workspace-page .outcome-subsection > summary:hover { color: var(--sigma-copper-foreground); }
 .workspace-page .outcome-subsection > summary:focus-visible { outline: 2px solid #edbc77; outline-offset: 2px; border-radius: 4px; }
 .workspace-page .outcome-subsection > summary .disclosure-chevron { width: 11px; height: 11px; flex-basis: 11px; }
+/* Multiline disclosure labels keep their arrow on the first text line. */
+.workspace-page .outcome-subsection > summary > .disclosure-chevron { align-self: flex-start; margin-top: calc((1lh - 11px) / 2); }
 .workspace-page .outcome-subsection[open] > summary { border-bottom: 1px solid #283c49; }
 .workspace-page .outcome-subsection[open] > summary .disclosure-chevron { transform: rotate(90deg); }
 .workspace-page .outcome-subsection-content { min-width: 0; padding: 10px 12px 12px; color: #c4d0da; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }

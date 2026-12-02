@@ -621,6 +621,18 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 assert artifact_summary.evaluate(
                     "el => ['none', 'normal'].includes(getComputedStyle(el, '::before').content)"
                 ), "An explicit disclosure chevron must not have a second CSS arrow"
+                assert artifact_summary.evaluate(
+                    """el => {
+                        const arrow = el.querySelector(':scope > .disclosure-chevron');
+                        const style = getComputedStyle(el);
+                        const top = el.getBoundingClientRect().top + parseFloat(style.paddingTop);
+                        const rect = arrow.getBoundingClientRect();
+                        const lineHeight = parseFloat(getComputedStyle(arrow).lineHeight);
+                        return getComputedStyle(arrow).alignSelf === 'flex-start'
+                            && rect.top >= top - 1
+                            && rect.top + rect.height / 2 <= top + (lineHeight || 24);
+                    }"""
+                ), "The disclosure arrow must stay on the first line"
                 expect(outcome).to_contain_text("Bound the pieces made by the new line")
                 expect(outcome).to_contain_text("The intersection bound yields at most n pieces.")
                 page.screenshot(
