@@ -303,21 +303,49 @@ function sessionRoleProgressLabel(session: ResearchSession): string {
   const progress = session.protocol_slot_progress;
   const completed = progress?.accepted ?? session.protocol_completed_calls;
   const calls = typeof completed === 'number' ? `${completed} completed agent calls` : 'Role-slot accounting unavailable';
-  if (!progress) return calls;
-  const counts: [number, string][] = [
+  const counts: [number, string][] = progress ? [
     [progress.skipped, 'skipped'], [progress.failed, 'failed'],
     [progress.cancelled, 'cancelled'], [progress.in_progress, 'in progress'],
     [progress.unstarted, 'unstarted'], [progress.unknown, 'unknown'],
-  ];
+  ] : [];
   const attempts = session.protocol_attempt_progress;
-  return [`${progress.resolved}/${progress.target} resolved role slots`, calls,
+  const attemptLabels: string[] = [];
+  if (attempts) {
+    const validCount = (count: unknown): count is number =>
+      typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
+    const recorded: [number, string][] = [
+      [attempts.role_attempts, 'role attempts'],
+      [attempts.supervisor_attempts, 'Supervisor attempts'],
+      [attempts.auxiliary_attempts, 'other auxiliary attempts'],
+      [attempts.reference_compiler_attempts, 'reference compiler attempts (outside session call count)'],
+    ];
+    const statusCounts: [number, string][] = [
+      [attempts.failed_role_attempts, 'failed'], [attempts.interrupted_role_attempts, 'interrupted'],
+    ];
+    const complete = attempts.inventory_complete === true
+      && [...recorded, ...statusCounts].every(([count]) => validCount(count))
+      && validCount(attempts.unknown_role_attempts) && attempts.unrecorded_attempts === 0;
+    const available = recorded.filter(([count]) => validCount(count))
+      .map(([count, label]) => `${count} ${label}`);
+    if (!complete) attemptLabels.push('Attempt inventory incomplete');
+    if (available.length) {
+      attemptLabels.push((complete ? '' : 'Recorded: ') + available.join(' · '));
+    }
+    const status = statusCounts.filter(([count]) => validCount(count))
+      .map(([count, label]) => `${count} ${label}`);
+    if (status.length) attemptLabels.push(`${complete ? 'Role attempt status' : 'Recorded role attempt status'}: ${status.join(', ')}`);
+    if (validCount(attempts.unknown_role_attempts)) {
+      attemptLabels.push(`${complete ? 'Role dispatch knowledge' : 'Recorded role dispatch knowledge'}: ${attempts.unknown_role_attempts} unknown (may overlap status)`);
+    }
+    if (validCount(attempts.unrecorded_attempts) && attempts.unrecorded_attempts > 0) {
+      attemptLabels.push(`${attempts.unrecorded_attempts} unrecorded session attempts`);
+    }
+  }
+  return [
+    ...(progress ? [`${progress.resolved}/${progress.target} resolved role slots`] : []), calls,
     ...counts.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`),
-    ...(progress.historical_accepted ? [`${progress.historical_accepted} accepted outside current limit`] : []),
-    ...(attempts?.inventory_complete ? [
-      `${attempts.role_attempts} role attempts`,
-      ...(attempts.supervisor_attempts ? [`${attempts.supervisor_attempts} Supervisor calls`] : []),
-      ...(attempts.auxiliary_attempts + attempts.reference_compiler_attempts ? [`${attempts.auxiliary_attempts + attempts.reference_compiler_attempts} auxiliary calls`] : []),
-    ] : attempts ? ['Attempt inventory incomplete'] : []),
+    ...(progress?.historical_accepted ? [`${progress.historical_accepted} accepted outside current limit`] : []),
+    ...attemptLabels,
   ].join(' · ');
 }
 
