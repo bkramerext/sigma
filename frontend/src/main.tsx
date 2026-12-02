@@ -3637,7 +3637,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const [error, setError] = useState('');
   // A successful publication supersedes the earlier generation error,
   // even when the draft card has already been replaced by a saved paper.
-  const generationErrorRunId = useRef<string | null>(null);
+  const [generationFailure, setGenerationFailure] = useState<{ path: string; runId: string; message: string } | null>(null);
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(() => initialPaperListing.current === null);
   const [expandedPaperId, setExpandedPaperIdState] = useState('');
@@ -5010,7 +5010,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     selectPaperRun(runId);
     const controller = new AbortController(); request.current = controller;
     setPaperPlayIntent((continuationAvailable || resumeSelectedRun) && !restartBeforePlay ? 'resuming' : 'starting');
-    generationErrorRunId.current = null;
+    setGenerationFailure(null);
     setBusy(true); setPhase('Compiling publication standards…'); setError(''); setSuccess(''); setDismissedPaperNoticeKey('');
     // Play's non-resumable checkpoint confirmation is a restart too.
     // Keep the same acknowledgment until live generation progress takes over.
@@ -5139,7 +5139,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       if (controller.signal.aborted) {
         // An abort may also mean the dialog was unmounted. The server task
         // survives losing the stream; only the explicit Cancel action stops it.
-        if (!deliberatePaperStop.current)
+        if (!deliberatePaperStop.current && actionEpoch === paperActionEpoch.current && !hasPaperStopIntent(runId))
           setError('Paper stream disconnected. Check current progress and paper versions.');
       }
       // A deliberate Stop is still reconciling its checkpoint. The
@@ -5149,13 +5149,15 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       // Paper list/evidence refresh. Keep reconciliation best-effort.
       if (!deliberatePaperStop.current && actionEpoch === paperActionEpoch.current && !hasPaperStopIntent(runId))
         void refresh(selected?.paper_id, true);
-      if (!controller.signal.aborted && actionEpoch === paperActionEpoch.current) {
-        generationErrorRunId.current = runId;
+      if (!controller.signal.aborted && actionEpoch === paperActionEpoch.current && !hasPaperStopIntent(runId)) {
         const message = errorMessage(cause);
         const disconnected = cause instanceof TypeError || message.includes('ended without a completed version');
-        setError(paperGenerationFailureNotice(message, {
+        // Reconciliation refreshes own the configuration error, not the
+        // failed generation request. Preserve the latter until dismissal,
+        // an explicit new attempt, or publication of this exact run.
+        setGenerationFailure({ path, runId, message: paperGenerationFailureNotice(message, {
           disconnected, requestDispatched, providerCallsAttempted,
-        }));
+        }) });
       }
     } finally {
       if (deliberatePaperStop.current && !requestDispatched) {
@@ -5267,13 +5269,20 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     : paperProgress?.status === 'failed' ? paperProgress.failure_reason ?? '' : '';
   // A durable published paper supersedes the failed authoring receipt. Errors
   // for that run cannot remain in the project-wide contextual notice.
-  const errorRunPublished = !!generationErrorRunId.current &&
-    paperRuns.some(run => run.run_id === generationErrorRunId.current && !!run.paper_id);
-  const rawPaperNotice = paperUserMessage(error || paperProgressFailure);
+  const errorRunPublished = generationFailure !== null && generationFailure.path === path &&
+    paperRuns.some(run => run.run_id === generationFailure.runId && !!run.paper_id);
+  useEffect(() => {
+    if (errorRunPublished) setGenerationFailure(null);
+  }, [errorRunPublished]);
+  const ownedGenerationFailure = generationFailure?.path === path && !errorRunPublished
+    ? generationFailure : null;
+  const rawPaperNotice = paperUserMessage(ownedGenerationFailure?.message || error || paperProgressFailure);
   const informationalPause = /browser disconnect|connection interrupted|connection (was )?lost|browser (was )?closed|work can be continued after reopening|unfinished section needs explicit recovery authorization/i.test(rawPaperNotice);
-  const paperNoticeMessage = selectedRun?.paper_id || errorRunPublished || informationalPause
+  const paperNoticeMessage = (!ownedGenerationFailure && selectedRun?.paper_id) || informationalPause
     ? '' : rawPaperNotice;
   const paperNoticeKey = [
+    ownedGenerationFailure?.runId ?? '',
+    ownedGenerationFailure?.message ?? '',
     paperProgress?.started_at ?? '',
     paperProgress?.status ?? '',
     paperProgress?.failure_reason ?? '',
@@ -5299,8 +5308,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   );
   // Run-owned failures stay with their Paper card. Only an error without
   // any visible owner falls back to the project-level notice.
-  const noticeRunId = generationErrorRunId.current || selectedRunId;
-  const runOwnedPaperNotice = !!generationErrorRunId.current || !!paperProgressFailure;
+  const noticeRunId = ownedGenerationFailure?.runId || selectedRunId;
+  const runOwnedPaperNotice = !!ownedGenerationFailure || !!paperProgressFailure;
   const paperNoticeOnSelectedCard = runOwnedPaperNotice && showDraftPaper &&
     (!noticeRunId || selectedRunId === noticeRunId);
   const paperNoticeOnOtherRunCard = runOwnedPaperNotice && !paperNoticeOnSelectedCard &&
@@ -5310,7 +5319,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       kind={`research-pause-guidance paper-contextual-error paper-contextual-error--${paperNoticeSize}`}
       ariaLabel="Paper generation feedback"
       dismissLabel="Dismiss paper generation notice"
-      onDismiss={() => { setDismissedPaperNoticeKey(paperNoticeKey); setError(''); generationErrorRunId.current = null; }}>
+      onDismiss={() => { setDismissedPaperNoticeKey(paperNoticeKey); setError(''); setGenerationFailure(null); }}>
       <p>{paperNoticeCopy ? paperNoticeCopy.description : paperErrorSummary(paperNoticeMessage)}</p>
       {paperNoticeCopy && <p><strong>Next:</strong> {paperNoticeCopy.next}</p>}
     </SessionNotice> : null;

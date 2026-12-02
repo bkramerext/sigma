@@ -1784,7 +1784,11 @@ def _paper_source_material(path: str, sessions: list[dict[str, Any]]) -> list[di
     for session in sorted(sessions, key=lambda row: str(row.get("created_at") or "")):
         if research_source_versions.FIELD in session:
             if research_source_versions.wire_reference(session) is None:
-                raise ProjectError("Invalid saved Source Material lineage in paper evidence.")
+                raise ProjectError(
+                    "Invalid saved Source Material lineage in paper evidence. "
+                    "Keep the research session unchanged and restore a verified project backup "
+                    "or report the integrity failure before generating a paper."
+                )
             receipts = session[research_source_versions.FIELD]["generations"]
             groups = [(receipt["session_id"], receipt["sources"]) for receipt in receipts]
         else:
@@ -1842,7 +1846,18 @@ def _paper_source_material(path: str, sessions: list[dict[str, Any]]) -> list[di
             for entry in current
         }
     except ValueError as exc:
-        raise ProjectError("Current Source Material identity cannot be verified.") from exc
+        # Do not expose untrusted source text or repair integrity by silently
+        # dropping the selection. Explicit imports must still verify.
+        if str(exc) == "imported_source_integrity_failed":
+            raise ProjectError(
+                "Current Source Material identity cannot be verified. "
+                "An imported source failed its integrity check. "
+                "Restore a verified project backup or re-import the affected source before retrying."
+            ) from exc
+        raise ProjectError(
+            "Current Source Material identity cannot be verified. "
+            "Check the selected Source Material entries before retrying."
+        ) from exc
     sources: list[dict[str, Any]] = []
     for logical_id in sorted(historical.keys() | selected_by_id.keys()):
         versions = historical.get(logical_id, {})
