@@ -900,7 +900,7 @@ class VerificationTrajectoryTests(unittest.IsolatedAsyncioTestCase):
                         request_body_bytes=len(raw),
                     )
                     actual = research_sessions._accepted_pair_verification_outcomes(changed, pair)
-                    self.assertEqual([item.as_row() for item in actual], [row])
+                    self.assertEqual(actual, (row,))
                     # A changed actual wire with its old digest is not delivery.
                     broken = research_sessions._serialized_role_request(
                         {**body, "input": wire + " "}
