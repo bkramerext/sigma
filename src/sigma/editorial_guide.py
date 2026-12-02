@@ -12,6 +12,11 @@ from sigma.projects import ProjectError
 
 RESOURCE = "EDITORIAL_GUIDE.md"
 MAX_CHARS = 16_000
+# Retain historical digests when advancing the packaged guide version.
+# Imported snapshots cannot establish instruction authority with a self-signed hash.
+KNOWN_GUIDES = {
+    "1.0": "33483b73e41279cd18f68300835545844486e910a3eadad82cd5cc86ed6a8abf",
+}
 SECTIONS = (
     "Purpose and authority",
     "Findings and reasoning",
@@ -32,8 +37,7 @@ def _version(markdown: Any) -> str:
         raise ProjectError("SIGMA Editorial Guide is invalid")
     match = re.search(r"^Version: ([0-9]+(?:\.[0-9]+)*)$", markdown, re.MULTILINE)
     if match is None or any(
-        f"\n## {index}. {heading}\n" not in markdown
-        for index, heading in enumerate(SECTIONS, 1)
+        f"\n## {index}. {heading}\n" not in markdown for index, heading in enumerate(SECTIONS, 1)
     ):
         raise ProjectError("SIGMA Editorial Guide version or required sections are invalid")
     return match.group(1)
@@ -47,6 +51,7 @@ def validate(snapshot: Any) -> dict[str, str]:
     if (
         _version(markdown) != snapshot["version"]
         or hashlib.sha256(markdown.encode("utf-8")).hexdigest() != snapshot["sha256"]
+        or KNOWN_GUIDES.get(snapshot["version"]) != snapshot["sha256"]
     ):
         raise ProjectError("Frozen paper Editorial Guide version or hash mismatch")
     return {
@@ -62,11 +67,13 @@ def frozen_snapshot() -> dict[str, str]:
         markdown = files("sigma").joinpath(RESOURCE).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise ProjectError("Packaged SIGMA Editorial Guide is missing or unreadable") from exc
-    return {
-        "markdown": markdown,
-        "version": _version(markdown),
-        "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
-    }
+    return validate(
+        {
+            "markdown": markdown,
+            "version": _version(markdown),
+            "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+        }
+    )
 
 
 def instructions(package: Mapping[str, Any]) -> str:
@@ -76,6 +83,5 @@ def instructions(package: Mapping[str, Any]) -> str:
     snapshot = validate(package["editorial_guide"])
     return (
         "\n\nMANDATORY FROZEN SIGMA EDITORIAL GUIDE "
-        "(communication policy, not scientific evidence):\n"
-        + snapshot["markdown"]
+        "(communication policy, not scientific evidence):\n" + snapshot["markdown"]
     )
