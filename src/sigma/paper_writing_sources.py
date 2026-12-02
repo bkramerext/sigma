@@ -30,6 +30,7 @@ MAX_SELECTION_SECONDS = 12.0
 MAX_CACHED_REFERENCES = 256
 MAX_REFERENCE_CANDIDATES = 100
 MAX_METHOD_GUIDANCE_BYTES = 8_000
+MAX_GUIDANCE_AUDIT_BYTES = 2_000
 _CACHE: dict[str, str] = {}
 
 
@@ -326,6 +327,7 @@ async def select(
     *,
     fetch: Callable[[str], Awaitable[str | None]] = _fetch,
     diagnostics: dict[str, Any] | None = None,
+    previous_diagnostics: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Select only readable official publication references; no catalog fallback."""
     references = _references(project)
@@ -346,6 +348,32 @@ async def select(
             )
 
     if previous and _reusable(previous, references, kind):
+        if (
+            isinstance(previous_diagnostics, dict)
+            and valid_selection_diagnostics(previous_diagnostics)
+            and previous_diagnostics["configured_count"] == configured + omitted
+            and previous_diagnostics["snapshot_omitted_count"] == omitted
+            and previous_diagnostics["filtered_or_capped_count"] == configured - len(references)
+            and {row["url"] for row in previous_diagnostics["references"]} == set(statuses)
+            and {
+                row["url"]
+                for row in previous_diagnostics["references"]
+                if row["status"].startswith(("selected_", "reused_"))
+            }
+            == {item["url"] for item in previous}
+        ):
+            # A reuse is not a second acquisition. Preserve the original cause
+            # of every omission; the separate selection field records reuse.
+            if diagnostics is not None:
+                diagnostics.update(
+                    {
+                        **previous_diagnostics,
+                        "references": [
+                            dict(row) for row in previous_diagnostics["references"]
+                        ],
+                    }
+                )
+            return previous, "reused"
         statuses.update(dict.fromkeys(statuses, "prior_selection_not_retained"))
         for item in previous:
             statuses[item["url"]] = (
@@ -470,19 +498,56 @@ def publication_delivery(state: Mapping[str, Any]) -> dict[str, Any]:
             filtered_or_capped_count=audit["filtered_or_capped_count"],
             selection_status_counts=counts,
         )
+        details = []
+        for row in audit["references"]:
+            if row["status"].startswith(("selected_", "reused_")):
+                continue
+            if _audit_fits([*details, row]):
+                details.append(dict(row))
+        result["omitted_references"] = details
+        result["omitted_reference_details_not_delivered"] = (
+            sum(
+                not row["status"].startswith(("selected_", "reused_"))
+                for row in audit["references"]
+            )
+            - len(details)
+        )
     else:
         result["selection_diagnostics"] = "not_recorded"
+    # Bind delivered or omitted compiler decisions to the selected excerpt hash.
+    lineage = []
+    for row in selected:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("url")
+        entry = {
+            "url": url,
+            "excerpt_sha256": row.get("sha256"),
+            "compiler_disposition": (
+                "omitted"
+                if isinstance(omitted, list) and url in omitted
+                else "retained"
+                if isinstance(retained, list) and url in retained
+                else "not_recorded"
+            ),
+        }
+        if _audit_fits([*lineage, entry]):
+            lineage.append(entry)
+    result["selected_source_lineage"] = lineage
+    result["selected_lineage_details_not_delivered"] = len(selected) - len(lineage)
     return result
 
 
+def _audit_fits(rows: list[dict[str, Any]]) -> bool:
+    return len(json.dumps(rows, ensure_ascii=False).encode()) <= MAX_GUIDANCE_AUDIT_BYTES
+
+
 def frozen_research_guidance(package: Mapping[str, Any]) -> dict[str, Any]:
-    """Deliver historical research-method guidance separately from findings.
+    """Select the latest usable, explicitly applicable historical methodology.
 
-    Reuse only the latest applicable frozen session snapshot. Do not query the
-    current type catalog, fetch again, or infer methodology from a title.
+    Unavailable newer sessions do not erase older verified guidance. Each
+    other session receives an attributable disposition within a bounded audit.
     """
-    from sigma import research_method_sources, research_reference_compiler
-
     sources = package.get("sources", [])
     if not isinstance(sources, list):
         return {"status": "not_recorded"}
@@ -495,35 +560,69 @@ def frozen_research_guidance(package: Mapping[str, Any]) -> dict[str, Any]:
         {},
     )
     kind = project.get("investigation_type") if isinstance(project, Mapping) else None
-    sessions = [
-        source
-        for source in sources
-        if isinstance(source, Mapping)
-        and source.get("kind") == "session"
-        and isinstance(source.get("data"), Mapping)
-        and isinstance(source["data"].get("research_method_sources"), Mapping)
-        and (not kind or source["data"].get("investigation_type") in (None, kind))
-    ]
+    sessions = sorted(
+        (
+            source
+            for source in sources
+            if isinstance(source, Mapping)
+            and source.get("kind") == "session"
+            and isinstance(source.get("data"), Mapping)
+        ),
+        key=lambda row: (str(row["data"].get("created_at", "")), str(row.get("id", ""))),
+        reverse=True,
+    )
     if not sessions:
         return {"status": "not_recorded"}
-    source = max(
-        sessions,
-        key=lambda row: (str(row["data"].get("created_at", "")), str(row.get("id", ""))),
-    )
+    chosen: dict[str, Any] | None = None
+    first_failure: dict[str, Any] | None = None
+    audit: list[dict[str, Any]] = []
+    for source in sessions:
+        session = source["data"]
+        snapshot = session.get("research_method_sources")
+        ref = str(source.get("id", ""))[:200]
+        if not isinstance(snapshot, Mapping):
+            disposition = "not_recorded"
+        elif not kind or not session.get("investigation_type"):
+            disposition = "applicability_unknown"
+        elif session["investigation_type"] != kind:
+            disposition = "different_domain"
+        else:
+            candidate = _session_research_guidance(source, snapshot)
+            disposition = candidate["status"]
+            if disposition in {"compiled", "bounded_excerpts"}:
+                if chosen is None:
+                    chosen = candidate
+                    disposition = "selected"
+                else:
+                    disposition = "older_usable_not_selected"
+            elif first_failure is None:
+                first_failure = candidate
+        entry = {"session_ref": ref, "status": disposition}
+        if _audit_fits([*audit, entry]):
+            audit.append(entry)
+    result = chosen or first_failure or {"status": "not_recorded"}
+    result["session_dispositions"] = audit
+    result["session_dispositions_not_delivered"] = len(sessions) - len(audit)
+    return result
+
+
+def _session_research_guidance(
+    source: Mapping[str, Any], snapshot: Mapping[str, Any]
+) -> dict[str, Any]:
+    from sigma import research_method_sources, research_reference_compiler
+
     session = source["data"]
-    snapshot = session["research_method_sources"]
     rows = snapshot.get("sources")
     result: dict[str, Any] = {
         "status": "unavailable",
         "session_ref": str(source.get("id", ""))[:200],
-        "other_applicable_snapshots_not_selected": len(sessions) - 1,
         "scope": "historical research methodology; not publication standards or findings",
     }
     if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
         result["status"] = "invalid_snapshot"
         return result
     digest = research_method_sources.methodology_digest(snapshot)
-    if snapshot.get("sha256") is not None and snapshot["sha256"] != digest:
+    if snapshot.get("sha256") != digest:
         result["status"] = "invalid_snapshot"
         return result
     result["snapshot_sha256"] = digest
@@ -560,7 +659,10 @@ def frozen_research_guidance(package: Mapping[str, Any]) -> dict[str, Any]:
                 "source_ids": ids,
                 "compacted": compiled.get("guidance_compacted") is True,
             }
-            if len(json.dumps(candidate, ensure_ascii=False).encode()) <= MAX_METHOD_GUIDANCE_BYTES:
+            if (
+                len(json.dumps(candidate, ensure_ascii=False).encode())
+                <= MAX_METHOD_GUIDANCE_BYTES - MAX_GUIDANCE_AUDIT_BYTES - 200
+            ):
                 return candidate
         result["compilation"] = "not_used"
     excerpts: list[dict[str, Any]] = []
@@ -578,7 +680,7 @@ def frozen_research_guidance(package: Mapping[str, Any]) -> dict[str, Any]:
         if (
             len(excerpts) < MAX_SELECTED
             and len(json.dumps(candidate, ensure_ascii=False).encode())
-            <= MAX_METHOD_GUIDANCE_BYTES - 200
+            <= MAX_METHOD_GUIDANCE_BYTES - MAX_GUIDANCE_AUDIT_BYTES - 200
         ):
             excerpts.append(entry)
     result["status"] = "bounded_excerpts" if excerpts else "unavailable"
