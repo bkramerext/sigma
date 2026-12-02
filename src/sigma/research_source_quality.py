@@ -355,8 +355,7 @@ def _frozen_rows(
                 (url, digest)
                 for row in rows
                 for url in (row.get("url"), row.get("resolved_url"))
-                if isinstance(url, str)
-                and isinstance(digest := row.get("content_sha256"), str)
+                if isinstance(url, str) and isinstance(digest := row.get("content_sha256"), str)
             }
 
         retired_versions = alias_versions(history) - alias_versions(sources)
@@ -373,8 +372,7 @@ def _frozen_rows(
                 and not any(
                     (row.get(key), row.get("content_sha256")) in retired_versions
                     for key in ("url", "resolved_url", "acquisition_parent_url")
-                    if isinstance(row.get(key), str)
-                    and isinstance(row.get("content_sha256"), str)
+                    if isinstance(row.get(key), str) and isinstance(row.get("content_sha256"), str)
                 )
             ]
     sources = sources if isinstance(sources, list) else []

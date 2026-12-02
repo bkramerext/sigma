@@ -94,9 +94,12 @@ def _preserve_session_source_lineage(
         ]["sources"]
     # Original audits describe the origin request, not a copied dispatch.
     for before, after in zip(original.get("steps", []), copied.get("steps", []), strict=True):
-        if isinstance(before, dict) and isinstance(after, dict):
-            if "provider_input_audit" in before:
-                after["provider_input_audit"] = before["provider_input_audit"]
+        if (
+            isinstance(before, dict)
+            and isinstance(after, dict)
+            and "provider_input_audit" in before
+        ):
+            after["provider_input_audit"] = before["provider_input_audit"]
     copied.pop("pending_source_material", None)
 
 
@@ -407,7 +410,9 @@ def rebase_copy(
                 record = _rewrite(record, digest_map)
                 if isinstance(record, dict):
                     if _SESSION_FILE.fullmatch(name):
-                        _preserve_session_source_lineage(original_record, record, rebase_scope=False)
+                        _preserve_session_source_lineage(
+                            original_record, record, rebase_scope=False
+                        )
                     for key in ("snapshot", "frozen_package"):
                         package = original_record.get(key)
                         if (

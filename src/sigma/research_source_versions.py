@@ -127,24 +127,19 @@ def _scope(record: Mapping[str, Any]) -> tuple[Any, Any]:
     return record.get("project_id"), record.get("id")
 
 
-def _receipt_scope(
-    record: Mapping[str, Any], receipt: Mapping[str, Any]
-) -> bool:
+def _receipt_scope(record: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
     scope = (receipt.get("project_id"), receipt.get("session_id"))
     if scope == _scope(record):
         return all(isinstance(value, str) and value for value in scope)
     mapping = record.get("source_material_origin_scopes")
-    return (
-        isinstance(mapping, list)
-        and any(
-            isinstance(row, dict)
-            and row.get("project_id") == scope[0]
-            and row.get("session_id") == scope[1]
-            and row.get("target_project_id") == record.get("project_id")
-            and row.get("target_session_id") == record.get("id")
-            and receipt.get("sha256") in row.get("receipt_sha256s", [])
-            for row in mapping
-        )
+    return isinstance(mapping, list) and any(
+        isinstance(row, dict)
+        and row.get("project_id") == scope[0]
+        and row.get("session_id") == scope[1]
+        and row.get("target_project_id") == record.get("project_id")
+        and row.get("target_session_id") == record.get("id")
+        and receipt.get("sha256") in row.get("receipt_sha256s", [])
+        for row in mapping
     )
 
 
@@ -209,9 +204,7 @@ def current_receipt(record: Mapping[str, Any]) -> dict[str, Any] | None:
     return rows[-1] if rows else None
 
 
-def _materialize(
-    record: Mapping[str, Any], receipt: Mapping[str, Any]
-) -> list[dict[str, Any]]:
+def _materialize(record: Mapping[str, Any], receipt: Mapping[str, Any]) -> list[dict[str, Any]]:
     sources = deepcopy(receipt["sources"])
     old_session = receipt["session_id"]
     new_session = record.get("id")
@@ -300,8 +293,7 @@ def activate(
     generation = len(existing)
     selected = _descriptors(inputs)
     if len(selected) != len(sources) or not all(
-        _valid_source(row, spec)
-        for row, spec in zip(sources, selected, strict=True)
+        _valid_source(row, spec) for row, spec in zip(sources, selected, strict=True)
     ):
         raise ProjectError("Invalid compiled Source Material identity or extract.")
     if generation or boundary.get("kind") != "legacy_frozen_selection":
@@ -310,9 +302,7 @@ def activate(
             if existing and existing[0]["boundary"].get("kind") == "legacy_frozen_selection"
             else []
         )
-        if any(
-            not row.get("source_version_key") and row not in legacy_rows for row in sources
-        ):
+        if any(not row.get("source_version_key") and row not in legacy_rows for row in sources):
             raise ProjectError("Unverified keyless Source Material version.")
     project_id, session_id = _scope(record)
     if not all(isinstance(value, str) and value for value in (project_id, session_id)):
@@ -348,7 +338,11 @@ def historical_rows(record: Mapping[str, Any]) -> list[dict[str, Any]]:
     unique: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
     for receipt in generations:
         for row in _materialize(record, receipt):
-            key = (row["id"], row.get("content_sha256") or row.get("sha256"), row.get("excerpt_sha256"))
+            key = (
+                row["id"],
+                row.get("content_sha256") or row.get("sha256"),
+                row.get("excerpt_sha256"),
+            )
             unique[key] = row
     return list(unique.values())
 
@@ -398,9 +392,7 @@ def reuse_rows(record: Mapping[str, Any], inputs: list[dict[str, Any]]) -> list[
     ]
 
 
-def preserve_copy(
-    original: Mapping[str, Any], copied: dict[str, Any]
-) -> None:
+def preserve_copy(original: Mapping[str, Any], copied: dict[str, Any]) -> None:
     """Keep original receipts immutable; derive only current ownership paths.
 
     Called by the existing trusted project-copy transaction, not on arbitrary
@@ -431,9 +423,7 @@ def preserve_copy(
     copied["supplied_evidence_compilation"]["sources"] = deepcopy(rows)
 
 
-def valid_historical_reference(
-    record: Mapping[str, Any], context: Mapping[str, Any]
-) -> bool:
+def valid_historical_reference(record: Mapping[str, Any], context: Mapping[str, Any]) -> bool:
     if FIELD not in record:
         return True
     generations = _generations(record)
@@ -509,4 +499,6 @@ def validate_archive(members: Mapping[str, bytes], project_id: str) -> None:
                     != {field: value for field, value in source.items() if field != "snapshot_path"}
                     or ("sha256" in spec and not binary.startswith(b"%PDF-"))
                 ):
-                    raise ProjectError("Source Material version hash or receipt mismatch in archive.")
+                    raise ProjectError(
+                        "Source Material version hash or receipt mismatch in archive."
+                    )

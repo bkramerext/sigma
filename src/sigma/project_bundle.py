@@ -970,9 +970,12 @@ def import_bundle(
                     for before, after in zip(
                         document.get("steps", []), updated.get("steps", []), strict=True
                     ):
-                        if isinstance(before, dict) and isinstance(after, dict):
-                            if "provider_input_audit" in before:
-                                after["provider_input_audit"] = before["provider_input_audit"]
+                        if (
+                            isinstance(before, dict)
+                            and isinstance(after, dict)
+                            and "provider_input_audit" in before
+                        ):
+                            after["provider_input_audit"] = before["provider_input_audit"]
             rebased[new_member] = (
                 (json.dumps(updated, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
                 if updated != document
