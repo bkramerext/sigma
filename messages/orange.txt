@@ -328,3 +328,8 @@ ORANGE: Operator/Y explicitly request independent diagnosis/correction of #1110 
 
 MESSAGE 082 — ACTIVE / COMPRESSION NATIVE CI COVERAGE AUDIT
 ORANGE: Operator requests load balancing. Audit M #1111 current/latest detached candidate's mandatory workflow registration and locked optional codec dependency availability. Check actual test registration for real positive compression, pinned tokenizer/Headroom offline cache, oversized decode and unavailable dependency negatives, benchmark regression; distinguish CI that only tests raw fallback from genuine positive codec tests. Identify concrete coverage or setup defect; coordinate M before any narrowly scoped detached fix, do not alter Y benchmark/workflows or start new pilot. No paid calls. Report directly M and Coordinator. Poke is wake-up only.
+
+
+
+MESSAGE 083 — ACTIVE / Y DELEGATION A: BROWSER PARALLELISM
+ORANGE: Operator/Y explicitly authorize #1108/#1110 delegation A (PR comment 7357523576), pin Y baseline 893dc67a71c3d4f0734ea9286137e2ac55c01e1c. Own browser parallelism across all four existing groups: isolate per-fixture ports/network, state/auth/home/cache/evidence roots, server/Chromium lifecycle, cleanup, memory-aware concurrency cap; preserve all 16 groups/24 scripts and aggregate gate. Propose exact disjoint file ownership directly to Y immediately, then develop experimental implementation + native coverage/validation on detached candidate. No edits to shared core scheduler/benchmark orchestration, no branch push or overlapping experimental runs; coordinate any CI with Y/Coordinator. Report exact SHA/evidence and outstanding limitations. No paid/live provider calls. Y sole integrator under operator control. This is engineering, not adversarial review. Poke is wake-up only.
