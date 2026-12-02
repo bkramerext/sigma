@@ -126,6 +126,7 @@ def _committed_pairs(record: Mapping[str, Any], pair: PairObservation) -> list[C
             type(cycle) is int
             and 0 < cycle < pair.scope.cycle
             and artifact.get("session_id") == pair.scope.session_id
+            and isinstance(record.get("project_id"), str)
             and artifact.get("project_id") == record.get("project_id")
         ):
             artifacts.setdefault(cycle, []).append(artifact)
@@ -187,7 +188,12 @@ def _retrieval_dependencies(
                 return
             stable_key = request_id
             fingerprint = _digest(
-                [row.get("kind"), row.get("status"), row.get("source_digest"), row.get("passage_ids", [])]
+                [
+                    row.get("kind"),
+                    row.get("status"),
+                    row.get("source_digest"),
+                    row.get("passage_ids", []),
+                ]
             )
         if not stable_key or not fingerprint:
             return
@@ -244,7 +250,9 @@ def _historical_dependency(
     by_key = {dep.dependency_id: dep for dep in blocked}
     matches: set[ReopeningCondition] = set()
     for artifact, steps in history:
-        checkpoint = artifact["iteration_checkpoint"]["proposal"].get("adaptive") or {}
+        checkpoint = ((artifact.get("iteration_checkpoint") or {}).get("proposal") or {}).get(
+            "adaptive"
+        ) or {}
         if checkpoint.get("basis_step_ids") != [step["id"] for step in steps]:
             continue
         blocked_ids = {
@@ -492,7 +500,9 @@ def build_checkpoint(
                 dependency,
             )
     question = output.get("next_question", "")
-    carried = _historical_dependency(history, blocked, question) if history and question.strip() else None
+    carried = (
+        _historical_dependency(history, blocked, question) if history and question.strip() else None
+    )
     # An explicit no-progress stop may contain an administrative next_question
     # (e.g. defer until evidence arrives). It is not a new scientific action.
     # Explicit structured alternatives and computation-linked tests still compete.
@@ -501,7 +511,11 @@ def build_checkpoint(
         and output.get("assessment") == "stop"
         and output.get("stop_reason") == "no_progress"
     )
-    if question.strip() and not requires_dependency(question) and (carried or not administrative_stop):
+    if (
+        question.strip()
+        and not requires_dependency(question)
+        and (carried or not administrative_stop)
+    ):
         add(
             "deepen",
             question,
@@ -581,7 +595,11 @@ def build_checkpoint(
             else None
         ),
         "attempt": attempt,
-        **({"unstructured_stop_disposition": "administrative_no_progress"} if administrative_stop else {}),
+        **(
+            {"unstructured_stop_disposition": "administrative_no_progress"}
+            if administrative_stop and question.strip() and not carried
+            else {}
+        ),
         "basis_step_ids": [pair.investigator.step_id, pair.skeptic.step_id],
     }
 

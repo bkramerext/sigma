@@ -656,6 +656,219 @@ class ScheduleTests(unittest.TestCase):
 
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
+    async def test_longitudinal_blocker_does_not_become_feasible_when_retrieval_is_silent(self):
+        for scenario in ("unchanged", "changed", "administrative", "negative"):
+            with self.subTest(scenario=scenario):
+                await self._exercise_longitudinal_blocker(scenario)
+
+    async def _exercise_longitudinal_blocker(self, scenario):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "longitudinal-blocker.sigma"
+            view, strategy, credential, config = await setup(path)
+            configure_role_only(path, cap=4)
+            missing = (
+                {"kind": "historical_query", "target": "cyclotomic discriminator"}
+                if scenario == "changed"
+                else {"kind": "historical_artifact", "target": "absent-source"}
+            )
+            blocked = "Check whether the original establishes the boundary"
+            equivalent = "Determine whether the original establishes the boundary"
+            first_alternative = "Calculate the first local recurrence value"
+            second_alternative = "Calculate the second local recurrence value"
+            new_test = "Test the distinct revised recurrence"
+            calls = []
+
+            async def handler(request):
+                if str(request.url) != "https://api.openai.com/v1/responses":
+                    raise ReplayMismatch("Unexpected provider endpoint")
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"].removeprefix("research_")
+                cycle = context["cycle"]
+                if len(calls) >= 8 or (role, cycle) != (
+                    ("investigator", "skeptic")[len(calls) % 2],
+                    len(calls) // 2 + 1,
+                ):
+                    raise ReplayMismatch("Unexpected or duplicated role")
+                self.assertEqual(context["strategy"]["id"], strategy.id)
+                calls.append((role, cycle, context))
+                output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                output["next_opportunities"] = []
+                output["context_requests"] = []
+                output["human_guidance_reviews"] = [
+                    {
+                        "intervention_id": guidance["intervention_id"],
+                        "uptake": "considered",
+                        "rationale": "Test the different finite recurrence without the source.",
+                    }
+                    for guidance in context.get("human_guidance", [])
+                ]
+                if role == "investigator" and cycle == 1:
+                    output["context_requests"] = [missing]
+                    output["next_opportunities"] = [
+                        {
+                            "mode": "deepen",
+                            "question": first_alternative,
+                            "reason": "A local calculation needs no missing original",
+                            "expected_progress": "A concrete recurrence value",
+                            "dependency_request_id": None,
+                        }
+                    ]
+                    if scenario == "changed":
+                        output["claim"] = "A cyclotomic discriminator has a local consequence."
+                        output["method"] = "Derive a cyclotomic discriminator."
+                if role == "investigator" and cycle == 3 and scenario == "negative":
+                    output["claim"] = "At n=2, n squared is 4, disproving n squared equals n."
+                    output["method"] = "Substitute n=2 and compare 4 with 2."
+                    output["reasoning_steps"][0]["argument"] = "2 squared is 4, not 2."
+                if role == "skeptic":
+                    output["prior_opportunity_outcome"] = None
+                    if cycle == 1:
+                        retrieval = next(
+                            row
+                            for row in context["context_retrieval_results"]
+                            if row["target"] == missing["target"]
+                        )
+                        self.assertNotEqual(retrieval["dependency_outcome"], "delivered")
+                        output["next_question"] = blocked
+                        output["next_opportunities"] = [
+                            {
+                                "mode": "challenge",
+                                "question": blocked,
+                                "reason": "Requires the missing original",
+                                "expected_progress": "Inspect the exact original",
+                                "dependency_request_id": retrieval["request_id"],
+                            }
+                        ]
+                    elif cycle == 2:
+                        output["next_question"] = second_alternative
+                    elif cycle == 3:
+                        output["next_question"] = equivalent
+                        if scenario == "administrative":
+                            output.update(
+                                assessment="stop",
+                                stop_reason="no_progress",
+                                next_question="Defer until additional evidence is available",
+                            )
+                        elif scenario == "negative":
+                            output["solution_claim"] = "The local equality fails at n=2."
+                            output["argument_summary"] = "Substitution yields 4 rather than 2."
+                            output["next_opportunities"] = [
+                                {
+                                    "mode": "challenge",
+                                    "question": new_test,
+                                    "reason": "Investigate a distinct revised local claim",
+                                    "expected_progress": "A new falsifiable finite test",
+                                    "dependency_request_id": None,
+                                }
+                            ]
+                    else:
+                        output["next_question"] = ""
+                return httpx.Response(200, json=provider_response(output))
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                        "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                        "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                        "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+                        "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                    },
+                ),
+                synthetic_transport(credential, config, handler),
+            ):
+                session = await sessions.start_session(
+                    str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                )
+                session_id = session["id"]
+                await wait_for(path, session_id)
+                final = sessions._read(str(path), session_id)
+                expected_calls = 8 if scenario in ("changed", "negative") else 6
+                self.assertEqual(final["calls_used"], expected_calls)
+                self.assertEqual(len(calls), expected_calls)
+                self.assertEqual(final["supervisor_ceiling_calls"], 0)
+                self.assertEqual(calls[2][2]["question"], first_alternative)
+                self.assertEqual(calls[4][2]["question"], second_alternative)
+                self.assertFalse(calls[4][2].get("context_retrieval_results"))
+                self.assertFalse(calls[5][2].get("context_retrieval_results"))
+                self.assertEqual(len(final["artifacts"]), expected_calls // 2)
+                third = final["artifacts"][2]
+                adaptive = third["iteration_checkpoint"]["proposal"]["adaptive"]
+                if scenario == "changed":
+                    delivered = [
+                        row
+                        for row in calls[2][2]["context_retrieval_results"]
+                        if row["target"] == missing["target"]
+                    ]
+                    self.assertTrue(delivered)
+                    self.assertTrue(
+                        all(row["dependency_outcome"] == "delivered" for row in delivered)
+                    )
+                    self.assertEqual(calls[6][2]["question"], equivalent)
+                elif scenario == "negative":
+                    self.assertEqual(calls[6][2]["question"], new_test)
+                    self.assertIn("disproving", third["investigator_output"]["claim"])
+                    self.assertEqual(third["strategy_review"]["assessment"], "productive")
+                elif scenario == "administrative":
+                    self.assertIsNone(adaptive["selected"])
+                    self.assertEqual(
+                        adaptive["unstructured_stop_disposition"], "administrative_no_progress"
+                    )
+                    self.assertEqual(third["adaptive_schedule"]["state"], "exhausted")
+                    self.assertEqual(
+                        third["skeptic_output"]["next_question"],
+                        "Defer until additional evidence is available",
+                    )
+                else:
+                    self.assertEqual(final["status"], "paused", final.get("message"))
+                    self.assertEqual(
+                        final["termination_reason_code"], "adaptive_dependencies_parked"
+                    )
+                    self.assertEqual(third["adaptive_schedule"]["state"], "parked")
+                    self.assertEqual(adaptive["terminal_reason"], "evidence_unavailable")
+                    self.assertEqual(third["adaptive_schedule"]["blocked_question"], equivalent)
+                    initial = final["artifacts"][0]["iteration_checkpoint"]["proposal"][
+                        "adaptive"
+                    ]
+                    original = next(
+                        row for row in initial["candidates"] if row["question"] == blocked
+                    )
+                    self.assertEqual(
+                        adaptive["reopening"]["dependency_id"],
+                        original["dependency"]["dependency_id"],
+                    )
+                    # Re-read persisted state and use ordinary explicit Resume.
+                    # No fabricated calls or accepted-pair replay on unchanged evidence.
+                    await sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                    resumed = sessions._read(str(path), session_id)
+                    self.assertEqual(len(calls), 6)
+                    self.assertEqual(resumed["artifacts"], final["artifacts"])
+                    self.assertEqual(resumed["steps"], final["steps"])
+                    self.assertEqual(resumed["hard_budget_ledger"], final["hard_budget_ledger"])
+                    await sessions.submit_intervention(
+                        str(path),
+                        session_id,
+                        "priority",
+                        "Test a different finite recurrence without the missing original.",
+                        [strategy.id],
+                        ["investigator"],
+                    )
+                    await sessions.control_session(str(path), session_id, "resume")
+                    await wait_for(path, session_id)
+                    final = sessions._read(str(path), session_id)
+                    self.assertEqual(len(calls), 8)
+                    self.assertEqual(final["calls_used"], 8)
+                    self.assertEqual(final["artifacts"][:3], resumed["artifacts"])
+                    self.assertTrue(calls[6][2]["human_guidance"])
+                self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)
+                progress = research_slot_progress.project(final)
+                self.assertIsNotNone(progress)
+                self.assertEqual(progress["accepted"], final["calls_used"])
+                self.assertEqual(progress["skipped"], 8 - final["calls_used"])
+
     async def test_parked_session_resumes_with_fresh_targeted_guidance(self):
         await self._run_reopening_case("guidance")
 
