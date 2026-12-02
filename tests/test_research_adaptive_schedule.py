@@ -1090,6 +1090,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 crash_images = []
                 uncertain_id = ""
                 unknown = None
+                replacement = None
                 needed = 0
 
                 async def handler(request):
@@ -1373,7 +1374,8 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         before["strategy_runs"][1]["adaptive_schedule"],
                     )
                     self.assertEqual(
-                        final["strategy_runs"][1]["artifacts"], before["strategy_runs"][1]["artifacts"]
+                        final["strategy_runs"][1]["artifacts"],
+                        before["strategy_runs"][1]["artifacts"],
                     )
                     progress = sessions.get_session(str(path), identifier)["protocol_slot_progress"]
                     self.assertEqual(
@@ -1393,7 +1395,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         without_proof = deepcopy(at_three)
                         for step in without_proof["steps"]:
                             step.pop("protocol_recovery_authorized_unknown_ids", None)
-                        self.assertEqual(sessions._reconciled_unknown_role_ids(without_proof), set())
+                        self.assertEqual(
+                            sessions._reconciled_unknown_role_ids(without_proof), set()
+                        )
                         old_steps = deepcopy(at_three["steps"])
                         old_artifacts = deepcopy(at_three["artifacts"])
                         old_calls = deepcopy(at_three["hard_budget_ledger"]["calls"])
@@ -1404,15 +1408,45 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             at_three["strategy_runs"][0]["adaptive_schedule"]["state"],
                             "budget_exhausted",
                         )
-                        # Exercise a new portable checkpoint, not merely an
-                        # in-memory continuation or another repair of round 3.
+                        # A recipient clone is a different billing boundary:
+                        # independent import forces a provider rebind, even
+                        # for the same nominal API-key transport. Unknown
+                        # reservations must never transfer to that recipient.
+                        bundle = json.loads(project_transfer.export_project(path))
                         imported = Path(directory) / "reconciled-unknown.sigma"
-                        project_transfer.import_project(
-                            json.loads(project_transfer.export_project(path)), imported
+                        project_transfer.import_project(bundle, imported)
+                        cloned = sessions._all(str(imported))[0]
+                        self.assertNotEqual(cloned["id"], identifier)
+                        self.assertTrue(cloned["imported_via_bundle"])
+                        self.assertEqual(cloned["hard_budget_ledger"]["calls"], old_calls)
+                        await sessions.update_session_configuration(
+                            str(imported),
+                            cloned["id"],
+                            {**cloned["session_settings"], "turn_limit": 4},
                         )
-                        path = imported
-                        restored = sessions._all(str(path))[0]
-                        identifier = restored["id"]
+                        with self.assertRaisesRegex(
+                            ProjectError, "Cannot change provider transport"
+                        ):
+                            await sessions.control_session(str(imported), cloned["id"], "resume")
+                        self.assertEqual(seen, old_requests)
+                        self.assertEqual(len(supervisor_calls), old_supervisors)
+                        self.assertEqual(
+                            sessions._read(str(imported), cloned["id"])["hard_budget_ledger"][
+                                "calls"
+                            ],
+                            old_calls,
+                        )
+                        # Restore the original project at its original path
+                        # from the same portable checkpoint. This is not a
+                        # recipient clone or a rebind. Retain the synthetic
+                        # source directory as a separate backup.
+                        path.rename(Path(directory) / "extension-original.backup")
+                        project_transfer.import_project(bundle, path, independent=False)
+                        restored = sessions._read(str(path), identifier)
+                        self.assertEqual(restored["id"], at_three["id"])
+                        self.assertEqual(restored["project_id"], at_three["project_id"])
+                        self.assertEqual(restored["identity_hash"], at_three["identity_hash"])
+                        self.assertFalse(restored.get("imported_via_bundle", False))
                         self.assertEqual(restored["hard_budget_ledger"]["calls"], old_calls)
                         restored_steps = deepcopy(restored["steps"])
                         restored_artifacts = deepcopy(restored["artifacts"])
@@ -1430,13 +1464,33 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             {**restored["session_settings"], "turn_limit": 4},
                         )
                         self.assertEqual(fourth["cycle_limit"], 4)
+                        with (
+                            patch.object(
+                                sessions,
+                                "auth_context",
+                                new=AsyncMock(
+                                    return_value={
+                                        **credential,
+                                        "identity": "different-fixture-account",
+                                    }
+                                ),
+                            ),
+                            self.assertRaisesRegex(ProjectError, "Cannot change provider transport"),
+                        ):
+                            await sessions.control_session(str(path), identifier, "resume")
+                        self.assertEqual(seen, old_requests)
+                        self.assertEqual(len(supervisor_calls), old_supervisors)
+                        self.assertEqual(
+                            sessions._read(str(path), identifier)["hard_budget_ledger"]["calls"],
+                            old_calls,
+                        )
                         # Ordinary Resume: no new repair or replacement
                         # authorization for the previously reconciled call.
                         await sessions.control_session(str(path), identifier, "resume")
                         await wait_for(path, identifier)
                         continued = sessions._read(str(path), identifier)
                         self.assertEqual(
-                            seen[len(old_requests):],
+                            seen[len(old_requests) :],
                             [(first.id, "investigator", 4), (first.id, "skeptic", 4)],
                         )
                         self.assertEqual(seen[: len(old_requests)], old_requests)
@@ -1445,9 +1499,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             old_call_count + 2 + len(supervisor_calls) - old_supervisors,
                         )
                         self.assertEqual(continued["call_limit"], fourth["call_limit"])
-                        self.assertEqual(
-                            continued["steps"][: len(restored_steps)], restored_steps
-                        )
+                        self.assertEqual(continued["steps"][: len(restored_steps)], restored_steps)
                         self.assertEqual(
                             continued["artifacts"][: len(restored_artifacts)], restored_artifacts
                         )
@@ -1476,13 +1528,12 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             for step in continued["steps"]
                             if step["status"] == "completed"
                         ]
+                        assert replacement is not None
                         self.assertIn(replacement["id"], accepted_ids)
                         self.assertNotIn(uncertain_id, accepted_ids)
                         self.assertEqual(len(set(accepted_ids)), 10)
                         self.assertEqual(len(accepted_ids), 10)
-                        self.assertEqual(
-                            diagnostics(continued)["hard_budget"]["unknown_calls"], 1
-                        )
+                        self.assertEqual(diagnostics(continued)["hard_budget"]["unknown_calls"], 1)
 
     async def test_fresh_eight_and_imported_historical_extension(self):
         for scenario in ("fresh", "productive", "scientific_exhaustion", "all_exhausted"):

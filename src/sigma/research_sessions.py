@@ -9274,7 +9274,8 @@ async def control_session(
                     elif (
                         not unresolved
                         and reconciled
-                        and ledger.get("blocked_reason") == "Provider call outcome or usage is unknown"
+                        and ledger.get("blocked_reason")
+                        == "Provider call outcome or usage is unknown"
                     ):
                         try:
                             authorize_independent_review_after_unknown(
@@ -9473,13 +9474,16 @@ async def control_session(
                         try:
                             authorize_independent_review_after_unknown(
                                 ledger,
-                                uncertain_call_ids=review_ids | _reconciled_unknown_role_ids(record),
+                                uncertain_call_ids=review_ids
+                                | _reconciled_unknown_role_ids(record),
                             )
                         except BudgetExceeded as exc:
                             raise ProjectError(str(exc)) from exc
                         for item in plan["branches"]:
                             item["authorized_unknown_ids"] = sorted(
-                                review_ids.intersection(item["recovery_context"]["prior_attempt_ids"])
+                                review_ids.intersection(
+                                    item["recovery_context"]["prior_attempt_ids"]
+                                )
                             )
                         _event(
                             record,
@@ -18601,9 +18605,7 @@ def _reconciled_unknown_role_ids(record: dict[str, Any]) -> set[str]:
         for prior_id in prior_ids:
             if prior_id == identifier:
                 continue
-            prior = [
-                row for row in steps if isinstance(row, dict) and row.get("id") == prior_id
-            ]
+            prior = [row for row in steps if isinstance(row, dict) and row.get("id") == prior_id]
             old_rows = [
                 row for row in calls if isinstance(row, dict) and row.get("call_id") == prior_id
             ]
