@@ -19,7 +19,7 @@ jobs:
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
       (github.event.action == 'reopened' ||
        (github.event.action == 'synchronize' &&
-        github.event.before == 'fa007bb9bc760bfde67e4e0c9e3b1a2e76eea5be'))
+        github.event.before == 'd62d8f95ee573b86d3b0bc5776e3a34daa4d7fce'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
