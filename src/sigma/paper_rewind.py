@@ -136,15 +136,19 @@ async def create(
             raise ProjectError("This project has reached the Paper version limit.")
         fingerprint = hashlib.sha256((auth["mode"] + "\0" + auth["identity"]).encode()).hexdigest()
         long_form = source["generation"].get("long_form") is True
+        frozen = source["snapshot"]
+        digest = paper["snapshot_sha256"]
+        if stage in {"started", "writing"}:
+            frozen, digest = papers._freeze_guide_for_new_authorship(frozen, project_id)
         work = papers._new_work(
-            paper["snapshot_sha256"],
+            digest,
             project_id,
             fingerprint,
             config["model"],
             config["reasoning_effort"],
             kind="long_form" if long_form else "one_shot",
         )
-        work["frozen_package"] = source["snapshot"]
+        work["frozen_package"] = frozen
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
         work["rewind_origin"] = origin
         if stage != "started":

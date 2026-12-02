@@ -646,6 +646,16 @@ class PaperPublicationLayout(BaseModel):
     conclusion_heading: str | None = Field(max_length=120)
 
 
+class PaperIntentItem(BaseModel):
+    """Author-declared mapping, not an independent finding of fulfillment."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_field: Literal["problem", "desired_outcomes", "paper_requirements"]
+    excerpt: str = Field(min_length=1, max_length=2000)
+    status: Literal["supported", "conditional", "partial", "unanswered"]
+    section_numbers: list[int] = Field(min_length=1, max_length=MAX_LONG_PAPER_SECTIONS)
+
+
 class PaperDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=8, max_length=180)
@@ -665,6 +675,7 @@ class PaperDraft(BaseModel):
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
     reader_guide: PaperReaderGuide | None = None
     publication_layout: PaperPublicationLayout | None = None
+    intent_coverage: list[PaperIntentItem] = Field(default_factory=list, max_length=48)
 
     @model_validator(mode="after")
     def validate_legacy_layout(self) -> PaperDraft:
@@ -751,6 +762,7 @@ class LongPaperPlan(BaseModel):
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
     reader_guide: PaperReaderGuide | None = None
     publication_layout: PaperPublicationLayout | None = None
+    intent_coverage: list[PaperIntentItem] = Field(default_factory=list, max_length=48)
 
     @model_validator(mode="after")
     def validate_legacy_layout(self) -> LongPaperPlan:
@@ -900,6 +912,10 @@ bounded unresolved result, and why it matters. Use an abstract only where approp
 answer first when the intended reader needs it. Keep the summary proportional to the deliverable;
 do not use it for provenance accounting or process narration.
 Set publication_layout for a genre that does not call for the legacy academic structure.
+Populate intent_coverage with one item per material question or deliverable, quoting an exact
+contiguous excerpt from problem, desired_outcomes or paper_requirements. Give supported,
+conditional, partial or unanswered status and the one-based section_numbers containing its
+answer or explicit gap. This author mapping is not independent verification of fulfillment.
 Choose whether an academic abstract is appropriate, and supply reader-facing headings or null
 for untitled prose. With an explicit layout, framing, methods, limitations and conclusions
 may be empty only when unnecessary or when the substantive content is already presented
@@ -1926,6 +1942,21 @@ def _validate_frozen_snapshot(
             raise ProjectError("Frozen paper Editorial Guide source snapshot hash mismatch")
     encoded = _json(package)
     return package, hashlib.sha256(encoded).hexdigest()
+
+
+def _freeze_guide_for_new_authorship(
+    package: dict[str, Any], project_id: str
+) -> tuple[dict[str, Any], str]:
+    """Derive a new authoring snapshot without changing historical evidence."""
+    package, digest = _validate_frozen_snapshot(package, project_id)
+    if "editorial_guide" not in package:
+        package = {
+            **package,
+            "editorial_guide_source_snapshot_sha256": digest,
+            "editorial_guide": editorial_guide.frozen_snapshot(),
+        }
+        return _validate_frozen_snapshot(package, project_id)
+    return package, digest
 
 
 def _paper_ethos_instructions(package: dict[str, Any]) -> str:
@@ -5673,8 +5704,12 @@ async def restart_unfinished_step(
                 "reset_at": _now(),
             }
         )
+        frozen = work["frozen_package"]
+        digest = work["snapshot_sha256"]
+        if _PAPER_RESTART_ORDER.index(stage) < _PAPER_RESTART_ORDER.index("validation"):
+            frozen, digest = _freeze_guide_for_new_authorship(frozen, view.project.id)
         next_work = _new_work(
-            work["snapshot_sha256"],
+            digest,
             work["project_id"],
             work["binding_fingerprint"],
             work["model"],
@@ -5683,7 +5718,7 @@ async def restart_unfinished_step(
             prior_runs=history,
             kind=work["kind"],
         )
-        next_work["frozen_package"] = work["frozen_package"]
+        next_work["frozen_package"] = frozen
         next_work["unfinished_restart_request_id"] = request_id
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
@@ -5772,9 +5807,39 @@ async def restart_work(
         )
 
 
+def _intent_coverage_warnings(
+    paper: PaperDraft | LongPaperPlan, project: Mapping[str, Any]
+) -> list[str]:
+    """Check mapping locators, not semantic completeness or research truth."""
+    fields = ("problem", "desired_outcomes", "paper_requirements")
+    remaining = {field for field in fields if str(project.get(field, "")).strip()}
+    invalid = False
+    for item in paper.intent_coverage:
+        original = str(project.get(item.source_field, ""))
+        if not item.excerpt.strip() or item.excerpt not in original or any(
+            not 1 <= number <= len(paper.sections) for number in item.section_numbers
+        ):
+            invalid = True
+            continue
+        remaining.discard(item.source_field)
+    warnings = []
+    if invalid:
+        warnings.append("Author intent mapping contains an invalid excerpt or section locator.")
+    if remaining:
+        warnings.append(
+            "Author intent mapping is incomplete for: " + ", ".join(sorted(remaining)) + "."
+        )
+    return warnings
+
+
 def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
     source_ids = {item["id"] for item in package["sources"]}
     warnings = list(draft.validation_warnings)
+    if "editorial_guide" in package:
+        project = next(
+            (source["data"] for source in package["sources"] if source["kind"] == "project"), {}
+        )
+        warnings.extend(_intent_coverage_warnings(draft, project))
     claim_ids = {claim.id for claim in draft.claims}
     source_map = {item["id"]: item["data"] for item in package["sources"]}
     source_text = json.dumps(package["sources"], ensure_ascii=False).casefold()
@@ -6025,6 +6090,14 @@ def _research_completion_limitations(package: dict[str, Any]) -> list[str]:
 def _annotate_research_completion(draft: PaperDraft, package: dict[str, Any]) -> PaperDraft:
     """Retain frozen session status in the published limitations section."""
     notes = _research_completion_limitations(package)
+    if "editorial_guide" in package and notes:
+        # Exact session/step details stay in the frozen evidence. Reader-facing
+        # prose communicates the material boundary, not the scheduler trace.
+        notes = [
+            "Some planned research directions remain unresolved or did not receive "
+            "their planned adversarial review; earlier findings do not establish "
+            "resolution of those gaps."
+        ]
     missing = [
         note
         for note in notes
@@ -9079,7 +9152,11 @@ You are planning a long-form paper, not writing its full section prose. The evid
 bounded, source-linked selection from saved research, not an exhaustive semantic review. Draft the
 title, opening summary, framing, methods where relevant, claim register, material limitations,
 conclusions and a substantive section outline. Map each commissioned question and deliverable to
-the specific section(s) delivering supported findings, qualified answers or explicit gaps. Preserve
+the specific section(s) delivering supported findings, qualified answers or explicit gaps.
+Use intent_coverage: one item per material question or deliverable, an exact contiguous excerpt
+from problem, desired_outcomes or paper_requirements, status supported/conditional/partial/unanswered,
+and one-based section_numbers where the answer or gap will appear. This is an author plan, not
+proof of fulfillment. Do not omit unanswered requests or invent user intent. Preserve
 material open obligations separately for traceability; do not require a process-oriented section.
 Use a separate reader_guide only when it helps without repeating the opening. Assign each section
 exact evidence_refs from the index and claim_ids
@@ -9284,6 +9361,10 @@ or document markup."""
     section_instructions += _paper_ethos_instructions(package)
     section_instructions += editorial_guide.instructions(package)
     section_instructions += (
+        "\nThe author intent coverage entries are planned obligations, not evidence. "
+        "Address the assigned requests explicitly, including what cannot be answered."
+    )
+    section_instructions += (
         "\n\nSelected paper-writing sources describe domain and publication conventions only. "
         "Do not infer new research facts or citations from them."
     )
@@ -9380,6 +9461,11 @@ or document markup."""
             ],
             "section_number": section_number,
             "section_plan": section.model_dump(),
+            "commissioned_items": [
+                item.model_dump()
+                for item in long_plan.intent_coverage
+                if section_number in item.section_numbers
+            ],
             # Each section is authored independently (and may run concurrently).
             # Share the whole paper's argument arc so separate calls do not each
             # reintroduce the thesis, methods and the same limitations.
@@ -9726,6 +9812,7 @@ or document markup."""
         diagrams=long_plan.diagrams if include_diagrams else [],
         reader_guide=long_plan.reader_guide,
         publication_layout=long_plan.publication_layout,
+        intent_coverage=long_plan.intent_coverage,
     )
     unknown = {ref for claim in draft.claims for ref in claim.evidence_refs} - source_ids
     if unknown:
@@ -11124,12 +11211,9 @@ async def _generate_impl(
             elif checkpoint is None and "editorial_guide" not in package:
                 # New authorship from archived legacy research is a new input,
                 # not retroactive attribution of the guide to that old paper.
-                package = {
-                    **package,
-                    "editorial_guide_source_snapshot_sha256": snapshot_hash,
-                    "editorial_guide": editorial_guide.frozen_snapshot(),
-                }
-                package, snapshot_hash = _validate_frozen_snapshot(package, view.project.id)
+                package, snapshot_hash = _freeze_guide_for_new_authorship(
+                    package, view.project.id
+                )
         elif (
             isinstance(frozen, dict)
             and checkpoint is not None

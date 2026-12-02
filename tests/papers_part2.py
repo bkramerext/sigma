@@ -3062,7 +3062,27 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         uncertainty_heading="Remaining questions",
         conclusion_heading=None,
     )
-    plan = plan.model_copy(update={"publication_layout": layout})
+    coverage = [
+        papers.PaperIntentItem(
+            source_field="problem",
+            excerpt="Late commissioning question.",
+            status="partial",
+            section_numbers=[1],
+        ),
+        papers.PaperIntentItem(
+            source_field="desired_outcomes",
+            excerpt=project["desired_outcomes"],
+            status="conditional",
+            section_numbers=[1],
+        ),
+        papers.PaperIntentItem(
+            source_field="paper_requirements",
+            excerpt=project["paper_requirements"],
+            status="supported",
+            section_numbers=[2],
+        ),
+    ]
+    plan = plan.model_copy(update={"publication_layout": layout, "intent_coverage": coverage})
     state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
 
     dispatched: list[str] = []
@@ -3080,6 +3100,11 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             result: papers.LongPaperPlan | papers.LongSectionDraft = plan
         else:
             assert schema_name == "sigma_long_paper_section"
+            assert input_value["commissioned_items"] == [
+                item.model_dump()
+                for item in coverage
+                if input_value["section_number"] in item.section_numbers
+            ]
             result = papers.LongSectionDraft(
                 paragraphs=["The candidate leaves a material proof obligation."]
             )
@@ -3118,6 +3143,13 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     generated, calls, batches = asyncio.run(exercise())
     assert calls == 1 + len(plan.sections) and batches == 0
     assert generated.publication_layout == layout
+    assert generated.intent_coverage == coverage
+    assert not papers._intent_coverage_warnings(generated, project)
+    invalid = coverage[0].model_copy(update={"excerpt": "Invented commissioning question."})
+    broken = generated.model_copy(update={"intent_coverage": [invalid, *coverage[1:]]})
+    warnings = papers._intent_coverage_warnings(broken, project)
+    assert any("invalid excerpt" in item for item in warnings)
+    assert any("problem" in item for item in warnings)
     assert dispatched[0] == "sigma_long_paper_plan"
     assert dispatched[1:] == ["sigma_long_paper_section"] * len(plan.sections)
     resumed, resumed_calls, _ = asyncio.run(exercise())
@@ -3147,6 +3179,20 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     legacy = papers._tex(draft(), [], digest, include_research_details=False)
     assert r"\begin{abstract}" in legacy
     assert r"\section{Open obligations}" in legacy
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics)
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds
+        document = pypdfium2.PdfDocument(pdf)
+        extracted = " ".join(
+            " ".join(page.get_textpage().get_text_range().split()) for page in document
+        )
+        assert "Decision brief" in extracted
+        assert "Remaining questions" in extracted
+        assert "The independent construction check remains unresolved." in extracted
+        assert "Open obligations" not in extracted
 
 
 def test_frozen_snapshot_generation_gate_checks_identity_hash_and_source_uniqueness() -> None:

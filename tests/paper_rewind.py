@@ -184,6 +184,56 @@ class SavedPaperRewindTests(TestCase):
         )
         self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
 
+    def test_legacy_rewind_new_authorship_freezes_guide_without_rewriting_source(self) -> None:
+        original = papers.get_paper(self.path, self.paper_id, include_tex=False)
+        legacy = {
+            key: value for key, value in original["snapshot"].items() if key != "editorial_guide"
+        }
+        legacy_digest = hashlib.sha256(papers._json(legacy)).hexdigest()
+        legacy_id = uuid4().hex
+        record = {
+            "schema_version": 1,
+            "paper_id": legacy_id,
+            "project_id": self.view.project.id,
+            "created_at": papers._now(),
+            "snapshot_sha256": legacy_digest,
+            "snapshot": legacy,
+            "draft": original["draft"],
+            "validation_warnings": [],
+            "generation": original["generation"],
+        }
+        papers._save(self.path, record, self.pdf)
+        for stage in ("started", "writing", "validation", "typesetting"):
+            with papers.paper_run_scope(uuid4().hex):
+                result = asyncio.run(
+                    paper_rewind.create(
+                        self.path,
+                        legacy_id,
+                        self.view.project.id,
+                        hashlib.sha256(self.pdf).hexdigest(),
+                        stage,
+                        auth=self.binding,
+                        config=self.config,
+                        expected_snapshot_sha256=legacy_digest,
+                    )
+                )
+                work = papers._load_work(self.path)
+                assert work is not None
+                self.assertEqual(work["provider_calls"], 0)
+                self.assertEqual(result["snapshot_sha256"], work["snapshot_sha256"])
+                if stage in {"started", "writing"}:
+                    frozen = work["frozen_package"]
+                    self.assertEqual(frozen["editorial_guide_source_snapshot_sha256"], legacy_digest)
+                    self.assertEqual(
+                        frozen["editorial_guide"], original["snapshot"]["editorial_guide"]
+                    )
+                    self.assertNotEqual(work["snapshot_sha256"], legacy_digest)
+                else:
+                    self.assertEqual(work["frozen_package"], legacy)
+                    self.assertEqual(work["snapshot_sha256"], legacy_digest)
+        self.assertEqual(papers.get_paper(self.path, legacy_id)["snapshot"], legacy)
+        self.assertEqual(papers.get_pdf(self.path, legacy_id), self.pdf)
+
     def test_validation_restart_rechecks_draft_without_ai_dispatch(self) -> None:
         with papers.paper_run_scope(uuid4().hex):
             result = self._new("validation")
