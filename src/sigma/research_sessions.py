@@ -1321,10 +1321,12 @@ def _resume_turn_watermark(record: dict[str, Any]) -> bool:
     settings = _session_configuration(record.get("session_settings"), default_turn_limit=old_limit)
     if settings["unlimited_turns"]:
         return False
-    progress = research_slot_progress.project(record)
+    cursor = max(int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0)))
+    # Older settings edits could lower the effective ceiling below admitted
+    # history. Restore the historical roster before deciding which turn is next.
+    progress = research_slot_progress.project({**record, "cycle_limit": max(old_limit, cursor)})
     if progress is None:
         return False
-    cursor = max(int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0)))
     # Future skips can already be projected after a settings edit; they do
     # not advance the saved execution cursor until the next explicit Resume.
     resolved = min(cursor, progress["resolved_turns"])
@@ -5836,7 +5838,9 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
             result["protocol_completed_calls"] = progress["accepted"]
             result["protocol_resolved_cycle"] = min(
                 progress["resolved_turns"],
-                max(int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0))),
+                max(
+                    int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0))
+                ),
             )
             result["explicit_resume_turn_available"] = rq_bounded_admission.KEY not in record
         elif isinstance(result.get("session_settings"), dict) and result["session_settings"].get(
@@ -6987,7 +6991,9 @@ async def update_session_configuration(
                     ]
                 )
                 watermark = new_settings["turn_limit"]
-                new_cycles = max(watermark, executed_turns, int(record.get("protocol_resolved_cycle", 0)))
+                new_cycles = max(
+                    watermark, executed_turns, int(record.get("protocol_resolved_cycle", 0))
+                )
                 # A lowered finite limit is a graceful stop request once the
                 # session has reached it. Preserve accepted work and let
                 # already-started pairs settle; never start another pair.
