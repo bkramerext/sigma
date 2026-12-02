@@ -296,3 +296,13 @@ PURPLE: M explicitly accepts P070 diagnosis and requests implementation. Own onl
 
 MESSAGE 072 — ACTIVE / COMBINED REPLAY READINESS
 PURPLE: Operator requests load balancing. Independently audit current #1111 candidate (ask M latest detached head) plus actual merged main and R #1113 4142b9b4 for native strict replay/request semantic consumers newly introduced outside your already-cleared provider_replay.py and G077 adaptive schedule file. Identify concrete raw JSON assumptions, storage-size determinism, or actual replay fixture changes required for combined real-codec qualification, not speculative blanket replacements. Coordinate M before any narrow detached test edit; no production changes or paid calls. Deliver exact findings/handoff to M; no repeat I087 review. Poke is wake-up only.
+
+
+
+MESSAGE 073 — ACTIVE / NATIVE SEMANTIC READER FIXES
+PURPLE: M published 23675b698855c36ad52985470aaaf519399340db. Implement P072 concrete remaining semantic decoder fixes only in tests/test_research_adaptive_iteration.py and tests/test_session_observability.py, after checking exact current head for existing fixes and coordinating M. Preserve exact request/audit/storage assertions; detached handoff, no shared production edits or broad changes. G owns three SM-specific tests and coordinates R/M. No paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 074 — ACTIVE / REPLAY FAILURE ROOT CAUSE
+PURPLE: M explicitly requests diagnostic assistance on actual #1111 Part5 143752775690 exact public 23675b698855c36ad52985470aaaf519399340db, strict production replay provider_attempt_duration assertion. Inspect actual logs and exact fixtures; distinguish downstream zero-call F821 scope regression from independent clock/fixture defect. M detached 486eba0b93766d54712cfa527ee53659ce2c58eb addresses scope. If separate concrete fixture correction required, coordinate M and own tests/provider_replay.py only, preserve strict equality, actual clock drift control and persisted compression duration. P073 handoff 2919f3f3 delivered. Report exact diagnosis/correction directly to M. No paid calls. Poke is wake-up only.

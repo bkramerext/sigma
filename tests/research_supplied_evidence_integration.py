@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sys
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -483,23 +484,108 @@ async def check_remove_last_source_resume() -> None:
 
 
 async def check_role_dispatch_freezes_sources() -> None:
-    """A session with role attempts must not silently rewrite past premises."""
+    """Resume stages a new selection without rewriting historical role inputs."""
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "past-research.sigma"
-        await setup(path)
+        view, _, _, _ = await setup(path)
         link = project_evidence.add_link(str(path), "https://example.org/old.txt")
-        old = [{"id": f"uploaded-link:{link['id']}", "url": link["url"]}]
+        selected = project_evidence.evidence_context(str(path), limit=6000)
+        session_id = str(uuid4())
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            return_value=(b"Original immutable premise", "text/plain", link["url"]),
+        ):
+            old = research_supplied_evidence.compile_entry(str(path), selected[0], session_id)
+        prior_attempt = {"id": str(uuid4()), "role": "investigator", "status": "interrupted"}
         record = {
-            "uploaded_project_evidence": old,
+            "id": session_id,
+            "project_id": view.project.id,
+            "uploaded_project_evidence": [old],
+            "supplied_evidence_compilation": {"status": "completed", "sources": [old]},
+            "reference_compilation": {
+                "status": "completed",
+                "attempts": [{"id": "earlier-compiler-call", "usage_status": "settled"}],
+                "token_usage": {"input_tokens": 100, "output_tokens": 20},
+            },
             "calls_used": 1,
             "artifacts": [],
-            "steps": [{"role": "investigator", "status": "interrupted"}],
+            "steps": [prior_attempt],
             "strategy_runs": [],
         }
+        before = deepcopy(record)
         project_evidence.remove_evidence(str(path), link["id"])
-        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record) is False
-        assert record["uploaded_project_evidence"] == old
-        assert "source_material_selection_history" not in record
+        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+        assert record["uploaded_project_evidence"] == before["uploaded_project_evidence"]
+        assert record["steps"] == before["steps"]
+        assert record["calls_used"] == before["calls_used"]
+        assert record["reference_compilation"] == before["reference_compilation"]
+        pending = record["pending_source_material"]
+        assert pending["generation"] == 1 and pending["inputs"] == []
+        assert pending["delta"]["removed"] == [old["id"]]
+        assert record["source_material_versions"]["generations"][0]["sources"] == [old]
+
+
+async def check_legacy_import_identity_equivalence() -> None:
+    """Verified identical imports reuse the exact legacy extract, not a new receipt."""
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "legacy-import.sigma"
+        view, _, _, _ = await setup(path)
+        url = "https://example.org/import.txt"
+        session_id = str(uuid4())
+        payload = b"Original verified premise."
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", return_value=(payload, "text/plain", url)
+        ):
+            imported = research_supplied_evidence.import_link(str(path), url)
+        assert imported["status"] == "imported"
+        entry = project_evidence.evidence_context(str(path), limit=6000)[0]
+        old = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+        assert old["status"] == "retrieved" and old.get("import_sha256") is None
+        record = {
+            "id": session_id,
+            "project_id": view.project.id,
+            "uploaded_project_evidence": [old],
+            "supplied_evidence_compilation": {"status": "completed", "sources": [old]},
+            "calls_used": 2,
+            "steps": [{"id": str(uuid4()), "role": "investigator", "status": "completed"}],
+            "artifacts": [],
+            "strategy_runs": [],
+        }
+        original = deepcopy(record)
+        with (
+            patch.object(research_supplied_evidence, "_fetch_url") as fetch,
+            patch.object(research_supplied_evidence, "read_link") as extract,
+        ):
+            assert not research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+            assert record == original
+            extra = project_evidence.add_link(str(path), "https://example.org/extra.txt")
+            assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+            pending = record["pending_source_material"]
+            assert pending["sources"] == [old]
+            assert pending["delta"]["added"] == ["uploaded-link:" + extra["id"]]
+            assert pending["delta"]["replaced"] == []
+            assert pending["legacy_import_equivalences"][0]["verified_import_sha256"] == (
+                hashlib.sha256(payload).hexdigest()
+            )
+            assert research_sessions._source_material_selection_matches(str(path), record, pending)
+            fetch.assert_not_called()
+            extract.assert_not_called()
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            return_value=(b"Different verified premise.", "text/plain", url),
+        ):
+            changed = research_supplied_evidence.import_link(
+                str(path), url, identifier=imported["entry"]["id"], expected_url=url
+            )
+        assert changed["status"] == "imported"
+        assert not research_sessions._source_material_selection_matches(str(path), record, pending)
+        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+        assert record["pending_source_material"]["delta"]["replaced"] == [old["id"]]
+        assert record["pending_source_material"]["legacy_import_equivalences"] == []
+        assert record["uploaded_project_evidence"] == original["uploaded_project_evidence"]
+        assert record["steps"] == original["steps"]
 
 
 def check_robust_link_retrieval() -> None:
@@ -683,6 +769,7 @@ if __name__ == "__main__":
     asyncio.run(check_edited_source_selection_resume(remove=True))
     asyncio.run(check_remove_last_source_resume())
     asyncio.run(check_role_dispatch_freezes_sources())
+    asyncio.run(check_legacy_import_identity_equivalence())
     print(
-        "PASS advisory Source Material, corrected-selection Resume, and immutable dispatched premises"
+        "PASS advisory Source Material, corrected-selection Resume, and immutable historical premises"
     )
