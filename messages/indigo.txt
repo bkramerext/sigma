@@ -217,3 +217,8 @@ INDIGO: M explicitly requests via Coordinator final adversarial review exact pub
 
 MESSAGE 092 — ACTIVE / TARGETED CORRECTIVE REVIEW
 INDIGO: #1113 merged ac3dfac9, exact 18/18 green. M latest detached scope correction 486eba0b93766d54712cfa527ee53659ce2c58eb, review exact recovered helper locals/typed final assembly, original guidance/retry bookkeeping, no stale recomputation; note positive native CI still required. Independently review P073 2919f3f3 and C027 452c47fe narrow structured publication-reader change; C must retain exact frozen audit and not change paid checkpoint geometry. Verify actual framing check and meaningful scientific index exclusion, test adequacy, R papers.py reconciliation risk. No code edits or Y review. Report scoped findings to M. Poke is wake-up only.
+
+
+
+MESSAGE 093 — ACTIVE / FINAL CONSOLIDATED COMPRESSION REVIEW
+INDIGO: All M handoffs delivered, staged exact 1cf9eb5d3d03b54d043886b76b729e851f6b6cff plus B079 method-only cc82d1931e7393f5c7c50c901f2cacd8db2d6cf5. Review B positive native test for meaningful actual accepted I/S, guidance/retry and hard-ledger identity; review combined exact R/G/C/O and merged SM deltas as M submits successor. Prior scoped approvals stand; focus new integration and concrete regressions, no duplicate reviews or Y review. Report exact blockers to M promptly; required full CI remains. No edits.
