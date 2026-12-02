@@ -10,7 +10,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
 
+from ci_parallel_probe import normal_plan
 from ci_rebalance_inventory import check_ci_rebalance_inventory
+from test_ci_parallel_probe import check_parallel_probe
 
 from sigma.cli import main as cli_main
 from sigma.projects import ROOT
@@ -167,6 +169,8 @@ def check_failures() -> None:
             assert all(
                 "SIGMA_CI_TEST_SHARD" not in item.kwargs["env"] for item in run.call_args_list
             )
+    for shard in shard_names:
+        assert [list(job.command) for job in normal_plan(shard)] == plans[shard]
     whole = plans[""]
     combined = [step for shard in shard_names for step in plans[shard]]
     assert all(len(plans[shard]) >= 5 for shard in shard_names)
@@ -813,6 +817,7 @@ def main() -> None:
     output = StringIO()
     with redirect_stdout(output), redirect_stderr(output):
         check_failures()
+        check_parallel_probe()
         check_browser_pdf_ci_distribution()
         check_start_cli()
         check_command_help()
