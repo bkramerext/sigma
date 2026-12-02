@@ -357,3 +357,56 @@ durations 94.209/89.336/72.584/35.983s. Sampled total process-tree RSS
 351739904 bytes serial versus 889212928 bytes four workers. CPU
 contention, not demonstrated memory pressure, is a remaining candidate
 for cross-shard redistribution. No cross-shard speedup claimed.
+
+## Final measured selection (Round 7)
+
+PR head `1740fa580de1fc149c683da92eac53f4da0f28a7`, core workflow run 46970260971 attempt 1,
+all 48 actual benchmark arms successful and eligible. All 14 functional
+required gates passed; the remaining required Ruff gate reported two
+lint diagnostics and one format hunk. Those three exact corrections
+are in 4f05d73e; successor required CI must validate them. Do not
+confuse the intentionally failing synthetic regression arms in logs
+with the actual paired measurements.
+
+| Shard | Serial s | 2 workers s | 4 workers s | Artifact ID |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 102.340 | 68.117 | 71.710 | 15656155034 |
+| 2 | 89.366 | 84.335 | 83.551 | 15656185174 |
+| 3 | 81.736 | 72.286 | 68.897 | 15653204576 |
+| 4 | 83.692 | 80.810 | 77.651 | 15655427029 |
+| 5 | 71.984 | 69.659 | 69.038 | 15655450635 |
+| 6 | 128.192 | 102.948 | 99.835 | 15656050598 |
+| 7 | 111.350 | 93.993 | 86.710 | 15653634957 |
+| 8 | 199.609 | 128.038 | 97.442 | 15655393491 |
+| Max median | 199.610 | 128.038 | 99.835 | |
+| Sum of medians | 868.270 | 700.187 | 654.834 | |
+
+Select the resource-aware maximum worker capacity for the provisional
+core scheduler (no arbitrary four/eight-worker ceiling). The 4-worker
+critical path is 50.0% shorter and the sum of per-shard medians is
+24.6% shorter. Individual shard medians vary;
+Part 1 is slightly faster at two workers in this run, but this does not
+change the critical path. Keep whole-script Part 1 overlap, selected
+unittest cases, and qualified session 3b/3c and architecture module
+partitions. Do not activate rejected Part 1 script subdivisions.
+The final core critical path is now Part 6, not Part 8.
+
+Browser selection: preserve the original 16 fixture blocks and 24 scripts
+across the four existing groups. Use actual CPU and memory-qualified
+capacity up to fixture count. Round 6 measured 125.998 to 76.569 s on
+the browser critical path (39.2% reduction). All 16 actual serial/
+parallel group arms and concurrent namespace probes passed. Browser
+evidence belongs to the Round 6 exact checkout; later browser changes
+were format-only. No additional high-core experiment is required by
+operator; higher-core speedup remains unmeasured.
+
+Operator directed wrap-up after Round 7. Stop additional performance
+experiments and remove the two temporary trigger workflows. Preserve
+the experimental implementation, tests, results and qualification
+documentation. Required CI remains serial and unchanged; these results
+are a qualified candidate, not a production deployment or an observed
+commit-to-green reduction. Production adoption needs explicit approval
+and review of gate-preserving integration. Cross-shard redistribution
+is optional future work, not a current acceptance requirement. Final
+successor requires all existing required checks green and Coordinator-
+routed adversarial review before merge. No review bypass.
