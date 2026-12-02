@@ -26,6 +26,10 @@ from sigma.api import app
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError, initialize_project, inspect_project, read_project_artifact
 
+# The split runner globally disables optional compiler admission for ordinary
+# paper scenarios. Retain the actual gate before that offline guard is applied.
+_NATIVE_PUBLICATION_HEADROOM = papers._publication_compiler_has_writing_headroom
+
 if __package__:
     from .papers_part1 import draft, fast_package, mock_pdf_inspection
 else:
@@ -3214,6 +3218,7 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
 
 def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
     import hashlib
+    from unittest import TestCase
 
     from sigma import editorial_guide, paper_writing_sources, research_method_sources
     from sigma import publication_reference_compiler as compiler
@@ -3253,7 +3258,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             url = f"https://example.org/editorial/{index}/" + "a" * 400
             prefix = f"Editorial convention {index}: "
             escaped = 'é"\\'
-            excerpt = (prefix + escaped * 3_500)[:paper_writing_sources.MAX_EXCERPT_CHARS]
+            excerpt = (prefix + escaped * 3_500)[: paper_writing_sources.MAX_EXCERPT_CHARS]
             sha = hashlib.sha256(excerpt.encode()).hexdigest()
             writing_sources.append(
                 {
@@ -3287,7 +3292,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     },
                 }
             )
-        methodology = {"sources": method_rows}
+        methodology: dict[str, Any] = {"sources": method_rows}
         methodology["sha256"] = research_method_sources.methodology_digest(methodology)
         session["research_method_sources"] = methodology
         guidance_state = {
@@ -3482,10 +3487,14 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                         )
                         assert boundary_calls == 2
                         active_project = project
-                    assert 210_000 <= max(
-                        stage_sizes["sigma_long_paper_plan"],
-                        stage_sizes["sigma_long_paper_section"],
-                    ) <= 220_000
+                    assert (
+                        210_000
+                        <= max(
+                            stage_sizes["sigma_long_paper_plan"],
+                            stage_sizes["sigma_long_paper_section"],
+                        )
+                        <= 220_000
+                    )
                 # Real authoring preflight: valid character counts can still
                 # exceed the stage byte cap. No HTTP request or counter change.
                 oversized = copy.deepcopy(package)
@@ -3496,19 +3505,30 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     oversized_digest, "fast-fixture", "b" * 64, config["model"], "high"
                 )
                 denied_state.update(copy.deepcopy(guidance_state))
-                try:
-                    await papers._generate_long_draft(
-                        oversized,
-                        binding,
-                        config,
-                        denied_state,
-                        lambda _state: None,
-                        structured_fast_path=True,
+                # Each intentional preflight failure emits one warning.
+                # Assert it locally instead of loosening the suite-wide fault budget.
+                with TestCase().assertLogs("sigma.lifecycle", level="WARNING") as rejection:
+                    try:
+                        await papers._generate_long_draft(
+                            oversized,
+                            binding,
+                            config,
+                            denied_state,
+                            lambda _state: None,
+                            structured_fast_path=True,
+                        )
+                    except ProjectError as exc:
+                        assert "exceeds" in str(exc)
+                    else:
+                        raise AssertionError("Oversized commission was dispatched")
+                assert len(rejection.records) == 1
+                assert (
+                    rejection.records[0]
+                    .getMessage()
+                    .startswith(
+                        "paper.section_failed project_id=unknown section=1 error_type=ProjectError "
                     )
-                except ProjectError as exc:
-                    assert "exceeds" in str(exc)
-                else:
-                    raise AssertionError("Oversized commission was dispatched")
+                )
                 assert denied_state.get("provider_calls_total", 0) == 0
                 before_denial = len(seen)
                 denied = True
@@ -3543,6 +3563,11 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         }
         actual_reservation = papers.cloud_research.standalone_call_reservation
         with (
+            patch.object(
+                papers,
+                "_publication_compiler_has_writing_headroom",
+                new=_NATIVE_PUBLICATION_HEADROOM,
+            ),
             patch.object(papers.cloud_research, "billing_enabled", return_value=True),
             patch.object(papers.cloud_research, "snapshot", return_value=funding),
             patch.object(papers.cloud_research, "_admin_has_unlimited_spend", return_value=False),
