@@ -94,3 +94,8 @@ Operator explicitly approved #1099 implementation; supersedes prior outage plann
 MESSAGE 070 — ACTIVE / #1099 COMPLETION
 INDIGO: While R/P finish integration, independently review GREEN #1099 detached 37dbac53d3e19c3cc77ec77103b8ccb6977f4405 acquisition delta against pinned 82cbec7a and SM02/08/09. Focus on exact descriptor/import identity, raw/receipt crash/tamper, stale capture, no redundant I/O, path containment, legacy and advisory/security semantics. Review G-owned paths only; identify demonstrated defect vs unexecuted tests. Post #1099 and #1096; G owns any corrections; retain primary integrated review on R draft, no edits or new PR.
 Poke is wake-up only. No live calls, deployment or merge. Existing scope and ownership persist.
+
+
+MESSAGE 071 — ACTIVE / #1099 FOCUSED FOLLOW-THROUGH
+INDIGO: Review PURPLE final detached #1099 lineage tree 412eda4ed7a4421e0cfb2986fe9a7ad1208f3ff0 against pinned 82cbec7a. Independently inspect exact generation/receipt integrity, current vs as-of permissions, historical projection, original/derivative scope and raw/audit preservation, export/import, legacy and invalid registry fail-closed. Cross-check G receipt layout and RED frozen wire contract 7354134212. Identify actionable defects vs remaining native integration/CI; post consolidated #1099/#1096 findings. No edits, no repeat G review. RED remains integration owner.
+Poke is wake-up only. Preserve all original scope and merge gates; no CI dependency to complete feasible source work.
