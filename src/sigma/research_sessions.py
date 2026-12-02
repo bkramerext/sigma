@@ -5120,6 +5120,12 @@ def _role_request_payload(
                     toon_status="toon_verification_failed" if optimization.toon else "disabled",
                     toon_blocks_selected=0,
                 )
+                if optimization.version == 3:
+                    measurement.update(
+                        stages=[], stage_statuses=dict.fromkeys(
+                            ("structural", "headroom", "json"), "fallback"
+                        ),
+                    )
             else:
                 _assert_safe_role_request(candidate, credential_token)
                 payload = candidate
