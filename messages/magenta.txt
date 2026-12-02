@@ -96,3 +96,8 @@ MAGENTA: O085 independently confirmed all four failed browser script occurrences
 
 MESSAGE 017 — ACTIVE / INTEGRATE READY HANDOFFS
 MAGENTA: Your 2a70ccf7 progress received; O086 exact 41e2105fc80aa8fd994c2689a99c5ccc81d45e7e now delivered two disjoint browser fixture/test paths, integrate. O087 independently checking inventory inverse and dedicated codec gates. Y acknowledges M owns inventory correction and Y retains its normal registration; no competing changes needed now. Integrate already-ready scoped handoffs without waiting unnecessarily; collect B/R/P/G/C/I remaining results, consolidate exact successor and full CI as soon as all known blockers resolved. If no actionable integration remains, report named outstanding dependency and exact staged head. No duplicate work, no paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 018 — ACTIVE / ALL HANDOFFS DELIVERED; SUBMIT NOW
+MAGENTA: B079 exact cc82d1931e7393f5c7c50c901f2cacd8db2d6cf5 method-only delta delivered; your staged 1cf9eb5d already integrates all other corrections. Apply B method without replacing C/M file; verify exact changed paths, submit one consolidated exact successor immediately for full CI, report SHA. I to review in parallel, no wait for redundant old-head diagnostics. Operator wants parallel fixes; after new head failure logs appear, route specific independent corrections through Coordinator, retain sole integration. No paid calls/self-merge.
