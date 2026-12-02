@@ -324,7 +324,7 @@ def run_tooling(command: str) -> int:
             elif "tests/research_sessions_part2.py" in step:
                 owner = 5
             elif "tests/sage_execution.py" in step:
-                owner = 8
+                owner = 5
             elif "tests/research_sessions_part4.py" in step:
                 owner = 4
             elif "tests/project_settings.py" in step or "tests/test_sample_copies.py" in step:
@@ -338,7 +338,7 @@ def run_tooling(command: str) -> int:
             elif "pyright" in step:
                 owner = 4
             elif extra_half:
-                owner = 8 if extra_half_b else 6
+                owner = 7 if extra_half_b else 6
             else:
                 owner = regular_index % 8 + 1
             if not extra_half:
