@@ -236,6 +236,9 @@ class SupplementalSupervisorFaultTests(unittest.IsolatedAsyncioTestCase):
                         matched_arm_slot=slot,
                     )
                     self.assertEqual(started["id"], identifier)
+                    self.assertNotIn(
+                        "supervisor_steering_policy_version", started["session_settings"]
+                    )
                     await asyncio.sleep(0)
                     record = read()
                     self.assertEqual(validate(record), marker)

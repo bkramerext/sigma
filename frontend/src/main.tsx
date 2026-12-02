@@ -2448,6 +2448,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       name: old?.name ?? '',
       brainstorm_mode: old?.brainstorm_mode ?? false,
       supervisor_mode: old?.supervisor_mode ?? 'none',
+      ...(old?.supervisor_steering_policy_version ? { supervisor_steering_policy_version: old.supervisor_steering_policy_version } : {}),
       unlimited_turns: old?.unlimited_turns ?? old?.single_round_unlimited_turns ?? false,
       turn_limit: Math.max(1, session.cycle_limit ?? 0,
         old?.turn_limit ?? (old?.research_rounds && old?.turns_per_round

@@ -283,6 +283,16 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
                 "Steering level",
                 "does not direct the research",
             )
+            expect(dialog.locator(".session-settings-supervisor-help")).to_contain_text(
+                "Medium offers earlier, evidence-qualified nudges"
+            )
+            selector = dialog.get_by_role("combobox", name="Steering level")
+            selector.click()
+            expect(dialog.get_by_role("option", name="None", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("option", name="Light", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("option", name="Medium", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("option", name="Heavy (legacy)", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
             page.set_viewport_size({"width": 390, "height": 844})

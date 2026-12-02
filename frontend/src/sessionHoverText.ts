@@ -91,7 +91,7 @@ const hoverText = {
   "sessionRunMetadata": "When the session was created, recorded elapsed time, configured model and outcome assessment.",
   "turnLimit": "Maximum research turns for this session, not a guarantee that every turn will finish.",
   "unlimitedTurns": "Removes the turn-count limit only; other safety and funding limits still apply.",
-  "steeringLevel": "How actively the Supervisor offers process guidance; it does not direct the research.",
+  "steeringLevel": "How readily the Supervisor offers evidence-qualified process guidance at existing reviews; it does not direct the research or increase review frequency or thinking level.",
   "brainstormMode": "Uses two investigators instead of an investigator and a skeptic.",
   "transcriptTurn": "Saved transcript grouping by research turn and strategy, where those identifiers are available.",
   "transcriptRaw": "A provider or raw response record is not necessarily an accepted research finding; identifiers help trace the attempt.",
