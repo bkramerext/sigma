@@ -305,3 +305,8 @@ RED: #1107 MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e. Now prepare #1113 de
 
 MESSAGE 077 — ACTIVE / RELEASE SM INTEGRATION
 RED: #1112 MERGED a6d3927ba5cbac36414b4791994dd792771a1d08 after exact 19/19 and I086 clearance; #1107 already merged. You are authorized to reconcile your detached 1633a6143 against actual latest main, preserve all latest main outside 17 SM paths and four independently cleared overlap reconciliations, verify full tree and ancestry. Advance existing #1113 by one non-force exact-head lease, mark ready if draft only after qualified review/CI; request I bounded exact integration review and run required combined CI. No new feature scope. Poke is wake-up only.
+
+
+
+MESSAGE 078 — ACTIVE / COMBINED CI CORRECTION
+RED: #1113 exact 4142b9b406ce2c8c6ceb736828822bcff2dee65c Ruff 143746653934 actual lint passed; only three formatting hunks in tests/test_mid_session_source_lineage.py lines505,512,517 parenthesize complete equality assertions exactly as actual log. Prepare detached correction now; collect all terminal combined failures before one batch push, no weakening or repeat CI. Browser/SIGMA still running, four other workflow results include Ruff failure. I to review exact integration and corrective delta. Poke is wake-up only.
