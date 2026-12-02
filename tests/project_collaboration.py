@@ -678,7 +678,7 @@ class CollaborationTests(TestCase):
         finally:
             shared.release_lease(self.path, token)
 
-    def test_source_descriptor_reads_before_paper_reservation_without_write_authority(self) -> None:
+    def test_fresh_paper_source_read_does_not_grant_write_authority(self) -> None:
         """Fresh preflight may read imported identity, not write a checkpoint."""
         from sigma import papers, research_supplied_evidence
         from sigma.projects import project_read_lock, project_write_lock
@@ -690,18 +690,38 @@ class CollaborationTests(TestCase):
             patch.object(research_supplied_evidence, "_imported_payload", return_value=None),
         ):
             # The native guard used to reject this read: no reservation yet.
-            with self.assertRaisesRegex(ProjectError, "another executor"):
-                with project_write_lock(self.path, advance_revision=False):
-                    pass
+            with (
+                self.assertRaisesRegex(ProjectError, "another executor"),
+                project_write_lock(self.path, advance_revision=False),
+            ):
+                pass
             with project_read_lock(self.path):
                 self.assertEqual(
                     research_supplied_evidence.source_descriptor(self.path, entry),
                     {**entry, "import_sha256": None},
                 )
                 # Reentrant file access must never grant write authority.
-                with self.assertRaisesRegex(ProjectError, "another executor"):
-                    with project_write_lock(self.path):
-                        pass
+                with (
+                    self.assertRaisesRegex(ProjectError, "another executor"),
+                    project_write_lock(self.path),
+                ):
+                    pass
+        outsider_root = self.root / "outsider"
+        outsider_root.mkdir()
+        outsider_workspace = Workspace(
+            workspace_id="outsider-workspace",
+            subject_hash="outsider-hash",
+            path=outsider_root,
+            email=self.outsider.email,
+            verified_subject=self.outsider.subject,
+        )
+        with (
+            patch("sigma.cloud_workspaces.current", return_value=outsider_workspace),
+            patch("sigma.cloud_auth.current_principal", return_value=self.outsider),
+            self.assertRaisesRegex(ProjectError, "access denied"),
+            project_read_lock(self.path),
+        ):
+            pass
         with shared._db() as db:
             self.assertIsNone(
                 db.execute(
