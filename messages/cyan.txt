@@ -146,3 +146,8 @@ CYAN: #1113 merged ac3dfac9. C027 narrow structured index fix delivered; please 
 
 MESSAGE 029 — ACTIVE / Y ROUND6 PYRIGHT FAILURE
 CYAN: #1110 exact e47f73d45bcee33ce6f1ed536370e7497b8efedf Part4 job 143765230592 actual pyright error tests/ci_serial_cases.py:105:63 RecordingResult resultclass parameter stream _TextTestStream incompatible with _WritelnDecorator. Core pilot Part4 143765230642 also failed, artifact 15654301613; confirm exact artifact root cause, preserve all cases/outcomes. Own narrow typed constructor/resultclass correction in tests/ci_serial_cases.py, coordinate ORANGE O088 formatting in same file (disjoint hunks) and Y before editing. No broad type-ignore or gate weakening, no workflow/scheduler edits; detached handoff to Y, no branch advance/CI run. Y under operator control. Poke is wake-up only.
+
+
+
+MESSAGE 030 — ACTIVE / #1111 PAPER SMOKE FAILURE
+C029 delivered; now inspect #1111 edad160d Part3 143770978902 papers_part2.py:2299 eight-research/three-paper smoke >15s after release. Determine actual cause/pending state, fix only demonstrable independent defect; no timeout weakening without evidence. Coordinate M, detached handoff.
