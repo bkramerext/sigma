@@ -276,3 +276,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 068 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
 PURPLE: Implement bounded detached correction for your confirmed #1111 accepted_verification_outcomes consumer regression, exact base 4aa0d8ac. Own research_verification_observations.py and focused existing native verification observation test file (tell M exact path). Decode verified actual wire, reconstruct canonical manifest size without weakening hash/role/catalog integrity; positive plain/compact/encoded parity and tampered negative. Do not touch shared sessions or codec. Apply relevant owned actual Ruff if any. Exact handoff to M, no branch advance; M sole integrator. I independently reviews your implementation.
 Poke is wake-up only. Preserve all acceptance gates.
+
+
+
+MESSAGE 069 — ACTIVE / PUBLICATION RECONCILIATION REVIEW
+PURPLE: Independent bounded review of C's detached combined publication candidate d2862a70d449ebc68c3cc2217b1aa3b34ce3e189, exact C12391174/Oe71edc12/main d9fea396 parents. Verify actual blob inventory, preservation of guide, assessment/scoring, frozen source lineage and all tests from both reviewed parents; no redundant full publication review. Report #1112/#1101 actionable defects or clearance. C standalone 19/19; combined candidate not executed. No edits or branch advance. Poke is wake-up only.
