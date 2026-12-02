@@ -300,3 +300,8 @@ RED: Operator reports all idle; your R074 still actionable. Coordinator independ
 
 MESSAGE 076 — ACTIVE / SM INTEGRATION PREPARATION
 RED: #1107 MERGED e2fede6dc0327f94142dac9101f04498f50b4c0e. Now prepare #1113 detached integration using C021 3b902b77 independently cleared by I/G/O, preserve all actual R SM paths and current merged scheduler changes; include C publication candidate pending #1112 merge, account overlaps and exact blobs, no duplicated edits. C025 authorized final publication sync. Do not advance #1113 until #1112 landed and Coordinator releases. Report actual candidate and conflicts promptly; no paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 077 — ACTIVE / RELEASE SM INTEGRATION
+RED: #1112 MERGED a6d3927ba5cbac36414b4791994dd792771a1d08 after exact 19/19 and I086 clearance; #1107 already merged. You are authorized to reconcile your detached 1633a6143 against actual latest main, preserve all latest main outside 17 SM paths and four independently cleared overlap reconciliations, verify full tree and ancestry. Advance existing #1113 by one non-force exact-head lease, mark ready if draft only after qualified review/CI; request I bounded exact integration review and run required combined CI. No new feature scope. Poke is wake-up only.
