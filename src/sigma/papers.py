@@ -6185,6 +6185,8 @@ def _reader_research_boundaries(
         *draft.conclusions,
     ]
     seen = {" ".join(text.split()) for text in narrative}
+    boundaries = [text for text in boundaries if " ".join(text.split()) not in seen]
+    labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
     records = _research_integrity_records(package)
     keys = {
         "limitations",
@@ -6215,7 +6217,8 @@ def _reader_research_boundaries(
             if len(boundaries) >= 24 or len(normalized) > 1200:
                 omitted += 1
                 continue
-            boundaries.append("Saved evidence also records: " + normalized)
+            label = labels.get(record["source_ref"], "Saved research")
+            boundaries.append(f"{label} recorded: {normalized}")
     if omitted:
         boundaries.append(
             f"{omitted} additional distinct saved caveat(s), negative findings or unresolved "
@@ -9471,7 +9474,8 @@ or document markup."""
     section_instructions += editorial_guide.instructions(package)
     section_instructions += (
         "\nThe author intent coverage entries are planned obligations, not evidence. "
-        "Address the assigned requests explicitly, including what cannot be answered."
+        "Address the assigned requests explicitly, including what cannot be answered. "
+        "Original text fields remain authoritative if the mapping is missing or incomplete."
     )
     section_instructions += (
         "\n\nSelected paper-writing sources describe domain and publication conventions only. "

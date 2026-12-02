@@ -3214,6 +3214,129 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         assert "Open obligations" not in extracted
 
 
+def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
+    from sigma import editorial_guide
+
+    guide = editorial_guide.frozen_snapshot()
+    binding = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+    config = {"model": "fixture-model", "reasoning_effort": "high"}
+    cases = [
+        ("engineering", "Decision brief", "cost per useful outcome"),
+        ("mathematical", "Proof exposition", "lemmas by logical dependency"),
+        ("biology", "Scientific report", "matched-time controls"),
+        ("literature", "Interpretive letter", "close reading"),
+    ]
+    real_client = httpx.AsyncClient
+
+    for domain, deliverable, marker in cases:
+        package, plan = fast_package(section_count=1)
+        project = package["sources"][0]["data"]
+        project.update(
+            {
+                "investigation_type": domain,
+                "problem": "a" * 19_977 + " Final question matters",
+                "desired_outcomes": "b" * 19_985 + " Final outcome.",
+                "paper_requirements": "c" * 19_970 + f" Write {deliverable}.",
+            }
+        )
+        package["editorial_guide"] = guide
+        coverage = papers.PaperIntentItem(
+            source_field="problem",
+            excerpt="Final question matters",
+            status="unanswered",
+            section_numbers=[1],
+        )
+        plan = plan.model_copy(update={"intent_coverage": [coverage]})
+        short = draft(package["sources"][0]["id"])
+        short = short.model_copy(update={"intent_coverage": [coverage]})
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            stage = payload["text"]["format"]["name"]
+            input_value = json.loads(payload["input"])
+            seen.append(stage)
+            assert guide["markdown"] in payload["instructions"]
+            assert marker in payload["instructions"]
+            assert papers.cloud_research.provider_request_input_bytes(payload) > len(
+                payload["input"].encode()
+            ) + len(guide["markdown"].encode())
+            result: papers.PaperDraft | papers.LongPaperPlan | papers.LongSectionDraft
+            if stage == "sigma_research_paper":
+                assert input_value["sources"][0]["data"] == project
+                result = short
+            else:
+                assert input_value["project_question"] == project["problem"]
+                assert input_value["desired_outcomes"] == project["desired_outcomes"]
+                assert input_value["paper_requirements"] == project["paper_requirements"]
+                assert len(payload["input"].encode()) <= 220_000
+                if stage == "sigma_long_paper_plan":
+                    result = plan
+                else:
+                    assert stage == "sigma_long_paper_section"
+                    assert input_value["commissioned_items"] == [coverage.model_dump()]
+                    result = papers.LongSectionDraft(
+                        paragraphs=["The saved evidence leaves the final question unanswered."]
+                    )
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": config["model"],
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": result.model_dump_json()}],
+                        }
+                    ],
+                },
+            )
+
+        async def exercise():
+            _, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
+            state = papers._new_work(digest, "fast-fixture", "b" * 64, config["model"], "high")
+            with patch(
+                "sigma.papers.httpx.AsyncClient",
+                side_effect=lambda **kwargs: real_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ):
+                short_draft, _ = await papers._provider(package, binding, config)
+                long_draft, calls, batches = await papers._generate_long_draft(
+                    package,
+                    binding,
+                    config,
+                    state,
+                    lambda _state: None,
+                    structured_fast_path=True,
+                )
+            return short_draft, long_draft, calls, batches
+
+        short_result, long_result, calls, batches = asyncio.run(exercise())
+        assert seen == [
+            "sigma_research_paper",
+            "sigma_long_paper_plan",
+            "sigma_long_paper_section",
+        ]
+        assert calls == 2 and batches == 0
+        assert short_result.intent_coverage == long_result.intent_coverage == [coverage]
+        assert papers._intent_coverage_warnings(long_result, project)
+
+    # A legal character count can exceed the byte bound when encoded.
+    # Reject explicitly before making a provider request; never cut off intent.
+    large = {
+        "project_question": "🧪" * 20_000,
+        "desired_outcomes": "🧪" * 20_000,
+        "paper_requirements": "🧪" * 20_000,
+    }
+    try:
+        papers._provider_input_text(large, "sigma_long_paper_plan", 220_000)
+    except ProjectError as exc:
+        assert "exceeds" in str(exc)
+    else:
+        raise AssertionError("Oversized multibyte intent was silently accepted")
+
+
 def test_editorial_guide_legacy_extraction_reduction_native_wire() -> None:
     from sigma import editorial_guide
 
