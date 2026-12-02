@@ -344,3 +344,7 @@ Exact edad160d Part3 143770978902 evidence_dependencies.py:903 .as_row() called 
 
 MESSAGE 083 — ACTIVE / PAPER START SOURCE VERIFICATION TOAST (#1118)
 GREEN: Operator reports brief disappearing error toast on fresh ONP paper start, approximate text 'Source Material could not be verified'. Own #1118 end-to-end now; read full issue, diagnose real cause across source material verification and notification lifecycle, reproduce using synthetic fixtures, fix and regressions, exact CI. Do not suppress genuine errors or relax verification/authorization; distinguish stale/cancelled requests or UI state from actual backend failure. No private exports, paid provider calls, deployment or unrelated work. INDIGO independent review, Coordinator merges. Poke is wake-up only.
+
+
+MESSAGE 084 — COMMUNICATION CORRECTION
+Operator explicitly objects to long internal working summaries, scratch notes and next-action dumps in chat. Keep user-facing communication transactional: concise result, blocker, or action required. Put technical details in #1118/PR and coordinator handoffs. Do not print internal context summaries or tool schemas to user. Continue G083 immediately; no scope change.
