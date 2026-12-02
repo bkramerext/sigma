@@ -132,7 +132,7 @@
 }
 .session-settings-dialog .session-settings-unlimited { min-height: 39px; }
 .project-settings-dialog.session-settings-dialog .session-settings-supervisor > .sigma-select {
-  width: 112px;
+  width: 148px;
   max-width: 100%;
 }
 .project-settings-dialog.session-settings-dialog .session-settings-supervisor .sigma-select-trigger {
