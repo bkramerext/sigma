@@ -526,6 +526,67 @@ async def check_role_dispatch_freezes_sources() -> None:
         assert record["source_material_versions"]["generations"][0]["sources"] == [old]
 
 
+async def check_legacy_import_identity_equivalence() -> None:
+    """Verified identical imports reuse the exact legacy extract, not a new receipt."""
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "legacy-import.sigma"
+        view, _, _, _ = await setup(path)
+        url = "https://example.org/import.txt"
+        session_id = str(uuid4())
+        payload = b"Original verified premise."
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", return_value=(payload, "text/plain", url)
+        ):
+            imported = research_supplied_evidence.import_link(str(path), url)
+        assert imported["status"] == "imported"
+        entry = project_evidence.evidence_context(str(path), limit=6000)[0]
+        old = research_supplied_evidence.compile_entry(str(path), entry, session_id)
+        assert old["status"] == "retrieved" and old.get("import_sha256") is None
+        record = {
+            "id": session_id,
+            "project_id": view.project.id,
+            "uploaded_project_evidence": [old],
+            "supplied_evidence_compilation": {"status": "completed", "sources": [old]},
+            "calls_used": 2,
+            "steps": [{"id": str(uuid4()), "role": "investigator", "status": "completed"}],
+            "artifacts": [],
+            "strategy_runs": [],
+        }
+        original = deepcopy(record)
+        with (
+            patch.object(research_supplied_evidence, "_fetch_url") as fetch,
+            patch.object(research_supplied_evidence, "read_link") as extract,
+        ):
+            assert not research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+            assert record == original
+            extra = project_evidence.add_link(str(path), "https://example.org/extra.txt")
+            assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+            pending = record["pending_source_material"]
+            assert pending["sources"] == [old]
+            assert pending["delta"]["added"] == ["uploaded-link:" + extra["id"]]
+            assert pending["delta"]["replaced"] == []
+            assert pending["legacy_import_equivalences"][0]["verified_import_sha256"] == (
+                hashlib.sha256(payload).hexdigest()
+            )
+            assert research_sessions._source_material_selection_matches(str(path), record, pending)
+            fetch.assert_not_called()
+            extract.assert_not_called()
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            return_value=(b"Different verified premise.", "text/plain", url),
+        ):
+            changed = research_supplied_evidence.import_link(
+                str(path), url, identifier=imported["entry"]["id"], expected_url=url
+            )
+        assert changed["status"] == "imported"
+        assert not research_sessions._source_material_selection_matches(str(path), record, pending)
+        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+        assert record["pending_source_material"]["delta"]["replaced"] == [old["id"]]
+        assert record["pending_source_material"]["legacy_import_equivalences"] == []
+        assert record["uploaded_project_evidence"] == original["uploaded_project_evidence"]
+        assert record["steps"] == original["steps"]
+
 
 def check_robust_link_retrieval() -> None:
     """Binary PDF hosts, permanent failures and transient retries, without real HTTP."""
@@ -708,6 +769,7 @@ if __name__ == "__main__":
     asyncio.run(check_edited_source_selection_resume(remove=True))
     asyncio.run(check_remove_last_source_resume())
     asyncio.run(check_role_dispatch_freezes_sources())
+    asyncio.run(check_legacy_import_identity_equivalence())
     print(
         "PASS advisory Source Material, corrected-selection Resume, and immutable historical premises"
     )

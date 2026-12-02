@@ -23469,7 +23469,12 @@ def _capture_source_material_inputs(
                 continue
             if snapshot != expected:
                 raise ProjectError("Saved legacy Source Material snapshot has invalid scope.")
-            frozen = research_supplied_evidence._read_frozen_link(path, expected, entry["url"])
+            try:
+                frozen = research_supplied_evidence._read_frozen_link(path, expected, entry["url"])
+            except (OSError, ValueError) as exc:
+                raise ProjectError(
+                    "Saved legacy Source Material snapshot failed integrity checks."
+                ) from exc
             if (
                 frozen is None
                 or hashlib.sha256(frozen[0][0]).hexdigest() != imported_digest
@@ -23703,7 +23708,11 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                     path, record, "Saved Source Material candidate has invalid source membership."
                 )
             source = next(
-                (row for row in inputs if research_source_versions.descriptor_key(row) not in by_key),
+                (
+                    row
+                    for row in inputs
+                    if research_source_versions.descriptor_key(row) not in by_key
+                ),
                 None,
             )
             if source is None:
@@ -23715,12 +23724,16 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                         if not row.get("source_version_key")
                     }
                     if not _source_material_selection_matches(path, record, pending):
-                        raise ProjectError("Project Source Material changed; Resume to select it again.")
+                        raise ProjectError(
+                            "Project Source Material changed; Resume to select it again."
+                        )
                     for item, entry in zip(assembled, inputs, strict=True):
                         if not _source_material_checkpoint_valid(item, entry):
                             raise ProjectError("Saved Source Material compilation is invalid.")
                         if item.get("reason") in integrity_reasons:
-                            raise ProjectError("Source Material acquisition failed integrity checks.")
+                            raise ProjectError(
+                                "Source Material acquisition failed integrity checks."
+                            )
                         if not item.get("source_version_key") and item != legacy.get(
                             research_source_versions.descriptor_key(entry)
                         ):
@@ -23732,7 +23745,9 @@ async def _settle_pending_source_material(session_id: str, path: str) -> bool:
                                 path, session_id, research_source_versions.descriptor(entry), item
                             )
                         ):
-                            raise ProjectError("Saved Source Material snapshot failed integrity checks.")
+                            raise ProjectError(
+                                "Saved Source Material snapshot failed integrity checks."
+                            )
                     _bounded_supplied_evidence(assembled)
                     boundary = {**pending["boundary"], "delta": pending["delta"]}
                     if pending.get("legacy_import_equivalences"):
