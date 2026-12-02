@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import unittest
+from contextlib import AsyncExitStack
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,7 +29,7 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 from test_research_obligation_attention import row
 
-from sigma import chat, global_research_settings, research_curation_service
+from sigma import chat, global_research_settings, research_curation_service, session_log
 from sigma import research_sessions as sessions
 from sigma.projects import create_strategy
 from sigma.research_adaptive_iteration import AdaptivePolicy
@@ -40,7 +41,10 @@ from sigma.rq_matched_runs import bind_saved_run, freeze_protocol
 class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
     async def test_matched_legacy_and_isolated_profiles_through_real_entrypoint(self):
         """Same frozen project bytes, role transport, budget and starting question."""
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Session completion does not imply queued transcript writes have drained.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             self.enterContext(
                 patch.object(
                     global_research_settings,
@@ -77,6 +81,7 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             original_save = sessions._save
             for arm in arms:
                 with self.subTest(arm=arm):
+                    await asyncio.to_thread(session_log.flush)
                     shutil.rmtree(path)
                     shutil.copytree(pristine, path)
                     profile = profiles()[arm]
@@ -242,7 +247,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
         await self._exercise_closure("combined_deterministic_v2")
 
     async def test_combined_v2_all_three_park_and_user_stop_without_replay(self):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Session completion does not imply queued transcript writes have drained.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             self.enterContext(
                 patch.object(
                     global_research_settings,
@@ -371,7 +379,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stopped["hard_budget_ledger"], ledger)
 
     async def _exercise_closure(self, arm):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Session completion does not imply queued transcript writes have drained.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             self.enterContext(
                 patch.object(
                     global_research_settings,
@@ -499,7 +510,10 @@ class CombinedArchitectureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(artifact["coordinator_decision"], "stop_productive_conclusion")
 
     async def _exercise_combined(self, *, restart, arm="combined_deterministic"):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Session completion does not imply queued transcript writes have drained.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             self.enterContext(
                 patch.object(
                     global_research_settings,
