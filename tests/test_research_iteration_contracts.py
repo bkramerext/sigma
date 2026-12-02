@@ -24,6 +24,7 @@ from research_sessions_part1 import (
 )
 
 from sigma import chat, project_transfer, projects, research_sessions, session_supervisor
+from sigma.context_optimization.wire_context import decode_context
 from sigma.research_adaptive_iteration import AdaptivePolicy
 from sigma.research_adaptive_iteration_records import selected_question
 from sigma.research_iteration import (
@@ -466,7 +467,7 @@ class IterationContractTests(unittest.TestCase):
         for module, allowed in dependencies.items():
             with self.subTest(module=module):
                 paths = (
-                    sorted((root / module).glob("*.py"))
+                    sorted((root / module).rglob("*.py"))
                     if module == "context_optimization"
                     else [root / f"{module}.py"]
                 )
@@ -490,8 +491,8 @@ class IterationContractTests(unittest.TestCase):
                 if module == "context_optimization":
                     # Intra-package imports are not external graph edges.
                     actual.discard(module)
-                self.assertEqual(actual, allowed)
                 graph[module] = actual & dependencies.keys()
+                self.assertEqual(actual, allowed)
 
         def visit(module, ancestors):
             self.assertNotIn(module, ancestors, "Child dependency cycle")
@@ -622,7 +623,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(request.content)
                 if "text" in payload:
                     role = payload["text"]["format"]["name"]
-                    context = json.loads(payload["input"])
+                    context = decode_context(payload["input"])
                     role_wires.append((role, context, payload["instructions"]))
                     turn = len(role_wires) // 2 + (len(role_wires) % 2)
                     output = (
@@ -821,7 +822,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     async def handler(request, seen=seen, scenario=scenario, bounds=wire_bounds):
                         bounds.append(len(request.content) + 8192)
                         payload = json.loads(request.content)
-                        context = json.loads(payload["input"])
+                        context = decode_context(payload["input"])
                         role = payload["text"]["format"]["name"]
                         seen.append((role, context))
                         if role == "research_investigator":

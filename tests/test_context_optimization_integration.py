@@ -418,6 +418,51 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                     self.assertTrue(measured["stage_accounting_verified"])
                     self.assertGreater(measured["saved_context_bytes"], 0)
 
+                    # Exercise the publication's actual structured evidence
+                    # reader on the verified expanded request and saved output.
+                    from sigma import papers
+
+                    package = {
+                        "sources": [
+                            {
+                                "id": "session:fixture",
+                                "kind": "session",
+                                "data": {
+                                    "steps": [
+                                        {
+                                            "provider_input_audit": audit,
+                                            "output": {
+                                                "finding": "Measured improvement is modest.",
+                                                "limitation": "Durability remains unknown.",
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                    before = papers._json(package)
+                    notes, omitted = papers._structured_evidence_index(package)
+                    statements = [note.statement for note in notes]
+                    self.assertTrue(
+                        any("Measured improvement is modest." in item for item in statements)
+                    )
+                    self.assertTrue(
+                        any("Durability remains unknown." in item for item in statements)
+                    )
+                    self.assertFalse(
+                        any("provider_input_audit/request_body/" in item for item in statements)
+                    )
+                    self.assertFalse(
+                        any("SIGMA compressed context v3." in item for item in statements)
+                    )
+                    self.assertFalse(omitted)
+                    self.assertEqual(papers._json(package), before)
+                    self.assertEqual(
+                        sessions._serialized_role_request(audit["request_body"]),
+                        sessions._serialized_role_request(prepared),
+                    )
+
     def test_frozen_configuration_cannot_change(self):
         before = {}
         after = {"context_optimization_config": OptimizationConfig(True).snapshot()}

@@ -421,7 +421,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 await ready.wait()
                 payload = json.loads(request.content)
                 name = payload["text"]["format"]["name"]
-                context = decode_context(payload["input"])
+                context = (
+                    decode_context(payload["input"])
+                    if name in {"research_investigator", "research_skeptic"}
+                    else json.loads(payload["input"])
+                )
                 active += 1
                 peak = max(peak, active)
                 try:
@@ -688,7 +692,11 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 name = payload["text"]["format"]["name"]
-                context = decode_context(payload["input"])
+                context = (
+                    decode_context(payload["input"])
+                    if name in {"research_investigator", "research_skeptic"}
+                    else json.loads(payload["input"])
+                )
                 if name == "administrative_obligation_curation":
                     auxiliary_requests.append(context)
                     self.assertEqual(payload["model"], selected_model)

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from sigma import papers, project_evidence, research_sessions, research_supplied_evidence
+from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -1625,7 +1626,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
 
     async def fixture_response(http_request: httpx.Request) -> httpx.Response:
         payload = json.loads(http_request.content)
-        context = json.loads(payload["input"])
+        context = decode_context(payload["input"])
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"].removeprefix("research_")
         receipts.append((cycle, role, hashlib.sha256(http_request.content).hexdigest()))
