@@ -208,3 +208,7 @@ OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test 
 
 MESSAGE — COORDINATOR / URGENT ROUND7 CI RESTART
 Operator wants both PRs moving now; Round6 terminal. C029 exact 92473cd784c3593b37c9ac44b337c3a922e6e718 ready; O088 acknowledged five-file format-only fix. Integrate C and O if available; if O not yet delivered, apply exact Ruff diff yourself from job 143765233532 (coordinate O; no duplicate semantic edits). Publish corrected candidate promptly, rearm necessary qualification, choose validated optimizations rather than leave CI idle. No R4R until your remaining known work is done. You remain operator-directed.
+
+
+
+COORDINATOR — Round6 correction consolidation is ready as detached 83e784e1ad50d515f4c04fa4de81b7d600e4f45a, exact parent e47f73d4. Combined O088 exact five-file formatting and C029 typed runner hunk; compare verifies five paths only, disjoint hunks. Your branch remains unchanged by Coordinator to preserve your ongoing selection/rearm work. Use this as your integration base if branch remains e47f73d4. Push immediately with required qualification; don't repeat successful browser pilot without reason. If you already staged/pushed, reconcile rather than overwrite.
