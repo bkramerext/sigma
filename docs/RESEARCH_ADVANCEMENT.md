@@ -71,7 +71,9 @@ Use identical predeclared checkpoints and matched seeds where supported; if
 provider seed control is unavailable, record that limitation and retain a
 small balanced matched sample. Only effective Supervisor mode (Light versus
 Medium) may differ; verify actual saved execution settings and per-review
-settings rather than the requested setting. Keep attempts, interventions
+settings rather than the requested setting. The private checkpoint stores the
+numeric output-token cap as `output_limit_tokens` to preserve the existing
+redaction boundary. Keep attempts, interventions
 actually delivered, accepted role outputs, recurring limitation/prerequisite
 identities, and no-op/negative results. Compare independently adjudicated
 new material contributions, objective requirement assessments, recurring

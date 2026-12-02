@@ -27,6 +27,7 @@ def run() -> dict[str, Any]:
     _test_economics()
     _test_independent_rq()
     _test_advancement_checkpoints()
+    _test_advancement_attention_and_slots()
     _test_stage0_packets()
     assert (
         obs.observed_reasoning(
@@ -1866,7 +1867,9 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     # Every metric family survives compression/import, including nulls,
     # definitions, per-attempt settings, context estimates and provenance.
     assert set(projected) <= set(economics)
-    assert {key: economics[key] for key in projected} == projected
+    assert {key: economics[key] for key in projected} == projected, [
+        key for key in projected if economics.get(key) != projected[key]
+    ]
     assert "project_obligation_rates" in economics
     assert economics["advancement_checkpoint"]["status"] == "recorded"
     assert economics["advisory"]["automatic_stop"] is False
@@ -2116,7 +2119,6 @@ def _run_production_measurement(*, passage: bool) -> None:
             )
 
 
-
 def _test_advancement_checkpoints() -> None:
     """A later checkpoint is neither a higher RQ self-score nor proof."""
     from sigma import research_advancement, rq_benchmarks
@@ -2132,6 +2134,7 @@ def _test_advancement_checkpoints() -> None:
         "artifacts": [],
         "steps": [],
         "calls_used": 0,
+        "output_token_limit": 2048,
     }
 
     def artifact(identifier: str, sequence: int, claim: str) -> dict[str, Any]:
@@ -2186,10 +2189,12 @@ def _test_advancement_checkpoints() -> None:
     a, b = projection(record), projection(later)
     x, y = a["advancement_checkpoint"], b["advancement_checkpoint"]
     assert x["status"] == y["status"] == "recorded"
+    assert x["execution_settings"]["output_limit_tokens"] == 2048
+    from sigma.project_diagnostic_bundle import _clean_economics
+
+    assert _clean_economics(a) == a
     assert x["objective_coverage"]["requirements"]
-    assert sum(
-        row["assessment_reported"] for row in x["objective_coverage"]["requirements"]
-    ) == 1
+    assert sum(row["assessment_reported"] for row in x["objective_coverage"]["requirements"]) == 1
     result = research_advancement.compare(x, y)
     assert result["new_findings"] == 2
     assert result["recorded_change_kinds"]["repetition"] == 1
@@ -2225,6 +2230,22 @@ def _test_advancement_checkpoints() -> None:
     assert delta["independent_advancement"]["unassessed"] == 1
     assert delta["independent_advancement"]["supported_material_negative_results"] == 1
     assert delta["independent_advancement"]["contributions_per_100k_tokens"] is None
+    administrative = {**assessment, "finding_id": "b", "kind": "administrative"}
+    fully_reviewed = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        reviewed,
+        [assessment, administrative],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(output),
+    )
+    independent = research_advancement.compare(x, y, independent_observation=fully_reviewed)[
+        "independent_advancement"
+    ]
+    assert independent["reviewed_change_kinds"] == {"administrative": 1, "correction": 1}
+    assert independent["material_supported_contributions"] == 1
+    assert independent["unassessed"] == 0
     assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
     invalid = deepcopy(y)
     invalid["objective_sha256"] = "foreign"
@@ -2234,6 +2255,150 @@ def _test_advancement_checkpoints() -> None:
         pass
     else:
         raise AssertionError("Foreign objective was accepted")
+
+
+
+def _test_advancement_attention_and_slots() -> None:
+    """Use the actual ledger and finite slot rules; an omitted pointer is not closure."""
+    from sigma import research_adaptive_schedule, research_advancement, research_sessions
+
+    earlier: dict[str, Any] = {
+        "id": "session",
+        "project_id": "project",
+        "strategy_id": "strategy",
+        "problem": "Check a finite claim.",
+        "desired_outcomes": "Establish a bound.",
+        "updated_at": _at(10).isoformat(),
+        "status": "paused",
+        "scheduler_version": 2,
+        "adaptive_schedule_version": research_adaptive_schedule.VERSION,
+        "cycle_limit": 2,
+        "strategy_ids": ["strategy"],
+        "strategy_runs": [{"strategy_id": "strategy", "cycle": 1, "status": "paused"}],
+        "artifacts": [
+            {
+                "id": "artifact",
+                "project_id": "project",
+                "session_id": "session",
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "sequence": 1,
+                "created_at": _at(1).isoformat(),
+                "open_obligations": ["Check the premise.", "Establish the bound."],
+            }
+        ],
+        "steps": [
+            {
+                "id": role,
+                "strategy_id": "strategy",
+                "cycle": 1,
+                "role": role,
+                "status": "completed",
+                "attempt_status": "settled",
+                "token_usage_status": "reported",
+                "token_usage": {"input_tokens": 5, "output_tokens": 3},
+                "model": "synthetic-model",
+            }
+            for role in ("investigator", "skeptic")
+        ],
+        "calls_used": 2,
+    }
+    ledger = research_sessions.obligation_ledger_view(
+        earlier["artifacts"], accepted_steps=earlier["steps"]
+    )
+    ids = {row["text"]: row["obligation_id"] for row in ledger["obligations"]}
+    prerequisite = ids["Check the premise."]
+    dependent = ids["Establish the bound."]
+    earlier["artifacts"][0]["obligation_dispositions"] = [
+        {
+            "obligation_id": dependent,
+            "status": "blocked",
+            "depends_on": [prerequisite],
+            "dependency_rationale": "The bound requires checking the premise.",
+        }
+    ]
+    context = {
+        "obligation_ledger_omitted_ids": [prerequisite, "unmapped"],
+        "obligation_ledger_omitted_count": 3,
+    }
+    body = {"input": json.dumps(context)}
+    serialized = research_metrics._json(body).encode()
+    expanded = {
+        **earlier["steps"][1],
+        "_observed_audit_integrity": True,
+        "provider_input_audit": {
+            "version": 1,
+            "encoding": "zlib+base64-json",
+            "kind": "exact_provider_request_body",
+            "status": "provider_response_received",
+            "request_body_bytes": len(serialized),
+            "request_body_sha256": hashlib.sha256(serialized).hexdigest(),
+            "request_body": body,
+        },
+    }
+    audit = research_advancement._attention_audit(earlier, [expanded], identity_state=None)
+    assert audit["current_open_prerequisites"] == 1, audit
+    assert audit["possible_current_prerequisite_omission_sha256"] == [
+        hashlib.sha256(prerequisite.encode()).hexdigest()
+    ]
+    assert audit["omitted_pointers_not_retained"] == 1
+    assert audit["unmapped_distinct_omitted_pointers"] == 1
+    corrupted = deepcopy(expanded)
+    corrupted["provider_input_audit"]["request_body_sha256"] = "f" * 64
+    invalid = research_advancement._attention_audit(earlier, [corrupted], identity_state=None)
+    assert invalid["exact_wires_with_omission_inventory"] == 0
+    assert not invalid["possible_current_prerequisite_omission_sha256"]
+
+    later = deepcopy(earlier)
+    later["updated_at"] = _at(20).isoformat()
+    later["status"] = "ended"
+    decision = {
+        "version": research_adaptive_schedule.VERSION,
+        "cycle": 1,
+        "state": "parked",
+        "basis_step_ids": ["investigator", "skeptic"],
+        "redistribution": False,
+    }
+    later["strategy_runs"][0].update(
+        status="ended", adaptive_schedule=decision, artifacts=["artifact"]
+    )
+    later["artifacts"][0]["adaptive_schedule"] = decision
+
+    def project(saved: dict[str, Any]) -> dict[str, Any]:
+        return research_metrics.from_saved_record(
+            saved,
+            expand_audit=lambda _audit: None,
+            estimate_cost=lambda _model, _usage: 0.001,
+        )["advancement_checkpoint"]
+
+    first, last = project(earlier), project(later)
+    delta = research_advancement.compare(first, last)
+    assert delta["new_findings"] == 0
+    assert delta["earlier_slots"]["skipped"] == 0
+    assert delta["later_slots"]["skipped"] == 2
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] == 0
+
+    revised = deepcopy(later)
+    revised["steps"][0]["token_usage"]["input_tokens"] = 8
+    delta = research_advancement.compare(first, project(revised))
+    assert delta["previous_attempts_changed_or_missing"] == 1
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] is None
+    new_attempt = deepcopy(later)
+    new_attempt["steps"].append(
+        {
+            **earlier["steps"][0],
+            "id": "failed-attempt",
+            "status": "failed",
+            "cycle": 2,
+            "token_usage": {"input_tokens": 11, "output_tokens": 2},
+        }
+    )
+    new_attempt["calls_used"] = 3
+    delta = research_advancement.compare(first, project(new_attempt))
+    assert delta["new_findings"] == 0
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] == 11
+    assert delta["added_attempt_usage"]["output_tokens"]["total"] == 2
+    assert delta["added_attempt_usage"]["api_rate_equivalent_usd"]["total"] == 0.001
 
 
 if __name__ == "__main__":

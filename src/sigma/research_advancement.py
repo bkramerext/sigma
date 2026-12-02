@@ -60,9 +60,7 @@ def _objective_coverage(
     whole_text_reported = False
     coverage = research_continuity.desired_outcome_coverage(entries, [record])
     reports = {
-        row["source"]["artifact_id"]: row
-        for version in coverage
-        for row in version["reports"]
+        row["source"]["artifact_id"]: row for version in coverage for row in version["reports"]
     }
     for _, artifact, _ in entries:
         review = _object(_object(artifact.get("skeptic_output")).get("scientific_evidence_review"))
@@ -134,8 +132,7 @@ def _attempt_inventory(
     complete = (
         complete
         and session_observability.inventory_complete(record, native, gap, include_auxiliary=True)
-        and sum(row.get("attempt_status") != "not_dispatched" for row in native)
-        == len(attempts)
+        and sum(row.get("attempt_status") != "not_dispatched" for row in native) == len(attempts)
     )
     return attempts, complete
 
@@ -169,9 +166,7 @@ def _attention_audit(
         for alias in row.get("alias_ids", []):
             aliases.setdefault(alias, set()).add(key)
     required = prerequisite_ids(rows)
-    unresolved = {
-        key for key, row in by_id.items() if row.get("status") in OPEN_STATES
-    }
+    unresolved = {key for key, row in by_id.items() if row.get("status") in OPEN_STATES}
     known = 0
     missing = 0
     possible = set()
@@ -279,9 +274,7 @@ def checkpoint(
             explicit_changes = research_state.build_current_understanding(
                 record["project_id"], [record]
             )["changes"]
-        changes = research_continuity.recorded_changes(
-            entries, explicit_changes=explicit_changes
-        )
+        changes = research_continuity.recorded_changes(entries, explicit_changes=explicit_changes)
         kinds = {row["source"]["artifact_id"]: row["kind"] for row in changes}
         findings = [
             {
@@ -307,9 +300,7 @@ def checkpoint(
             latest[row["strategy_id"]] = dict(row)
         material: set[str] = set()
         for row in latest.values():
-            impacts = _object(row.get("scientific_objective_review")).get(
-                "obligation_impacts", []
-            )
+            impacts = _object(row.get("scientific_objective_review")).get("obligation_impacts", [])
             if isinstance(impacts, list):
                 for impact in impacts:
                     if (
@@ -322,6 +313,10 @@ def checkpoint(
                                 {"strategy": row["strategy_id"], "text": impact["text"]}
                             )
                         )
+        settings = session_observability.execution_settings(record)
+        if "output_token_limit" in settings:
+            limit = settings.pop("output_token_limit")
+            settings["output_limit_tokens"] = limit if type(limit) is int and limit >= 0 else None
         return {
             "version": 1,
             "status": "recorded",
@@ -335,6 +330,7 @@ def checkpoint(
             "objective_coverage": _objective_coverage(record, entries),
             "findings": findings,
             "material_prerequisites_reported": sorted(material),
+            "recorded_blocker_count": len(research_continuity.recorded_blockers(record, entries)),
             "material_prerequisites_scope": "latest_saved_strategy_reviews_not_complete_ledger",
             "attention_audit": _attention_audit(
                 record, expanded_steps or [], identity_state=identity_state
@@ -342,7 +338,7 @@ def checkpoint(
             "attempts": attempts,
             "attempt_inventory_complete": complete,
             "slot_progress": research_slot_progress.project(record),
-            "execution_settings": session_observability.execution_settings(record),
+            "execution_settings": settings,
             "independent_advancement": None,
         }
     except (ProjectError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
@@ -393,19 +389,14 @@ def compare(
         and not previous_changed
     )
     usage = _summary(
-        [
-            {**row, "cached_input_tokens": None, "reasoning_tokens": None}
-            for row in added
-        ],
+        [{**row, "cached_input_tokens": None, "reasoning_tokens": None} for row in added],
         complete=complete,
     )
     first_coverage = {
-        row["requirement_sha256"]: row
-        for row in earlier["objective_coverage"]["requirements"]
+        row["requirement_sha256"]: row for row in earlier["objective_coverage"]["requirements"]
     }
     last_coverage = {
-        row["requirement_sha256"]: row
-        for row in later["objective_coverage"]["requirements"]
+        row["requirement_sha256"]: row for row in later["objective_coverage"]["requirements"]
     }
     if first_coverage.keys() != last_coverage.keys():
         raise ValueError("Objective requirement projection changed")
@@ -426,9 +417,7 @@ def compare(
         if bound_findings != {key: row["content_sha256"] for key, row in after.items()}:
             raise ValueError("Checkpoint finding inventory differs from reviewed output")
         selected = [
-            row
-            for row in verified["evaluation"]["evidence"]
-            if _id(row["finding_id"]) in new_ids
+            row for row in verified["evaluation"]["evidence"] if _id(row["finding_id"]) in new_ids
         ]
         observed = {_id(row["finding_id"]) for row in selected}
         input_total = usage["input_tokens"]["total"]
@@ -445,9 +434,7 @@ def compare(
                 else None
             ),
         )
-        negative_ids = {
-            row["finding_sha256"] for row in new if row["negative_result_reported"]
-        }
+        negative_ids = {row["finding_sha256"] for row in new if row["negative_result_reported"]}
         independent = {
             "assessed": len(observed),
             "supported_material_negative_results": sum(
@@ -459,8 +446,11 @@ def compare(
                 for row in selected
             ),
             "unassessed": len(new_ids - observed),
-            "material_supported_contributions": evaluation["material_supported_objective_contributions"],
+            "material_supported_contributions": evaluation[
+                "material_supported_objective_contributions"
+            ],
             "contribution_kinds": evaluation["material_supported_contribution_kinds"],
+            "reviewed_change_kinds": evaluation["dimensions"]["kind"],
             "contributions_per_100k_tokens": evaluation["contributions_per_100k_tokens"],
             "qualification": "Explicit independent reviewer attestation, not proof or authentication.",
         }
@@ -470,8 +460,7 @@ def compare(
         "later_saved_at": later["saved_at"],
         "new_findings": len(new),
         "earlier_finding_records_revised": sum(
-            row["content_sha256"] != after[key]["content_sha256"]
-            for key, row in before.items()
+            row["content_sha256"] != after[key]["content_sha256"] for key, row in before.items()
         ),
         "recorded_change_kinds": dict(Counter(row["kind"] for row in new)),
         "negative_results_reported": sum(row["negative_result_reported"] for row in new),
@@ -494,6 +483,8 @@ def compare(
         "no_longer_reported_prerequisites_not_proven_closed": len(
             earlier_material - later_material
         ),
+        "earlier_recorded_blocker_count": earlier["recorded_blocker_count"],
+        "later_recorded_blocker_count": later["recorded_blocker_count"],
         "earlier_attention_audit": earlier["attention_audit"],
         "later_attention_audit": later["attention_audit"],
         "earlier_slots": earlier["slot_progress"],
