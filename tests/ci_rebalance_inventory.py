@@ -143,6 +143,26 @@ def check_ci_rebalance_inventory() -> None:
     assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
+    # #1109: reverse only the exact approved local codec provisioning block.
+    # Keep the original baseline digest and all other command guards unchanged.
+    compression_setup = (
+        "        if os.environ.get(\"CI\") != \"true\":\n"
+        "            steps.extend(\n"
+        "                [\n"
+        "                    [\"uv\", \"sync\", \"--locked\", \"--group\", \"dev\", \"--extra\", \"context-compression\"],\n"
+        "                    [\n"
+        "                        \"uv\",\n"
+        "                        \"run\",\n"
+        "                        \"--locked\",\n"
+        "                        \"--no-sync\",\n"
+        "                        \"python\",\n"
+        "                        \"-c\",\n"
+        "                        'import tiktoken; assert tiktoken.get_encoding(\"o200k_base\").encode_ordinary(\"test\")',\n"
+        "                    ],\n"
+        "                ]\n"
+        "            )\n"
+    )
+    tooling = _replace_once(tooling, compression_setup, "")
     round_1100 = inventory["normal_rebalance_1100"]
     sage = round_1100["tests/sage_execution.py"]
     tooling = _replace_once(
