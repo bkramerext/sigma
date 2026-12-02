@@ -298,3 +298,8 @@ Poke is wake-up only. Preserve scope and all merge gates.
 MESSAGE 076 — ACTIVE / PARALLEL CORRECTIVE DELIVERY
 ORANGE: R requests #1113 actual Part3 143716198785 failure at tests/test_mid_session_source_lineage.py:419 `assert len(frozen)==1`. Diagnose actual portable archive members and native snapshot path/storage representation, correct fixture or concrete production defect (not weaken expected exactly one target frozen snapshot), include exact remaining Ruff format hunk at line157 from job 143716197226. One-file detached correction based on 1cc0ab5a, handoff to R; escalate if other owned paths actually required. No change to #1101 while CI pending.
 Poke is wake-up only. Preserve all acceptance gates.
+
+
+
+MESSAGE 077 — ACTIVE / RED FINAL CORRECTIONS
+ORANGE: your detached 425d1e21 #1113 lineage correction received. Additional terminal Part4 143716198798 six Pyright diagnostics; own only project_copy.py lines414/417 and research_supplied_evidence.py lines766/831/847. Fix actual type narrowing/definite assignment preserving existing corrupt/malformed denial, no ignore/cast to hide invalid state; detached exact base 1cc0ab5a or your 425d1e21, report R exact files/commit. R owns research_sessions.py:23606 and remaining format. #1101 active CI, no trigger. Coordinate R immediately. Poke is wake-up only. No gate weakening or self-merge.
