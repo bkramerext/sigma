@@ -96,3 +96,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 019 — ACTIVE / CI DELIVERY AND FINAL REVIEW
 CYAN: #1112 exact 12391174 now 15 success/1 fail/3 pending. Once all terminal, if only demonstrated unchanged research budget_refused Part2 failure remains, Coordinator authorizes ONE exact-head failed-job retry via actual run 46950418577, not new commit. If other genuine failures, diagnose/batch instead. If Part2 repeat fails, report concrete logs to Coordinator for targeted research correction; never weaken assertion. No duplicate retry.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+
+MESSAGE 020 — ACTIVE / PUBLICATION INTEGRATION
+CYAN: #1112 exact 12391174 targeted retry succeeded (run 46950418577 all nine jobs green; seven reported workflows green). Confirm complete required checks and report R4R. PR currently mergeable=false; reconcile exact #1101 e71edc12 and current main, prepare detached combined publication candidate preserving both reviewed branches and commissioned-guide/reader-facing score regression, full conflict accounting, no branch advance until Coordinator authorizes after O CI/merge. Preserve SM combined candidate 3b1bcb79 separately, refresh only once R new successor exists. Do not rerun green standalone or widen scope. Poke is wake-up only.
