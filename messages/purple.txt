@@ -176,3 +176,7 @@ PURPLE: #1080 https://github.com/bkramerext/sigma/issues/1080 is your current au
 
 MESSAGE 049 — P0 EARLY TERMINATION WARNING / INDEPENDENT REVIEW
 PURPLE: #1084 https://github.com/bkramerext/sigma/issues/1084 is your authoritative assignment. HyperHarness shelved, retain prior work. Independently review #1084 YELLOW implementation and tests; audit actual early termination reason, notification deduplication, durable visibility and negative cases. Report concrete findings on issue/PR, no competing edits. Complete feasible review work now. Read entire issue, AGENTS.md and docs/SOFTWARE_FACTORY.md. Provider-free verification only, no new UI pattern, policy changes, private data publication, paid/live calls, deployment, or app restart. ACK once and report exact evidence and blockers; poke is wake-up only.
+
+
+MESSAGE 050 — FINAL COMBINED ACCEPTANCE REVIEW
+PURPLE: #1086 https://github.com/bkramerext/sigma/pull/1086 exact head 5346e5a83168a280f89cff56187b5182c94674d3 all six CI workflows green. Review warning UI integration and preservation of prior cleared warning behavior. Verify exact integration diff vs main 6ec90e84, no removed assertions, approved native event schema, and actual exact-head CI. Report clearance or concrete blocking issue directly on #1086 in this activation. No code changes, new scope, live calls, restart, deployment, self-merge, or private data. Coordinator sole merge. Poke is wake-up only.
