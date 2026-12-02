@@ -1083,6 +1083,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 seen = []
                 supervisor_calls = []
                 crash_images = []
+                uncertain_id = ""
+                unknown = None
+                needed = 0
 
                 async def handler(request):
                     payload = json.loads(request.content)
@@ -1292,6 +1295,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         )
                         plan, error = sessions._protocol_completion_recovery_plan(recovered)
                         self.assertIsNone(error)
+                        assert plan is not None
                         self.assertIn(
                             uncertain_id,
                             plan["branches"][0]["recovery_context"]["prior_attempt_ids"],
@@ -1600,7 +1604,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             [step["id"] for step in final["steps"][: len(saved_ids)]],
                             saved_ids,
                         )
-                        self.assertEqual(final["artifacts"][: len(saved_artifacts)], saved_artifacts)
+                        self.assertEqual(
+                            final["artifacts"][: len(saved_artifacts)], saved_artifacts
+                        )
                         self.assertEqual(
                             final["hard_budget_ledger"]["calls"][: len(saved_ledger)],
                             saved_ledger,
