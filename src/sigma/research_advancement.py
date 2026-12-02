@@ -47,7 +47,9 @@ def _time(value: Any) -> datetime:
 
 
 def _objective_coverage(
-    record: dict[str, Any], entries: list[research_continuity.Entry]
+    record: dict[str, Any],
+    entries: list[research_continuity.Entry],
+    explicit_changes: list[dict[str, Any]],
 ) -> dict[str, Any]:
     desired = record.get("desired_outcomes")
     if not isinstance(desired, str) or not desired.strip():
@@ -55,10 +57,13 @@ def _objective_coverage(
     # Literal lines are display aids, not a newly invented scientific checklist.
     requirements = {line for line in desired.splitlines() if line.strip()}
     reported: set[str] = set()
-    basis_recorded: set[str] = set()
+    historical_sufficient: set[str] = set()
+    latest: dict[tuple[str, str], str] = {}
     unmatched: set[str] = set()
     whole_text_reported = False
-    coverage = research_continuity.desired_outcome_coverage(entries, [record])
+    coverage = research_continuity.desired_outcome_coverage(
+        entries, [record], explicit_changes=explicit_changes
+    )
     reports = {
         row["source"]["artifact_id"]: row for version in coverage for row in version["reports"]
     }
@@ -75,21 +80,37 @@ def _objective_coverage(
         whole_text_reported |= desired in exact
         reported.update(matches)
         native = reports.get(artifact["id"], {})
+        sufficient = review.get("sufficiency") == "sufficient_for_scoped_claim"
+        if sufficient:
+            historical_sufficient.update(matches)
+        blocked = bool(_object(artifact.get("objective_review")).get("blocking_reasons"))
         if (
-            native.get("basis_state") == "basis_supplied_not_independently_inspected"
+            sufficient
+            and native.get("basis_state") == "basis_supplied_not_independently_inspected"
             and native.get("basis_current_applicability") == "unassessed"
-            and review.get("sufficiency") == "sufficient_for_scoped_claim"
+            and not blocked
             and not artifact.get("retracted_by_artifact_ids")
             and not _object(artifact.get("skeptic_output")).get("objective_retracted")
         ):
-            basis_recorded.update(matches)
+            state = "supported_report"
+        elif sufficient:
+            state = "basis_or_applicability_unknown"
+        else:
+            state = "insufficient_or_unassessed"
+        for item in matches:
+            latest[artifact["strategy_id"], item] = state
+    current: dict[str, set[str]] = {}
+    for (_, requirement), state in latest.items():
+        current.setdefault(requirement, set()).add(state)
     return {
         "status": "recorded_not_independently_verified",
         "requirements": [
             {
                 "requirement_sha256": _id(item),
                 "assessment_reported": item in reported,
-                "sufficient_basis_reported": item in basis_recorded,
+                "historical_sufficiency_reported": item in historical_sufficient,
+                "latest_assessment_states": sorted(current.get(item, set())),
+                "sufficient_basis_reported": current.get(item) == {"supported_report"},
             }
             for item in sorted(requirements)
         ],
@@ -171,8 +192,19 @@ def _attention_audit(
     missing = 0
     possible = set()
     unmapped = set()
-    for step in expanded_steps:
-        if step.get("role") not in ("investigator", "skeptic"):
+    eligible = [
+        step
+        for step in session_observability.unique_rows(record["steps"])
+        if step.get("role") in ("investigator", "skeptic")
+        and step.get("attempt_status") != "not_dispatched"
+    ]
+    expanded = {step.get("id"): step for step in expanded_steps if step.get("id")}
+    dispositions: Counter[str] = Counter()
+    for saved in eligible:
+        step = expanded.get(saved.get("id"))
+        if step is None:
+            kind = "unverified_or_unexpanded" if saved.get("provider_input_audit") else "absent"
+            dispositions[kind] += 1
             continue
         audit = _object(step.get("provider_input_audit"))
         body = audit.get("request_body")
@@ -184,9 +216,11 @@ def _attention_audit(
             != audit.get("request_body_sha256")
             or research_metrics._wire_bytes(body) != audit.get("request_body_bytes")
         ):
+            dispositions["unverified_or_corrupt"] += 1
             continue
         context = research_metrics._context_from_body(body)
         if context is None:
+            dispositions["omission_inventory_unknown"] += 1
             continue
         pointers = context.get("obligation_ledger_omitted_ids")
         count = context.get("obligation_ledger_omitted_count")
@@ -197,8 +231,10 @@ def _attention_audit(
             or any(not isinstance(pointer, str) for pointer in pointers)
             or len(set(pointers)) != len(pointers)
         ):
+            dispositions["omission_inventory_unknown"] += 1
             continue
         known += 1
+        dispositions["bounded" if count > len(pointers) else "complete"] += 1
         missing += count - len(pointers)
         for pointer in pointers:
             candidates = aliases.get(pointer, set()) | ({pointer} if pointer in by_id else set())
@@ -213,6 +249,12 @@ def _attention_audit(
         "frozen_identity_available": identity_state is not None,
         "current_session_ledger_counts": ledger["counts"],
         "current_open_prerequisites": len(required & unresolved),
+        "current_open_prerequisite_sha256": (
+            sorted(_id(key) for key in required & unresolved) if identity_state is not None else None
+        ),
+        "eligible_saved_role_attempts": len(eligible),
+        "wire_dispositions": dict(dispositions),
+        "role_attempts_without_omission_inventory": len(eligible) - known,
         "alias_history_complete": ledger["alias_history_complete"],
         "recorded_alias_groups": sum(bool(row.get("alias_ids")) for row in rows),
         "exact_wires_with_omission_inventory": known,
@@ -280,6 +322,13 @@ def checkpoint(
             {
                 "finding_sha256": _id(row["id"]),
                 "content_sha256": rq_benchmarks.freeze(row),
+                "substantive_sha256": rq_benchmarks.freeze(
+                    {
+                        "signature": research_continuity._signature(row),
+                        "withdrawals": row.get("retracted_by_artifact_ids"),
+                        "relations": row.get("finding_relations"),
+                    }
+                ),
                 "kind": kinds[row["id"]],
                 "negative_result_reported": (
                     row.get("coordinator_decision") == "stop_decisive_counterexample"
@@ -327,7 +376,7 @@ def checkpoint(
                 {"problem": record.get("problem"), "desired": record.get("desired_outcomes")}
             ),
             "reviewed_output_sha256": rq_benchmarks.freeze(output),
-            "objective_coverage": _objective_coverage(record, entries),
+            "objective_coverage": _objective_coverage(record, entries, explicit_changes),
             "findings": findings,
             "material_prerequisites_reported": sorted(material),
             "recorded_blocker_count": len(research_continuity.recorded_blockers(record, entries)),
@@ -375,6 +424,16 @@ def compare(
     ):
         raise ValueError("Finding inventory is not longitudinally comparable")
     new = [row for row in later["findings"] if row["finding_sha256"] not in before]
+    revised = {
+        key: row
+        for key, row in before.items()
+        if row["content_sha256"] != after[key]["content_sha256"]
+    }
+    substantive_revised = {
+        key
+        for key, row in revised.items()
+        if row["substantive_sha256"] != after[key]["substantive_sha256"]
+    }
     previous_attempts = {row["attempt_sha256"]: row for row in _rows(earlier["attempts"])}
     current_attempts = {row["attempt_sha256"]: row for row in _rows(later["attempts"])}
     added = [row for key, row in current_attempts.items() if key not in previous_attempts]
@@ -402,6 +461,16 @@ def compare(
         raise ValueError("Objective requirement projection changed")
     earlier_material = set(earlier["material_prerequisites_reported"])
     later_material = set(later["material_prerequisites_reported"])
+    first_open = earlier["attention_audit"].get("current_open_prerequisite_sha256")
+    last_open = later["attention_audit"].get("current_open_prerequisite_sha256")
+    ledger_delta = None
+    if isinstance(first_open, list) and isinstance(last_open, list):
+        first_ids, last_ids = set(first_open), set(last_open)
+        ledger_delta = {
+            "persistent": len(first_ids & last_ids),
+            "new": len(last_ids - first_ids),
+            "no_longer_open_or_present_not_proven_closed": len(first_ids - last_ids),
+        }
     independent = None
     if independent_observation is not None:
         verified = rq_benchmarks.validated_observation(independent_observation)
@@ -416,16 +485,28 @@ def compare(
         }
         if bound_findings != {key: row["content_sha256"] for key, row in after.items()}:
             raise ValueError("Checkpoint finding inventory differs from reviewed output")
-        selected = [
-            row for row in verified["evaluation"]["evidence"] if _id(row["finding_id"]) in new_ids
-        ]
+        candidate_ids = new_ids | set(revised)
+        selected = []
+        for row in verified["evaluation"]["evidence"]:
+            key = _id(row["finding_id"])
+            if key in new_ids:
+                selected.append(row)
+            elif key in revised and (
+                row.get("earlier_content_sha256") == before[key]["content_sha256"]
+                and row.get("later_content_sha256") == after[key]["content_sha256"]
+                and (
+                    row["kind"] in ("administrative", "repetition", "unknown")
+                    or (key in substantive_revised and row["kind"] in ("refinement", "correction"))
+                )
+            ):
+                selected.append(row)
         observed = {_id(row["finding_id"]) for row in selected}
         input_total = usage["input_tokens"]["total"]
         output_total = usage["output_tokens"]["total"]
         evaluation = rq_benchmarks.evaluate(
             selected,
             finding_ids={
-                value for value in verified["output"]["finding_ids"] if _id(value) in new_ids
+                value for value in verified["output"]["finding_ids"] if _id(value) in candidate_ids
             },
             evidence_ids=set(verified["output"]["evidence_ids"]),
             total_tokens=(
@@ -434,7 +515,7 @@ def compare(
                 else None
             ),
         )
-        negative_ids = {row["finding_sha256"] for row in new if row["negative_result_reported"]}
+        negative_ids = {key for key in candidate_ids if after[key]["negative_result_reported"]}
         independent = {
             "assessed": len(observed),
             "supported_material_negative_results": sum(
@@ -445,7 +526,8 @@ def compare(
                 and row["alignment"] == "objective"
                 for row in selected
             ),
-            "unassessed": len(new_ids - observed),
+            "unassessed": len(candidate_ids - observed),
+            "revised_findings_assessed": len(observed & set(revised)),
             "material_supported_contributions": evaluation[
                 "material_supported_objective_contributions"
             ],
@@ -459,9 +541,16 @@ def compare(
         "earlier_saved_at": earlier["saved_at"],
         "later_saved_at": later["saved_at"],
         "new_findings": len(new),
-        "earlier_finding_records_revised": sum(
-            row["content_sha256"] != after[key]["content_sha256"] for key, row in before.items()
-        ),
+        "earlier_finding_records_revised": len(revised),
+        "substantive_revisions_recorded": len(substantive_revised),
+        "revision_bindings": [
+            {
+                "finding_sha256": key,
+                "earlier_content_sha256": row["content_sha256"],
+                "later_content_sha256": after[key]["content_sha256"],
+            }
+            for key, row in sorted(revised.items())
+        ],
         "recorded_change_kinds": dict(Counter(row["kind"] for row in new)),
         "negative_results_reported": sum(row["negative_result_reported"] for row in new),
         "new_requirements_assessed": sum(
@@ -485,6 +574,7 @@ def compare(
         ),
         "earlier_recorded_blocker_count": earlier["recorded_blocker_count"],
         "later_recorded_blocker_count": later["recorded_blocker_count"],
+        "ledger_open_prerequisite_delta": ledger_delta,
         "earlier_attention_audit": earlier["attention_audit"],
         "later_attention_audit": later["attention_audit"],
         "earlier_slots": earlier["slot_progress"],

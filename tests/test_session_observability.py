@@ -28,6 +28,7 @@ def run() -> dict[str, Any]:
     _test_independent_rq()
     _test_advancement_checkpoints()
     _test_advancement_attention_and_slots()
+    _test_advancement_conflicting_coverage()
     _test_stage0_packets()
     assert (
         obs.observed_reasoning(
@@ -2254,6 +2255,38 @@ def _test_advancement_checkpoints() -> None:
     assert independent["reviewed_change_kinds"] == {"administrative": 1, "correction": 1}
     assert independent["material_supported_contributions"] == 1
     assert independent["unassessed"] == 0
+    revised = deepcopy(later)
+    revised["artifacts"][0]["claim_or_question"] = "Corrected bound."
+    revised["artifacts"][1]["note"] = "Administrative metadata only."
+    revised_economics = projection(revised)
+    revised_result = {**revised, "outcome": {"metrics": {"economics": revised_economics}}}
+    revised_output = rq_benchmarks.replay_output(revised_result)
+    revision_review = {
+        **assessment,
+        "finding_id": "a",
+        "earlier_content_sha256": rq_benchmarks.freeze(first),
+        "later_content_sha256": rq_benchmarks.freeze(revised["artifacts"][0]),
+    }
+    revised_observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        revised_result,
+        [revision_review, assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(revised_output),
+    )
+    result_with_revision = research_advancement.compare(
+        x, revised_economics["advancement_checkpoint"], independent_observation=revised_observation
+    )
+    assert result_with_revision["substantive_revisions_recorded"] == 1
+    assert result_with_revision["independent_advancement"]["revised_findings_assessed"] == 1
+    assert result_with_revision["independent_advancement"]["material_supported_contributions"] == 2
+    metadata_only = deepcopy(later)
+    metadata_only["artifacts"][0]["note"] = "Administrative metadata only."
+    metadata = research_advancement.compare(x, projection(metadata_only)["advancement_checkpoint"])
+    assert metadata["earlier_finding_records_revised"] == 1
+    assert metadata["substantive_revisions_recorded"] == 0
     assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
     invalid = deepcopy(y)
     invalid["objective_sha256"] = "foreign"
@@ -2345,6 +2378,9 @@ def _test_advancement_attention_and_slots() -> None:
     }
     audit = research_advancement._attention_audit(earlier, [expanded], identity_state=None)
     assert audit["current_open_prerequisites"] == 1, audit
+    assert audit["eligible_saved_role_attempts"] == 2
+    assert audit["wire_dispositions"] == {"absent": 1, "bounded": 1}
+    assert audit["role_attempts_without_omission_inventory"] == 1
     assert audit["possible_current_prerequisite_omission_sha256"] == [
         hashlib.sha256(prerequisite.encode()).hexdigest()
     ]
@@ -2354,6 +2390,7 @@ def _test_advancement_attention_and_slots() -> None:
     corrupted["provider_input_audit"]["request_body_sha256"] = "f" * 64
     invalid = research_advancement._attention_audit(earlier, [corrupted], identity_state=None)
     assert invalid["exact_wires_with_omission_inventory"] == 0
+    assert invalid["wire_dispositions"] == {"absent": 1, "unverified_or_corrupt": 1}
     assert not invalid["possible_current_prerequisite_omission_sha256"]
 
     later = deepcopy(earlier)
@@ -2406,6 +2443,51 @@ def _test_advancement_attention_and_slots() -> None:
     assert delta["added_attempt_usage"]["input_tokens"]["total"] == 11
     assert delta["added_attempt_usage"]["output_tokens"]["total"] == 2
     assert delta["added_attempt_usage"]["api_rate_equivalent_usd"]["total"] == 0.001
+
+
+def _test_advancement_conflicting_coverage() -> None:
+    from sigma import research_advancement, research_continuity
+
+    record = {"id": "session", "desired_outcomes": "Establish a bound."}
+    favorable = {
+        "id": "a",
+        "strategy_id": "strategy",
+        "skeptic_output": {
+            "scientific_evidence_review": {
+                "objective_requirements": ["Establish a bound."],
+                "sufficiency": "sufficient_for_scoped_claim",
+                "rationale": "Scoped report with recorded support.",
+            }
+        },
+    }
+    adverse = deepcopy(favorable)
+    adverse["id"] = "b"
+    adverse["skeptic_output"]["scientific_evidence_review"]["sufficiency"] = "insufficient"
+    entries = [
+        (record, artifact, {"artifact_id": artifact["id"], "session_id": "session"})
+        for artifact in (favorable, adverse)
+    ]
+    # Isolate the native wire-audit result; its production receipt path is
+    # separately exercised by the integrated source-citation fixture.
+    coverage = [
+        {
+            "reports_omitted": 0,
+            "reports": [
+                {
+                    "source": {"artifact_id": "a"},
+                    "basis_state": "basis_supplied_not_independently_inspected",
+                    "basis_current_applicability": "unassessed",
+                }
+            ],
+        }
+    ]
+    with patch.object(research_continuity, "desired_outcome_coverage", return_value=coverage):
+        first = research_advancement._objective_coverage(record, entries[:1], [])
+        last = research_advancement._objective_coverage(record, entries, [])
+    assert first["requirements"][0]["sufficient_basis_reported"] is True
+    assert last["requirements"][0]["historical_sufficiency_reported"] is True
+    assert last["requirements"][0]["sufficient_basis_reported"] is False
+    assert last["requirements"][0]["latest_assessment_states"] == ["insufficient_or_unassessed"]
 
 
 if __name__ == "__main__":

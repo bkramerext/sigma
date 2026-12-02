@@ -25,12 +25,19 @@ desired text is separately identified; it does not automatically establish
 each constituent requirement. A repeated exact substantive signature is
 reported separately from a changed claim. The comparison reports prior record
 revisions, newly recorded findings, repeated material prerequisites, and
-prerequisites no longer reported (not presumed resolved).
+prerequisites no longer reported (not presumed resolved). Historical sufficiency
+is separate from the latest exact requirement report per strategy; an adverse
+or unresolved latest report prevents a currently supported-report designation.
+Conflicting current reports are retained, never resolved by a majority vote.
 
 For independent judgment, review the actual later output using the existing
 `rq_benchmarks.replay_observation` contract and canonical economics. Provide
 that output-bound observation to `compare(..., independent_observation=...)`.
-The existing independent rubric classifies new/refinement/correction,
+For an existing finding revised in place, the reviewer must include both
+`earlier_content_sha256` and `later_content_sha256` on the assessment, and
+inspect both actual saved versions. Missing/mismatched binding is unassessed;
+metadata-only changes cannot count as refinement/correction. The same native
+rubric classifies new/refinement/correction,
 repetition, administrative, and unknown findings. Only material, supported,
 objective-aligned contributions count. A negative result reported by a saved
 counterexample decision counts as independently supported only when an
@@ -56,7 +63,10 @@ inspection of original evidence. They are not proof that a prerequisite was
 open or required at the historical dispatch. A missing alias history,
 unmapped pointer, bounded pointer list, or absent wire inventory is not proof
 of safety; project history outside the session is not measured by this
-projection. The separate #1007 semantic adjudication must evaluate actual
+projection. The saved-role denominator separates absent, unverified/corrupt,
+unknown omission inventory, bounded and complete inventories. With frozen
+identity available at both checkpoints, compare current open prerequisite IDs
+separately; disappearance is not a verified closure. The separate #1007 semantic adjudication must evaluate actual
 equivalent/distinct obligations, including near misses; this feature does not
 consolidate any obligation, force equivalence, or transfer scientific closure.
 
@@ -83,8 +93,23 @@ interventions and skipped slots. Blinding: redact the arm label from review
 packets, randomize pair order, adjudicate against the same frozen requirements,
 then unblind; note if content itself reveals the mode.
 
-Predeclare a small balanced pilot and review all outcomes, including null and
-negative results, before any larger campaign. Use existing matched
+Predeclare **three matched pairs (six arms)** using one frozen starting state,
+seeds 101, 102, 103 where supported, with checkpoints at the starting state,
+resolved logical turns 2, 4, 6 and 8 (or actual earlier terminal stop). Record
+actual settings, all costs and stopping reasons. No cap extension or replacement
+of incomplete arms: retain both arms, report unmatched checkpoints and unknown
+rates, and exclude incomplete pairs only from matched numerical summaries.
+Review all outcomes including null and negative results before expansion.
+Use saved `supervisor_reviews` records (actual mode and assessment, original
+process proposal, `suppressed_intervention` and `recurrence_status`); use the
+saved `interventions` delivery/acknowledgment records rather than proposed
+nudges as delivery evidence. Compare recurrence only after documented delivery;
+no adjacent completed review or unavailable comparison remains unknown. Use
+`research_metrics.supervisor_slots` for skipped/failed review slots and the
+checkpoint requirement and prerequisite identities for recurring limitations.
+Freeze a manifest of the common controls and blind packet digests before
+revealing arms; the adjudicator records the same rubric and the exact reviewed
+output digest. Do not pass live arms off as offline replay evidence. Use existing matched
 `rq_benchmarks.compare` and its limitations, not a second evaluator. No
 automatic stopping or budget expansion follows from these observations.
 The existing eight-turn observation used Light in both later reviews;
