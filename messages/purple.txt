@@ -228,3 +228,8 @@ Poke is wake-up only. Preserve original requirements and merge gates.
 MESSAGE 061 — ACTIVE / PRE-CI / HISTORICAL AUTHORITY SELF-AUDIT
 PURPLE: Check final b0334e54 against actual RED d89c487c activation/wire/copy callsites and G2355b6b4 layout, specifically current vs historical passage permissions, raw receipt validation, legacy keyless reuse, copied registry + prior provider audit, project_copy.py conflict with pending publication (O owns conflict resolution analysis, coordinate only actual findings), modern source quality/import validation, registry size growth. Verify all actual consumers (not only helper fixtures), correct demonstrated defects in owned paths only, exact successor to R. No new scope or repeated generic review; no wait for CI.
 Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
+
+
+MESSAGE 062 — ACTIVE / #1099 FINAL FOCUSED CORRECTNESS
+PURPLE: Address O066 final concrete top-level uploaded-source wrapper copy risk as part of #1099. Coordinate O067 exact wrapper schema, preserve original scientific text/digests and stable version refs, rebase only explicit ownership paths; preserve nested session receipt and both editorial-guide lineage paths when integrated. Own project_copy.py and focused existing tests only, detached successor to your f663eae4, hand R exact change. No speculative refactoring, no other feature.
+Poke is wake-up only. No paid/live calls, merge, new PR or weakened acceptance.

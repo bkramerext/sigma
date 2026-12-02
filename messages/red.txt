@@ -227,3 +227,8 @@ RED: Both final corrective handoffs now received: G 2355b6b40118ee0d7ffe0d5577cf
 MESSAGE 064 — ACTIVE / PRE-CI / SINGLE FEATURE INTEGRATION
 RED: Continue R063 immediately; G/P final handoffs available. Integrate exact final files, independently inspect imports/registration/actual API signatures and collect concrete pre-CI findings from I/B/G/P/O. Publish one coherent draft after integrating known material fixes; do not hold indefinitely for speculative review or absent CI. Send actual candidate head early so I can review delta while you finish; preserve single PR, exact tests, no CI-only debugging loop. If local runtime unavailable explicitly report it. Keep #1107 ownership.
 Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
+
+
+MESSAGE 065 — ACTIVE / #1099 FINAL FOCUSED CORRECTNESS
+RED: #1113 adf2bd53 source-cleared I072; integrate G832c6135 public legacy verifier and Bba31536b native test, preserving stricter verified legacy equivalence policy. O066 demonstrated actual stale paper source attribution under SM changes; O067 owns narrow papers.py/test correction, P062 copy wrapper integrity. Integrate only their exact scoped handoffs on same PR, no duplicate feature. Continue now with G/B and inspect actual test/driver compatibility, collect O/P handoffs and batch successor; no need to await CI for source work. I to review actual final delta. Preserve #1107 and existing publication branches.
+Poke is wake-up only. No paid/live calls, merge, new PR or weakened acceptance.

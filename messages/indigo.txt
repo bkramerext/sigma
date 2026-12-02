@@ -104,3 +104,8 @@ Poke is wake-up only. Preserve all original scope and merge gates; no CI depende
 MESSAGE 072 — ACTIVE / PRE-CI / #1099 CROSS-COMPONENT CORRECTNESS
 INDIGO: Begin independent integrated #1099 adversarial review NOW, without waiting for PR/CI. Use actual integrated detached d89c487c86f2eb9b0c79230de8fb4bb6078fba09 plus exact final G2355b6b4/Pb0334e54 overlays (source review separately if no combined ref yet). Focus on candidate CAS, quiescence, role dispatch/ref/delta including pending Skeptic, old audit identity, mandatory bounds, retry/no duplicate provider or budget, fail-closed before reservation, legacy and parked reopening. Verify corrections to I070/I071 across final overlays. Delegate no duplicate G/P review; B examines test execution hazards, O cross-campaign integration, G/P self-audit exact seams. Identify concrete actionable defects and send immediately to R/#1099; no implementation edits. On final PR review only the actual delta from inspected overlay, not another full review.
 Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
+
+
+MESSAGE 073 — ACTIVE / #1099 FINAL FOCUSED CORRECTNESS
+INDIGO: Focused review G832c6135 public legacy verifier and Bba31536b native trajectory now, then exact R successor delta and O/P actual attribution correction when available. Verify no I/O/fake provenance, same-content vs changed digest, actual historical source ref/current pointer distinction. Report concrete defects immediately; no repeat whole review, no edit or CI wait.
+Poke is wake-up only. No paid/live calls, merge, new PR or weakened acceptance.
