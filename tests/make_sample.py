@@ -174,109 +174,7 @@ async def create_source_project(root: Path) -> tuple[Path, str, str, str]:
     return source, successful["id"], failed["id"], run_id
 
 
-async def verify_stock_reliability(catalog: Path) -> None:
-    shutil.copytree(Path("samples/ai-agent-reliability"), catalog / "ai-agent-reliability")
-    reliability = samples.open_sample_project("ai-agent-reliability")
-    reliability_limits = research_sessions.get_limits(reliability.path)
-    assert reliability_limits["research_rounds"] == 3
-    assert reliability_limits["model_calls"] >= 18
-    assert reliability_limits["session_duration_minutes"] == 60
-    assert len(reliability.project.active_order) == 3
-    reliability_ids = list(reliability.project.active_order)
-    reliable_calls = []
-    sample_credential = {
-        "identity": "sample-fixture-member",
-        "mode": "api_key",
-        "token": "deterministic-sample-fixture",
-        "status": "connected",
-    }
-    sample_config = {
-        "available": True,
-        "model": reliability.project.ai_model,
-        "reasoning_effort": reliability.project.reasoning_effort,
-    }
-
-    async def reliability_handler(request):
-        payload = json.loads(request.content)
-        context = json.loads(payload["input"])
-        role = payload["text"]["format"]["name"]
-        cycle = context["cycle"]
-        reliable_calls.append((context["strategy"]["id"], cycle, role))
-        result = (
-            investigation(cycle)
-            if role == "research_investigator"
-            else skeptic(
-                cycle,
-                "stop" if cycle == 3 else "continue",
-                "no_progress" if cycle == 3 else "recoverable_objection",
-            )
-        )
-        return httpx.Response(200, json=provider_response(result))
-
-    with (
-        patch.object(
-            research_sessions, "auth_context", new=AsyncMock(return_value=sample_credential)
-        ),
-        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=sample_config)),
-        patch(
-            "sigma.research_sessions.httpx.AsyncClient",
-            side_effect=lambda **kwargs: REAL_CLIENT(
-                transport=httpx.MockTransport(reliability_handler), **kwargs
-            ),
-        ),
-    ):
-        started_reliability = await research_sessions.start_session(
-            reliability.path,
-            reliability_ids[0],
-            str(uuid4()),
-            reliability.project.id,
-            sample_credential["identity"],
-            expected_limits=reliability_limits,
-            strategy_ids=reliability_ids,
-        )
-        finished_reliability = await wait_for(reliability.path, started_reliability["id"])
-    assert finished_reliability["calls_used"] == len(reliable_calls) == 54
-    assert finished_reliability["cycle_limit"] == 9
-    assert finished_reliability["status"] == "ended"
-    assert {(strategy_id, cycle, role) for strategy_id, cycle, role in reliable_calls} == {
-        (strategy_id, cycle, role)
-        for strategy_id in reliability_ids
-        for cycle in range(1, 10)
-        for role in ("research_investigator", "research_skeptic")
-    }
-    limits_12 = research_sessions.save_limits(
-        reliability.path,
-        {**research_sessions.DEFAULT_LIMITS, "research_rounds": 3, "model_calls": 12},
-    )
-    reliable_calls.clear()
-    with (
-        patch.object(
-            research_sessions, "auth_context", new=AsyncMock(return_value=sample_credential)
-        ),
-        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=sample_config)),
-        patch(
-            "sigma.research_sessions.httpx.AsyncClient",
-            side_effect=lambda **kwargs: REAL_CLIENT(
-                transport=httpx.MockTransport(reliability_handler), **kwargs
-            ),
-        ),
-    ):
-        started_12 = await research_sessions.start_session(
-            reliability.path,
-            reliability_ids[0],
-            str(uuid4()),
-            reliability.project.id,
-            sample_credential["identity"],
-            expected_limits=limits_12,
-            strategy_ids=reliability_ids,
-        )
-        finished_12 = await wait_for(reliability.path, started_12["id"])
-    assert finished_12["calls_used"] == len(reliable_calls) == 12
-    assert len(finished_12["artifacts"]) >= 6
-    assert finished_12["termination_reason_code"] == "turn_limit_reached"
-
-
-def verify_stock_evidence() -> None:
+async def main() -> None:
     sample_evidence = json.loads(
         Path("samples/nonconsecutive-subset-sums/sample-evidence.json").read_text(encoding="utf-8")
     )
@@ -300,12 +198,6 @@ def verify_stock_evidence() -> None:
         "The proposed three-step recurrence has the explicit n=2 counterexample a_5=5 != a_4+a_2=4."
     ]
 
-
-async def main(group: str = "all") -> None:
-    if group not in {"all", "export", "reliability"}:
-        raise ValueError("Unknown sample group")
-    if group != "reliability":
-        verify_stock_evidence()
     with TemporaryDirectory(prefix="sigma-make-sample-") as temporary:
         root = Path(temporary)
         projects_root = root / "projects"
@@ -319,10 +211,6 @@ async def main(group: str = "all") -> None:
             patch("sigma.samples.projects_root", lambda: projects_root),
             patch("sigma.recents.state_directory", lambda: state_root),
         ):
-            if group == "reliability":
-                await verify_stock_reliability(catalog)
-                print("PASS stock sample reliability")
-                return
             source, success_id, failed_id, run_id = await create_source_project(projects_root)
             paper_id = uuid4().hex
             tex_fixture = Path("tests/fixtures/sigma-valid-sample-paper.tex").read_text(
@@ -546,8 +434,109 @@ async def main(group: str = "all") -> None:
                 assert secret not in raw_sample and secret not in sidecar
             assert "$SIGMA_SAMPLE_PROJECT_PATH" not in raw_sample
             assert samples.sample_projects()["projects"][0]["id"] == "t30-exported"
-            if group == "all":
-                await verify_stock_reliability(catalog)
+            shutil.copytree(Path("samples/ai-agent-reliability"), catalog / "ai-agent-reliability")
+            reliability = samples.open_sample_project("ai-agent-reliability")
+            reliability_limits = research_sessions.get_limits(reliability.path)
+            assert reliability_limits["research_rounds"] == 3
+            assert reliability_limits["model_calls"] >= 18
+            assert reliability_limits["session_duration_minutes"] == 60
+            assert len(reliability.project.active_order) == 3
+            reliability_ids = list(reliability.project.active_order)
+            reliable_calls = []
+            sample_credential = {
+                "identity": "sample-fixture-member",
+                "mode": "api_key",
+                "token": "deterministic-sample-fixture",
+                "status": "connected",
+            }
+            sample_config = {
+                "available": True,
+                "model": reliability.project.ai_model,
+                "reasoning_effort": reliability.project.reasoning_effort,
+            }
+
+            async def reliability_handler(request):
+                payload = json.loads(request.content)
+                context = json.loads(payload["input"])
+                role = payload["text"]["format"]["name"]
+                cycle = context["cycle"]
+                reliable_calls.append((context["strategy"]["id"], cycle, role))
+                result = (
+                    investigation(cycle)
+                    if role == "research_investigator"
+                    else skeptic(
+                        cycle,
+                        "stop" if cycle == 3 else "continue",
+                        "no_progress" if cycle == 3 else "recoverable_objection",
+                    )
+                )
+                return httpx.Response(200, json=provider_response(result))
+
+            with (
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=sample_credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=sample_config)
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(reliability_handler), **kwargs
+                    ),
+                ),
+            ):
+                started_reliability = await research_sessions.start_session(
+                    reliability.path,
+                    reliability_ids[0],
+                    str(uuid4()),
+                    reliability.project.id,
+                    sample_credential["identity"],
+                    expected_limits=reliability_limits,
+                    strategy_ids=reliability_ids,
+                )
+                finished_reliability = await wait_for(reliability.path, started_reliability["id"])
+            assert finished_reliability["calls_used"] == len(reliable_calls) == 54
+            assert finished_reliability["cycle_limit"] == 9
+            assert finished_reliability["status"] == "ended"
+            assert {(strategy_id, cycle, role) for strategy_id, cycle, role in reliable_calls} == {
+                (strategy_id, cycle, role)
+                for strategy_id in reliability_ids
+                for cycle in range(1, 10)
+                for role in ("research_investigator", "research_skeptic")
+            }
+            limits_12 = research_sessions.save_limits(
+                reliability.path,
+                {**research_sessions.DEFAULT_LIMITS, "research_rounds": 3, "model_calls": 12},
+            )
+            reliable_calls.clear()
+            with (
+                patch.object(
+                    research_sessions, "auth_context", new=AsyncMock(return_value=sample_credential)
+                ),
+                patch.object(
+                    research_sessions, "configuration", new=AsyncMock(return_value=sample_config)
+                ),
+                patch(
+                    "sigma.research_sessions.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: REAL_CLIENT(
+                        transport=httpx.MockTransport(reliability_handler), **kwargs
+                    ),
+                ),
+            ):
+                started_12 = await research_sessions.start_session(
+                    reliability.path,
+                    reliability_ids[0],
+                    str(uuid4()),
+                    reliability.project.id,
+                    sample_credential["identity"],
+                    expected_limits=limits_12,
+                    strategy_ids=reliability_ids,
+                )
+                finished_12 = await wait_for(reliability.path, started_12["id"])
+            assert finished_12["calls_used"] == len(reliable_calls) == 12
+            assert len(finished_12["artifacts"]) >= 6
+            assert finished_12["termination_reason_code"] == "turn_limit_reached"
             rejects(lambda: samples.make_sample(export_file, "../escape"), "Sample name")
             rejects(lambda: samples.make_sample(export_file, "t30-exported"), "already exists")
             invalid_export = root / "invalid.json"
@@ -651,8 +640,4 @@ async def main(group: str = "all") -> None:
 
 
 if __name__ == "__main__":
-    from ci_serial_cases import script_group
-
-    group = script_group(("export", "reliability"))
-    if group is not None:
-        asyncio.run(main(group))
+    asyncio.run(main())

@@ -38,7 +38,9 @@ def check_matrix() -> None:
                             "wall_seconds": seconds,
                             "reaped_child_cpu_seconds": 9,
                         }
-                        z.writestr(f"root/repeat-{repeat:02d}-{label}/report.json", json.dumps(report))
+                        z.writestr(
+                            f"root/repeat-{repeat:02d}-{label}/report.json", json.dumps(report)
+                        )
                 z.writestr("root/summary.json", json.dumps(summary))
 
         write_archive()

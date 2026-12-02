@@ -96,8 +96,7 @@ def inventory(workflow: str) -> list[Fixture]:
             raise ValueError(f"Unsupported browser fixture: {lines[0]}")
         fixtures.append(Fixture(int(group[1]), lines[0], scripts, shell))
     actual = {
-        group: tuple(item.scripts for item in fixtures if item.group == group)
-        for group in EXPECTED
+        group: tuple(item.scripts for item in fixtures if item.group == group) for group in EXPECTED
     }
     if actual != EXPECTED or len(fixtures) != 16:
         raise ValueError("Browser inventory changed: reconcile all fixture groups/scripts first")
@@ -347,7 +346,9 @@ def _collect_evidence(task: Path) -> None:
                     shutil.copy2(path, dest)
 
 
-def _execute(task: Path, fixture: Fixture, cache: Path, browsers: Path, timeout: int) -> dict[str, Any]:
+def _execute(
+    task: Path, fixture: Fixture, cache: Path, browsers: Path, timeout: int
+) -> dict[str, Any]:
     _prepare(task, fixture, cache, browsers, timeout)
     start = time.monotonic()
     with (task / "output.log").open("wb") as log:
@@ -521,7 +522,9 @@ def _run(args: argparse.Namespace) -> int:
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=limits["workers"]) as pool:
         futures = [
-            pool.submit(_execute, output / f"fixture-{index:02}", item, cache, browsers, args.timeout)
+            pool.submit(
+                _execute, output / f"fixture-{index:02}", item, cache, browsers, args.timeout
+            )
             for index, item in enumerate(fixtures)
         ]
         # Preserve original inventory order in evidence, not completion order.

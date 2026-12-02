@@ -55,8 +55,12 @@ class BrowserParallelPilotTests(unittest.TestCase):
             first = pilot._environment(root / "first", root / "browsers", root / "cache")
             second = pilot._environment(root / "second", root / "browsers", root / "cache")
             for key in (
-                "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                "npm_config_cache", "GITHUB_STEP_SUMMARY",
+                "HOME",
+                "XDG_CACHE_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "npm_config_cache",
+                "GITHUB_STEP_SUMMARY",
             ):
                 self.assertNotEqual(first[key], second[key])
             self.assertEqual(first["TMPDIR"], "/tmp")
@@ -82,7 +86,9 @@ class BrowserParallelPilotTests(unittest.TestCase):
             "capacity": {"workers": 1},
             "fixtures": [
                 {
-                    "group": item.group, "name": item.name, "scripts": list(item.scripts),
+                    "group": item.group,
+                    "name": item.name,
+                    "scripts": list(item.scripts),
                     "shell_sha256": hashlib.sha256(item.shell.encode()).hexdigest(),
                     "returncode": 0,
                 }
@@ -93,7 +99,13 @@ class BrowserParallelPilotTests(unittest.TestCase):
         parallel["capacity"]["workers"] = 2
         parallel["wall_seconds"] = 60.0
         self.assertAlmostEqual(pilot.compare(serial, parallel)["speedup"], 100 / 60)
-        for mutation in ("failed", "missing", "different_recipe", "capped_to_serial", "different_head"):
+        for mutation in (
+            "failed",
+            "missing",
+            "different_recipe",
+            "capped_to_serial",
+            "different_head",
+        ):
             invalid = copy.deepcopy(parallel)
             if mutation == "failed":
                 invalid["fixtures"][0]["returncode"] = 1

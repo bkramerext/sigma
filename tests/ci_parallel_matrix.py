@@ -46,8 +46,10 @@ def read_shard(archive: Path, repeats: int, *, allow_legacy: bool = False) -> di
                 raise ValueError("incomplete run identity")
             for key in ("head_sha", "checkout_sha"):
                 value = identity[key]
-                if not isinstance(value, str) or len(value) != 40 or any(
-                    ch not in "0123456789abcdef" for ch in value
+                if (
+                    not isinstance(value, str)
+                    or len(value) != 40
+                    or any(ch not in "0123456789abcdef" for ch in value)
                 ):
                     raise ValueError("invalid commit identity")
             for key in ("run_id", "attempt"):

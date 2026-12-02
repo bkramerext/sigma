@@ -102,9 +102,15 @@ def architecture_main(module: ModuleType, argv: list[str]) -> int:
             actual.append(test.id())
             super().startTest(test)
 
-    result = unittest.TextTestRunner(verbosity=2, resultclass=RecordingResult).run(
-        unittest.TestSuite(cases)
-    )
+    class RecordingRunner(unittest.TextTestRunner):
+        def _makeResult(self) -> RecordingResult:
+            # The runner owns the concrete stream wrapper; the public
+            # resultclass callable accepts the wider stream protocol.
+            return RecordingResult(
+                self.stream, self.descriptions, self.verbosity, durations=self.durations
+            )
+
+    result = RecordingRunner(verbosity=2).run(unittest.TestSuite(cases))
     print(
         "SIGMA_SERIAL_CASES "
         + json.dumps(
@@ -117,7 +123,9 @@ def architecture_main(module: ModuleType, argv: list[str]) -> int:
                     "failures": sorted(test.id() for test, _ in result.failures),
                     "errors": sorted(test.id() for test, _ in result.errors),
                     "expected_failures": sorted(test.id() for test, _ in result.expectedFailures),
-                    "unexpected_successes": sorted(test.id() for test in result.unexpectedSuccesses),
+                    "unexpected_successes": sorted(
+                        test.id() for test in result.unexpectedSuccesses
+                    ),
                 },
             },
             sort_keys=True,
