@@ -8,10 +8,12 @@ import json
 import zlib
 from copy import deepcopy
 from typing import Any
+from uuid import uuid4
 
 from sigma import research_source_projection as projection
 from sigma import research_source_quality as quality
 from sigma import research_source_versions as versions
+from sigma.projects import ProjectError
 
 
 def _sha(value: str) -> str:
@@ -219,6 +221,52 @@ def test_versioned_source_permissions() -> None:
     assert copied["steps"][0] == original_step
 
 
+def test_versioned_archive_receipt() -> None:
+    session_id, project_id = str(uuid4()), str(uuid4())
+    row = source(
+        "A mathematical premise.",
+        id="uploaded-link:" + "b" * 32,
+        url="https://example.test/receipt",
+        import_sha256=None,
+    )
+    key = versions.descriptor_key(row)
+    stem = (
+        f"artifacts/source_material/snapshots/{session_id}/"
+        f"{'b' * 32}/versions/{key}"
+    )
+    row.update(source_version_key=key, snapshot_path=stem)
+    record: dict[str, Any] = {"id": session_id, "project_id": project_id}
+    versions.activate(record, [row], [row], {"kind": "explicit_resume"})
+    receipt = {
+        "descriptor": versions.descriptor(row),
+        "version_key": key,
+        "content_sha256": row["content_sha256"],
+        "compiled": {field: value for field, value in row.items() if field != "snapshot_path"},
+    }
+    members = {
+        f"research-sessions/{session_id}.json": json.dumps(record).encode(),
+        stem + ".bin": row["excerpt"].encode(),
+        stem + ".json": json.dumps(receipt).encode(),
+    }
+    versions.validate_archive(members, project_id)
+    for damage in ("missing", "tamper", "foreign"):
+        altered = dict(members)
+        scope = project_id
+        if damage == "missing":
+            altered.pop(stem + ".json")
+        elif damage == "tamper":
+            altered[stem + ".bin"] = b"wrong bytes"
+        else:
+            scope = str(uuid4())
+        try:
+            versions.validate_archive(altered, scope)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError(f"Accepted invalid source archive: {damage}")
+
+
 if __name__ == "__main__":
     test_source_quality_view()
     test_versioned_source_permissions()
+    test_versioned_archive_receipt()

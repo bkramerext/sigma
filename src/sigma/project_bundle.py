@@ -859,6 +859,14 @@ def import_bundle(
     project_id = project_document.get("id")
     from uuid import UUID, uuid4
 
+    from sigma import research_source_versions
+    from sigma.projects import ProjectError
+
+    try:
+        research_source_versions.validate_archive(members, project_id)
+    except (ProjectError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise BundleError("Invalid imported Source Material lineage.") from exc
+
     session_members: dict[str, dict[str, Any]] = {}
     for member, raw in members.items():
         if not (member.startswith("research-sessions/") and member.endswith(".json")):
@@ -925,6 +933,21 @@ def import_bundle(
                 if old_session_id in session_members
                 else member
             )
+            # Versioned source snapshots are immutable; rebase only the owning path.
+            prefix = "artifacts/source_material/snapshots/"
+            if member.startswith(prefix):
+                owner, separator, suffix = member[len(prefix) :].partition("/")
+                if (
+                    separator
+                    and owner in replacements
+                    and research_source_versions.FIELD in session_members[owner]
+                    and "/versions/" in suffix
+                ):
+                    new_member = prefix + replacements[owner] + "/" + suffix
+                    if new_member in rebased:
+                        raise BundleError("Source Material snapshot path collision.")
+                    rebased[new_member] = raw
+                    continue
             if not member.endswith(".json"):
                 rebased[new_member] = raw
                 continue
@@ -941,12 +964,25 @@ def import_bundle(
                 # A sender's idempotency key is not transferable to a
                 # recipient account or another copy of the same project.
                 updated["idempotency_key"] = str(uuid4())
+                if research_source_versions.FIELD in document:
+                    research_source_versions.preserve_copy(document, updated)
+                    updated.pop("pending_source_material", None)
+                    for before, after in zip(
+                        document.get("steps", []), updated.get("steps", []), strict=True
+                    ):
+                        if isinstance(before, dict) and isinstance(after, dict):
+                            if "provider_input_audit" in before:
+                                after["provider_input_audit"] = before["provider_input_audit"]
             rebased[new_member] = (
                 (json.dumps(updated, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
                 if updated != document
                 else raw
             )
         members = rebased
+        try:
+            research_source_versions.validate_archive(members, project_id)
+        except (ProjectError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise BundleError("Invalid rebased Source Material lineage.") from exc
     canonical = stored_bundle(members)
     fd, name = tempfile.mkstemp(prefix=".sigma-import-", dir=path.parent)
     staged = Path(name)
