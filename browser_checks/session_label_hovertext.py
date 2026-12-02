@@ -308,6 +308,65 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             transcript = page.locator(".session-transcript-turn-heading > span").first
             expect(transcript).to_be_visible(timeout=20000)
             check_hint(page, transcript, transcript.inner_text(), "grouping by research turn")
+            # Exercise the real transcript rendering with a provider-free polling fixture.
+            snapshot = {
+                "events": [],
+                "cursor": 0,
+                "short_name": "Parallel agents",
+                "project_title": "Parallel agents",
+                "session": {"number": 1, "status": "running"},
+                "transcript_state_version": "1",
+                "transcript_state": [
+                    {
+                        "step_id": "active-a",
+                        "role": "investigator",
+                        "round": 3,
+                        "strategy_id": "a",
+                        "status": "running",
+                    },
+                    {
+                        "step_id": "active-b",
+                        "role": "skeptic",
+                        "round": 2,
+                        "strategy_id": "b",
+                        "status": "running",
+                    },
+                    {
+                        "step_id": "active-c",
+                        "role": "investigator",
+                        "round": 3,
+                        "strategy_id": "c",
+                        "status": "running",
+                    },
+                    {
+                        "step_id": "complete-b",
+                        "role": "investigator",
+                        "round": 2,
+                        "strategy_id": "b",
+                        "status": "completed",
+                    },
+                ],
+            }
+            page.route(
+                re.compile(r"/api/projects/research-sessions/[^/]+/log\?"),
+                lambda route: route.fulfill(json=snapshot),
+            )
+            page.reload()
+            heartbeat = ".session-transcript-current-turn"
+            dots = page.locator(f".session-transcript-entry-heading {heartbeat}")
+            expect(dots).to_have_count(3, timeout=20000)
+            for step_id in ("active-a", "active-b", "active-c"):
+                entry = page.locator(f'[data-transcript-entry="saved-{step_id}"]')
+                expect(entry.locator(heartbeat)).to_be_visible()
+            expect(
+                page.locator('[data-transcript-entry="saved-complete-b"]').locator(heartbeat)
+            ).to_have_count(0)
+            expect(page.locator(f".session-transcript-turn-heading {heartbeat}")).to_have_count(0)
+            snapshot["transcript_state"][0]["status"] = "completed"
+            snapshot["transcript_state_version"] = "2"
+            expect(dots).to_have_count(2, timeout=10000)
+            snapshot["session"]["status"] = "paused"
+            expect(dots).to_have_count(0, timeout=10000)
             assert not provider_requests, provider_requests
             assert not errors, errors
             print("Session label hover/focus acceptance passed (desktop, mobile, transcript).")
