@@ -922,7 +922,7 @@ def from_saved_record(
     )
     outcome = record.get("outcome")
     continuity = outcome.get("continuity_synthesis") if isinstance(outcome, dict) else None
-    return project(
+    economics = project(
         record,
         rows,
         expanded_steps,
@@ -932,6 +932,11 @@ def from_saved_record(
         expansion_skips=expansion_skips,
         continuity=continuity if isinstance(continuity, dict) else None,
     )
+
+    from sigma import research_advancement
+
+    economics["advancement_checkpoint"] = research_advancement.checkpoint(record, economics)
+    return economics
 
 
 def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:
