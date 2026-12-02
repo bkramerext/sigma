@@ -55,9 +55,10 @@ jobs:
           .venv/bin/python -m unittest discover -s tests -p test_context_optimization.py -v
           .venv/bin/python -m unittest discover -s tests -p test_context_optimization_integration.py -v
           .venv/bin/python -m unittest discover -s tests -p test_context_optimization_v3.py -v
-      - name: Install isolated candidate evaluation dependencies
+      - name: Install locked compression dependencies and legacy replay codec
         run: |
-          uv pip install --python .venv/bin/python toon-format==1.2.0 tiktoken==0.14.0 headroom-ai==0.45.0
+          uv sync --locked --group dev --extra context-compression
+          uv pip install --python .venv/bin/python toon-format==1.2.0
           .venv/bin/python -c 'import toon_format, tiktoken; assert toon_format.__version__ == "1.2.0"; assert tiktoken.__version__ == "0.14.0"; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")'
       - name: Test official codec and measurement contracts
         run: .venv/bin/python -m unittest discover -s tests -p 'test_context_optimization*.py' -v
