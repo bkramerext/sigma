@@ -24276,7 +24276,8 @@ async def _prepare_worker_external_work(
                         initial["current_action"] = "Paused · extension admission"
                         initial["termination_reason_code"] = "session_limit_reached"
                         initial["message"] = (
-                            "The saved continuation cannot be admitted within the current limits. "
+                            "The saved continuation cannot be admitted within the current "
+                            "limits. "
                             "No auxiliary or research provider request was dispatched."
                         )
                         initial["terminal_reason"] = initial["message"]

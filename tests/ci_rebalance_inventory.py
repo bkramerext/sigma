@@ -85,7 +85,8 @@ def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
             "        shell: bash scripts/ci_timed_step.sh default mandatory-mid-session-source-lineage {0}\n"
             "        run: uv run --locked --no-sync python tests/test_mid_session_source_lineage.py\n"
         )
-        restored = _replace_once(restored, source_material_steps, "")
+        following = "      - name: Mandatory targeted context selection\n"
+        restored = _replace_once(restored, source_material_steps + following, following)
         restored = _replace_once(
             restored,
             "          path: |\n"
