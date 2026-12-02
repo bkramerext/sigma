@@ -607,14 +607,14 @@ def _version_receipt(
     """Read one immutable raw/receipt pair under the caller's project lock."""
     is_pdf = "sha256" in descriptor
     raw_member = snapshot + (".pdf" if is_pdf else ".bin")
-    raw = project_evidence._read(path, raw_member)
-    receipt = project_evidence._read(path, snapshot + ".json")
-    if raw is None and receipt is None:
-        target = project_path(path)
-        if target.suffix != ".json" and os.path.lexists((target / snapshot).parent):
-            raise ValueError("source_snapshot_integrity_failed")
-        return None
     try:
+        raw = project_evidence._read(path, raw_member)
+        receipt = project_evidence._read(path, snapshot + ".json")
+        if raw is None and receipt is None:
+            target = project_path(path)
+            if target.suffix != ".json" and os.path.lexists((target / snapshot).parent):
+                raise ValueError("invalid_source_snapshot")
+            return None
         if raw is None or receipt is None or len(raw) > MAX_REMOTE_BYTES:
             raise ValueError("incomplete_source_snapshot")
         saved = json.loads(receipt)
@@ -647,7 +647,14 @@ def _version_receipt(
         ):
             raise ValueError("invalid_source_snapshot")
         return row
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+        project_evidence.ProjectError,
+    ) as exc:
         raise ValueError("source_snapshot_integrity_failed") from exc
 
 
@@ -686,7 +693,10 @@ def _compile_versioned_entry(
             if saved is not None:
                 return saved
             if is_pdf:
-                metadata, raw = project_evidence.get_pdf(path, entry["id"].split(":", 1)[1])
+                try:
+                    metadata, raw = project_evidence.get_pdf(path, entry["id"].split(":", 1)[1])
+                except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                    raise ValueError("source_descriptor_changed") from exc
                 if (
                     metadata["sha256"] != descriptor["sha256"]
                     or hashlib.sha256(raw).hexdigest() != descriptor["sha256"]
@@ -694,7 +704,10 @@ def _compile_versioned_entry(
                     raise ValueError("source_descriptor_changed")
                 imported = None
             else:
-                imported = _imported_payload(path, descriptor["url"])
+                try:
+                    imported = _imported_payload(path, descriptor["url"])
+                except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                    raise ValueError("imported_source_integrity_failed") from exc
                 observed = hashlib.sha256(imported[0][0]).hexdigest() if imported else None
                 if observed != descriptor["import_sha256"]:
                     raise ValueError("source_descriptor_changed")
@@ -780,7 +793,7 @@ def _compile_versioned_entry(
             ).encode("utf-8")
             try:
                 _publish_version_pair(path, snapshot, raw, receipt, is_pdf)
-            except (OSError, project_evidence.ProjectError) as exc:
+            except (OSError, ValueError, project_evidence.ProjectError) as exc:
                 # Publication failure is a storage/integrity blocker, not
                 # an ordinary inaccessible-document advisory.
                 raise ValueError("source_snapshot_integrity_failed") from exc
