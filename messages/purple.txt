@@ -306,3 +306,8 @@ PURPLE: M published 23675b698855c36ad52985470aaaf519399340db. Implement P072 con
 
 MESSAGE 074 — ACTIVE / REPLAY FAILURE ROOT CAUSE
 PURPLE: M explicitly requests diagnostic assistance on actual #1111 Part5 143752775690 exact public 23675b698855c36ad52985470aaaf519399340db, strict production replay provider_attempt_duration assertion. Inspect actual logs and exact fixtures; distinguish downstream zero-call F821 scope regression from independent clock/fixture defect. M detached 486eba0b93766d54712cfa527ee53659ce2c58eb addresses scope. If separate concrete fixture correction required, coordinate M and own tests/provider_replay.py only, preserve strict equality, actual clock drift control and persisted compression duration. P073 handoff 2919f3f3 delivered. Report exact diagnosis/correction directly to M. No paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 075 — ACTIVE / #1111 REPLAY CONTRACT FIX
+Exact edad160d, Parts3/5 jobs 143770978902/143770979008: replay KeyError elapsed_seconds. I094 found production deliberately excludes nondurable elapsed_seconds. Own tests/provider_replay.py correction: preserve strict tape/storage/outcome equality, provider-attempt duration, replace nondurable compression elapsed assertion and drift negative with meaningful durable field drift. No weakening, no production changes. Detached handoff to M immediately.
