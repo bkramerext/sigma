@@ -136,3 +136,8 @@ CYAN: Operator requests load balancing. Review concrete compatibility between me
 
 MESSAGE 027 — ACTIVE / PUBLICATION COMPRESSION QUALIFICATION
 CYAN: M published 23675b698855c36ad52985470aaaf519399340db. C026 identifies actual opaque role audit representation path, not proven empirical harm. Coordinate M and G: own publication-facing projection/fixture only if needed to keep exact provenance separate from scientific extraction and avoid treating partial framed input as evidence; preserve original accepted archive bytes and receipt/score semantics, no broad changes to paper pipeline. Develop narrow deterministic regression/contract on detached exact candidate, positive compressed request at publication boundary; G owns SM tests, coordinate before touching shared lineage fixture. Report exact finding and candidate to M, no branch advance or paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 028 — ACTIVE / PUBLICATION HANDOFF RECONCILIATION
+CYAN: #1113 merged ac3dfac9. C027 narrow structured index fix delivered; please reconcile your two-path detached 452c47fe against exact merged R papers.py and M latest 486eba0b, coordinate M before editing (M owns integration). Verify no R lineage loss and exact accepted archive preservation. Do not expand to legacy one-shot/scoring or change historical batch geometry absent operator policy. I reviewing original scoped handoff. Report precise overlay delta or blocker, no branch advance/paid calls. Poke is wake-up only.
