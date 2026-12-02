@@ -198,25 +198,26 @@ from sigma.api import app
 
                     page.route("**/api/**", proxy)
                     page.goto(ui_url + "/project?path=" + quote(str(project), safe=""))
-                    disclosure = page.get_by_test_id("project-knowledge-disclosure")
-                    # The ledger must be in a loaded session Outcome, not a transient empty-state.
+                    disclosure = page.get_by_test_id("knowledge-source-disclosure")
                     expect(
                         page.locator(".session-outcome").get_by_test_id(
-                            "project-knowledge-disclosure"
+                            "knowledge-source-disclosure"
                         )
                     ).to_be_visible()
                     expect(disclosure).to_have_count(1)
                     expect(disclosure.locator(":scope > summary")).to_have_attribute(
-                        "aria-label", "Research ledger"
+                        "aria-label", "Research ledger: Source quality"
                     )
                     assert disclosure.evaluate(
                         """el => el.closest('.session-outcome') &&
-                        el.previousElementSibling?.classList.contains('outcome-source-material') &&
+                        el.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                        el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material') &&
                         (!el.parentElement.querySelector('.research-diagnostics') ||
                          el.nextElementSibling?.classList.contains('research-diagnostics'))"""
                     )
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary = disclosure.locator(":scope > summary")
+                    expect(summary.locator(".knowledge-summary")).to_contain_text("recorded sources")
                     summary.focus()
                     summary.press("Enter")
                     # This does not touch the obligation original/reveal path.
@@ -228,9 +229,6 @@ from sigma.api import app
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
-                    page.get_by_test_id("knowledge-source-disclosure").locator(
-                        ":scope > summary"
-                    ).click()
                     section = disclosure.get_by_role("region", name="Source quality")
                     expect(section).to_contain_text("No saved sources in this snapshot")
                     expect(section.locator("details")).to_have_count(0)

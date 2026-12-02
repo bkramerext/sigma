@@ -799,7 +799,8 @@
 .workspace-page .outcome-evidence-subsection .research-artifacts h4 { margin: 0; color: var(--sigma-copper-foreground); }
 .workspace-page .outcome-evidence-subsection .research-artifacts > ol { padding-left: 22px; }
 .workspace-page .outcome-evidence-subsection .research-artifacts summary { padding: 9px 12px 9px 30px; }
-.workspace-page .outcome-evidence-subsection .solution-review { margin-top: 0; padding-top: 0; border-top: 0; }
+.workspace-page .outcome-evidence-subsection .solution-review,
+.workspace-page .outcome-reasoning-subsection .solution-review { margin-top: 0; padding-top: 0; border-top: 0; }
 .workspace-page .outcome-evidence-subsection .solution-review h4 { margin-top: 0; }
 .workspace-page .session-outcome .outcome-markdown { margin: 7px 0 12px; }
 @media (max-width: 700px) {

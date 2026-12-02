@@ -390,8 +390,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(advanced_diagnostics).to_be_visible()
             assert advanced_diagnostics.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             check_economics(page, session["id"])
             for session in sessions:
@@ -548,7 +549,27 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                     )
                     == session["outcome"]["conclusion"]
                 )
-                expect(conclusion.locator(".outcome-conclusion-source")).not_to_contain_text("$$")
+                expect(conclusion.locator(".outcome-conclusion-source")).not_to_contain_text("$")
+                reasoning_plain = outcome.locator(".outcome-reasoning-subsection")
+                reasoning_plain.locator(":scope > summary").click()
+                plain_review = reasoning_plain.locator(".solution-review")
+                expect(plain_review).to_be_visible()
+                assert plain_review.evaluate(
+                    """el => {
+                        const css = getComputedStyle(el);
+                        return css.borderTopWidth === '0px' && css.paddingTop === '0px'
+                            && css.marginTop === '0px';
+                    }"""
+                )
+                proof_step = plain_review.locator(":scope > ol > li > details").first
+                proof_step.locator(":scope > summary").click()
+                proof_body = proof_step.locator(":scope > .outcome-subsection-content")
+                expect(proof_body).to_be_visible()
+                assert proof_body.evaluate(
+                    """el => getComputedStyle(el).paddingLeft ===
+                        getComputedStyle(el.closest('.solution-review').parentElement).paddingLeft"""
+                ), "Proof step content must have standard subsection padding"
+                reasoning_plain.locator(":scope > summary").click()
                 source_toggle.click()
                 expect(source_toggle).to_have_attribute("aria-pressed", "true")
                 expect(conclusion.locator(".outcome-markdown h3").first).to_have_text(
@@ -673,8 +694,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(simple_diagnostics).to_be_visible()
             assert simple_diagnostics.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(row.locator(".session-summary .stopped-session-guidance")).to_be_visible()
             expect(row.locator(".session-outcome .research-pause-guidance")).to_have_count(0)
@@ -905,8 +927,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(diag).to_have_attribute("open", "")
             assert diag.evaluate(
                 """el => el.previousElementSibling?.classList.contains('outcome-source-material') ||
-                    (el.previousElementSibling?.classList.contains('persistent-research-knowledge') &&
-                     el.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
+                    (el.previousElementSibling?.dataset.testid === 'knowledge-source-disclosure' &&
+                     el.previousElementSibling.previousElementSibling?.dataset.testid === 'knowledge-obligations-disclosure' &&
+                     el.previousElementSibling.previousElementSibling.previousElementSibling?.classList.contains('outcome-source-material'))"""
             )
             expect(chevron).not_to_have_css("transform", closed_transform)
             groups = diag.locator(".diagnostic-group")
