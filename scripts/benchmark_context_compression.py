@@ -22,16 +22,28 @@ def main() -> None:
     parser.add_argument("--require-headroom", action="store_true")
     args = parser.parse_args()
 
-    counter = counter_for_model("gpt-6-luna")
-    if counter is None:
-        raise RuntimeError("Pinned local token proxy unavailable")
-
     def guard(event, _args):
         if event in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
             raise RuntimeError("Replay network prohibited")
 
     sys.addaudithook(guard)
+    counter = counter_for_model("gpt-6-luna")
+    if counter is None:
+        raise RuntimeError("Pinned local token proxy unavailable")
     if args.require_headroom:
+        import tiktoken
+
+        upstream = tiktoken.get_encoding("o200k_base")
+        for sample in (
+            "",
+            "English contractions: don't, we're, I'LL",
+            "λ 日本語 العربية हिन्दी 👩‍🔬",
+            "1234567890 -1.25e-100",
+            "  \t\r\n\n whitespace / path",
+            '{"key": [true, null, 1], "marker": "<|endoftext|>"}',
+        ):
+            if counter.count(sample) != len(upstream.encode_ordinary(sample)):
+                raise RuntimeError("Pinned local proxy differs from upstream encoding")
         codec = headroom_codec.load_codec()
         probe = structural.compact(
             [
@@ -130,6 +142,8 @@ def main() -> None:
             projects[path.stem] = dict(stats)
     if not totals["requests"]:
         raise ValueError("No replay rows")
+    if args.require_headroom and totals["headroom_saved_tokens"] <= 0:
+        raise ValueError("Real pipeline did not realize positive Headroom savings")
     saved = totals["baseline_tokens"] - totals["final_tokens"]
     if sum(totals[f"{name}_saved_tokens"] for name in ("structural", "headroom", "json")) != saved:
         raise ValueError("Aggregate stage accounting mismatch")

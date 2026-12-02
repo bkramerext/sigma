@@ -669,6 +669,14 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(finished["calls_used"], 0)
                         self.assertEqual(finished["tokens_reserved"], 0)
                         self.assertEqual(finished["steps"], [])
+                        if legacy:
+                            self.assertEqual(finished["status"], "paused")
+                            self.assertIn("duration reached before reservation", finished["message"])
+                        else:
+                            self.assertEqual(
+                                finished["strategy_runs"][0]["termination_reason_code"],
+                                "time_limit_reached",
+                            )
 
                 for legacy in (False, True):
                     await exercise(legacy)

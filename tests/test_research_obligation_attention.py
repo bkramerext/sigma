@@ -32,6 +32,7 @@ from sigma import (
     research_sessions,
     session_log,
 )
+from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_budget import mark_unknown, new_ledger, reserve_before_dispatch, totals
 from sigma.research_context_budget import compact_dispatch_context
@@ -420,7 +421,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 await ready.wait()
                 payload = json.loads(request.content)
                 name = payload["text"]["format"]["name"]
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 active += 1
                 peak = max(peak, active)
                 try:
@@ -668,8 +669,8 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                     reached.set()
                     await asyncio.Event().wait()
 
-            def capture_projection(record, role, context, credential_token):
-                audit = original_audit(record, role, context, credential_token)
+            def capture_projection(record, role, context, credential_token, **kwargs):
+                audit = original_audit(record, role, context, credential_token, **kwargs)
                 if projection_restart and role == "investigator" and context["cycle"] == 2:
                     projection_audits.append(
                         (
@@ -687,7 +688,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 name = payload["text"]["format"]["name"]
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 if name == "administrative_obligation_curation":
                     auxiliary_requests.append(context)
                     self.assertEqual(payload["model"], selected_model)
@@ -1193,7 +1194,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 async def handler(request, requests=requests):
                     payload = json.loads(request.content)
                     role = payload["text"]["format"]["name"].removeprefix("research_")
-                    context = json.loads(payload["input"])
+                    context = decode_context(payload["input"])
                     requests.append((role, context))
                     output = investigation(1) if role == "investigator" else skeptic(1)
                     return httpx.Response(200, json=provider_response(output))
@@ -1354,7 +1355,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 async def handler(request, target=target, sent=sent):
                     payload = json.loads(request.content)
                     role = payload["text"]["format"]["name"].removeprefix("research_")
-                    context = json.loads(payload["input"])
+                    context = decode_context(payload["input"])
                     sent.append((role, context))
                     if role == "investigator":
                         output = investigation(1)
@@ -1634,7 +1635,7 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 async def handler(request, requests=requests):
                     payload = json.loads(request.content)
                     role = payload["text"]["format"]["name"].removeprefix("research_")
-                    context = json.loads(payload["input"])
+                    context = decode_context(payload["input"])
                     requests.append((role, context, bytes(request.content)))
                     output = investigation(1) if role == "investigator" else skeptic(1)
                     return httpx.Response(200, json=provider_response(output))
