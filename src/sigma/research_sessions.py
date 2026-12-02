@@ -11337,7 +11337,20 @@ def _attach_requested_history(
     record: dict[str, Any], context: dict[str, Any], role: str, cycle: int
 ) -> None:
     """Resolve role requests against authorized, read-only project history."""
-    requests = role_retrieval_requests(record, role, cycle, decode_audit=_expand_role_input_audit)
+    unresolved_rechecks: list[str] = []
+    requests = role_retrieval_requests(
+        record,
+        role,
+        cycle,
+        decode_audit=_expand_role_input_audit,
+        unresolved_rechecks=unresolved_rechecks,
+    )
+    if unresolved_rechecks:
+        context["context_manifest"]["historical_dependency_recheck"] = {
+            "status": "no_authorized_saved_historical_request",
+            "unresolved_dependency_ids": unresolved_rechecks[:MAX_CONTEXT_OMISSION_POINTERS],
+            "unresolved_count": len(unresolved_rechecks),
+        }
     requests.extend(ledger_history_requests(record, context, requests, role, cycle))
     if not requests:
         return

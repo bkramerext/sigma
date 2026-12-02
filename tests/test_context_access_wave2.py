@@ -778,7 +778,36 @@ def _test_parked_history_recheck(live: dict[str, Any]) -> None:
     assert {
         row["id"] for row in recovered["prior_artifacts"] if row.get("retrieval_requested")
     } == set(targets)
-    assert sessions._agent_context(deepcopy(record), "investigator", 22) == recovered
+    restarted = json.loads(json.dumps(record))
+    assert sessions._agent_context(restarted, "investigator", 22) == recovered
+    record["strategy_runs"][0]["adaptive_schedule"]["state"] = "reopened"
+    wire = sessions._agent_context(record, "investigator", 22)
+    assert wire["context_retrieval_results"] == delivered
+    receipt = sessions._role_input_audit(record, "investigator", wire, None)
+    receipt["status"] = "provider_response_received"
+    sessions._expand_role_input_audit(receipt)
+    serialized = receipt["request_body"]["input"]
+    if isinstance(serialized, list):
+        serialized = serialized[0]["content"]
+    assert json.loads(serialized)["context_retrieval_results"] == delivered
+    record["steps"].append(
+        {
+            "id": "i22",
+            "role": "investigator",
+            "cycle": 22,
+            "strategy_id": "s",
+            "status": "completed",
+            "provider_input_audit": receipt,
+        }
+    )
+    paired = sessions._agent_context(record, "skeptic", 22)
+    assert {
+        (row["dependency_key"], row["source_digest"], row["condition_fingerprint"])
+        for row in paired["context_retrieval_results"]
+    } == {
+        (row["dependency_key"], row["source_digest"], row["condition_fingerprint"])
+        for row in delivered
+    }
     with patch("sigma.research_context_access.MAX_HISTORY_REQUESTS", 1):
         constrained = sessions._agent_context(record, "investigator", 22)
     assert [row["status"] for row in constrained["context_retrieval_results"]] == [
@@ -791,6 +820,10 @@ def _test_parked_history_recheck(live: dict[str, Any]) -> None:
     assert not role_retrieval_requests(
         corrupt, "investigator", 22, decode_audit=sessions._expand_role_input_audit
     )
+    corrupt_context = sessions._agent_context(corrupt, "investigator", 22)
+    unavailable = corrupt_context["context_manifest"]["historical_dependency_recheck"]
+    assert unavailable["status"] == "no_authorized_saved_historical_request"
+    assert unavailable["unresolved_count"] == 2
     foreign = deepcopy(record)
     foreign["project_id"] = "foreign"
     assert not role_retrieval_requests(

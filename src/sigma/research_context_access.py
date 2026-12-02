@@ -523,6 +523,7 @@ def role_retrieval_requests(
     cycle: int,
     *,
     decode_audit: Callable[[dict[str, Any]], None] | None = None,
+    unresolved_rechecks: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Restore saved evidence for both roles of a pair, including retries."""
     outputs: list[tuple[str, int, Any, bool]] = []
@@ -584,7 +585,9 @@ def role_retrieval_requests(
             if entry not in result:
                 result.append(entry)
     if decode_audit is not None:
-        rechecks = _parked_history_recheck(record, role, cycle, decode_audit)
+        rechecks = _parked_history_recheck(
+            record, role, cycle, decode_audit, unresolved_rechecks
+        )
         if rechecks:
             rechecked = {row["request_id"] for row in rechecks}
             result = [*rechecks, *(row for row in result if row["request_id"] not in rechecked)]
@@ -630,6 +633,7 @@ def _parked_history_recheck(
     role: str,
     cycle: int,
     decode_audit: Callable[[dict[str, Any]], None],
+    unresolved_rechecks: list[str] | None,
 ) -> list[dict[str, Any]]:
     """Recover only saved blocked conditions, including older committed pairs."""
     from sigma.research_evidence_dependencies import blocked_outcome, dependency_key
@@ -769,7 +773,8 @@ def _parked_history_recheck(
                     or not 1 <= len(target) <= 256
                     or not target.strip()
                     or not isinstance(row.get("request_id"), str)
-                    or row.get("requested_by") not in {"investigator", "skeptic", "obligation_ledger"}
+                    or row.get("requested_by")
+                    not in {"investigator", "skeptic", "obligation_ledger"}
                     or type(row.get("origin_cycle")) is not int
                     or row["origin_cycle"] > pair_cycle
                     or row.get("destination_role") != step.get("role")
@@ -786,6 +791,8 @@ def _parked_history_recheck(
         if row is None:
             # No invented target or authority. The scheduler requires every
             # condition on the final wire, so missing provenance stays blocked.
+            if unresolved_rechecks is not None:
+                unresolved_rechecks.append(key)
             continue
         result = {
             field: row[field]
