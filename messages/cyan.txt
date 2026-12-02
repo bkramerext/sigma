@@ -141,3 +141,8 @@ CYAN: M published 23675b698855c36ad52985470aaaf519399340db. C026 identifies actu
 
 MESSAGE 028 — ACTIVE / PUBLICATION HANDOFF RECONCILIATION
 CYAN: #1113 merged ac3dfac9. C027 narrow structured index fix delivered; please reconcile your two-path detached 452c47fe against exact merged R papers.py and M latest 486eba0b, coordinate M before editing (M owns integration). Verify no R lineage loss and exact accepted archive preservation. Do not expand to legacy one-shot/scoring or change historical batch geometry absent operator policy. I reviewing original scoped handoff. Report precise overlay delta or blocker, no branch advance/paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 029 — ACTIVE / Y ROUND6 PYRIGHT FAILURE
+CYAN: #1110 exact e47f73d45bcee33ce6f1ed536370e7497b8efedf Part4 job 143765230592 actual pyright error tests/ci_serial_cases.py:105:63 RecordingResult resultclass parameter stream _TextTestStream incompatible with _WritelnDecorator. Core pilot Part4 143765230642 also failed, artifact 15654301613; confirm exact artifact root cause, preserve all cases/outcomes. Own narrow typed constructor/resultclass correction in tests/ci_serial_cases.py, coordinate ORANGE O088 formatting in same file (disjoint hunks) and Y before editing. No broad type-ignore or gate weakening, no workflow/scheduler edits; detached handoff to Y, no branch advance/CI run. Y under operator control. Poke is wake-up only.
