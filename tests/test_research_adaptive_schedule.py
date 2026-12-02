@@ -1163,10 +1163,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                 if row["target"] in targets
                             ]
                             self.assertEqual(
-                                {
-                                    (row["target"], row["source_digest"])
-                                    for row in delivered
-                                },
+                                {(row["target"], row["source_digest"]) for row in delivered},
                                 {
                                     (row["target"], row["source_digest"])
                                     for row in paired
