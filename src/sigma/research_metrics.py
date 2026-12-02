@@ -18,7 +18,7 @@ from typing import Any
 
 from sigma import session_observability as obs
 from sigma.context_optimization import OptimizationConfig, diagnostics as optimization_diagnostics
-from sigma.context_optimization import mixed, wire_context
+from sigma.context_optimization import mixed, pipeline, wire_context
 
 PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
 DIMENSIONS = (
@@ -431,6 +431,18 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
         context = wire_context.decode_context(input_value)
         if not isinstance(context, dict):
             return None
+        if pipeline.is_encoded(input_value):
+            # Shared dictionaries cross categories. Do not invent attribution or reuse.
+            units = [("wire_overhead_or_unknown", "", _wire_bytes(input_value) - 2)]
+            for field, category in (("instructions", "instructions"), ("text", "response_schema")):
+                if field in body:
+                    units.append((category, "", _wire_bytes(body[field])))
+            residual = expected_bytes - sum(size for _, _, size in units)
+            if residual < 0:
+                return None
+            if residual:
+                units.append(("wire_overhead_or_unknown", "", residual))
+            return units
         blocks: dict[str, str] = {}
         measured_context = context
         measured_text = input_value
