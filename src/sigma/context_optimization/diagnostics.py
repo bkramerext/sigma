@@ -1,7 +1,7 @@
-"""Passive compact-JSON savings projection from verified, received role wires.
+"""Passive savings projection from verified, received role wires.
 
-Byte counts are independently derived from the actual request and its canonical
-JSON representation. No provider call or token estimate is inferred from bytes.
+Bytes are independently derived. Local proxy counts remain explicitly separate
+from reported provider usage; no token estimate is inferred from bytes.
 """
 
 from __future__ import annotations
@@ -10,7 +10,8 @@ import hashlib
 import json
 from typing import Any
 
-from sigma.context_optimization import OptimizationConfig, compact_json
+from sigma.context_optimization import OptimizationConfig, wire_context
+from sigma.context_optimization.tokenization import PROXY_IDENTITY
 
 
 def _wire(body: dict[str, Any]) -> bytes:
@@ -45,8 +46,8 @@ def verified_measurement(
         else:
             return None
 
-        canonical = json.dumps(json.loads(actual), ensure_ascii=False)
-        compact_json.verify_equivalent(canonical, actual)
+        canonical = wire_context.canonical_text(actual)
+        wire_context.verify_context(canonical, actual, config)
         baseline_body = dict(body)
         baseline_body["input"] = (
             canonical if isinstance(value, str) else [{**value[0], "content": canonical}]
@@ -55,7 +56,9 @@ def verified_measurement(
         baseline_size = len(canonical.encode("utf-8"))
         final_size = len(actual.encode("utf-8"))
         meta = audit.get("context_optimization")
-        if config.compact_json:
+        if final_size > baseline_size or len(actual_wire) > len(baseline_wire):
+            return None
+        if config.enabled:
             if (
                 not isinstance(meta, dict)
                 or meta.get("version") != 1
@@ -80,18 +83,74 @@ def verified_measurement(
         else:
             return None
 
+        baseline_tokens = final_tokens = saved_tokens = None
+        json_tokens = toon_tokens = None
+        json_saved_bytes = toon_saved_bytes = None
+        tokenizer_status = "unavailable"
+        json_status = "disabled"
+        toon_status = "disabled"
+        if isinstance(meta, dict):
+            raw_json_status = meta.get("json_status", status if config.compact_json else "disabled")
+            if raw_json_status in ("applied", "unchanged", "fallback", "disabled"):
+                json_status = raw_json_status
+            raw_toon_status = meta.get("toon_status", "disabled")
+            if raw_toon_status in (
+                "disabled", "toon_applied", "toon_unavailable", "toon_version_mismatch",
+                "toon_initialization_failed", "toon_fallback", "toon_roundtrip_failed",
+                "toon_verification_failed", "toon_block_integrity_rejected",
+                "toon_token_count_unavailable", "toon_no_eligible_savings",
+                "toon_no_net_savings", "toon_ineligible", "toon_noncanonical_control",
+                "toon_numeric_precision",
+            ):
+                toon_status = raw_toon_status
+            intermediate = meta.get(
+                "json_intermediate_bytes", final_size if not config.toon else None
+            )
+            if (
+                type(intermediate) is int
+                and final_size <= intermediate <= baseline_size
+                and (config.compact_json or intermediate == baseline_size)
+                and (config.toon or intermediate == final_size)
+                and ((toon_status == "toon_applied") == wire_context.is_mixed(actual))
+            ):
+                json_saved_bytes = baseline_size - intermediate
+                toon_saved_bytes = intermediate - final_size
+            if meta.get("tokenizer") == PROXY_IDENTITY:
+                counts = (
+                    meta.get("baseline_tokens"),
+                    meta.get("json_intermediate_tokens"),
+                    meta.get("final_tokens"),
+                )
+                if all(type(value) is int and value >= 0 for value in counts):
+                    before, between, after = counts
+                    if (
+                        meta.get("saved_tokens") == before - after
+                        and (config.compact_json or before == between)
+                        and (config.toon or between == after)
+                        and (actual != canonical or before == after)
+                    ):
+                        baseline_tokens, final_tokens = before, after
+                        saved_tokens = before - after
+                        json_tokens, toon_tokens = before - between, between - after
+                        tokenizer_status = "local_o200k_base_proxy"
         return {
             "status": status,
+            "json_status": json_status,
+            "toon_status": toon_status,
+            "json_stage_saved_bytes": json_saved_bytes,
+            "toon_stage_saved_bytes": toon_saved_bytes,
             "baseline_context_bytes": baseline_size,
             "final_context_bytes": final_size,
             "saved_context_bytes": baseline_size - final_size,
             "baseline_request_bytes": len(baseline_wire),
             "final_request_bytes": len(actual_wire),
             "saved_request_bytes": len(baseline_wire) - len(actual_wire),
-            "baseline_tokens": None,
-            "final_tokens": None,
-            "saved_tokens": None,
-            "tokenizer_status": "unavailable",
+            "baseline_tokens": baseline_tokens,
+            "final_tokens": final_tokens,
+            "saved_tokens": saved_tokens,
+            "json_stage_saved_tokens": json_tokens,
+            "toon_stage_saved_tokens": toon_tokens,
+            "tokenizer_status": tokenizer_status,
         }
     except (KeyError, TypeError, ValueError, RecursionError, UnicodeError):
         return None
@@ -107,6 +166,10 @@ def summarize(
     ]
     baseline = sum(item["baseline_context_bytes"] for item in measured)
     final = sum(item["final_context_bytes"] for item in measured)
+    token_rows = [item for item in measured if item["saved_tokens"] is not None]
+    stage_rows = [item for item in measured if item["json_stage_saved_bytes"] is not None]
+    token_baseline = sum(item["baseline_tokens"] for item in token_rows)
+    token_final = sum(item["final_tokens"] for item in token_rows)
     return {
         "version": 1,
         "config": config.snapshot(),
@@ -124,6 +187,26 @@ def summarize(
         ),
         "applied_attempts": sum(item["status"] == "applied" for item in measured),
         "fallback_attempts": sum(item["status"] == "fallback" for item in measured),
-        "saved_tokens": None,
-        "tokenizer_status": "unavailable",
+        "stage_measured_attempts": len(stage_rows),
+        "json_stage_saved_bytes": (
+            sum(item["json_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
+        ),
+        "toon_stage_saved_bytes": (
+            sum(item["toon_stage_saved_bytes"] for item in stage_rows) if stage_rows else None
+        ),
+        "toon_applied_attempts": sum(item["toon_status"] == "toon_applied" for item in measured),
+        "token_measured_attempts": len(token_rows),
+        "estimated_baseline_context_tokens": token_baseline if token_rows else None,
+        "estimated_final_context_tokens": token_final if token_rows else None,
+        "saved_tokens": token_baseline - token_final if token_rows else None,
+        "saved_tokens_percent": (
+            (token_baseline - token_final) * 100 / token_baseline if token_baseline else None
+        ),
+        "json_stage_saved_tokens": (
+            sum(item["json_stage_saved_tokens"] for item in token_rows) if token_rows else None
+        ),
+        "toon_stage_saved_tokens": (
+            sum(item["toon_stage_saved_tokens"] for item in token_rows) if token_rows else None
+        ),
+        "tokenizer_status": "local_o200k_base_proxy" if token_rows else "unavailable",
     }

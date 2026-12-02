@@ -14,6 +14,12 @@ from sigma.projects import ProjectError
 
 
 class ContextOptimizationIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        # Test integrity independently of optional installed tokenizers.
+        counter = patch("sigma.context_optimization.wire_context.counter_for_model", return_value=None)
+        counter.start()
+        self.addCleanup(counter.stop)
+
     def test_compact_json_preserves_role_request_and_audit(self):
         context = {
             "problem": "Investigate λ; preserve  x  exactly.",

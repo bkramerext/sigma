@@ -143,3 +143,24 @@ now allows uniform top-level records with arbitrary valid nested JSON values.
 The official encoder selects its native nested or tabular representation. This
 is eligibility expansion, not evidence of token savings; strict domain,
 round-trip, exact numeric and full-prompt net-benefit gates remain unchanged.
+
+## Experimental live screening integration
+
+Version 2 freezes both independent flags (legacy version 1 remains supported).
+The Model settings checkbox controls a named optimizer, not a live global switch.
+`wire_context.prepare_input` applies the requested representation; the role engine
+independently verifies its source equivalence before reservation and again when
+recovering exactly the reserved bytes. Mixed v2 carries the original field order,
+allowing exact reconstruction of the canonical input string. Native source,
+obligation, peer-lineage, Supervisor and metrics readers now decode that same
+representation. TOON blocks are charged to their actual context category but
+per-record reuse is unknown, not estimated from decoded JSON sizes. Private
+exports decode mixed text before redaction and omit unavailable/unsafe encodings.
+
+Optional local counting uses tiktoken 0.14.0 with an explicitly labelled o200k_base
+proxy for the currently unmapped GPT-6 IDs. Missing packages or vocabulary mean
+unknown token estimates, never a byte-to-token conversion. The confirmed-receipt
+projection includes per-stage bytes, signed proxy token deltas and coverage. This
+is still experimental until the official codec, native transport and export tests,
+matched corpus replay, and ordinary CI pass. Do not run manual live inference
+before the automated gates are cleared.

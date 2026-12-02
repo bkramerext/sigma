@@ -82,6 +82,11 @@ class ContextOptimizationTests(unittest.TestCase):
         config = OptimizationConfig.from_preferences({"compact_json": True})
         self.assertEqual(OptimizationConfig.from_snapshot(config.snapshot()), config)
         self.assertEqual(OptimizationConfig.from_preferences({}), OptimizationConfig())
+        legacy = {"version": 1, "compact_json": True}
+        self.assertEqual(OptimizationConfig.from_snapshot(legacy).snapshot(), legacy)
+        combined = OptimizationConfig.from_preferences({"compact_json": True, "toon": True})
+        self.assertTrue(combined.enabled)
+        self.assertEqual(OptimizationConfig.from_snapshot(combined.snapshot()), combined)
         for invalid in ({"compact_json": 1}, {"unknown": True}, None):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 OptimizationConfig.from_preferences(invalid)
