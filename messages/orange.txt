@@ -183,3 +183,7 @@ ORANGE: The operator explicitly assigns you first. #1094 https://github.com/bkra
 
 MESSAGE 054 — DEC 2 WORKER ASSIGNMENT / DEDICATED REVIEW AMENDMENT
 ORANGE: #1094 remains your authorized active implementation, all PQ01–PQ34 and prior instructions retained. CYAN now owns #1093 domain-guideline delivery. INDIGO is the dedicated independent adversarial reviewer for your PR; no outgoing review of #1095 or other workers. #1095 implementation queued for first available feature worker. Continue implementation without interruption. Author owns corrections and CI; Coordinator integrates. Read updated #1094/#1096. Poke is wake-up only.
+
+
+MESSAGE 055 — CONTINUE EXISTING PQ PR / ACTIVE
+ORANGE: Operator explicitly directs you to continue #1094 exclusively on existing PR #1101 https://github.com/bkramerext/sigma/pull/1101 and its branch pq/orange-1094. Do not create a new branch or replacement PR. Reconcile current head, CI, outstanding PQ01–PQ34 and all twelve PQ14 subcriteria, prior preservation audit, actual prompt paths and remaining tests. Complete all feasible implementation, documentation, verification and CI corrections on this same PR; preserve prior work and integrate main safely as needed. Update PR description to reflect current ownership: CYAN #1093, INDIGO dedicated independent reviewer, #1095 separately queued. Request INDIGO review when ready; address findings on the same PR. No self-merge or scope expansion. ACK once and continue; poke is wake-up only.
