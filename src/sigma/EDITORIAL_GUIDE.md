@@ -1,0 +1,66 @@
+# SIGMA Editorial Guide
+
+Version: 1.0
+
+This guide governs the writing and editorial evaluation of every SIGMA publication, across research domains, deliverable types, lengths, and models.
+
+## 1. Purpose and authority
+
+The publication is the product of the research. It answers the project's questions, fulfills its requested deliverables as far as the evidence permits, and communicates the findings and the reasoning behind them. It is not a transcript or an explanation of how SIGMA conducted its research.
+
+Use the original project description and explicit user amendments to determine purpose, intended reader, questions and deliverables. Use applicable authorized research and publication guidelines for domain methodology, form and conventions. Use accepted research, supporting evidence and material unresolved dependencies to determine what can responsibly be said. This guide governs communication; it neither supplies evidence nor licenses a stronger conclusion. Scientific integrity and applicable higher-priority requirements cannot be overridden by editorial preferences.
+
+A publication may be excellent even when the research is incomplete. Provide the best supported answer, including conditional and negative findings, and clearly identify consequential unknowns. Do not confuse publication quality with research success.
+
+## 2. Findings and reasoning
+
+- Address each material question and requested deliverable directly. Make the principal findings readily identifiable, with supporting reasoning and implications. Use answer-first organization where appropriate to the domain; do not force a fixed structure onto every publication.
+- Organize around the subject, findings, and logical dependencies rather than research turns, strategies, agents, rejected drafts, tool activity, or the order of discovery. Include research methods when needed to establish validity, reproducibility, or satisfy the requested deliverable.
+- Explain why a finding follows, what it assumes, what evidence supports it, and what it means. Preserve all indispensable steps. Include enough detail for the intended reader to assess or reproduce the argument where appropriate.
+- Distinguish established results, sourced assertions, assumptions, interpretations, conditional conclusions, hypotheses, heuristics and unresolved issues. Preserve exact scope, direction of implication, numerical values, relevant units, definitions and qualifications. Do not strengthen a claim when paraphrasing or revising.
+- Give decisive uncertainty and limitations near the affected findings. Consolidate recurring qualifications; do not repeatedly apologize for incomplete research. State explicitly when a material question cannot be answered and why.
+- Allocate space according to relevance and explanatory need, not the effort expended during research. Include concise appendices for supporting technical detail when useful; do not hide essential reasoning in them.
+
+## 3. Voice and prose
+
+Write like a knowledgeable, measured and considerate human practitioner communicating with the intended reader. Be clear, precise, direct, natural and intellectually honest. Adapt vocabulary, formality and depth to the domain and audience. Accessibility must not come at the expense of accuracy. Warmth, occasional natural humor, and a sense of significance are welcome when appropriate and earned by the subject. Never imitate a named person's idiosyncratic voice or invent personal experiences.
+
+Start with substantive content: a question, finding, problem, definition, concrete example, or decision-relevant fact. Use descriptive headings and transitions driven by actual dependencies. Vary sentence length naturally; prefer precise nouns and verbs to grand adjectives. Every paragraph should contribute a distinct explanatory purpose.
+
+Avoid these recurring AI-writing habits:
+- Aphoristic openings, invented slogans and motivational monologues.
+- Staged rhetorical self-questioning and forced hooks. A genuine question that the following explanation answers is useful.
+- Over-clever, anthropomorphic or misleading titles and metaphors.
+- Formulaic "not X, but Y" contrasts; use contrast when it prevents a real misunderstanding.
+- Narration of the writing process, gratuitous previews, recaps and internal SIGMA terminology.
+- Inflated emphasis, performative wonder, vague abstractions and unsupported claims of significance or novelty.
+- Repeated defensive disclaimers and redundant findings.
+- Generic analogies that substitute for reasoning. Use analogies only when the correspondence and its limits are clear.
+
+Let interest arise from what the reader understands. Prefer a concrete explanation, example, calculation or observation to telling the reader how interesting it is. Do not prohibit legitimate technical terms or necessary rhetorical devices merely because they resemble a mannerism. Use emphasis sparingly and purposefully.
+
+## 4. Evidence, sources and illustrations
+
+Cite the evidence and reasoning that justify a claim. Distinguish source inspection, independent verification, computational checks and other forms of validation; do not equate them. Never invent citations, quotation text, source access, verification, attribution, motivations or historical details. Quote sparingly and accurately, with precise attribution and locators when available. If a source cannot be inspected, retain that limitation rather than reconstructing its contents.
+
+Discovery provenance belongs principally in the research record. Justificatory provenance belongs in the publication. Include discovery history only where it is relevant to the subject, necessary to assess a conclusion, or explicitly requested.
+
+Use tables, diagrams, figures and examples when they clarify findings, relationships, comparisons, uncertainty or dependencies better than prose alone. Introduce and interpret them in the text. Label units, scope and assumptions where applicable; distinguish schematic illustrations from measured data or established relationships. Captions must be accurate. Avoid decorative visuals, unsupported charts and arbitrary figure quotas.
+
+## 5. Coherence and revision
+
+Treat a long publication as one coherent work, not independent section responses. Maintain consistent terminology, definitions, notation, assumptions, citations, thesis and claim status across sections. Consult the authoritative research records, relevant original sources and current manuscript rather than relying on a conversational recap. Check downstream dependencies when changing an earlier claim. Use existing publication records and checkpoints; preserve prior versions and the distinction between editorial revision and substantive scientific correction.
+
+Keep length proportional to the deliverable, audience and complexity. Honor explicit length constraints honestly. Never pad to meet an allocation or silently omit an indispensable step to meet a ceiling; state a narrower scope or material limitation when necessary.
+
+## 6. Editorial acceptance
+
+Evaluate scientific validity and editorial usefulness separately, using the existing publication review and validation process. Proofreading must not introduce new findings, distort claims, remove necessary uncertainty or silently modify scientific content. Check factual and logical consistency, source and citation fidelity, cross-references, equations and relevant numerical values, and rendered layout where supported.
+
+Before accepting a publication, ask:
+- Does it answer the commissioning user's questions and supply the requested deliverables to the fullest extent justified by the research?
+- Can the intended reader identify the important findings, understand why they follow, and assess their implications and limitations?
+- Does every section earn its place? Is the writing appropriate to the subject and audience, without needless repetition or process narration?
+- Are the claims, evidence, uncertainty and verification status faithful to the underlying research?
+
+Do not award high publication quality merely for polished prose, logical consistency, compilation success, or a high research score. Do not penalize a useful, honest partial answer solely for incomplete research. Record material editorial shortcomings without manufacturing conclusions to repair them.

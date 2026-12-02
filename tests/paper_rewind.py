@@ -224,6 +224,101 @@ class SavedPaperRewindTests(TestCase):
         )
         self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
 
+    def test_legacy_rewind_new_authorship_freezes_guide_without_rewriting_source(self) -> None:
+        original = papers.get_paper(self.path, self.paper_id, include_tex=False)
+        legacy = {
+            key: value for key, value in original["snapshot"].items() if key != "editorial_guide"
+        }
+        legacy_digest = hashlib.sha256(papers._json(legacy)).hexdigest()
+        legacy_id = uuid4().hex
+        record = {
+            "schema_version": 1,
+            "paper_id": legacy_id,
+            "project_id": self.view.project.id,
+            "created_at": papers._now(),
+            "snapshot_sha256": legacy_digest,
+            "snapshot": legacy,
+            "draft": original["draft"],
+            "validation_warnings": [],
+            "generation": original["generation"],
+        }
+        papers._save(self.path, record, self.pdf)
+        for stage in ("started", "writing", "validation", "typesetting"):
+            with papers.paper_run_scope(uuid4().hex):
+                result = asyncio.run(
+                    paper_rewind.create(
+                        self.path,
+                        legacy_id,
+                        self.view.project.id,
+                        hashlib.sha256(self.pdf).hexdigest(),
+                        stage,
+                        auth=self.binding,
+                        config=self.config,
+                        expected_snapshot_sha256=legacy_digest,
+                    )
+                )
+                work = papers._load_work(self.path)
+                assert work is not None
+                self.assertEqual(work["provider_calls"], 0)
+                self.assertEqual(result["snapshot_sha256"], work["snapshot_sha256"])
+                if stage in {"started", "writing"}:
+                    frozen = work["frozen_package"]
+                    self.assertEqual(
+                        frozen["editorial_guide_source_snapshot_sha256"], legacy_digest
+                    )
+                    self.assertEqual(
+                        frozen["editorial_guide"], original["snapshot"]["editorial_guide"]
+                    )
+                    self.assertNotEqual(work["snapshot_sha256"], legacy_digest)
+                else:
+                    self.assertEqual(work["frozen_package"], legacy)
+                    self.assertEqual(work["snapshot_sha256"], legacy_digest)
+        self.assertEqual(papers.get_paper(self.path, legacy_id)["snapshot"], legacy)
+        self.assertEqual(papers.get_pdf(self.path, legacy_id), self.pdf)
+
+        # Round-trip the actual archived paper through the supported bundle import.
+        from sigma.project_bundle import import_independent_bundle, restore, snapshot
+
+        destination = Path(self.path).parent / "restored.sigma"
+        restore(snapshot(Path(self.path)), destination)
+        restored = papers.get_paper(str(destination), self.paper_id, include_tex=False)
+        self.assertEqual(restored["snapshot"], original["snapshot"])
+        self.assertEqual(restored["snapshot_sha256"], original["snapshot_sha256"])
+        self.assertEqual(papers.get_pdf(str(destination), self.paper_id), self.pdf)
+        self.assertEqual(papers.get_paper(str(destination), legacy_id)["snapshot"], legacy)
+
+        imported = destination.parent / "independent.json"
+        import_independent_bundle(snapshot(Path(self.path)), imported)
+        imported_paper = papers.get_paper(str(imported), self.paper_id, include_tex=False)
+        self.assertNotEqual(imported_paper["project_id"], self.view.project.id)
+        self.assertEqual(
+            imported_paper["snapshot"]["editorial_guide"],
+            original["snapshot"]["editorial_guide"],
+        )
+        self.assertEqual(papers.get_pdf(str(imported), self.paper_id), self.pdf)
+        # The derived rewind snapshots are also present in the copied archive.
+        from sigma.project_bundle import list_files
+
+        archive_names = [
+            name for name in list_files(imported) if name.startswith("artifacts/papers/snapshots/")
+        ]
+        imported_packages = [
+            papers._load_frozen_snapshot(
+                str(imported),
+                Path(name).name.removesuffix(".json.zlib"),
+                imported_paper["project_id"],
+            )
+            for name in archive_names
+        ]
+        derived = [
+            package
+            for package in imported_packages
+            if "editorial_guide_source_snapshot_sha256" in package
+        ]
+        self.assertTrue(derived)
+        for package in derived:
+            self.assertEqual(package["editorial_guide"], original["snapshot"]["editorial_guide"])
+
     def test_validation_restart_rechecks_draft_without_ai_dispatch(self) -> None:
         with papers.paper_run_scope(uuid4().hex):
             result = self._new("validation")

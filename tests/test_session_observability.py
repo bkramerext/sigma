@@ -26,6 +26,9 @@ def run() -> dict[str, Any]:
     _test_auxiliary_inventory()
     _test_economics()
     _test_independent_rq()
+    _test_advancement_checkpoints()
+    _test_advancement_attention_and_slots()
+    _test_advancement_conflicting_coverage()
     _test_stage0_packets()
     assert (
         obs.observed_reasoning(
@@ -1830,7 +1833,9 @@ def _assert_partial_measurement(
     )
 
 
-def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None:
+def _assert_private_metrics_round_trip(
+    path: Any, saved: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Capture actual saved production metrics through the private diagnostic archive."""
     from pathlib import Path
 
@@ -1844,6 +1849,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         json.loads(raw_record),
         expand_audit=research_sessions._expand_role_input_audit,
         estimate_cost=research_sessions._estimate_cost,
+        identity_state=members.get("research-sessions/obligation-ids.json"),
     )
     captured = project_diagnostic_bundle.capture(
         source, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
@@ -1864,8 +1870,11 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     # Every metric family survives compression/import, including nulls,
     # definitions, per-attempt settings, context estimates and provenance.
     assert set(projected) <= set(economics)
-    assert {key: economics[key] for key in projected} == projected
+    assert {key: economics[key] for key in projected} == projected, [
+        key for key in projected if economics.get(key) != projected[key]
+    ]
     assert "project_obligation_rates" in economics
+    assert economics["advancement_checkpoint"]["status"] == "recorded"
     assert economics["advisory"]["automatic_stop"] is False
     assert economics["definitions"] == projected["definitions"]
     assert all(
@@ -1930,7 +1939,8 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         variant_settings={"fixture": "private_archive"},
         reviewed_output_sha256=rq.freeze(output),
     )
-    assert rq.decode_observation(rq.encode_observation(observation)) == observation
+    imported_observation = rq.decode_observation(rq.encode_observation(observation))
+    assert imported_observation == observation
     evaluation = observation["evaluation"]
     assert rq.decode_evaluation(rq.encode_evaluation(evaluation)) == evaluation
     assert observation["output"]["reported_total_tokens"] == output["reported_total_tokens"]
@@ -1959,6 +1969,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     assert members == original
     assert project_bundle._files(source, include_private=False) == original
     print("PASS all private measurement families round-trip, bounds and passive import")
+    return economics["advancement_checkpoint"], imported_observation
 
 
 async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
@@ -1986,6 +1997,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         )
     calls: list[tuple[int, str]] = []
     partial_receipts: list[tuple[int, str, str]] = []
+    captured_checkpoints: list[dict[str, Any]] = []
     source = "A saved spectral boundary is a conditional mathematical claim."
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1994,6 +2006,8 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"]
         calls.append((cycle, role))
+        if cycle == 2 and role == "research_investigator" and not captured_checkpoints:
+            captured_checkpoints.append(research_sessions._read(str(path), started["id"]))
         if role == "research_investigator":
             output = investigation(cycle)
             if passage and cycle == 2:
@@ -2028,6 +2042,9 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     record = research_sessions._read(str(path), started["id"])
     if not passage:
         assert isinstance(record["hard_budget_ledger"], dict), "Hard budget was not initialized"
+        # This arm deliberately stops after its first partially metered call.
+        # Capture its real pre-dispatch checkpoint rather than waiting for cycle 2.
+        captured_checkpoints.append(deepcopy(record))
     if passage:
         assert record["research_context_version"] == 3
         record["optional_external_evidence"] = [
@@ -2060,7 +2077,36 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         assert links[0]["inspection_status"] == "unknown"
     else:
         _assert_partial_measurement(partial_receipts, saved, economics)
-    _assert_private_metrics_round_trip(path, saved)
+    imported_checkpoint, imported_observation = _assert_private_metrics_round_trip(path, saved)
+    from sigma import research_advancement
+
+    assert len(captured_checkpoints) == 1
+    projections = [
+        research_metrics.from_saved_record(
+            checkpoint,
+            expand_audit=research_sessions._expand_role_input_audit,
+            estimate_cost=research_sessions._estimate_cost,
+        )["advancement_checkpoint"]
+        for checkpoint in (captured_checkpoints[0], saved)
+    ]
+    delta = research_advancement.compare(*projections)
+    assert delta["new_findings"] == (1 if passage else 0)
+    assert delta["independent_advancement"] is None
+    assert (
+        imported_checkpoint["reviewed_output_sha256"]
+        == imported_observation["reviewed_output_sha256"]
+    )
+    reviewed_delta = research_advancement.compare(
+        projections[0], imported_checkpoint, independent_observation=imported_observation
+    )
+    assert reviewed_delta["new_findings"] == delta["new_findings"]
+    assert reviewed_delta["independent_advancement"]["assessed"] == (1 if passage else 0)
+    assert reviewed_delta["independent_advancement"]["material_supported_contributions"] == 0
+    if not passage:
+        usage = delta["added_attempt_usage"]
+        assert usage["input_tokens"]["known_subtotal"] == 17
+        assert usage["output_tokens"]["total"] is None
+        assert usage["api_rate_equivalent_usd"]["total"] is None
     print(
         "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
     )
@@ -2094,6 +2140,401 @@ def _run_production_measurement(*, passage: bool) -> None:
                     root / "projects" / "measure.sigma", passage=passage
                 )
             )
+
+
+def _test_advancement_checkpoints() -> None:
+    """A later checkpoint is neither a higher RQ self-score nor proof."""
+    from sigma import research_advancement, rq_benchmarks
+
+    desired = "Establish a bound.\nFind a counterexample."
+    record: dict[str, Any] = {
+        "id": "session",
+        "project_id": "project",
+        "problem": "Check a finite claim.",
+        "desired_outcomes": desired,
+        "updated_at": _at(10).isoformat(),
+        "status": "paused",
+        "artifacts": [],
+        "steps": [],
+        "calls_used": 0,
+        "output_token_limit": 2048,
+    }
+
+    def artifact(identifier: str, sequence: int, claim: str) -> dict[str, Any]:
+        return {
+            "id": identifier,
+            "project_id": "project",
+            "session_id": "session",
+            "strategy_id": "strategy",
+            "sequence": sequence,
+            "strategy_cycle": sequence,
+            "created_at": _at(sequence).isoformat(),
+            "claim_or_question": claim,
+            "skeptic_output": {
+                "scientific_evidence_review": {
+                    "objective_requirements": ["Establish a bound."],
+                    "rationale": "A recorded assessment, not an independently supported claim.",
+                    "sufficiency": "insufficient",
+                    "basis_artifact_ids": [],
+                    "basis_step_numbers": [],
+                }
+            },
+        }
+
+    first = artifact("a", 1, "Bound proposed.")
+    record["artifacts"] = [first]
+    later = deepcopy(record)
+    later["updated_at"] = _at(20).isoformat()
+    repeated = artifact("b", 2, "Bound proposed.")
+    negative = artifact("c", 3, "A counterexample was reported.")
+    negative["coordinator_decision"] = "stop_decisive_counterexample"
+    later["artifacts"].extend([repeated, negative])
+    later["steps"].append(
+        {
+            "id": "attempt",
+            "role": "skeptic",
+            "strategy_id": "strategy",
+            "cycle": 3,
+            "status": "completed",
+            "attempt_status": "settled",
+            "token_usage_status": "unknown",
+        }
+    )
+    later["calls_used"] = 1
+
+    def projection(saved: dict[str, Any]) -> dict[str, Any]:
+        return research_metrics.from_saved_record(
+            saved,
+            expand_audit=lambda _audit: None,
+            estimate_cost=lambda _model, _usage: None,
+        )
+
+    a, b = projection(record), projection(later)
+    x, y = a["advancement_checkpoint"], b["advancement_checkpoint"]
+    assert x["status"] == y["status"] == "recorded"
+    assert x["execution_settings"]["output_limit_tokens"] == 2048
+    from sigma.project_diagnostic_bundle import _clean_economics
+
+    assert _clean_economics(a) == a
+    assert x["objective_coverage"]["requirements"]
+    assert sum(row["assessment_reported"] for row in x["objective_coverage"]["requirements"]) == 1
+    result = research_advancement.compare(x, y)
+    assert result["new_findings"] == 2
+    assert result["recorded_change_kinds"]["repetition"] == 1
+    assert result["negative_results_reported"] == 1
+    assert result["new_requirements_assessed"] == 0
+    assert result["added_attempt_usage"]["input_tokens"]["total"] is None
+    assert result["independent_advancement"] is None
+
+    reviewed = {**later, "outcome": {"metrics": {"economics": b}}}
+    output = rq_benchmarks.replay_output(reviewed)
+    assessment = {
+        "finding_id": "c",
+        "reviewer_kind": "human",
+        "reviewer_id": "synthetic-reviewer",
+        "kind": "correction",
+        "rigor": "supported",
+        "importance": "material",
+        "alignment": "objective",
+        "rationale": "Synthetic fixture attestation, not empirical RQ evidence.",
+        "evidence_ids": ["c"],
+    }
+    observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        reviewed,
+        [assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(output),
+    )
+    delta = research_advancement.compare(x, y, independent_observation=observation)
+    assert delta["independent_advancement"]["assessed"] == 1
+    assert delta["independent_advancement"]["unassessed"] == 1
+    assert delta["independent_advancement"]["supported_material_negative_results"] == 1
+    assert delta["independent_advancement"]["contributions_per_100k_tokens"] is None
+    administrative = {**assessment, "finding_id": "b", "kind": "administrative"}
+    fully_reviewed = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        reviewed,
+        [assessment, administrative],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(output),
+    )
+    independent = research_advancement.compare(x, y, independent_observation=fully_reviewed)[
+        "independent_advancement"
+    ]
+    assert independent["reviewed_change_kinds"] == {"administrative": 1, "correction": 1}
+    assert independent["material_supported_contributions"] == 1
+    assert independent["unassessed"] == 0
+    revised = deepcopy(later)
+    revised["artifacts"][0]["claim_or_question"] = "Corrected bound."
+    revised["artifacts"][0]["coordinator_decision"] = "stop_decisive_counterexample"
+    revised_economics = projection(revised)
+    revised_result = {**revised, "outcome": {"metrics": {"economics": revised_economics}}}
+    revised_output = rq_benchmarks.replay_output(revised_result)
+    revision_review = {
+        **assessment,
+        "finding_id": "a",
+        "earlier_content_sha256": rq_benchmarks.freeze(first),
+        "later_content_sha256": rq_benchmarks.freeze(revised["artifacts"][0]),
+    }
+    revised_observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        revised_result,
+        [revision_review, assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(revised_output),
+    )
+    result_with_revision = research_advancement.compare(
+        x, revised_economics["advancement_checkpoint"], independent_observation=revised_observation
+    )
+    assert result_with_revision["substantive_revisions_recorded"] == 1
+    assert result_with_revision["independent_advancement"]["revised_findings_assessed"] == 1
+    assert result_with_revision["independent_advancement"]["material_supported_contributions"] == 2
+    assert result_with_revision["negative_results_reported"] == 1
+    assert result_with_revision["revised_negative_results_reported"] == 1
+    assert result_with_revision["revised_findings_newly_reporting_negative_result"] == 1
+    assert (
+        result_with_revision["independent_advancement"]["supported_material_new_id_negatives"] == 1
+    )
+    assert (
+        result_with_revision["independent_advancement"]["supported_material_revised_id_negatives"]
+        == 1
+    )
+    metadata_only = deepcopy(later)
+    metadata_only["artifacts"][0]["note"] = "Administrative metadata only."
+    metadata_economics = projection(metadata_only)
+    metadata_result = {**metadata_only, "outcome": {"metrics": {"economics": metadata_economics}}}
+    metadata_output = rq_benchmarks.replay_output(metadata_result)
+    metadata_review = {
+        **revision_review,
+        "later_content_sha256": rq_benchmarks.freeze(metadata_only["artifacts"][0]),
+    }
+    metadata_observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        metadata_result,
+        [metadata_review, assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(metadata_output),
+    )
+    metadata = research_advancement.compare(
+        x,
+        metadata_economics["advancement_checkpoint"],
+        independent_observation=metadata_observation,
+    )
+    assert metadata["earlier_finding_records_revised"] == 1
+    assert metadata["substantive_revisions_recorded"] == 0
+    assert metadata["independent_advancement"]["revised_findings_assessed"] == 0
+    assert metadata["independent_advancement"]["material_supported_contributions"] == 1
+    assert metadata["revised_negative_results_reported"] == 0
+    assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
+    invalid = deepcopy(y)
+    invalid["objective_sha256"] = "foreign"
+    try:
+        research_advancement.compare(x, invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Foreign objective was accepted")
+
+
+def _test_advancement_attention_and_slots() -> None:
+    """Use the actual ledger and finite slot rules; an omitted pointer is not closure."""
+    from sigma import research_adaptive_schedule, research_advancement, research_sessions
+
+    earlier: dict[str, Any] = {
+        "id": "session",
+        "project_id": "project",
+        "strategy_id": "strategy",
+        "problem": "Check a finite claim.",
+        "desired_outcomes": "Establish a bound.",
+        "updated_at": _at(10).isoformat(),
+        "status": "paused",
+        "scheduler_version": 2,
+        "adaptive_schedule_version": research_adaptive_schedule.VERSION,
+        "cycle_limit": 2,
+        "strategy_ids": ["strategy"],
+        "strategy_runs": [{"strategy_id": "strategy", "cycle": 1, "status": "paused"}],
+        "artifacts": [
+            {
+                "id": "artifact",
+                "project_id": "project",
+                "session_id": "session",
+                "strategy_id": "strategy",
+                "strategy_cycle": 1,
+                "sequence": 1,
+                "created_at": _at(1).isoformat(),
+                "open_obligations": ["Check the premise.", "Establish the bound."],
+            }
+        ],
+        "steps": [
+            {
+                "id": role,
+                "strategy_id": "strategy",
+                "cycle": 1,
+                "role": role,
+                "status": "completed",
+                "attempt_status": "settled",
+                "token_usage_status": "reported",
+                "token_usage": {"input_tokens": 5, "output_tokens": 3},
+                "model": "synthetic-model",
+            }
+            for role in ("investigator", "skeptic")
+        ],
+        "calls_used": 2,
+    }
+    ledger = research_sessions.obligation_ledger_view(
+        earlier["artifacts"], accepted_steps=earlier["steps"]
+    )
+    ids = {row["text"]: row["obligation_id"] for row in ledger["obligations"]}
+    prerequisite = ids["Check the premise."]
+    dependent = ids["Establish the bound."]
+    earlier["artifacts"][0]["obligation_dispositions"] = [
+        {
+            "obligation_id": dependent,
+            "status": "blocked",
+            "depends_on": [prerequisite],
+            "dependency_rationale": "The bound requires checking the premise.",
+        }
+    ]
+    context = {
+        "obligation_ledger_omitted_ids": [prerequisite, "unmapped"],
+        "obligation_ledger_omitted_count": 3,
+    }
+    body = {"input": json.dumps(context)}
+    serialized = research_metrics._json(body).encode()
+    expanded = {
+        **earlier["steps"][1],
+        "_observed_audit_integrity": True,
+        "provider_input_audit": {
+            "version": 1,
+            "encoding": "zlib+base64-json",
+            "kind": "exact_provider_request_body",
+            "status": "provider_response_received",
+            "request_body_bytes": len(serialized),
+            "request_body_sha256": hashlib.sha256(serialized).hexdigest(),
+            "request_body": body,
+        },
+    }
+    audit = research_advancement._attention_audit(earlier, [expanded], identity_state=None)
+    assert audit["current_open_prerequisites"] == 1, audit
+    assert audit["eligible_saved_role_attempts"] == 2
+    assert audit["wire_dispositions"] == {"absent": 1, "bounded": 1}
+    assert audit["role_attempts_without_omission_inventory"] == 1
+    assert audit["possible_current_prerequisite_omission_sha256"] == [
+        hashlib.sha256(prerequisite.encode()).hexdigest()
+    ]
+    assert audit["omitted_pointers_not_retained"] == 1
+    assert audit["unmapped_distinct_omitted_pointers"] == 1
+    corrupted = deepcopy(expanded)
+    corrupted["provider_input_audit"]["request_body_sha256"] = "f" * 64
+    invalid = research_advancement._attention_audit(earlier, [corrupted], identity_state=None)
+    assert invalid["exact_wires_with_omission_inventory"] == 0
+    assert invalid["wire_dispositions"] == {"absent": 1, "unverified_or_corrupt": 1}
+    assert not invalid["possible_current_prerequisite_omission_sha256"]
+
+    later = deepcopy(earlier)
+    later["updated_at"] = _at(20).isoformat()
+    later["status"] = "ended"
+    decision = {
+        "version": research_adaptive_schedule.VERSION,
+        "cycle": 1,
+        "state": "parked",
+        "basis_step_ids": ["investigator", "skeptic"],
+        "redistribution": False,
+    }
+    later["strategy_runs"][0].update(
+        status="ended", adaptive_schedule=decision, artifacts=["artifact"]
+    )
+    later["artifacts"][0]["adaptive_schedule"] = decision
+
+    def project(saved: dict[str, Any]) -> dict[str, Any]:
+        return research_metrics.from_saved_record(
+            saved,
+            expand_audit=lambda _audit: None,
+            estimate_cost=lambda _model, _usage: 0.001,
+        )["advancement_checkpoint"]
+
+    first, last = project(earlier), project(later)
+    delta = research_advancement.compare(first, last)
+    assert delta["new_findings"] == 0
+    assert delta["earlier_slots"]["skipped"] == 0
+    assert delta["later_slots"]["skipped"] == 2
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] == 0
+
+    revised = deepcopy(later)
+    revised["steps"][0]["token_usage"]["input_tokens"] = 8
+    delta = research_advancement.compare(first, project(revised))
+    assert delta["previous_attempts_changed_or_missing"] == 1
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] is None
+    new_attempt = deepcopy(later)
+    new_attempt["steps"].append(
+        {
+            **earlier["steps"][0],
+            "id": "failed-attempt",
+            "status": "failed",
+            "cycle": 2,
+            "token_usage": {"input_tokens": 11, "output_tokens": 2},
+        }
+    )
+    new_attempt["calls_used"] = 3
+    delta = research_advancement.compare(first, project(new_attempt))
+    assert delta["new_findings"] == 0
+    assert delta["added_attempt_usage"]["input_tokens"]["total"] == 11
+    assert delta["added_attempt_usage"]["output_tokens"]["total"] == 2
+    assert delta["added_attempt_usage"]["api_rate_equivalent_usd"]["total"] == 0.001
+
+
+def _test_advancement_conflicting_coverage() -> None:
+    from sigma import research_advancement, research_continuity
+
+    record = {"id": "session", "desired_outcomes": "Establish a bound."}
+    favorable = {
+        "id": "a",
+        "strategy_id": "strategy",
+        "skeptic_output": {
+            "scientific_evidence_review": {
+                "objective_requirements": ["Establish a bound."],
+                "sufficiency": "sufficient_for_scoped_claim",
+                "rationale": "Scoped report with recorded support.",
+            }
+        },
+    }
+    adverse = deepcopy(favorable)
+    adverse["id"] = "b"
+    adverse["skeptic_output"]["scientific_evidence_review"]["sufficiency"] = "insufficient"
+    entries = [
+        (record, artifact, {"artifact_id": artifact["id"], "session_id": "session"})
+        for artifact in (favorable, adverse)
+    ]
+    # Isolate the native wire-audit result; its production receipt path is
+    # separately exercised by the integrated source-citation fixture.
+    coverage = [
+        {
+            "reports_omitted": 0,
+            "reports": [
+                {
+                    "source": {"artifact_id": "a"},
+                    "basis_state": "basis_supplied_not_independently_inspected",
+                    "basis_current_applicability": "unassessed",
+                }
+            ],
+        }
+    ]
+    with patch.object(research_continuity, "desired_outcome_coverage", return_value=coverage):
+        first = research_advancement._objective_coverage(record, entries[:1], [])
+        last = research_advancement._objective_coverage(record, entries, [])
+    assert first["requirements"][0]["sufficient_basis_reported"] is True
+    assert last["requirements"][0]["historical_sufficiency_reported"] is True
+    assert last["requirements"][0]["sufficient_basis_reported"] is False
+    assert last["requirements"][0]["latest_assessment_states"] == ["insufficient_or_unassessed"]
 
 
 if __name__ == "__main__":
