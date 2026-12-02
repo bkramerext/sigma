@@ -4,6 +4,7 @@ import { RequestToastStore } from './request-toast-store.js';
 import { providerInterruptionCopy } from './provider-usage-guidance';
 
 const toastStore = new RequestToastStore();
+const warningStore = new RequestToastStore({ preserveOverflow: true });
 
 
 const FETCH_UNREACHABLE_HINT = 'The request could not reach the server. In production, the SIGMA backend may not be running or may be unreachable. Check the backend service and its logs; a network interruption can also cause this error.';
@@ -20,6 +21,10 @@ function actionableRequestMessage(message: string): string {
 
 export function reportRequestFailure(message: string) {
   toastStore.add(actionableRequestMessage(message));
+}
+
+export function reportScientificExhaustion(identity: string, message: string) {
+  warningStore.add(message, identity);
 }
 
 function describeError(body: unknown): string | null {
@@ -92,12 +97,15 @@ export function installRequestErrorToasts() {
 
 export function RequestErrorToasts() {
   const failures = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot, toastStore.getSnapshot);
-  return <div className="request-toast-stack" aria-label="Request errors">
-    {failures.map(failure => <div className="request-toast-item" data-phase={failure.phase} key={failure.id}>
+  const warnings = useSyncExternalStore(warningStore.subscribe, warningStore.getSnapshot, warningStore.getSnapshot);
+  const notifications = [...failures.map(failure => ({ failure, warning: false })),
+    ...warnings.map(failure => ({ failure, warning: true }))];
+  return <div className="request-toast-stack" aria-label="Request errors and warnings">
+    {notifications.map(({ failure, warning }) => <div className="request-toast-item" data-phase={failure.phase} key={(warning ? 'warning:' : 'error:') + failure.id}>
       <div className="request-toast-item-inner">
-        <div className="request-toast" data-phase={failure.phase} role="alert">
-          <div className="request-toast-content"><strong>{providerInterruptionCopy(failure.message)?.title ?? 'Request Failed'}</strong><p>{providerInterruptionCopy(failure.message) ? `${providerInterruptionCopy(failure.message)?.description} ${providerInterruptionCopy(failure.message)?.next}` : failure.message}</p></div>
-          <button type="button" className="request-toast-dismiss" aria-label="Dismiss request error" data-tooltip="Dismiss request error" onClick={() => toastStore.dismiss(failure.id)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>
+        <div className="request-toast" data-kind={warning ? 'warning' : 'error'} data-phase={failure.phase} role="alert">
+          <div className="request-toast-content"><strong>{warning ? 'Scientific exhaustion' : providerInterruptionCopy(failure.message)?.title ?? 'Request Failed'}</strong><p>{!warning && providerInterruptionCopy(failure.message) ? `${providerInterruptionCopy(failure.message)?.description} ${providerInterruptionCopy(failure.message)?.next}` : failure.message}</p></div>
+          <button type="button" className="request-toast-dismiss" aria-label={warning ? 'Dismiss scientific exhaustion warning' : 'Dismiss request error'} data-tooltip={warning ? 'Dismiss scientific exhaustion warning' : 'Dismiss request error'} onClick={() => (warning ? warningStore : toastStore).dismiss(failure.id)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>
         </div>
       </div>
     </div>)}

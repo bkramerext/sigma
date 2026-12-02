@@ -645,6 +645,7 @@ def main():
                 active_warning_session = dict(
                     saved_view,
                     id=active_id,
+                    project_id=archived["project"]["id"],
                     session_number=saved_view["session_number"] + 1,
                     status="running",
                     supplied_evidence_compilation={"status": "retrieving"},
@@ -715,6 +716,76 @@ def main():
                 expect(active_warnings).to_contain_text("https://example.org/active-d")
                 expect(active_warnings).not_to_contain_text("https://example.org/active-a")
                 expect(warnings.locator(".session-source-warning")).to_have_count(1)
+                # Typed transitions arrive while a sibling remains active.
+                # No provider or scheduler is invoked by the browser.
+                def exhaustion(sequence, strategy_id, title, **changes):
+                    return {
+                        "sequence": sequence,
+                        "timestamp": stamp,
+                        "kind": "iteration.exhausted",
+                        "message": "Recorded scientific decision.",
+                        "scientific_exhaustion": {
+                            "strategy_id": strategy_id,
+                            "strategy_title": title,
+                            "completed_turns": 2,
+                            "configured_turn_limit": 8,
+                            "reason_code": "exhausted",
+                            "reason": (
+                                "No feasible next opportunity; saved research remains unverified."
+                            ),
+                            **changes,
+                        },
+                    }
+
+                scientific = page.locator('.request-toast[data-kind="warning"]')
+                history = active_row.locator(".session-scientific-exhaustion-history")
+                expect(scientific).to_have_count(0)
+                active_warning_session["events"].extend(
+                    [
+                        exhaustion(20, "alpha", "Alpha strategy"),
+                        exhaustion(21, "beta", "Beta strategy"),
+                        exhaustion(22, "ordinary", "Ordinary limit", completed_turns=8),
+                        exhaustion(23, "budget", "Budget stop", reason_code="budget_exhausted"),
+                        exhaustion(
+                            24, "objective", "Objective reported", reason_code="objective_reported"
+                        ),
+                        exhaustion(25, "unlimited", "Unlimited", configured_turn_limit=None),
+                        {
+                            **exhaustion(26, "parked", "Evidence parked"),
+                            "kind": "iteration.parked",
+                        },
+                    ]
+                )
+                expect(scientific).to_have_count(2, timeout=15000)
+                expect(history.locator("li")).to_have_count(2)
+                expect(history).to_contain_text("Alpha strategy · 2 of 8 completed turns")
+                expect(history).to_contain_text("Beta strategy · 2 of 8 completed turns")
+                alpha_toast = scientific.filter(has_text="Alpha strategy")
+                expect(alpha_toast).to_contain_text("Scientific exhaustion")
+                expect(alpha_toast).to_contain_text("No feasible next opportunity")
+                alpha_toast.get_by_role(
+                    "button", name="Dismiss scientific exhaustion warning"
+                ).click()
+                expect(alpha_toast).to_have_count(0, timeout=5000)
+                with page.expect_response(
+                    lambda response: f"/research-sessions/{active_id}?" in response.url,
+                    timeout=15000,
+                ):
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                expect(scientific).to_have_count(1)
+                expect(history.locator("li")).to_have_count(2)
+                active_warning_session["cycle_limit"] = 12
+                page.reload()
+                expect(history.locator("li")).to_have_count(2)
+                expect(history).to_contain_text("2 of 8 completed turns")
+                expect(scientific).to_have_count(0)
+                # A distinct later transition is a new notification.
+                active_warning_session["events"].append(
+                    exhaustion(27, "alpha", "Alpha strategy", completed_turns=4)
+                )
+                expect(scientific).to_have_count(1, timeout=15000)
+                expect(scientific).to_contain_text("4 of 8 completed turns")
+                expect(history.locator("li")).to_have_count(3)
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

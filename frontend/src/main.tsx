@@ -39,7 +39,8 @@ import './text-views.css';
 import './papers-pane.css';
 import './action-icons.css';
 import { AIProvider, ConnectionStatus, ManageUsage, PlanWelcome, beginProviderRequest, watchResearchProviderActivity, useAI } from './ai-connection';
-import { installRequestErrorToasts, reportRequestFailure, RequestErrorToasts } from './request-toast';
+import { installRequestErrorToasts, reportRequestFailure, reportScientificExhaustion, RequestErrorToasts } from './request-toast';
+import { ScientificExhaustionObserver, scientificExhaustionHistory } from './scientific-exhaustion';
 import { invitationWelcomePhrases } from './invitation-welcome-phrases';
 import AboutProvenanceVision, { AboutResearchArchitecture } from './about-provenance';
 import ProjectTypesDialog, { type ProjectTypeRecord } from './ProjectTypesDialog';
@@ -1679,6 +1680,18 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   const mockResearch = cloud?.mock_auth === true;
   const eligible = useMemo(() => strategies.filter(strategy => !strategy.removed_at && strategy.enabled), [strategies]);
   const [sessions, setSessions] = useState<ResearchSession[]>([]);
+  const exhaustionObserver = useRef(new ScientificExhaustionObserver());
+  useEffect(() => {
+    if (guest) return;
+    let storage: Storage | undefined;
+    try { storage = window.localStorage; } catch { /* Use the in-memory observer. */ }
+    for (const session of sessions) {
+      for (const warning of exhaustionObserver.current.observe(projectId, session, storage)) {
+        reportScientificExhaustion(JSON.stringify([projectId, session.id, warning.key]),
+          'Session ' + session.session_number + ' · ' + warning.detail);
+      }
+    }
+  }, [guest, projectId, sessions]);
   const [invalidSessionCount, setInvalidSessionCount] = useState(0);
   const [maxConcurrentSessions, setMaxConcurrentSessions] = useState(1);
   const [currentUnderstanding, setCurrentUnderstanding] = useState<CurrentUnderstanding | null>(null);
@@ -2593,6 +2606,12 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                   : (['paused', 'stopped', 'failed'].includes(item.status) || (item.provider_usage_limited && item.status === 'ended'))
                     && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>}
                 <SourceMaterialWarnings key={item.id} session={item} dismissed={dismissedNoticeKeys} onDismiss={dismissSessionNotice}/>
+                {(() => {
+                  const history = scientificExhaustionHistory(item);
+                  return history.length > 0 && <ul className="session-strategy-live-status session-scientific-exhaustion-history" aria-label="Recorded scientific exhaustion">
+                    {history.map(warning => <li key={warning.key}><strong>Scientific exhaustion:</strong> {warning.detail}</li>)}
+                  </ul>;
+                })()}
                 <small className="session-run-metadata" tabIndex={0} data-tooltip={getHoverText('sessionRunMetadata')}>{dateLabel(item.created_at)}{typeof item.elapsed_seconds === 'number' ? ` · Elapsed ${formatDuration(item.elapsed_seconds)}` : ''} · {formatRunAttribution({ kind: 'session', creator, model: item.model, thinking: item.reasoning_effort })}{pendingAction ? ` · ${statusLabel}` : (['ended', 'completed', 'failed'].includes(item.status)) ? ` · Outcome: ${outcomeDisplayLabel(item)}` : ''}</small>
                 <small className="session-progress-inline" tabIndex={0} data-tooltip={getHoverText('sessionProgress')}>{pendingAction === 'stop' || pendingAction === 'pause'
                   ? 'Stopping · findings remain available'

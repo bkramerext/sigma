@@ -19,11 +19,14 @@ export class RequestToastStore {
     clearTimer = globalThis.clearTimeout.bind(globalThis),
     prefersReducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
     maxVisible = 5,
+    preserveOverflow = false,
   } = {}) {
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
     this.prefersReducedMotion = prefersReducedMotion;
     this.maxVisible = maxVisible;
+    this.preserveOverflow = preserveOverflow;
+    this.queued = [];
     this.nextId = 0;
     this.failures = [];
     this.listeners = new Set();
@@ -35,7 +38,7 @@ export class RequestToastStore {
     this.getSnapshot = () => this.failures;
   }
 
-  add(message) {
+  add(message, identity) {
     const text = String(message ?? 'An unexpected request error occurred.');
     const shortened = text.length > MAX_REQUEST_TOAST_MESSAGE_LENGTH
       ? `${text.slice(0, MAX_REQUEST_TOAST_MESSAGE_LENGTH - 22).trimEnd()}… [message shortened]`
@@ -43,19 +46,32 @@ export class RequestToastStore {
     // One active notification per distinct error. Keep the original expiry
     // rather than extending it on every background poll or repeated callback.
     const key = failureKey(shortened);
-    const existing = this.failures.find(failure => failureKey(failure.message) === key);
+    const existing = [...this.failures, ...this.queued].find(failure => identity === undefined
+      ? failure.identity === undefined && failureKey(failure.message) === key
+      : failure.identity === identity);
     if (existing) return existing;
 
-    const failure = { id: ++this.nextId, message: shortened, phase: 'visible' };
+    const failure = { id: ++this.nextId, message: shortened, phase: 'visible', ...(identity === undefined ? {} : { identity }) };
+    if (this.preserveOverflow && this.failures.length >= this.maxVisible) {
+      // Warnings are distinct durable events; queue rather than evict.
+      // The display lifetime starts only once the warning is shown.
+      this.queued.push(failure);
+      return failure;
+    }
     const overflow = this.failures.slice(0, Math.max(0, this.failures.length + 1 - this.maxVisible));
     for (const old of overflow) this.clearTimers(old.id);
-    this.failures = [...this.failures.slice(overflow.length), failure];
-    this.notify();
+    this.failures = this.failures.slice(overflow.length);
+    this.show(failure);
+    return failure;
+  }
+
+  show(failure) {
+    this.failures = [...this.failures, failure];
     this.timers.set(failure.id, {
       expiry: this.setTimer(() => this.dismiss(failure.id), REQUEST_TOAST_LIFETIME_MS),
       exit: null,
     });
-    return failure;
+    this.notify();
   }
 
   dismiss(id) {
@@ -81,12 +97,15 @@ export class RequestToastStore {
     if (!this.failures.some(item => item.id === id)) return;
     this.clearTimers(id);
     this.failures = this.failures.filter(item => item.id !== id);
-    this.notify();
+    const next = this.queued.shift();
+    if (next) this.show(next);
+    else this.notify();
   }
 
   dispose() {
     for (const id of this.timers.keys()) this.clearTimers(id);
     this.failures = [];
+    this.queued = [];
     this.notify();
   }
 
