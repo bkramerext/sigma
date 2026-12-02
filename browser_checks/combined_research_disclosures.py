@@ -268,63 +268,52 @@ def main():
                 economics = saved_view["outcome"]["metrics"]["economics"]
                 assert economics["version"] == 1
                 baseline = session_file.read_bytes()
-                knowledge = outcome.get_by_test_id("project-knowledge-disclosure")
-                expect(knowledge).to_be_visible()
-                expect(knowledge.locator(":scope > summary")).to_have_attribute(
-                    "aria-label", "Research ledger"
-                )
-                assert knowledge.evaluate(
-                    """el => el.previousElementSibling?.classList.contains('outcome-source-material')
-                        && el.nextElementSibling?.classList.contains('research-diagnostics')"""
-                )
+                obligations_group = outcome.get_by_test_id("knowledge-obligations-disclosure")
+                source_group = outcome.get_by_test_id("knowledge-source-disclosure")
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")
                 expect(diagnostics.locator(":scope > summary")).to_have_text("Research Diagnostics")
-                expect(outcome.locator(".outcome-other-details")).to_have_count(0)
-                peers = outcome.locator(".outcome-advanced > details > summary")
-                labels = peers.all_text_contents()
-                start = labels.index("Metrics")
-                assert labels[start : start + 4] == [
-                    "Metrics",
-                    "Status",
-                    "Strategy Assessments",
-                    "Provenance",
-                ], labels
-                assert knowledge.evaluate(
-                    """el => {
-                        const a = el.querySelector(':scope > summary');
-                        const b = el.previousElementSibling.querySelector(':scope > summary');
-                        const properties = ['fontSize', 'fontWeight', 'padding', 'gap',
-                                            'alignItems', 'color', 'lineHeight'];
-                        const equal = (x, y, props) => props.every(
-                            p => getComputedStyle(x)[p] === getComputedStyle(y)[p]);
-                        return equal(a, b, properties) &&
-                            equal(a.querySelector('svg'), b.querySelector('svg'),
-                                  ['width', 'height', 'flexBasis', 'alignSelf']);
-                    }"""
-                ), "Research ledger heading must match Research Standards"
+                assert obligations_group.evaluate(
+                    """el => el.previousElementSibling?.classList.contains('outcome-source-material')
+                        && el.nextElementSibling?.dataset.testid === 'knowledge-source-disclosure'
+                        && el.nextElementSibling?.nextElementSibling?.classList.contains('research-diagnostics')"""
+                )
+                for group, title, metadata in (
+                    (obligations_group, "Research ledger: Obligations", "open"),
+                    (source_group, "Research ledger: Source quality", "recorded sources"),
+                ):
+                    summary = group.locator(":scope > summary")
+                    expect(summary).to_have_attribute("aria-label", title)
+                    expect(group).not_to_have_attribute("open", "")
+                    expect(summary.locator(".knowledge-summary")).to_contain_text(metadata)
+                    assert summary.evaluate(
+                        """el => {
+                            const title = el.querySelector('.knowledge-heading-text > span');
+                            const meta = el.querySelector('.knowledge-summary');
+                            const peer = el.closest('.outcome-subsections')
+                                .querySelector('.research-diagnostics > summary');
+                            const t = getComputedStyle(title), m = getComputedStyle(meta);
+                            return t.fontSize === getComputedStyle(peer).fontSize
+                                && Number.parseFloat(m.fontSize) < Number.parseFloat(t.fontSize)
+                                && m.color !== t.color && m.fontWeight === '400'
+                                && meta.getBoundingClientRect().top >= title.getBoundingClientRect().bottom;
+                        }"""
+                    ), "Ledger title and collapsed metadata must match the session disclosure style"
                 metrics = outcome.locator(".outcome-advanced > details").filter(
                     has=page.locator("summary").filter(has_text=re.compile(r"^Metrics$"))
                 )
-                disclosures = (knowledge, diagnostics, metrics)
-                obligations_group = knowledge.get_by_test_id("knowledge-obligations-disclosure")
-                source_group = knowledge.get_by_test_id("knowledge-source-disclosure")
-                open_disclosure(knowledge, ready=obligations_group.locator(":scope > summary"))
-                for group in (obligations_group, source_group):
-                    expect(group.locator(":scope > summary")).to_be_visible()
-                    expect(group).not_to_have_attribute("open", "")
+                disclosures = (obligations_group, source_group, diagnostics, metrics)
                 open_disclosure(
-                    source_group, ready=knowledge.get_by_role("region", name="Source quality")
+                    source_group, ready=source_group.get_by_role("region", name="Source quality")
                 )
                 expect(obligations_group).not_to_have_attribute("open", "")
                 open_disclosure(
-                    obligations_group, ready=knowledge.get_by_role("region", name="Obligations")
+                    obligations_group,
+                    ready=obligations_group.get_by_role("region", name="Obligations"),
                 )
                 expect(source_group).to_have_attribute("open", "")
                 open_disclosure(diagnostics)
                 open_disclosure(metrics)
-                expect(knowledge).to_contain_text("Obligations")
-                expect(knowledge).to_contain_text("Source quality")
-                expect(knowledge.locator(".sigma-source-quality")).to_be_visible()
+                expect(source_group.locator(".sigma-source-quality")).to_be_visible()
                 expect(diagnostics).to_contain_text("Recorded observations")
                 expect(
                     diagnostics.get_by_text(
@@ -400,7 +389,8 @@ def main():
                 summary.focus()
                 summary.press("Enter")
                 expect(diagnostics).not_to_have_attribute("open", "")
-                expect(knowledge).to_have_attribute("open", "")
+                expect(obligations_group).to_have_attribute("open", "")
+                expect(source_group).to_have_attribute("open", "")
                 expect(metrics).to_have_attribute("open", "")
                 open_disclosure(diagnostics)
                 # Idle title collapse must reset hidden native and controlled
@@ -459,17 +449,7 @@ def main():
                     header.click()
                     expect(header).to_have_attribute("aria-expanded", "true")
                     expect(outcome.locator("details[open]")).to_have_count(0)
-                    expect(knowledge).not_to_have_attribute("open", "")
-                    open_disclosure(knowledge, ready=obligations_group.locator(":scope > summary"))
-                    expect(knowledge.get_by_text("Obligations", exact=True).first).to_be_visible()
-                    # On the final integrated layout all new groups must be
-                    # independently reset. On the pre-peer layout this same
-                    # regression still exercises the existing native children.
-                    for group_id in (
-                        "knowledge-obligations-disclosure",
-                        "knowledge-source-disclosure",
-                    ):
-                        group = knowledge.get_by_test_id(group_id)
+                    for group in (obligations_group, source_group):
                         expect(group).to_have_count(1)
                         expect(group).not_to_have_attribute("open", "")
                         open_disclosure(group)

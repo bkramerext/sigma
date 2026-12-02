@@ -2566,11 +2566,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     <div id="sessions-pane-content" hidden={!expanded}>
     {invalidSessionCount > 0 && <p className="error" role="alert">{invalidSessionCount} session {invalidSessionCount === 1 ? 'record has' : 'records have'} an invalid or missing identifier and cannot be displayed. The data remains in the project export.</p>}
     {currentUnderstanding && <ResearchDisplayBoundary key={projectId} label="Current Understanding"><CurrentUnderstandingView state={currentUnderstanding} path={path} projectId={projectId} nextOrdinal={nextStrategyOrdinal} guest={guest} onInferred={onInferredStrategy} onEvidence={revealEvidence} onSession={revealSession}/></ResearchDisplayBoundary>}
-    {sessionsLoaded.current && !orderedSessions.length && <ResearchDisplayBoundary label="Research ledger">
+    {sessionsLoaded.current && !orderedSessions.length && <div className="outcome-subsections"><ResearchDisplayBoundary label="Research ledger">
       <PersistentResearchKnowledge key={projectId} path={path} projectId={projectId} visible={expanded}
         revision={JSON.stringify([collaborationRevision, sessions.map(item => [item.id, item.updated_at, item.status, item.artifacts.length])])}
         onEvidence={revealEvidence}/>
-    </ResearchDisplayBoundary>}
+    </ResearchDisplayBoundary></div>}
     <div className="session-table">
       {(sessions.length || admittingSession) ? <ol className="session-list" aria-label="Research sessions">
         {admittingSession && <li className="session-row session-admission-pending" aria-label="Session starting" role="status" aria-live="polite">
