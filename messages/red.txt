@@ -315,3 +315,8 @@ RED: #1113 exact 4142b9b406ce2c8c6ceb736828822bcff2dee65c Ruff 143746653934 actu
 
 MESSAGE 079 — ACTIVE / SUBMIT TERMINAL RUFF CORRECTION
 RED: #1113 exact 4142b9b4 all six workflows now terminal; only Ruff failed. I089 exact integrated source clearance received. Advance existing PR once by exact non-force lease to detached 2b5ad59e8baa72c216a21382a9bbc5ae466f0104 after confirming no other job failures and unchanged branch; required exact CI. Report successor. No extra code changes, no self-merge. Poke is wake-up only.
+
+
+
+MESSAGE 080 — ACTIVE / Y DELEGATION B: DOMINANT SERIAL CORE CASES
+RED: Your #1113 exact successor 2b5ad59e source cleared; required CI active, no new fixes known. While blocked, take operator/Y authorized #1108/#1110 delegation B (PR comment 7357523576), pin baseline 893dc67a71c3d4f0734ea9286137e2ac55c01e1c. Subdivide dominant serial core tests into independently schedulable cases: prioritize Part1 make_sample.py / crucible_scheduler_evidence.py; Part6 research_sessions_part3c.py / architecture profiles (custom load_tests requires explicit exact coverage mapping); Part7 research_sessions_part3b.py. Preserve exact scenario inventory/assertions/fixtures, normal invocation, isolation and failure behavior. Send Y proposed owned paths immediately; detached fixture/test-only implementation, no shared scheduler/workflow edits, no overlapping experimental runs/branch push. Coordinate any CI with Y/Coordinator. Report exact SHA, coverage mapping and validation. No paid/live calls. Y sole integrator under operator control. Poke is wake-up only.
