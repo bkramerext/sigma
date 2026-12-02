@@ -117,7 +117,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-curation-transport-contract {0}
         run: uv run --locked --no-sync python tests/test_research_curation_transport.py
       - name: Mandatory question-dependent finite research replay
-        if: ${{ always() && matrix.shard == '6' }}
+        if: ${{ always() && matrix.shard == '4' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-question-dependent-finite-research-replay {0}
         run: uv run --locked --no-sync python tests/test_rq_interval_production.py
       - name: Mandatory finite research correctness oracle
@@ -125,7 +125,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-finite-research-correctness-oracle {0}
         run: uv run --locked --no-sync python tests/test_rq_interval_oracle.py
       - name: Mandatory combined research architecture replay
-        if: ${{ always() && matrix.shard == '8' }}
+        if: ${{ always() && matrix.shard == '3' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-combined-research-architecture-replay {0}
         run: uv run --locked --no-sync python tests/test_rq_combined_architecture.py
       - name: Mandatory offline research architecture profile validation
@@ -133,7 +133,7 @@ jobs:
         shell: bash scripts/ci_timed_step.sh default mandatory-offline-research-architecture-profile-validation {0}
         run: uv run --locked --no-sync python tests/test_rq_architecture_profiles.py
       - name: Mandatory adaptive scheduling boundaries
-        if: ${{ always() && matrix.shard == '7' }}
+        if: ${{ always() && matrix.shard == '8' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-scheduling-boundaries {0}
         run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
       - name: Mandatory targeted context selection

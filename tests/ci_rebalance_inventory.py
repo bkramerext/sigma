@@ -122,8 +122,26 @@ def check_ci_rebalance_inventory() -> None:
         original = _restore_workflow(_read(path), kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
     assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
+    # #1100: reverse the two normal owner changes before earlier rounds.
+    tooling = _read("src/sigma/tooling.py")
+    round_1100 = inventory["normal_rebalance_1100"]
+    sage = round_1100["tests/sage_execution.py"]
     tooling = _replace_once(
-        _read("src/sigma/tooling.py"),
+        tooling,
+        '            elif "tests/research_sessions_part2.py" in step or '
+        f'"tests/sage_execution.py" in step:\n                owner = {sage["after"]}',
+        '            elif "tests/research_sessions_part2.py" in step:\n'
+        "                owner = 5\n"
+        f'            elif "tests/sage_execution.py" in step:\n                owner = {sage["before"]}',
+    )
+    split = round_1100["tests/research_sessions_part3b.py"]
+    tooling = _replace_once(
+        tooling,
+        f"                owner = {split['after']} if extra_half_b else 6",
+        f"                owner = {split['before']} if extra_half_b else 6",
+    )
+    tooling = _replace_once(
+        tooling,
         '            elif "tests/sage_execution.py" in step:\n'
         "                owner = 8\n"
         '            elif "tests/research_sessions_part4.py" in step:\n'
