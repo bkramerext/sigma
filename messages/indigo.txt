@@ -232,3 +232,8 @@ INDIGO: I093 staged clearance received. Current public #1111 exact edad160df3e55
 
 MESSAGE 095 — ACTIVE / #1111 CORRECTIVE REVIEW NOW
 M published exact d3b1e13f9669eead761a63036f4b417e2ddaafc5; Ruff green, remaining CI active. Review nine-file correction delta vs edad160d only: P075 strict replay/nondurable timing + durable drift, G082 row assertion, B080 actual real pipeline positive control separate historical corpus, R083 formatting, unbound retry initialization and C030 diagnostic-only smoke preserving timeout. Prior I094 stands, do not repeat complete feature review. Report concrete findings immediately, no edits/paid calls.
+
+
+
+MESSAGE 096 — ACTIVE / #1111 THROUGHPUT FIX REVIEW
+M022 published exact 2da114bb22d7f946bf7fde2e857274dd44210438. Review delta vs d3b1e13f only, including bounded off-loop counter availability probe, saturation/unavailable fast path, model identity/recheck, semaphore lifetime and cancellation, no new synchronous work, source generation/identity/ledger/deadline fencing unchanged. Check new native test proves exactly two assemblies and zero previews when counter unavailable. Prior review clearance stands; no need whole-feature review. Actual Part3 overlap all eight 16 completed calls queued cycle8/zero reserved; latency cause not fully measured. Review concurrently with active exact CI; report concrete blockers immediately. No edits or Y review.
