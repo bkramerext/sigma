@@ -285,3 +285,8 @@ Poke is wake-up only. Preserve scope and all merge gates.
 
 MESSAGE 073 — ACTIVE / FINAL CORRECTIVE BATCH
 RED: #1113 1cc0ab5a core terminal, only Part3 lineage and Part4 Pyright failed; Ruff failed. Integrate O425d1e21 exact one-file lineage correction; O077 delegated project_copy.py 414/417 and research_supplied_evidence.py 766/831/847 actual Part4 143716198798 errors. You own research_sessions.py:23606 OptionalSubscript and two remaining format hunks research_source_quality.py:350/test_source_quality_projection.py:508. Prepare your scoped correction now, coordinate O, integrate all actual diagnostics and publish single successor when O handoff arrives. No ignore/type-check weakening, preserve corrupt denial. #1107 28038b21 source cleared I082, CI queued; no repeat. Poke is wake-up only.
+
+
+
+MESSAGE 074 — ACTIVE / LANDING RECONCILIATION
+RED: Both #1107 28038b21 and #1113 0a944c18 reported exact workflows green, I source clearances stand, but PR mergeability currently false after main advanced. First verify full exact required check inventory (no missing workflows). Prepare detached #1107 sync against actual current main, preserving four RED paths and every main change; inspect actual overlap from common base, no speculative edits. #1107 first landing priority; report exact candidate/parents/blob accounting to Coordinator, no push before authorization. For #1113, C combined SM candidate 3b902b77 exists; defer branch synchronization until C publication and R #1107 landing sequence is resolved; inspect conflicts and send actual dependency plan, not duplicate implementation. Poke is wake-up only.
