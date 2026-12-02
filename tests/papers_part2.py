@@ -4894,6 +4894,13 @@ def test_publication_preserves_failed_final_skeptic_as_research_limitation() -> 
         result.limitations
     )
     assert papers._research_completion_limitations({"sources": [healthy]}) == []
+    from sigma import editorial_guide
+
+    current = {**frozen, "editorial_guide": editorial_guide.frozen_snapshot()}
+    revised = papers._annotate_research_completion(draft(), current)
+    assert any("planned adversarial review was incomplete" in item for item in revised.limitations)
+    assert not any("failed-final" in item or "call 18" in item for item in revised.limitations)
+    assert notes == papers._research_completion_limitations(current)
 
 
 def test_review_fallback_question_and_tex_safety() -> None:
