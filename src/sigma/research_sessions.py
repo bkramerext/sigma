@@ -1263,9 +1263,7 @@ def _grow_unlimited_session_turns(record: dict[str, Any]) -> bool:
     return True
 
 
-def _extend_paired_turn_ceiling(
-    record: dict[str, Any], next_limit: int, *, purpose: str
-) -> None:
+def _extend_paired_turn_ceiling(record: dict[str, Any], next_limit: int, *, purpose: str) -> None:
     """Reserve additional logical slots without changing hard monetary/token limits."""
     reserved_turns = int(record.get("call_ceiling_cycles", record["cycle_limit"]))
     branches_count = len(record["strategy_runs"])
@@ -1356,6 +1354,52 @@ def _resume_turn_watermark(record: dict[str, Any]) -> bool:
                 branch["status"] = "ended"
         changed = True
     return changed
+
+
+def _reserve_forced_turn_attempts(record: dict[str, Any], plan: dict[str, Any]) -> None:
+    """Cover a newly authorized full pair and its normal process review.
+
+    Previously metered failures can consume the old high-water reservation.
+    This is authority for new slots only, not retries or extra hard funding.
+    """
+    extensions = record.get("resume_turn_extensions", [])
+    if not extensions:
+        return
+    extension = extensions[-1]
+    target = record["cycle_limit"]
+    branches = plan["branches"]
+    if (
+        extension["effective_turn_limit"] != target
+        or extension["resolved_turns_before_resume"] != target - 1
+        or plan["required_calls"] != 2 * len(branches)
+        or any(
+            item["role"] != "investigator"
+            or item["cycle"] != target
+            or item["recovery_context"]["prior_attempt_ids"]
+            for item in branches
+        )
+    ):
+        return
+    settings = record.get("session_settings")
+    reviews = len(branches) if isinstance(settings, dict) else 0
+    required = plan["required_calls"] + reviews
+    old_limit = record["call_limit"]
+    new_limit = max(old_limit, record["calls_used"] + required)
+    if new_limit == old_limit:
+        return
+    ledger = record.get("hard_budget_ledger")
+    if isinstance(ledger, dict):
+        increase_call_limit(ledger, ledger["call_limit"] + new_limit - old_limit)
+    record["call_limit"] = new_limit
+    record.setdefault("call_limit_adjustments", []).append(
+        {
+            "at": _now(),
+            "from": old_limit,
+            "to": new_limit,
+            "additional_calls": new_limit - old_limit,
+            "purpose": "explicit Resume full new pair and normal Supervisor review",
+        }
+    )
 
 
 def _record_resolved_portfolio_cursor(record: dict[str, Any]) -> None:
@@ -5842,9 +5886,7 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
             result["protocol_completed_calls"] = progress["accepted"]
             result["protocol_resolved_cycle"] = min(
                 progress["resolved_turns"],
-                max(
-                    int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0))
-                ),
+                max(int(record.get("cycle", 0)), int(record.get("protocol_resolved_cycle", 0))),
             )
             result["explicit_resume_turn_available"] = rq_bounded_admission.KEY not in record
         elif isinstance(result.get("session_settings"), dict) and result["session_settings"].get(
@@ -7012,8 +7054,10 @@ async def update_session_configuration(
                     new_settings["unlimited_turns"] or watermark > executed_turns
                 ):
                     record.pop("turn_limit_stop_requested", None)
-                elif not same_watermark and active and (
-                    watermark < old_cycles or current["unlimited_turns"]
+                elif (
+                    not same_watermark
+                    and active
+                    and (watermark < old_cycles or current["unlimited_turns"])
                 ):
                     record["turn_limit_stop_requested"] = True
                 if (
@@ -9536,6 +9580,11 @@ async def control_session(
                             or "The saved session's next role cannot yet be recovered safely."
                         )
                 else:
+                    if resume_watermark_changed:
+                        try:
+                            _reserve_forced_turn_attempts(record, plan)
+                        except BudgetExceeded as exc:
+                            raise ProjectError(str(exc)) from exc
                     available_calls = max(
                         0, int(record.get("call_limit", 0)) - int(record.get("calls_used", 0))
                     )
@@ -19194,7 +19243,8 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     record["updated_at"] = _now()
                     record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
                     record["terminal_reason"] = record["message"]
-                    _record_resolved_portfolio_cursor(record)
+                    # Parked dependencies can reopen with authorized evidence.
+                    # A projected future skip is not an executed turn cursor.
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
                     record["portfolio_decision"] = _portfolio_decision(record)
