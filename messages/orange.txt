@@ -348,3 +348,8 @@ ORANGE: O084 browser experimental handoff received, stay available for Y integra
 
 MESSAGE 086 — ACTIVE / BROWSER POSITIVE COMPRESSION FIXTURE COMPATIBILITY
 ORANGE: O085 root cause verified, no independent actual browser failure. Implement only concrete latent browser fixture compatibility you identified: browser_checks/provider_fixture.py semantic read for research_investigator/research_skeptic uses common decode_context; non-role paper/Q&A remain exact strict JSON. Check latest M detached ceb78d8bf540ae30b8015cca8f04462f4bdad798, coordinate M and Y (Y browser pilot ownership separate), add narrow provider-free regression for actual framed research request vs unchanged non-role JSON if needed, preserve wire and existing assertions, no browser infrastructure/benchmark changes. Deliver exact detached handoff to M; no new CI or live calls. M sole integrator. Poke is wake-up only.
+
+
+
+MESSAGE 087 — ACTIVE / INDEPENDENT INVENTORY AND CODEC GATE REVIEW
+ORANGE: O086 exact 41e2105f handoff received. Operator wants #1111 landed, no scope expansion. Independently verify M latest detached 2a70ccf735ae7a79a86c736da9e4b33c011f2b9b inventory correction: exact inverse of 15-line tooling provisioning delta restores original strict digest and command accounting, no bypass; check new dedicated workflow triggers/discovery include O086 and installed real pinned offline positive controls. Compare actual source to O082 findings, report concrete clearance or blocking defect directly M. No new feature, no Y edits, no branch advance or paid calls. Poke is wake-up only.
