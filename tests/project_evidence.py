@@ -225,6 +225,65 @@ def test_link_snapshot_survives_resume() -> None:
         assert source["data"]["content_sha256"] == first["content_sha256"]
 
 
+def test_verify_legacy_link_snapshot_read_only() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        for extension in (".sigma", ".json"):
+            path = str(Path(temporary) / ("legacy" + extension))
+            initialize_project(Path(path), "Legacy source", "Inspect supplied evidence")
+            url = "https://example.org/legacy.txt"
+            link = project_evidence.add_link(path, url)
+            entry = {"id": "uploaded-link:" + link["id"], "url": url}
+            with patch.object(
+                sm, "_fetch_url", return_value=(b"Original legacy premise.", "text/plain", url)
+            ):
+                row = sm.compile_entry(path, entry, session)
+            assert row["status"] == "retrieved"
+            stem = row["snapshot_path"]
+            original = {
+                stem + suffix: project_evidence._read(path, stem + suffix)
+                for suffix in (".bin", ".json")
+            }
+            with (
+                patch.object(sm, "_fetch_url") as fetch,
+                patch.object(sm, "read_link") as extract,
+                patch.object(project_evidence, "_write", wraps=project_evidence._write) as write,
+            ):
+                assert sm.verify_legacy_link_snapshot(path, session, row) == "verified"
+                write.assert_not_called()
+                for bad in (
+                    {**row, "content_sha256": "0" * 64},
+                    {**row, "excerpt": "Changed excerpt"},
+                    {**row, "snapshot_path": stem + "/foreign"},
+                    {**row, "resolved_url": url + "/different"},
+                ):
+                    try:
+                        sm.verify_legacy_link_snapshot(path, session, bad)
+                    except ValueError as exc:
+                        assert str(exc) == "source_snapshot_integrity_failed"
+                    else:
+                        raise AssertionError("Invalid legacy identity accepted")
+                for suffix in (".bin", ".json"):
+                    member = stem + suffix
+                    project_evidence._write(path, {member: None})
+                    try:
+                        sm.verify_legacy_link_snapshot(path, session, row)
+                    except ValueError as exc:
+                        assert str(exc) == "source_snapshot_integrity_failed"
+                    else:
+                        raise AssertionError("Incomplete legacy snapshot accepted")
+                    project_evidence._write(path, {member: original[member]})
+                project_evidence._write(path, dict.fromkeys(original))
+                assert sm.verify_legacy_link_snapshot(path, session, row) == "missing"
+                assert sm.verify_legacy_link_snapshot(
+                    path, session, {**row, "snapshot_path": None}
+                ) == "missing"
+                fetch.assert_not_called()
+                extract.assert_not_called()
+            assert all(project_evidence._read(path, member) is None for member in original)
+
+
 def test_damaged_frozen_link_snapshot_is_not_refetched() -> None:
     from sigma import research_source_quality
 
@@ -1805,6 +1864,7 @@ if __name__ == "__main__":
     test_pdf_extraction_covers_every_page()
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
+    test_verify_legacy_link_snapshot_read_only()
     test_damaged_frozen_link_snapshot_is_not_refetched()
     test_concurrent_link_compilation_preserves_first_committed_snapshot()
     test_versioned_source_reuse_replacement_and_integrity()

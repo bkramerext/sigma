@@ -528,6 +528,232 @@ async def _interrupted_candidate(path: Path) -> None:
         assert len(final["artifacts"]) == 2
 
 
+async def _legacy_import_equivalence(path: Path) -> None:
+    """Real Resume: unchanged imported bytes, addition, then content replacement."""
+    view, first, credential, config = await setup(path)
+    _configure(path, 4)
+    url = "https://example.org/legacy-import.txt"
+    extra_url = "https://example.org/independent-addition.txt"
+    original = b"Original verified premise: the finite interval is nonempty."
+    replacement = b"Corrected verified premise: the finite interval has two elements."
+    extra = b"Independent local premise: the construction has a finite boundary."
+    original_sha = hashlib.sha256(original).hexdigest()
+    replacement_sha = hashlib.sha256(replacement).hexdigest()
+    original_boundary = sessions._supervise_completed_pairs
+    real_read_link = research_supplied_evidence.read_link
+    seen: dict[tuple[str, int, str], bytes] = {}
+    reached = asyncio.Event()
+    halted: set[int] = set()
+    source_id = ""
+    extra_id = ""
+    session_id = ""
+    phase = 1
+    fetched: list[str] = []
+    extracted: list[str] = []
+
+    async def boundary(identifier: str, project: str, lock: asyncio.Lock) -> None:
+        await original_boundary(identifier, project, lock)
+        record = sessions._read(project, identifier)
+        pairs = len(record["artifacts"])
+        if pairs in {1, 2, 3} and pairs not in halted:
+            halted.add(pairs)
+            reached.set()
+            await asyncio.Future()
+
+    def fetch(target: str) -> tuple[bytes, str, str]:
+        fetched.append(target)
+        if phase in {1, 2} and target == url:
+            return original, "text/plain", target
+        if phase == 3 and target == extra_url:
+            return extra, "text/plain", target
+        if phase == 4 and target == url:
+            return replacement, "text/plain", target
+        raise ReplayMismatch(f"Unexpected legacy import fetch: {target}")
+
+    def read_link(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        target = str(args[0])
+        extracted.append(target)
+        return real_read_link(*args, **kwargs)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = bytes(request.content)
+        context = _context(body)
+        role = json.loads(body)["text"]["format"]["name"].removeprefix("research_")
+        lane, cycle = context["strategy"]["id"], context["cycle"]
+        key = (lane, cycle, role)
+        if (
+            lane != first.id
+            or cycle != phase
+            or role not in {"investigator", "skeptic"}
+            or key in seen
+            or role == "skeptic" and (lane, cycle, "investigator") not in seen
+        ):
+            raise ReplayMismatch(f"Unexpected legacy trajectory slot: {key}")
+        rows = {row["id"]: row for row in context["uploaded_project_evidence"]}
+        expected = {source_id} if cycle <= 2 else {source_id, extra_id}
+        assert set(rows) == expected
+        source = rows[source_id]
+        assert source["content_sha256"] == (replacement_sha if cycle == 4 else original_sha)
+        assert (replacement if cycle == 4 else original).decode() in source["excerpt"]
+        if cycle <= 2:
+            assert "source_material_generation" not in context
+            assert "source_material_delta" not in context
+            assert source.get("source_version_key") is None
+        else:
+            active = _saved(path, session_id)
+            assert context["source_material_generation"] == wire_reference(active)
+            assert context["source_material_delta"] == {
+                "previous_generation": cycle - 3,
+                "added": [extra_id] if cycle == 3 else [],
+                "removed": [],
+                "replaced": [source_id] if cycle == 4 else [],
+                "retried": [],
+            }
+            assert rows[extra_id]["content_sha256"] == hashlib.sha256(extra).hexdigest()
+            assert extra.decode() in rows[extra_id]["excerpt"]
+            if cycle == 3:
+                assert source.get("source_version_key") is None
+            else:
+                assert source["source_version_key"]
+        seen[key] = body
+        output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+        return httpx.Response(200, json=provider_response(output))
+
+    async def stop_at_boundary(pairs: int) -> dict[str, Any]:
+        await asyncio.wait_for(reached.wait(), WAIT)
+        await sessions.control_session(str(path), session_id, "stop")
+        await wait_for(path, session_id, timeout_seconds=WAIT)
+        record = _saved(path, session_id)
+        assert record["status"] == "stopped"
+        assert len(record["artifacts"]) == pairs
+        assert len(_steps(record)) == len(seen) == record["calls_used"] == 2 * pairs
+        reached.clear()
+        return record
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                **profiles()["paired_control"].environment(),
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ),
+        synthetic_transport(credential, config, handler),
+        patch.object(sessions, "_supervise_completed_pairs", new=boundary),
+        patch.object(research_supplied_evidence, "_fetch_url", side_effect=fetch),
+        patch.object(research_supplied_evidence, "read_link", side_effect=read_link),
+    ):
+        imported = research_supplied_evidence.import_link(str(path), url)
+        assert imported["status"] == "imported"
+        identifier = imported["entry"]["id"]
+        source_id = "uploaded-link:" + identifier
+        started = await sessions.start_session(
+            str(path), first.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        session_id = started["id"]
+        initial = await stop_at_boundary(1)
+        legacy = initial["uploaded_project_evidence"][0]
+        assert legacy["id"] == source_id
+        assert legacy["content_sha256"] == original_sha
+        assert legacy.get("source_version_key") is None and legacy.get("import_sha256") is None
+        assert "source_material_versions" not in initial
+        assert fetched == [url]
+        snapshot = legacy["snapshot_path"]
+        historical = {
+            suffix: project_evidence._read(str(path), snapshot + suffix)
+            for suffix in (".bin", ".json")
+        }
+        assert historical[".bin"] == original and historical[".json"] is not None
+
+        phase = 2
+        same = research_supplied_evidence.import_link(
+            str(path), url, identifier=identifier, expected_url=url
+        )
+        assert same["status"] == "imported" and same["entry"]["id"] == identifier
+        # Reimport itself necessarily retrieves and validates the input. The
+        # subsequent explicit Resume must not perform either operation again.
+        with (
+            patch.object(
+                research_supplied_evidence,
+                "_fetch_url",
+                side_effect=AssertionError("Unexpected same-content Resume retrieval"),
+            ) as no_fetch,
+            patch.object(
+                research_supplied_evidence,
+                "read_link",
+                side_effect=AssertionError("Unexpected same-content Resume extraction"),
+            ) as no_extract,
+        ):
+            await sessions.control_session(str(path), session_id, "resume")
+            unchanged = await stop_at_boundary(2)
+            no_fetch.assert_not_called()
+            no_extract.assert_not_called()
+        _assert_history(initial, unchanged, seen)
+        assert "source_material_versions" not in unchanged
+        assert "pending_source_material" not in unchanged
+        assert unchanged["uploaded_project_evidence"] == [legacy]
+        assert unchanged["supplied_evidence_compilation"] == initial[
+            "supplied_evidence_compilation"
+        ]
+        assert fetched == [url, url]
+
+        phase = 3
+        extra_id = "uploaded-link:" + project_evidence.add_link(str(path), extra_url)["id"]
+        before_fetch, before_extract = len(fetched), len(extracted)
+        await sessions.control_session(str(path), session_id, "resume")
+        added = await stop_at_boundary(3)
+        _assert_history(unchanged, added, seen)
+        assert fetched[before_fetch:] == extracted[before_extract:] == [extra_url]
+        generations = added["source_material_versions"]["generations"]
+        assert len(generations) == 2
+        assert generations[0]["sources"] == [legacy]
+        first_activation = generations[1]
+        assert current_receipt(added) == first_activation
+        assert first_activation["boundary"]["delta"]["added"] == [extra_id]
+        assert first_activation["boundary"]["delta"]["replaced"] == []
+        equivalences = first_activation["boundary"]["legacy_import_equivalences"]
+        assert len(equivalences) == 1
+        assert equivalences[0]["source_id"] == source_id
+        assert equivalences[0]["verified_import_sha256"] == original_sha
+        assert equivalences[0]["qualification"] == "verified_legacy_frozen_bytes"
+        assert next(row for row in first_activation["sources"] if row["id"] == source_id) == legacy
+
+        phase = 4
+        changed = research_supplied_evidence.import_link(
+            str(path), url, identifier=identifier, expected_url=url
+        )
+        assert changed["status"] == "imported" and changed["entry"]["id"] == identifier
+        before_extract = len(extracted)
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            side_effect=AssertionError("Changed imported bytes must not require another fetch"),
+        ) as no_fetch:
+            await sessions.control_session(str(path), session_id, "resume")
+            await wait_for(path, session_id, timeout_seconds=WAIT)
+            no_fetch.assert_not_called()
+        final = _saved(path, session_id)
+        assert final["status"] in {"ended", "completed"}
+        assert final["calls_used"] == len(seen) == len(_steps(final)) == 8
+        assert len(final["artifacts"]) == 4
+        assert extracted[before_extract:] == [url]
+        _assert_history(added, final, seen)
+        _assert_history(initial, final, seen)
+        last = current_receipt(final)
+        assert last is not None and last["generation"] == 2
+        assert final["source_material_versions"]["generations"][:2] == generations
+        assert last["boundary"]["delta"]["replaced"] == [source_id]
+        assert not last["boundary"].get("legacy_import_equivalences")
+        current = next(row for row in last["sources"] if row["id"] == source_id)
+        assert current["import_sha256"] == current["content_sha256"] == replacement_sha
+        assert current["snapshot_path"] != snapshot
+        assert current["source_version_key"]
+        for suffix, data in historical.items():
+            assert project_evidence._read(str(path), snapshot + suffix) == data
+        for step in _steps(final).values():
+            assert _audit_body(step) == seen[_slot(step)]
+
+
 async def run() -> None:
     with TemporaryDirectory(prefix="sigma-sm-resume-") as directory:
         root = Path(directory)
@@ -539,6 +765,8 @@ async def run() -> None:
         print("PASS unrelated Source Material does not reopen parked branch")
         await _interrupted_candidate(root / "stale-candidate.sigma")
         print("PASS interrupted candidate cannot replace newer active evidence")
+        await _legacy_import_equivalence(root / "legacy-import-equivalence.sigma")
+        print("PASS verified legacy reimport no-op, addition-only and changed-digest Resume")
 
 
 if __name__ == "__main__":

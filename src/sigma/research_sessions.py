@@ -23459,28 +23459,19 @@ def _capture_source_material_inputs(
             # A modern import identity does not prove a change to a legacy
             # extract. Require its original, locally scoped frozen raw pair,
             # rather than synthesizing a modern receipt from the old row.
-            snapshot = old.get("snapshot_path")
-            expected = (
-                f"artifacts/source_material/snapshots/{record['id']}/"
-                f"{entry['id'].split(':', 1)[1]}"
-            )
-            if snapshot is None:
-                # No raw proof: keep the new descriptor and compile normally.
+            if old.get("snapshot_path") is None:
+                # An unclaimed legacy raw pair is not an established receipt.
+                # Keep the modern descriptor and acquire it normally.
                 continue
-            if snapshot != expected:
-                raise ProjectError("Saved legacy Source Material snapshot has invalid scope.")
             try:
-                frozen = research_supplied_evidence._read_frozen_link(path, expected, entry["url"])
-            except (OSError, ValueError) as exc:
+                verified = research_supplied_evidence.verify_legacy_link_snapshot(
+                    path, record["id"], old
+                )
+            except ValueError as exc:
                 raise ProjectError(
                     "Saved legacy Source Material snapshot failed integrity checks."
                 ) from exc
-            if (
-                frozen is None
-                or hashlib.sha256(frozen[0][0]).hexdigest() != imported_digest
-                or frozen[0][1] != old.get("content_type")
-                or frozen[0][2] != old.get("resolved_url")
-            ):
+            if verified != "verified":
                 raise ProjectError("Saved legacy Source Material snapshot failed integrity checks.")
             entry["import_sha256"] = None
             equivalences.append(
