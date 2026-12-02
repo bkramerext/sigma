@@ -103,16 +103,110 @@ def role_context(record: Mapping[str, Any], branch: Mapping[str, Any]) -> dict[s
     }
 
 
+CommittedPair = tuple[dict[str, Any], tuple[dict[str, Any], dict[str, Any]]]
+
+
+def _longitudinal_enabled(record: Mapping[str, Any]) -> bool:
+    # Preserve legacy schedules and frozen matched-arm execution profiles.
+    return (
+        record.get("adaptive_schedule_version") == "adaptive-schedule-v1"
+        and record.get("iteration_policy_config", {}).get("repeat_matching")
+        == CONSERVATIVE_REPEAT_MATCHING
+        and "matched_arm_admission" not in record
+    )
+
+
+def _committed_pairs(record: Mapping[str, Any], pair: PairObservation) -> list[CommittedPair]:
+    """Only unambiguous, earlier committed local pairs establish history."""
+    artifacts: dict[int, list[dict[str, Any]]] = {}
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for artifact in _local_artifacts(record, pair.scope.strategy_id):
+        cycle = artifact.get("strategy_cycle")
+        if (
+            type(cycle) is int
+            and 0 < cycle < pair.scope.cycle
+            and artifact.get("session_id") == pair.scope.session_id
+            and artifact.get("project_id") == record.get("project_id")
+        ):
+            artifacts.setdefault(cycle, []).append(artifact)
+    for step in record.get("steps", []):
+        identifier = step.get("id")
+        if isinstance(identifier, str):
+            steps.setdefault(identifier, []).append(step)
+    result: list[CommittedPair] = []
+    for cycle, rows in sorted(artifacts.items()):
+        if len(rows) != 1:
+            continue
+        artifact = rows[0]
+        checkpoint = artifact.get("iteration_checkpoint") or {}
+        accepted = []
+        for role in ("investigator", "skeptic"):
+            matches = steps.get(checkpoint.get(f"{role}_step_id"), [])
+            if len(matches) != 1:
+                break
+            step = matches[0]
+            audit = step.get("provider_input_audit") or {}
+            if (
+                step.get("strategy_id") != pair.scope.strategy_id
+                or step.get("cycle") != cycle
+                or step.get("role") != role
+                or step.get("status") != "completed"
+                or step.get("attempt_status") == "not_dispatched"
+                or audit.get("status") != "provider_response_received"
+            ):
+                break
+            accepted.append(step)
+        if len(accepted) == 2:
+            result.append((artifact, (accepted[0], accepted[1])))
+    return result
+
+
 def _retrieval_dependencies(
     record: Mapping[str, Any],
     pair: PairObservation,
     *,
     verification_rows: tuple[dict[str, Any], ...] = (),
+    history: list[CommittedPair] | None = None,
 ) -> tuple[dict[str, ReopeningCondition], tuple[ReopeningCondition, ...], list[Any]]:
-    """Only actual accepted-step retrieval audits can mark a dependency blocked."""
+    """Keep stable accepted delivery facts; silence is not changed evidence."""
     known: dict[str, ReopeningCondition] = {}
     latest: dict[str, tuple[ReopeningCondition, bool]] = {}
+    current: dict[str, ReopeningCondition] = {}
+    aliases: dict[str, set[str]] = {}
     step_ids = {pair.investigator.step_id, pair.skeptic.step_id}
+
+    def observe(row: Mapping[str, Any], *, historical: bool) -> None:
+        request_id = row.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return
+        stable_key = row.get("dependency_key")
+        fingerprint = row.get("condition_fingerprint")
+        if not isinstance(stable_key, str) or not isinstance(fingerprint, str):
+            # Causal IDs from older wire formats are not stable identities.
+            if historical:
+                return
+            stable_key = request_id
+            fingerprint = _digest(
+                [row.get("kind"), row.get("status"), row.get("source_digest"), row.get("passage_ids", [])]
+            )
+        if not stable_key or not fingerprint:
+            return
+        dep = ReopeningCondition(
+            stable_key, fingerprint, "A changed or newly available evidence result"
+        )
+        known[request_id] = dep
+        known[stable_key] = dep
+        latest[stable_key] = (dep, blocked_outcome(row))
+        aliases.setdefault(request_id, set()).add(stable_key)
+        if not historical:
+            current[stable_key] = dep
+
+    for _, steps in history or []:
+        for step in steps:
+            audit = step["provider_input_audit"]
+            for row in audit.get("context_retrieval_outcomes", []):
+                observe(row, historical=True)
+
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
             continue
@@ -122,26 +216,63 @@ def _retrieval_dependencies(
         # Skeptic wire at the orchestration boundary, not taken from raw audit.
         verification = verification_rows if step.get("id") == pair.skeptic.step_id else ()
         for row in [*retrieval, *verification]:
-            request_id = row.get("request_id")
-            if not isinstance(request_id, str) or not request_id:
-                continue
-            status = row.get("status")
-            stable_key = row.get("dependency_key")
-            fingerprint = row.get("condition_fingerprint")
-            if not isinstance(stable_key, str) or not isinstance(fingerprint, str):
-                stable_key = request_id
-                fingerprint = _digest(
-                    [row.get("kind"), status, row.get("source_digest"), row.get("passage_ids", [])]
-                )
-            dep = ReopeningCondition(
-                stable_key, fingerprint, "A changed or newly available evidence result"
-            )
-            known[request_id] = dep
-            known[stable_key] = dep
-            latest[stable_key] = (dep, blocked_outcome(row))
+            observe(row, historical=False)
+    if history is not None:
+        # A fresh accepted observation of the same stable dependency supersedes
+        # every older causal alias. Ambiguous aliases confer no authority.
+        for request_id, keys in aliases.items():
+            if len(keys) == 1:
+                known[request_id] = latest[next(iter(keys))][0]
+            elif request_id not in latest:
+                known.pop(request_id, None)
     blocked = tuple(dep for dep, is_blocked in latest.values() if is_blocked)
-    evidence = sorted({dep.condition_fingerprint for dep, _ in latest.values()})
+    # Historical blockers affect feasibility, not the current-pair evidence
+    # fingerprint used to compare actual scientific opportunities.
+    evidence = sorted({dep.condition_fingerprint for dep in current.values()})
     return known, blocked, evidence
+
+
+def _historical_dependency(
+    history: list[CommittedPair],
+    blocked: tuple[ReopeningCondition, ...],
+    question: str,
+    *,
+    mode: str | None = None,
+    expected_progress: str | None = None,
+) -> ReopeningCondition | None:
+    """Carry an exact blocked question binding, never infer semantic similarity."""
+    by_key = {dep.dependency_id: dep for dep in blocked}
+    matches: set[ReopeningCondition] = set()
+    for artifact, steps in history:
+        checkpoint = artifact["iteration_checkpoint"]["proposal"].get("adaptive") or {}
+        if checkpoint.get("basis_step_ids") != [step["id"] for step in steps]:
+            continue
+        blocked_ids = {
+            row.get("candidate_id")
+            for row in checkpoint.get("reviews", [])
+            if row.get("disposition") == "blocked"
+        }
+        for candidate in checkpoint.get("candidates", []):
+            previous_question = candidate.get("question")
+            dependency = candidate.get("dependency")
+            if (
+                candidate.get("candidate_id") not in blocked_ids
+                or not isinstance(previous_question, str)
+                or question_equivalence_key(previous_question) != question_equivalence_key(question)
+                or not isinstance(dependency, dict)
+                or (mode is not None and candidate.get("mode") != mode)
+                or (
+                    expected_progress is not None
+                    and candidate.get("expected_progress") != expected_progress
+                )
+            ):
+                continue
+            dep = by_key.get(dependency.get("dependency_id"))
+            if dep is not None:
+                matches.add(dep)
+    # A question with multiple distinct possible prerequisites needs an
+    # explicit current binding. Never guess which one an agent meant.
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def _attempts(
@@ -264,8 +395,10 @@ def build_checkpoint(
     config = record["iteration_policy_config"]
     policy = AdaptivePolicy(**config)
     revised = policy.repeat_matching == CONSERVATIVE_REPEAT_MATCHING
+    longitudinal = _longitudinal_enabled(record)
+    history = _committed_pairs(record, pair) if longitudinal else []
     known, blocked, evidence = _retrieval_dependencies(
-        record, pair, verification_rows=verification_rows
+        record, pair, verification_rows=verification_rows, history=history if longitudinal else None
     )
     condition = _digest(
         {
@@ -342,6 +475,14 @@ def build_checkpoint(
                 continue
             if revised and dependency is None and requires_dependency(suggestion.question):
                 continue
+            if dependency is None and history:
+                dependency = _historical_dependency(
+                    history,
+                    blocked,
+                    suggestion.question,
+                    mode=suggestion.mode,
+                    expected_progress=suggestion.expected_progress,
+                )
             add(
                 suggestion.mode,
                 suggestion.question,
@@ -351,13 +492,23 @@ def build_checkpoint(
                 dependency,
             )
     question = output.get("next_question", "")
-    if question.strip() and not requires_dependency(question):
+    carried = _historical_dependency(history, blocked, question) if history and question.strip() else None
+    # An explicit no-progress stop may contain an administrative next_question
+    # (e.g. defer until evidence arrives). It is not a new scientific action.
+    # Explicit structured alternatives and computation-linked tests still compete.
+    administrative_stop = (
+        longitudinal
+        and output.get("assessment") == "stop"
+        and output.get("stop_reason") == "no_progress"
+    )
+    if question.strip() and not requires_dependency(question) and (carried or not administrative_stop):
         add(
             "deepen",
             question,
             "Skeptic's existing next-question recommendation",
             "Address the specific outstanding research step",
             pair.skeptic.step_id,
+            carried,
         )
     redirect = output.get("stop_reason") == "no_progress"
     supervisor_redirect = any(
@@ -430,6 +581,7 @@ def build_checkpoint(
             else None
         ),
         "attempt": attempt,
+        **({"unstructured_stop_disposition": "administrative_no_progress"} if administrative_stop else {}),
         "basis_step_ids": [pair.investigator.step_id, pair.skeptic.step_id],
     }
 
