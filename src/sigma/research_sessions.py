@@ -1237,8 +1237,8 @@ def _session_configuration(
 def _requested_session_configuration(
     raw: dict[str, Any] | None, *, default_turn_limit: int = 20
 ) -> dict[str, Any]:
-    # Explicit selection of Medium is the authorized migration request. The
-    # persisted normalizer itself never upgrades a saved unversioned record.
+    # Medium is a current setting, including for clients omitting the version.
+    # Historical stored settings remain unchanged until an explicit edit.
     value = dict(raw) if isinstance(raw, dict) else {}
     if value.get("supervisor_mode") == "medium":
         value.setdefault(session_supervisor.STEERING_KEY, session_supervisor.STEERING_V2)
@@ -1253,8 +1253,6 @@ def _edited_session_configuration(
     if key in current:
         # Older clients may omit the additive field, never silently downgrade.
         value.setdefault(key, current[key])
-    elif key in value and value.get("supervisor_mode") != "medium":
-        raise ProjectError("Select Medium explicitly to upgrade historical Supervisor steering")
     return _requested_session_configuration(value, default_turn_limit=default_turn_limit)
 
 
@@ -1265,6 +1263,24 @@ def _same_admission_settings(existing: dict[str, Any], requested: dict[str, Any]
     if session_supervisor.STEERING_KEY not in requested:
         saved.pop(session_supervisor.STEERING_KEY, None)
     return saved == requested
+
+
+def _effective_steering_v2(record: dict[str, Any]) -> bool:
+    """All ordinary future dispatches use current steering, not historical prompts."""
+    settings = record.get("session_settings")
+    versioned = session_supervisor.steering_v2(settings)
+    return versioned or (
+        isinstance(settings, dict)
+        and rq_bounded_admission.KEY not in record
+        and record.get("supervisor_ceiling_calls") != 0
+    )
+
+
+def _steering_execution_settings(record: dict[str, Any]) -> dict[str, Any]:
+    result = session_observability.execution_settings(record)
+    if _effective_steering_v2(record):
+        result[session_supervisor.STEERING_KEY] = session_supervisor.STEERING_V2
+    return result
 
 
 def _paired_call_limit(limits: dict[str, Any], enabled_count: int) -> int:
@@ -11542,9 +11558,9 @@ def _agent_context(
             )
     context: dict[str, Any] = {
         "problem": record["problem"],
-        # Keep ordinary role calls byte-for-byte compatible with historical
-        # Sessions. Only behavioral modes belong in the model's context; UI
-        # names and numerical limits are never prompt material.
+        # Only behavioral modes belong in the model's context; UI names and
+        # numerical limits are never prompt material. Frozen experiment arms
+        # retain their original wire; ordinary sessions use current steering.
         **(
             {
                 "session_settings": {
@@ -11552,7 +11568,7 @@ def _agent_context(
                     "supervisor_mode": record["session_settings"].get("supervisor_mode", "none"),
                     **(
                         {session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2}
-                        if session_supervisor.steering_v2(record["session_settings"])
+                        if _effective_steering_v2(record)
                         else {}
                     ),
                 }
@@ -11561,6 +11577,7 @@ def _agent_context(
             and (
                 record["session_settings"].get("brainstorm_mode") is True
                 or record["session_settings"].get("supervisor_mode") in {"light", "medium", "heavy"}
+                or _effective_steering_v2(record)
             )
             else {}
         ),
@@ -14710,8 +14727,8 @@ def _portfolio_context(
         isinstance(settings, dict) and settings.get("supervisor_mode") == "none"
     ):
         guidance_text = latest_review["assessment"]["guidance"][:700]
-        safe_process = record.get("agent_role_policy_version") == 2 or (
-            session_supervisor.steering_v2(settings)
+        safe_process = record.get("agent_role_policy_version") == 2 or _effective_steering_v2(
+            record
         )
         if safe_process:
             from sigma.session_supervisor import safe_guidance_text
@@ -16749,7 +16766,7 @@ async def _portfolio_role_call(
             step = {
                 "id": step_id,
                 "backend_build_commit": build_commit(),
-                "execution_settings": session_observability.execution_settings(record),
+                "execution_settings": _steering_execution_settings(record),
                 "resume_sequence": session_observability.resume_sequence(record),
                 "automatic_retry_of": _observed_retry_of.get(),
                 "attempt_id": step_id,
@@ -19826,7 +19843,7 @@ async def _portfolio_supervisor_call(
             model = record["model"]
             effort = record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
-            versioned = session_supervisor.steering_v2(settings)
+            versioned = _effective_steering_v2(record)
             if arm_marker is not None and versioned:
                 raise ProjectError(
                     "Frozen bounded arms retain their original Supervisor steering policy"
@@ -19986,7 +20003,7 @@ async def _portfolio_supervisor_call(
                 "model": model,
                 "reasoning_effort": effort,
                 "backend_build_commit": build_commit(),
-                "execution_settings": session_observability.execution_settings(record),
+                "execution_settings": _steering_execution_settings(record),
                 "input_observation": input_observation,
                 "token_reservation": token_reserve,
                 "budget_reservation": reservation,
@@ -22000,7 +22017,7 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                     "model": payload.get("model"),
                     "reasoning_effort": payload.get("reasoning", {}).get("effort"),
                     "backend_build_commit": build_commit(),
-                    "execution_settings": session_observability.execution_settings(record),
+                    "execution_settings": _steering_execution_settings(record),
                 },
                 "request_sha256": hashlib.sha256(encoded).hexdigest(),
                 "token_reservation": token_reserve,
@@ -23671,7 +23688,7 @@ async def _worker(session_id: str, path: str) -> None:
                     step = {
                         "id": record["current_step"],
                         "backend_build_commit": build_commit(),
-                        "execution_settings": session_observability.execution_settings(record),
+                        "execution_settings": _steering_execution_settings(record),
                         "resume_sequence": session_observability.resume_sequence(record),
                         "execution_tools": context.get("execution_tools", []),
                         "cycle": cycle_num,
