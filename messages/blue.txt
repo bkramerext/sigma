@@ -303,3 +303,8 @@ BLUE: independently examine exact R #1107 28038b21 and G073 12a6256363 vs M cand
 
 MESSAGE 075 — ACTIVE / COMPRESSION CORE REGRESSION REVIEW
 BLUE: M core candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 now available; bounded re-review your remaining high findings: final pre-reservation deadline in both paths, timeout and slot lifetime, native held preparation/stop/deadline/stale and cancel tests, local offline flag and cold/corrupt/recovered vocabulary. Verify actual implementation and test adequacy, distinguish unexecuted. P implements replay fixture; I reviews O/P handoffs. No edits. Tell M that R #1107 and C #1112 synced; B074 test merge requirements stand. Poke is wake-up only.
+
+
+
+MESSAGE 076 — ACTIVE / HELP MAGENTA CLOSE TIMING TEST GAPS
+BLUE: Operator requests load balancing. Contact M on #1111 immediately, ask for latest detached candidate and take ownership of any still-unimplemented B075 last-fence native regression (deadline crossing during audit/quote in both modes with zero reservation/dispatch) and actual held worker responsiveness test. DO NOT edit a file M is editing: coordinate exact ownership first, use separate registered test file or agreed detached delta, M sole integrator. If M already implemented, instead perform targeted independent inspection of actual tests against B075 and give actionable correction. No new scope, no paid calls. Poke is wake-up only.
