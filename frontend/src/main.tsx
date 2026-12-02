@@ -3060,6 +3060,8 @@ type PaperScore = {
     disposition: string;
     coverage_status: string;
     research_completeness: string;
+    coverage_explanation: string;
+    questions: { excerpt: string; status: string; explanation: string; pages: number[] }[];
     guidance_status: string;
     material_failure_reasons: string[];
     locator_warnings: string[];
@@ -3098,6 +3100,8 @@ function PaperScoreDialog({ score, error, onClose }: { score: PaperScore; error:
         <p><strong>Reader assessment:</strong> {score.editorial_assessment.disposition.replaceAll('_', ' ')} · Coverage: {score.editorial_assessment.coverage_status.replaceAll('_', ' ')} · Research: {score.editorial_assessment.research_completeness}</p>
         {score.editorial_assessment.coverage_status === 'unverified' && <p className="settings-hint">Editorial coverage is unverified; this score does not qualify for a quality star.</p>}
         <details><summary>Assessment findings and limitations</summary>
+          <p>{score.editorial_assessment.coverage_explanation}</p>
+          {(score.editorial_assessment.questions ?? []).map((question, index) => <details key={`question-${index}`}><summary>{question.status.replaceAll('_', ' ')}: {question.excerpt}</summary><p>{question.explanation}{question.pages.length ? ` · PDF pages ${question.pages.join(', ')}` : ''}</p></details>)}
           {Object.entries(score.editorial_assessment.coverage).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')}: {value.replaceAll('_', ' ')}</p>)}
           {score.editorial_assessment.material_failure_reasons.map((reason, index) => <p key={`failure-${index}`}>{reason}</p>)}
           {score.editorial_assessment.locator_warnings.map((warning, index) => <p key={`warning-${index}`}>{warning}</p>)}
@@ -3143,7 +3147,7 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
   return last ? { model: last.to_model, thinking: last.to_effort } : { model: generation.model, thinking: generation.reasoning_effort };
 }
 
-type PaperSummary = { score?: PaperScore | null; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
+type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
   const latest = latestPaperModel(generation);
   return modelThinkingLabel(latest.model, latest.thinking);
@@ -4220,7 +4224,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         setUnfinishedStepChecking(null);
         if (requestedStep === 8 && published.pdf_available) {
           activatePaperScoreStep(!!published.score,
-            () => published.score && setScoreDialog({ paperId: published.paper_id, score: published.score }),
+            () => void scorePaper(published),
             () => void scorePaper(published));
         }
         else void proposePaperStepRestart(published, publishedPaperTarget(requestedStep), anchor);
@@ -4584,7 +4588,19 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   async function scorePaper(paper: PaperSummary, force = false) {
     setScoreError('');
     // Reading an existing score never depends on ongoing generation/scoring.
-    if (paper.score && !force) { setScoreDialog({ paperId: paper.paper_id, score: paper.score }); return; }
+    if (paper.score && !force) {
+      if (paper.score.rubric_version < 4) {
+        setScoreDialog({ paperId: paper.paper_id, score: paper.score });
+        return;
+      }
+      try {
+        const response = await fetch(`/api/projects/papers/${encodeURIComponent(paper.paper_id)}?${new URLSearchParams({ path })}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const record = await readPaperResponse(response, 'Read paper score');
+        if (!record.score) throw new Error('The saved assessment is stale; use Score paper to evaluate the current version.');
+        setScoreDialog({ paperId: paper.paper_id, score: record.score as PaperScore });
+      } catch (cause) { setScoreError(errorMessage(cause)); }
+      return;
+    }
     if (scoringRef.current) return;
     if (!paper.pdf_available) { setScoreError('A PDF is required before this paper can be scored.'); return; }
     scoringRef.current = true;
@@ -5721,6 +5737,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         );
         return <article className="saved-paper-card" key={paper.paper_id} data-paper-id={paper.paper_id}>
         <div className="saved-paper-row">
+          {paper.score_status === 'stale' && <small className="settings-hint">Previous assessment is stale; rescore explicitly to evaluate this version.</small>}
           <div className="saved-paper-heading">
             <SavedPaperTitle title={`Paper ${paper.paper_version}`} itemLabel="paper" expanded={expandedPaperId === paper.paper_id} controls={`saved-paper-body-${paper.paper_id}`} onToggle={() => { if (expandedPaperId === paper.paper_id) setExpandedPaperId(''); else { setExpandedPaperId(paper.paper_id); if (selected?.paper_id !== paper.paper_id) void openPaper(paper.paper_id); } }} copyName="paper text" copied={copiedPaperId === paper.paper_id} onCopy={() => void copyPaper(paper.paper_id)} copyInTitle={false} badge={preferredPaperScore(paper.score, HIGH_SCORING_PAPER_THRESHOLD) ? <span className="recent-title-annotation recent-title-star paper-title-star" aria-label={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip={HIGH_SCORING_PAPER_TOOLTIP} data-tooltip-follow-cursor="true">★</span> : undefined} beforeCopy={paper.pdf_available ? <a className="paper-real-title paper-title-open-link" data-tooltip-follow-cursor="true" href={`/api/projects/papers/${encodeURIComponent(paper.paper_id)}/pdf?${new URLSearchParams({ path, open_in_browser: 'true' })}`} target="_blank" rel="noopener noreferrer" onClick={event => openReusableTab(event, `sigma-paper:${path}:${paper.paper_id}`)} aria-label={`View paper: ${paper.title} in a browser tab`} data-tooltip="View paper in a new browser tab">{paper.title}</a> : <span className="paper-real-title">{paper.title}</span>}
               actions={<>
@@ -5758,7 +5775,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               onSelectStep={!guest && !scoringId && !scoreState.busy
                 ? (step, anchor) => {
                   if (step === 8 && paper.pdf_available) activatePaperScoreStep(!!paper.score,
-                    () => paper.score && setScoreDialog({ paperId: paper.paper_id, score: paper.score }),
+                    () => void scorePaper(paper),
                     () => void scorePaper(paper));
                   else void proposePaperStepRestart(paper, publishedPaperTarget(step), anchor);
                 } : undefined}/>

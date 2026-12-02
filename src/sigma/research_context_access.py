@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections import Counter, deque
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
@@ -516,20 +517,26 @@ def final_dispatch_inventory(context: dict[str, Any]) -> dict[str, Any]:
     return complete
 
 
-def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> list[dict[str, Any]]:
-    """Resolve requests only for the immediate destination slot, including retries."""
-    outputs: list[tuple[str, int, Any]] = []
+def role_retrieval_requests(
+    record: dict[str, Any],
+    role: str,
+    cycle: int,
+    *,
+    decode_audit: Callable[[dict[str, Any]], None] | None = None,
+    unresolved_rechecks: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Restore saved evidence for both roles of a pair, including retries."""
+    outputs: list[tuple[str, int, Any, bool]] = []
     if role == "skeptic":
-        outputs.append(("investigator", cycle, record.get("pending_investigation")))
-    else:
-        latest = _latest_artifact(record)
-        if latest is not None and latest.get("strategy_cycle", latest.get("sequence")) == cycle - 1:
-            outputs.extend(
-                (name, cycle - 1, latest.get(f"{name}_output"))
-                for name in ("skeptic", "investigator")
-            )
+        outputs.append(("investigator", cycle, record.get("pending_investigation"), False))
+    latest = _latest_artifact(record)
+    if latest is not None and latest.get("strategy_cycle", latest.get("sequence")) == cycle - 1:
+        outputs.extend(
+            (name, cycle - 1, latest.get(f"{name}_output"), role == "skeptic")
+            for name in ("skeptic", "investigator")
+        )
     result: list[dict[str, Any]] = []
-    for name, origin_cycle, output in outputs:
+    for name, origin_cycle, output, paired_replay in outputs:
         if not isinstance(output, dict):
             continue
         requests = output.get("context_requests")
@@ -552,6 +559,9 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
                 or not target.strip()
             ):
                 continue
+            # Do not repeat external acquisition for the paired role.
+            if paired_replay and kind == "external_evidence":
+                continue
             identity = [
                 record.get("id"),
                 record.get("strategy_id"),
@@ -570,9 +580,441 @@ def role_retrieval_requests(record: dict[str, Any], role: str, cycle: int) -> li
                 "kind": kind,
                 "target": target,
             }
+            if paired_replay:
+                entry["paired_replay"] = True
             if entry not in result:
                 result.append(entry)
+    if decode_audit is not None:
+        rechecks = _parked_history_recheck(record, role, cycle, decode_audit, unresolved_rechecks)
+        if rechecks:
+            rechecked = {row["request_id"] for row in rechecks}
+            result = [*rechecks, *(row for row in result if row["request_id"] not in rechecked)]
     return result
+
+
+def _accepted_history_wire(
+    record: Mapping[str, Any],
+    step: Mapping[str, Any],
+    decode_audit: Callable[[dict[str, Any]], None],
+) -> dict[str, Any] | None:
+    """Decode a completed scoped role's original input, never its summary."""
+    if step.get("status") != "completed" or step.get("strategy_id") != record.get("strategy_id"):
+        return None
+    audit = step.get("provider_input_audit")
+    if not isinstance(audit, dict) or audit.get("status") != "provider_response_received":
+        return None
+    decoded = dict(audit)
+    decoded.pop("request_body", None)
+    decode_audit(decoded)
+    payload = decoded.get("request_body")
+    if decoded.get("status") == "audit_unavailable_or_corrupt" or not isinstance(payload, dict):
+        return None
+    value = payload.get("input")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0].get("content")
+    try:
+        supplied = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if (
+        not isinstance(supplied, dict)
+        or supplied.get("cycle") != step.get("cycle")
+        or not isinstance(supplied.get("strategy"), dict)
+        or supplied["strategy"].get("id") != record.get("strategy_id")
+    ):
+        return None
+    return supplied
+
+
+def _parked_history_recheck(
+    record: Mapping[str, Any],
+    role: str,
+    cycle: int,
+    decode_audit: Callable[[dict[str, Any]], None],
+    unresolved_rechecks: list[str] | None,
+) -> list[dict[str, Any]]:
+    """Recover only saved blocked conditions, including older committed pairs."""
+    from sigma.research_evidence_dependencies import blocked_outcome, dependency_key
+
+    if record.get("adaptive_schedule_version") != "adaptive-schedule-v1":
+        return []
+    project = record.get("project_id")
+    session = record.get("id")
+    strategy = record.get("strategy_id")
+    if not (
+        isinstance(project, str)
+        and project
+        and isinstance(session, str)
+        and session
+        and isinstance(strategy, str)
+        and strategy
+    ):
+        return []
+    branches = [
+        branch
+        for branch in record.get("strategy_runs", [])
+        if isinstance(branch, dict) and branch.get("strategy_id") == strategy
+    ]
+    if len(branches) != 1:
+        return []
+    decision = branches[0].get("adaptive_schedule")
+    if (
+        not isinstance(decision, dict)
+        or decision.get("state") not in {"parked", "reopened"}
+        or type(decision.get("cycle")) is not int
+        or decision["cycle"] >= cycle
+    ):
+        return []
+    primary = decision.get("reopening")
+    conditions = decision.get("reopening_dependencies", [primary])
+    if (
+        not isinstance(conditions, list)
+        or not conditions
+        or conditions[0] != primary
+        or any(
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("dependency_id"), str)
+            or not isinstance(condition.get("condition_fingerprint"), str)
+            for condition in conditions
+        )
+    ):
+        return []
+    keys = [condition["dependency_id"] for condition in conditions]
+    if len(set(keys)) != len(keys) or (
+        "reopening_dependencies" in decision and keys != sorted(keys)
+    ):
+        return []
+    required = {condition["dependency_id"]: condition for condition in conditions}
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    for step in record.get("steps", []):
+        if isinstance(step, dict) and isinstance(step.get("id"), str):
+            by_id.setdefault(step["id"], []).append(step)
+
+    def accepted_pair(basis: Any, pair_cycle: int) -> list[dict[str, Any]]:
+        if (
+            not isinstance(basis, list)
+            or len(basis) != 2
+            or not all(isinstance(identifier, str) for identifier in basis)
+            or len(set(basis)) != 2
+        ):
+            return []
+        accepted = []
+        for name, identifier in zip(("investigator", "skeptic"), basis):
+            matches = by_id.get(identifier, [])
+            if len(matches) != 1:
+                return []
+            step = matches[0]
+            if (
+                step.get("strategy_id") != strategy
+                or step.get("cycle") != pair_cycle
+                or step.get("role") != name
+                or step.get("status") != "completed"
+                or step.get("attempt_status") == "not_dispatched"
+            ):
+                return []
+            accepted.append(step)
+        return accepted
+
+    basis_steps = accepted_pair(decision.get("basis_step_ids"), decision["cycle"])
+    if not basis_steps:
+        return []
+    # Only unique earlier committed artifacts can establish historical authority.
+    # The current parked basis is already bound by its persisted checkpoint.
+    pairs: dict[int, list[dict[str, Any]]] = {}
+    for artifact in record.get("artifacts", []):
+        if not isinstance(artifact, dict):
+            continue
+        pair_cycle = artifact.get("strategy_cycle")
+        if (
+            type(pair_cycle) is int
+            and 0 < pair_cycle < decision["cycle"]
+            and artifact.get("strategy_id") == strategy
+            and artifact.get("project_id") == project
+            and artifact.get("session_id") == session
+        ):
+            pairs.setdefault(pair_cycle, []).append(artifact)
+    observations = [(decision["cycle"], basis_steps)]
+    for pair_cycle, artifacts in sorted(pairs.items(), reverse=True):
+        if len(artifacts) != 1:
+            continue
+        checkpoint = artifacts[0].get("iteration_checkpoint")
+        if not isinstance(checkpoint, dict):
+            continue
+        accepted = accepted_pair(
+            [checkpoint.get("investigator_step_id"), checkpoint.get("skeptic_step_id")],
+            pair_cycle,
+        )
+        if accepted and all(
+            isinstance(step.get("provider_input_audit"), dict)
+            and step["provider_input_audit"].get("status") == "provider_response_received"
+            for step in accepted
+        ):
+            observations.append((pair_cycle, accepted))
+
+    found: dict[str, dict[str, Any]] = {}
+    for pair_cycle, steps in observations:
+        if len(found) == len(required):
+            break
+        for step in steps:
+            supplied = _accepted_history_wire(record, step, decode_audit)
+            if supplied is None:
+                continue
+            for row in supplied.get("context_retrieval_results", []):
+                if not isinstance(row, dict):
+                    continue
+                kind, target = row.get("kind"), row.get("target")
+                key = row.get("dependency_key")
+                if (
+                    not isinstance(key, str)
+                    or key in found
+                    or key not in required
+                    or kind not in {"historical_artifact", "historical_query", "peer_artifact"}
+                    or not isinstance(target, str)
+                    or not 1 <= len(target) <= 256
+                    or not target.strip()
+                    or not isinstance(row.get("request_id"), str)
+                    or row.get("requested_by")
+                    not in {"investigator", "skeptic", "obligation_ledger"}
+                    or type(row.get("origin_cycle")) is not int
+                    or row["origin_cycle"] > pair_cycle
+                    or row.get("destination_role") != step.get("role")
+                    or row.get("destination_cycle") != pair_cycle
+                    or row.get("condition_fingerprint") != required[key]["condition_fingerprint"]
+                    or not blocked_outcome(row)
+                    or dependency_key(project, session, strategy, kind, target) != key
+                ):
+                    continue
+                found[key] = row
+    results = []
+    for key in keys:
+        row = found.get(key)
+        if row is None:
+            # No invented target or authority. The scheduler requires every
+            # condition on the final wire, so missing provenance stays blocked.
+            if unresolved_rechecks is not None:
+                unresolved_rechecks.append(key)
+            continue
+        result = {
+            field: row[field]
+            for field in ("request_id", "requested_by", "origin_cycle", "kind", "target")
+        }
+        result.update(
+            destination_role=role,
+            destination_cycle=cycle,
+            dependency_recheck=True,
+            recheck_condition_fingerprint=required[key]["condition_fingerprint"],
+        )
+        if isinstance(row.get("artifact_id"), str):
+            result["recheck_artifact_id"] = row["artifact_id"]
+            result["_bound_artifact_id"] = row["artifact_id"]
+        if isinstance(row.get("source_digest"), str):
+            result["recheck_source_digest"] = row["source_digest"]
+        if isinstance(row.get("source_session_id"), str) and row["kind"] != "peer_artifact":
+            result["required_source_session_id"] = row["source_session_id"]
+        if role == "skeptic":
+            result["paired_replay"] = True
+        results.append(result)
+    return results
+
+
+def paired_investigator_binding(
+    record: Mapping[str, Any],
+    result: Mapping[str, Any],
+    *,
+    decode_audit: Callable[[dict[str, Any]], None],
+) -> dict[str, Any] | None:
+    """Bind the paired Skeptic to the integrity-checked original input."""
+    if not result.get("paired_replay") or result.get("destination_role") != "skeptic":
+        return None
+    steps = [
+        step
+        for step in record.get("steps", [])
+        if isinstance(step, dict)
+        and step.get("strategy_id") == record.get("strategy_id")
+        and step.get("role") == "investigator"
+        and step.get("cycle") == result.get("destination_cycle")
+        and step.get("status") == "completed"
+    ]
+    if len(steps) != 1:
+        return None
+    supplied = _accepted_history_wire(record, steps[0], decode_audit)
+    if supplied is None:
+        return None
+    matches = [
+        row
+        for row in supplied.get("context_retrieval_results", [])
+        if isinstance(row, dict)
+        and row.get("request_id") == result.get("request_id")
+        and row.get("source_digest")
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def ledger_history_requests(
+    record: Mapping[str, Any],
+    context: Mapping[str, Any],
+    requests: list[dict[str, Any]],
+    role: str,
+    cycle: int,
+) -> list[dict[str, Any]]:
+    """Recover exact missing origins of open obligations, within existing limits."""
+    if record.get("research_context_version") != 3 or any(
+        row.get("kind") in {"historical_artifact", "historical_query", "peer_artifact"}
+        for row in requests
+    ):
+        # Explicit requests take precedence. The ledger is the bounded
+        # fallback when no role requested saved historical evidence.
+        return []
+    project, strategy, session = (
+        record.get("project_id"),
+        record.get("strategy_id"),
+        record.get("id"),
+    )
+    if not all(isinstance(value, str) and value for value in (project, strategy, session)):
+        return []
+    seen = {row["target"] for row in requests if row["kind"] == "historical_artifact"}
+    capacity = min(2, max(0, MAX_HISTORY_REQUESTS - len(requests)))
+    additional: list[dict[str, Any]] = []
+    for obligation in context.get("obligation_ledger", []):
+        if len(additional) >= capacity:
+            break
+        if (
+            not isinstance(obligation, dict)
+            or obligation.get("status") not in {"actionable", "blocked", "unresolved"}
+            or obligation.get("source_artifact_availability")
+            not in {
+                "pointer_only_original_not_supplied",
+                "incomplete_extract_original_not_supplied",
+            }
+            or not isinstance(obligation.get("obligation_id"), str)
+        ):
+            continue
+        for source in obligation.get("source_refs", []):
+            if len(additional) >= capacity:
+                break
+            if not isinstance(source, dict):
+                continue
+            identifier = source.get("artifact_id")
+            if (
+                not isinstance(identifier, str)
+                or not 1 <= len(identifier) <= 256
+                or identifier in seen
+                or source.get("project_id") != project
+                or source.get("strategy_id") != strategy
+                or not isinstance(source.get("session_id"), str)
+                or identifier not in obligation.get("source_artifact_ids", [])
+            ):
+                continue
+            obligation_id = obligation["obligation_id"]
+            additional.append(
+                {
+                    "request_id": _digest(
+                        [session, strategy, "ledger_history", obligation_id, identifier]
+                    ),
+                    "requested_by": "obligation_ledger",
+                    "obligation_id": obligation_id,
+                    "origin_cycle": cycle,
+                    "destination_role": role,
+                    "destination_cycle": cycle,
+                    "kind": "historical_artifact",
+                    "target": identifier,
+                    "required_source_session_id": source["session_id"],
+                    **({"paired_replay": True} if role == "skeptic" else {}),
+                }
+            )
+            seen.add(identifier)
+    return additional
+
+
+def _history_query_span(
+    row: Mapping[str, Any], terms: set[str]
+) -> tuple[int, dict[str, Any], str] | None:
+    """Locate literal matching text, including late original reasoning steps."""
+    if not terms:
+        return None
+    best: tuple[int, dict[str, Any], str] | None = None
+    best_rank = (0, 0)
+    fields: list[tuple[tuple[str | int, ...], str]] = []
+    for prefix, value in (
+        ((), row),
+        (("investigator_output",), row.get("investigator_output")),
+        (("skeptic_output",), row.get("skeptic_output")),
+    ):
+        if not isinstance(value, Mapping):
+            continue
+        for key in ("claim_or_question", "claim", "method", "response", "argument_summary"):
+            text = value.get(key)
+            if isinstance(text, str) and text.strip():
+                fields.append(((*prefix, key), text))
+        for key in ("assumptions", "objections", "open_obligations"):
+            notes = value.get(key)
+            if isinstance(notes, list):
+                fields.extend(
+                    ((*prefix, key, index), note)
+                    for index, note in enumerate(notes)
+                    if isinstance(note, str) and note.strip()
+                )
+        steps = value.get("reasoning_steps")
+        if isinstance(steps, list):
+            fields.extend(
+                ((*prefix, "reasoning_steps", index, "argument"), step["argument"])
+                for index, step in enumerate(steps)
+                if isinstance(step, dict)
+                and isinstance(step.get("argument"), str)
+                and step["argument"].strip()
+            )
+    for path, text in fields:
+        # Linear sliding window over every matching occurrence. Only retain
+        # matches within a 2500-character window; allow 500 characters of lead-in.
+        matches: deque[tuple[int, int, str]] = deque()
+        counts: Counter[str] = Counter()
+        for match in re.finditer(r"[^\W_]{3,}", text):
+            token = match.group().casefold()
+            if token not in terms or match.end() - match.start() > 2500:
+                continue
+            while matches and match.end() - matches[0][0] > 2500:
+                _, _, removed = matches.popleft()
+                counts[removed] -= 1
+                if not counts[removed]:
+                    del counts[removed]
+            matches.append((match.start(), match.end(), token))
+            counts[token] += 1
+            rank = (len(counts), int("reasoning_steps" in path))
+            if rank <= best_rank:
+                continue
+            start = max(0, matches[0][0] - 500)
+            end = min(len(text), start + 3000)
+            excerpt = text[start:end]
+            best_rank = rank
+            best = (
+                rank[0],
+                {
+                    "source_path": list(path),
+                    "start_character": start,
+                    "end_character": end,
+                    "sha256": hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
+                    "wire_path": list(path),
+                    "wire_start_character": start,
+                },
+                excerpt,
+            )
+    return best
+
+
+def _span_on_wire(row: Mapping[str, Any], span: Mapping[str, Any]) -> bool:
+    """Verify the claimed exact span at its actual wire path."""
+    value: Any = row
+    try:
+        for component in span["wire_path"]:
+            value = value[component]
+        start = span["wire_start_character"]
+        length = span["end_character"] - span["start_character"]
+        if not isinstance(value, str) or start < 0 or length <= 0 or start + length > len(value):
+            return False
+        digest = hashlib.sha256(value[start : start + length].encode("utf-8")).hexdigest()
+        return digest == span["sha256"]
+    except (KeyError, IndexError, TypeError):
+        return False
 
 
 _HISTORY_FIELDS = (
@@ -608,7 +1050,10 @@ def _history_bytes(value: Any) -> int:
 
 
 def _bounded_history_projection(
-    projected: dict[str, Any], limit: int, source_digest: str
+    projected: dict[str, Any],
+    limit: int,
+    source_digest: str,
+    query_span: tuple[int, dict[str, Any], str] | None = None,
 ) -> dict[str, Any] | None:
     """Select original text without implying that the whole argument was supplied."""
     result = {
@@ -642,6 +1087,22 @@ def _bounded_history_projection(
         result["skeptic_output"] = {"stop_reason": deepcopy(skeptic["stop_reason"])}
     if _history_bytes(result) > limit:
         return None
+
+    if query_span is not None:
+        _, original_span, excerpt = query_span
+        span = deepcopy(original_span)
+        path = span["source_path"]
+        node: Any = excerpt
+        for component in reversed(path[1:]):
+            node = [node] if isinstance(component, int) else {component: node}
+        if isinstance(result.get(path[0]), dict) and isinstance(node, dict):
+            result[path[0]].update(node)
+        else:
+            result[path[0]] = node
+        span["wire_path"] = [0 if isinstance(component, int) else component for component in path]
+        span["wire_start_character"] = 0
+        result["retrieval_span"] = span
+        return result if _history_bytes(result) <= limit else None
 
     def insert(target: dict[str, Any], key: str, value: Any) -> bool:
         if isinstance(value, str):
@@ -744,11 +1205,40 @@ def select_requested_history(
         else:
             by_id[identifier] = (category, row)
 
+    # Budget distinct resolved originals, not duplicate causal requests or
+    # absent IDs. Resolve before projection so a later exact query can guide
+    # a shared bounded row even when an earlier request named only its ID.
+    resolved: dict[int, tuple[str, tuple[int, dict[str, Any], str] | None]] = {}
+    for index, request in enumerate(requests[:MAX_HISTORY_REQUESTS]):
+        kind, target = request["kind"], request["target"]
+        bound = request.get("_bound_artifact_id")
+        if kind == "historical_artifact":
+            resolved[index] = (target, None)
+        elif kind == "historical_query":
+            terms = relevance_terms(target)
+            ranked = sorted(
+                (
+                    (match[0], candidate_id, match)
+                    for candidate_id, (_, candidate) in by_id.items()
+                    if candidate_id not in ambiguous
+                    and (bound is None or bound == candidate_id)
+                    and (
+                        match := _history_query_span(
+                            {key: candidate[key] for key in _HISTORY_FIELDS if key in candidate},
+                            terms,
+                        )
+                    )
+                    is not None
+                ),
+                key=lambda item: (-item[0], item[1]),
+            )
+            resolved[index] = (ranked[0][1], ranked[0][2]) if ranked else ("", None)
+
     selected: dict[str, tuple[str, dict[str, Any]]] = {}
     results: list[dict[str, Any]] = []
     remaining = MAX_HISTORY_TOTAL_BYTES
     for index, request in enumerate(requests):
-        result = dict(request)
+        result = {key: value for key, value in request.items() if key != "_bound_artifact_id"}
         kind, target = request["kind"], request["target"]
         if index >= MAX_HISTORY_REQUESTS:
             result["status"] = "omitted_request_budget"
@@ -757,18 +1247,7 @@ def select_requested_history(
         elif kind == "peer_artifact":
             result["status"] = "peer_lineage_not_checked"
         else:
-            identifier = target
-            if kind == "historical_query":
-                terms = relevance_terms(target)
-                ranked = sorted(
-                    (
-                        (history_relevance(terms, row), identifier)
-                        for identifier, (_, row) in by_id.items()
-                        if identifier not in ambiguous
-                    ),
-                    key=lambda item: (-item[0], item[1]),
-                )
-                identifier = ranked[0][1] if ranked and ranked[0][0] > 0 else ""
+            identifier, query_span = resolved.get(index, (target, None))
             if identifier in ambiguous:
                 result["status"] = "ambiguous_saved_identity"
             elif identifier not in by_id:
@@ -779,6 +1258,15 @@ def select_requested_history(
                 category, row = by_id[identifier]
                 result["artifact_id"] = identifier
                 result["category"] = category
+                if isinstance(row.get("session_id"), str):
+                    result["source_session_id"] = row["session_id"]
+                if isinstance(row.get("strategy_id"), str):
+                    result["source_strategy_id"] = row["strategy_id"]
+                required_session = request.get("required_source_session_id")
+                if required_session is not None and required_session != row.get("session_id"):
+                    result["status"] = "conflicting_source_identity"
+                    results.append(result)
+                    continue
                 if _partial(row) or any(
                     isinstance(row.get(field), dict) and _partial(row[field])
                     for field in ("investigator_output", "skeptic_output")
@@ -789,21 +1277,54 @@ def select_requested_history(
                 projected = {key: row[key] for key in _HISTORY_FIELDS if key in row}
                 projected["retrieval_requested"] = True
                 result["source_digest"] = _digest(projected)
+                if request.get("recheck_source_digest") not in (None, result["source_digest"]):
+                    result["status"] = "source_changed_since_previous_attempt"
+                    results.append(result)
+                    continue
                 if identifier in selected:
+                    existing = selected[identifier][1]
                     result["status"] = "selected_for_dispatch"
-                    if selected[identifier][1].get("retrieval_representation"):
+                    if existing.get("retrieval_representation"):
                         result["representation"] = "bounded_saved_extract"
+                    if query_span is not None:
+                        span = existing.get("retrieval_span", query_span[1])
+                        if (
+                            not isinstance(span, dict)
+                            or any(
+                                span.get(key) != query_span[1].get(key)
+                                for key in (
+                                    "source_path",
+                                    "start_character",
+                                    "end_character",
+                                    "sha256",
+                                )
+                            )
+                            or not _span_on_wire(existing, span)
+                        ):
+                            result["status"] = "omitted_result_budget"
+                        else:
+                            result["span"] = deepcopy(span)
                 else:
-                    # Keep capacity for later history requests instead of letting
-                    # the first two oversized results exhaust the entire allowance.
-                    pending = sum(
-                        item["kind"] in {"historical_artifact", "historical_query"}
-                        for item in requests[index:MAX_HISTORY_REQUESTS]
-                    )
-                    cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, pending))
+                    pending = {
+                        source_id
+                        for position, (source_id, _) in resolved.items()
+                        if position >= index
+                        and source_id in by_id
+                        and source_id not in ambiguous
+                        and source_id not in selected
+                    }
+                    cap = min(MAX_HISTORY_RESULT_BYTES, remaining // max(1, len(pending)))
                     if _history_bytes(projected) > cap:
+                        shared_span = query_span or next(
+                            (
+                                span
+                                for position, (source_id, span) in resolved.items()
+                                if position > index and source_id == identifier and span is not None
+                            ),
+                            None,
+                        )
                         projected = _bounded_history_projection(
-                            projected, cap, result["source_digest"]
+                            projected, cap, result["source_digest"], shared_span
                         )
                     if projected is None:
                         result["status"] = "omitted_result_budget"
@@ -813,6 +1334,10 @@ def select_requested_history(
                         result["status"] = "selected_for_dispatch"
                         if projected.get("retrieval_representation"):
                             result["representation"] = "bounded_saved_extract"
+                        if query_span is not None:
+                            result["span"] = deepcopy(
+                                projected.get("retrieval_span", query_span[1])
+                            )
         results.append(result)
     return list(selected.values()), results
 
@@ -855,6 +1380,7 @@ def reconcile_retrieval_results(
         available = any(
             row.get(key) == result.get("artifact_id")
             and row.get("retrieval_requested") is True
+            and (not isinstance(result.get("span"), dict) or _span_on_wire(row, result["span"]))
             and (
                 not _partial(row)
                 or (

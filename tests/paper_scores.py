@@ -61,6 +61,8 @@ def project_judgment(
             {"page": 1, "start_offset": anchor_offset, "excerpt": anchor}
         ]
     assessment["research_completeness"] = completeness
+    assessment["material_coverage"] = "sufficient_for_scoped_review"
+    assessment["coverage_explanation"] = "The sampled text supports a scoped reader assessment."
     assessment["questions"] = (
         []
         if status == "unverified"
@@ -289,7 +291,7 @@ def test_scoring_is_single_flight_and_cache_hit_avoids_provider() -> None:
                     str(path), paper_id, "test-binding", view.project.id
                 )
                 assert third == first and calls == 1
-                assert papers.list_papers(str(path))[0]["score"] == first
+                assert papers.list_papers(str(path))[0]["score"]["total"] == first["total"]
                 rescored = await paper_scores.score_paper(
                     str(path), paper_id, "test-binding", view.project.id, force=True
                 )
@@ -366,7 +368,7 @@ def test_stale_scoring_request_rechecks_cache_after_authentication_wait() -> Non
                 )
             assert first == stale_reader
             assert calls == 1
-            assert papers.list_papers(str(path))[0]["score"] == first
+            assert papers.list_papers(str(path))[0]["score"]["total"] == first["total"]
 
     asyncio.run(scenario())
 
@@ -459,7 +461,7 @@ def test_scoring_is_single_flight_across_processes_and_legacy_json() -> None:
                 ]
                 assert calls.value == 1, "both workers dispatched scoring evaluation"
                 saved = papers.get_paper(str(path), paper_id, include_tex=False)
-                durable = paper_scores.cached_score(saved)
+                durable = saved["score"]
                 assert durable is not None and durable["total"] == 76
             finally:
                 for worker in workers:
@@ -650,6 +652,9 @@ def test_native_reader_disposition_and_transfer() -> None:
             restored_path = Path(directory) / "restored.sigma"
             project_transfer.import_project(exported, restored_path, independent=False)
             assert papers.get_paper(str(restored_path), paper_id)["score"] == score
+            listing_score = papers.list_papers(str(path))[0]["score"]
+            assert "evaluation_receipt" not in listing_score
+            assert "questions" not in listing_score["editorial_assessment"]
             destination = Path(directory) / "imported.sigma"
             project_transfer.import_project(exported, destination)
             imported = papers.get_paper(str(destination), paper_id)
@@ -657,7 +662,11 @@ def test_native_reader_disposition_and_transfer() -> None:
             # original receipt remains archived but is not a current v4 score.
             assert imported["score"] is None
             archived = papers._read_one(str(destination), paper_id)["score"]
-            assert archived["evaluation_receipt"] == score["evaluation_receipt"]
+            assert "evaluation_receipt" not in score
+            assert archived["evaluation_receipt"] == papers._read_one(
+                str(path), paper_id
+            )["score"]["evaluation_receipt"]
+            assert imported["score_status"] == "stale"
             assert papers.get_pdf(str(destination), paper_id) == pdf
             if kind == "physics":
                 imported_problem = paper_acceptance.commissioned_intent(imported)["problem"]
@@ -825,6 +834,22 @@ def test_multipage_sampling_and_explicit_gap() -> None:
     assert assessment["disposition"] == "useful_partial"
     assert assessment["coverage"]["rendered_text"] == "incomplete"
     assert assessment["coverage_status"] == "unverified"
+    packet["guidance_status"] = "delivered"
+    packet["saved_research_evidence_sampled"] = True
+    scoped = paper_scores._make_project_score(
+        paper_scores.ProjectPaperJudgment.model_validate(
+            {**judgment().model_dump(), "reader_assessment": result.model_dump()}
+        ),
+        "b" * 64,
+        packet,
+    )
+    assert paper_scores.quality_eligible(scoped)
+    assert scoped["editorial_assessment"]["coverage"]["rendered_text"] == "incomplete"
+    insufficient = result.model_copy(deep=True)
+    insufficient.material_coverage = "insufficient"
+    assert paper_acceptance.assessment_result(insufficient, packet)["coverage_status"] == "unverified"
+    packet["initial_sampling_limits"]["publication_requirement_reconciliation_omitted"] = 1
+    assert paper_acceptance.assessment_result(result, packet)["coverage_status"] == "unverified"
     evasive = result.model_copy(deep=True)
     evasive.questions[0].status = "evasive"
     assert paper_acceptance.assessment_result(evasive, packet)["disposition"] == "unverified"

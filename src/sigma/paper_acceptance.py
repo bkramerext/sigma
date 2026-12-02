@@ -65,6 +65,8 @@ class ReaderAssessment(BaseModel):
     voice_and_style: EditorialCheck
     rendered_presentation: EditorialCheck
     research_completeness: Literal["complete", "partial", "unverified"]
+    material_coverage: Literal["sufficient_for_scoped_review", "insufficient"]
+    coverage_explanation: str = Field(min_length=8, max_length=700)
 
 
 CHECK_FIELDS = (
@@ -118,6 +120,10 @@ or unsampled research evidence. Ordinary
 stylistic deficiencies are not material failures. Mark checks unverified when evidence is
 insufficient. Keep the response within its existing output budget; prioritize material questions
 and explicitly mark objective_coverage unverified if bounded response capacity is insufficient.
+Ordinary disclosed sampling is not automatically inadequate. Use material_coverage sufficient_for_scoped_review
+only if the available material supports judgments on all material requests and decisive qualifications;
+explain the scope and why omissions do not undermine them. Missing critical evidence or uncertainty about
+its relevance requires insufficient. Anchors locate text, not scientific truth.
 Return both in this same scoring response. No new research or manuscript revisions."""
 
 
@@ -223,6 +229,16 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
     questions = []
     covered: dict[str, list[tuple[int, int]]] = {}
     warnings: list[str] = []
+
+    def anchor_valid(anchor: PageAnchor) -> bool:
+        return (
+            anchor.page in available_pages
+            and bool(anchor.excerpt.strip())
+            and available_pages[anchor.page]["text"].startswith(
+                anchor.excerpt, anchor.start_offset
+            )
+        )
+
     for question in judgment.questions:
         value = question.model_dump()
         original = intent.get(question.source_field, "")
@@ -234,6 +250,7 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
             and original.startswith(question.excerpt, start)
             and len(set(question.pages)) == len(question.pages)
             and all(page in available_pages for page in question.pages)
+            and all(anchor_valid(anchor) for anchor in question.anchors)
             and (
                 question.status in {"background", "unverified"}
                 or (
@@ -259,6 +276,8 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
             covered.setdefault(question.source_field, []).append((start, end))
         else:
             value["status"] = "unverified"
+            value["pages"] = []
+            value["anchors"] = []
             warnings.append("Question assessment has an invalid, duplicate or unsampled locator.")
         questions.append(value)
     for field in INTENT_FIELDS:
@@ -280,6 +299,9 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
     checks = {field: getattr(judgment, field).model_dump() for field in CHECK_FIELDS}
     for field in CHECK_FIELDS:
         check = getattr(judgment, field)
+        if not all(anchor_valid(anchor) for anchor in check.anchors):
+            checks[field]["anchors"] = []
+            warnings.append(f"{field}: an invalid optional anchor was discarded.")
         if check.status == "unmet" and check.material and (
             pdf_incomplete
             or not check.anchors
@@ -341,9 +363,22 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
         if warnings
         or "unverified" in statuses
         or any(row["status"] == "unverified" for row in checks.values())
+        or judgment.material_coverage == "insufficient"
+        or not packet.get("saved_research_evidence_sampled")
+        or coverage["canonical_guide"] != "bounded"
         or any(
-            coverage[key] != "bounded"
-            for key in ("original_intent", "rendered_text", "research_evidence", "canonical_guide")
+            source_limits.get(key, 0) or budget_limits.get(key, 0)
+            for key in (
+                "validation_warnings_omitted",
+                "author_review_warnings_omitted",
+                "publication_requirement_reconciliation_omitted",
+                "editorial_overlap_warnings_omitted",
+                "geometry_warnings_omitted",
+                "recorded_validation_warnings",
+                "recorded_author_review_warnings",
+                "publication_requirement_reconciliation",
+                "editorial_overlap_warnings",
+            )
         )
         else "bounded_review"
     )
@@ -351,6 +386,8 @@ def assessment_result(judgment: ReaderAssessment, packet: Mapping[str, Any]) -> 
         "disposition": disposition,
         "research_completeness": judgment.research_completeness,
         "coverage_status": coverage_status,
+        "material_coverage": judgment.material_coverage,
+        "coverage_explanation": judgment.coverage_explanation,
         "coverage": coverage,
         "material_failure_reasons": material_reasons,
         "questions": questions,
@@ -386,6 +423,8 @@ def receipt(
             "commissioned_intent",
             "pdf",
             "guidance_status",
+            "domain_guidance_delivery",
+            "editorial_guide_lineage",
             "initial_sampling_limits",
             "evaluation_budget_omissions",
         )
