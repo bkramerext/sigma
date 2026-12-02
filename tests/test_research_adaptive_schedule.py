@@ -1057,11 +1057,18 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_extended_budget_stop_recovers_saved_opportunity(self):
         # Real native paired worker, settings and explicit Resume, with an
         # ended branch alongside a genuine scientifically exhausted sibling.
-        for stopped in (False, True):
-            with self.subTest(stopped=stopped):
-                await self._exercise_extended_budget_stop(stopped)
+        for stopped, boundary in (
+            (False, "normal"),
+            (True, "normal"),
+            (True, "interrupted"),
+            (True, "cost"),
+            (True, "input"),
+            (True, "slots"),
+        ):
+            with self.subTest(stopped=stopped, boundary=boundary):
+                await self._exercise_extended_budget_stop(stopped, boundary)
 
-    async def _exercise_extended_budget_stop(self, stopped):
+    async def _exercise_extended_budget_stop(self, stopped, boundary):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "extension.sigma"
             with patch(
@@ -1074,10 +1081,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 ).project.strategies[-1]
                 configure_role_only(path, cap=2)
                 seen = []
+                supervisor_calls = []
+                crash_images = []
 
                 async def handler(request):
                     payload = json.loads(request.content)
                     if "text" not in payload:
+                        supervisor_calls.append(True)
                         return httpx.Response(
                             200,
                             json={
@@ -1098,6 +1108,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     role = payload["text"]["format"]["name"].removeprefix("research_")
                     sid, cycle = context["strategy"]["id"], context["cycle"]
                     seen.append((sid, role, cycle))
+                    if (
+                        boundary == "interrupted"
+                        and (sid, role, cycle) == (first.id, "investigator", 3)
+                        and not crash_images
+                    ):
+                        crash_images.append(sessions._read(str(path), identifier))
+                        raise asyncio.CancelledError
                     output = investigation(cycle) if role == "investigator" else skeptic(cycle)
                     output["next_opportunities"] = []
                     if role == "skeptic":
@@ -1203,17 +1220,139 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(
                         plan["branches"][0]["budget_extension"]["requires_protocol_recovery"]
                     )
+                    if boundary in {"cost", "input", "slots"}:
+                        # A saved historical extension is not permission to
+                        # run auxiliary compilation when no full pair can fit.
+                        denied_record = sessions._read(str(path), identifier)
+                        ledger = denied_record["hard_budget_ledger"]
+                        budget = diagnostics(denied_record)["hard_budget"]
+                        if boundary == "cost":
+                            ledger["cost_limit_usd"] = (
+                                budget["cost_usd_used_or_reserved"] + 0.000001
+                            )
+                        elif boundary == "input":
+                            ledger["input_token_limit"] = (
+                                budget["input_tokens_used_or_reserved"] + 8193
+                            )
+                        else:
+                            ledger["call_limit"] = budget["calls_including_unknown"] + 1
+                            denied_record["call_limit"] = denied_record["calls_used"] + 1
+                        sessions._save(str(path), denied_record)
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        with (
+                            patch.object(
+                                sessions,
+                                "_ensure_supplied_evidence_compilation",
+                                new=AsyncMock(return_value=True),
+                            ) as supplied,
+                            patch.object(
+                                sessions,
+                                "_ensure_reference_compilation",
+                                new=AsyncMock(return_value=True),
+                            ) as reference,
+                        ):
+                            try:
+                                await sessions.control_session(str(path), identifier, "resume")
+                            except ProjectError:
+                                pass
+                            else:
+                                await wait_for(path, identifier)
+                            supplied.assert_not_awaited()
+                            reference.assert_not_awaited()
+                        denied_final = sessions._read(str(path), identifier)
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                        self.assertEqual(denied_final["artifacts"], before["artifacts"])
+                        self.assertEqual(
+                            denied_final["hard_budget_ledger"]["calls"], ledger["calls"]
+                        )
+                        return
+
                     await sessions.control_session(str(path), identifier, "resume")
                     await wait_for(path, identifier)
+                    if boundary == "interrupted":
+                        self.assertEqual(len(crash_images), 1)
+                        crash = crash_images[0]
+                        uncertain_step = crash["steps"][-1]
+                        self.assertEqual(uncertain_step["status"], "running")
+                        self.assertEqual(uncertain_step["role"], "investigator")
+                        self.assertEqual(uncertain_step["cycle"], 3)
+                        sessions._save(str(path), crash)
+                        recovered = sessions._recover(sessions._read(str(path), identifier))
+                        uncertain_id = uncertain_step["id"]
+                        unknown = next(
+                            item
+                            for item in recovered["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(unknown["status"], "unknown")
+                        self.assertEqual(recovered["artifacts"], before["artifacts"])
+                        self.assertEqual(
+                            recovered["hard_budget_ledger"]["blocked_reason"],
+                            "Provider call outcome or usage is unknown",
+                        )
+                        plan, error = sessions._protocol_completion_recovery_plan(recovered)
+                        self.assertIsNone(error)
+                        self.assertIn(
+                            uncertain_id,
+                            plan["branches"][0]["recovery_context"]["prior_attempt_ids"],
+                        )
+                        needed = max(
+                            0,
+                            plan["required_calls"]
+                            - (recovered["call_limit"] - recovered["calls_used"]),
+                        )
+                        incorrect = 1 if needed == 0 else 0
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        with self.assertRaises(ProjectError):
+                            await sessions.control_session(
+                                str(path), identifier, "repair", additional_calls=incorrect
+                            )
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
+                        self.assertEqual(
+                            sessions._read(str(path), identifier)["hard_budget_ledger"],
+                            recovered["hard_budget_ledger"],
+                        )
+                        await sessions.control_session(
+                            str(path), identifier, "repair", additional_calls=needed
+                        )
+                        await wait_for(path, identifier)
                     final = sessions._read(str(path), identifier)
+                    if boundary == "interrupted":
+                        final_unknown = next(
+                            item
+                            for item in final["hard_budget_ledger"]["calls"]
+                            if item["call_id"] == uncertain_id
+                        )
+                        self.assertEqual(final_unknown, unknown)
+                        replacement = next(
+                            step
+                            for step in final["steps"]
+                            if step["strategy_id"] == first.id
+                            and step["role"] == "investigator"
+                            and step["cycle"] == 3
+                            and step["status"] == "completed"
+                        )
+                        self.assertNotEqual(replacement["id"], uncertain_id)
+                        self.assertEqual(final["calls_used"], len(seen) + len(supervisor_calls))
+                        prior_requests = len(seen) + len(supervisor_calls)
+                        try:
+                            await sessions.control_session(str(path), identifier, "resume")
+                        except ProjectError:
+                            pass
+                        else:
+                            await wait_for(path, identifier)
+                        self.assertEqual(len(seen) + len(supervisor_calls), prior_requests)
                 self.assertEqual(
                     seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
                 )
-                self.assertEqual(len(seen), 8)
+                self.assertEqual(len(seen), 9 if boundary == "interrupted" else 8)
                 self.assertEqual(len(set(seen)), 8)
                 self.assertEqual(final["artifacts"][:3], before["artifacts"])
                 self.assertEqual(final["steps"][:6], before["steps"])
-                self.assertEqual(final["call_limit"], updated["call_limit"])
+                self.assertEqual(
+                    final["call_limit"],
+                    updated["call_limit"] + (needed if boundary == "interrupted" else 0),
+                )
                 self.assertEqual(
                     final["strategy_runs"][1]["adaptive_schedule"],
                     before["strategy_runs"][1]["adaptive_schedule"],
@@ -1390,9 +1529,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         )
                         history["steps"].insert(0, rejected)
                         history["calls_used"] += 1
-                        next(
-                            run for run in history["strategy_runs"] if run["strategy_id"] == sid
-                        )["calls_used"] += 1
+                        next(run for run in history["strategy_runs"] if run["strategy_id"] == sid)[
+                            "calls_used"
+                        ] += 1
                     sessions._refresh_token_accounting(history)
                     history["status"] = "stopped"
                     history["termination_reason_code"] = "round_limit_reached"
@@ -1433,8 +1572,13 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertEqual(updated["cycle_limit"], turn)
                         self.assertEqual(updated["call_limit"], 90)
-                        await sessions.control_session(str(path), identifier, "resume")
-                        await wait_for(path, identifier, timeout_seconds=45)
+                        try:
+                            await sessions.control_session(str(path), identifier, "resume")
+                        except ProjectError:
+                            if not (all_exhausted and turn == 8):
+                                raise
+                        else:
+                            await wait_for(path, identifier, timeout_seconds=45)
                         final = sessions._read(str(path), identifier)
                         checkpoint = sessions.get_session(str(path), identifier)
                         progress = checkpoint["protocol_slot_progress"]
@@ -1523,7 +1667,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(supervisors), target // 2)
                 self.assertEqual(
                     [run["cycle"] for run in final["strategy_runs"]],
-                    [6, 6, 6] if all_exhausted else ([8, 8, 6] if exhausted else [8, 8, 8]),
+                    [6, 6, 6]
+                    if all_exhausted
+                    else ([8, 8, 6] if exhausted else [8, 8, 8]),
                 )
                 self.assertEqual(final["calls_used"], target + target // 2 + (0 if fresh else 3))
                 self.assertEqual(
