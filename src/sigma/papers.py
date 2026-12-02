@@ -1727,6 +1727,20 @@ def _snapshot(path: str) -> tuple[dict[str, Any], str]:
         )
     # Preserve the URL-only contract for older authoring paths and snapshots,
     # alongside the named records used by current agents and the UI.
+    # Do not let an oversized common catalog crowd out specialized guidance
+    # before the bounded selector sees it.
+    if len(publication_references) > 20:
+        common_urls = {
+            item["url"]
+            for item in project_types.common_references()["publication_standards_references"]
+        }
+        publication_references = sorted(
+            publication_references,
+            key=lambda item: (
+                item.get("url") if isinstance(item, dict) else item
+            ) in common_urls,
+        )
+        project_data["publication_references_omitted"] = len(publication_references) - 20
     publication_references = [
         {"name": (item.get("name") or item["url"]), "url": item["url"]}
         if isinstance(item, dict) and isinstance(item.get("url"), str)
@@ -3622,6 +3636,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "proofreading_calls_prior",
         "writing_sources",
         "writing_source_selection",
+        "writing_source_diagnostics",
         "publication_compilation",
         "publication_compiler_calls",
         "generation_issues",
@@ -3834,6 +3849,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
         value["writing_source_selection"], str
     ):
         raise ProjectError("Paper-writing selection state is invalid")
+    if (
+        "writing_source_diagnostics" in value
+        and not paper_writing_sources.valid_selection_diagnostics(value["writing_source_diagnostics"])
+    ):
+        raise ProjectError("Paper-writing selection diagnostics are invalid")
     if "publication_compilation" in value:
         compiled = value["publication_compilation"]
         if (
@@ -5595,7 +5615,12 @@ async def restart_unfinished_step(
         # an ambiguous dispatch marker from the previous authoring attempt.
         ordinal = _PAPER_RESTART_ORDER.index(stage)
         if ordinal >= _PAPER_RESTART_ORDER.index("evidence"):
-            for field in ("writing_sources", "writing_source_selection", "publication_compilation"):
+            for field in (
+                "writing_sources",
+                "writing_source_selection",
+                "writing_source_diagnostics",
+                "publication_compilation",
+            ):
                 if field in work:
                     next_work[field] = work[field]
         if ordinal >= _PAPER_RESTART_ORDER.index("planning"):
@@ -7660,6 +7685,7 @@ async def _provider(
     project_data = project_source.get("data", {})
     instructions = INSTRUCTIONS + "\n\n" + PUBLICATION_INSTRUCTIONS
     instructions += _paper_ethos_instructions(context)
+    instructions += "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
     instructions += (
         "\n\nThe paper_writing_methodology field gives external writing methods. "
         "Follow relevant presentation methods without treating its prose as "
@@ -8394,6 +8420,10 @@ async def _generate_long_draft(
     writing_methodology = publication_reference_compiler.guidance(
         state.get("publication_compilation", {}), list(state.get("writing_sources", []))
     )
+    domain_guidance = {
+        "publication": paper_writing_sources.publication_delivery(state),
+        "research_methodology": paper_writing_sources.frozen_research_guidance(package),
+    }
     # Existing paid field-extraction checkpoints remain on their original
     # deterministic batch layout. New/explicitly reset checkpoints select the
     # structured fast path; never silently invalidate a completed paid batch.
@@ -8974,6 +9004,8 @@ Return the complete plan JSON matching the schema."""
     else:
         plan_input = _long_plan_input(project_data, index, len(source_ids), len(batches))
     plan_input["paper_writing_methodology"] = writing_methodology
+    plan_input["domain_guidance_delivery"] = domain_guidance
+    plan_instructions += "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
     # The project schema accepts 20,000 characters per field. Never silently
     # lose a late requirement by trimming a provider input to 10,000.
     plan_input["desired_outcomes"] = str(project_data.get("desired_outcomes", ""))
@@ -9212,6 +9244,7 @@ or document markup."""
             "publication_references": project_data.get("publication_references", []),
             "publication_reference_urls": project_data.get("publication_reference_urls", []),
             "paper_writing_methodology": writing_methodology,
+            "domain_guidance_delivery": domain_guidance,
             "shared_claim_register": [
                 claim.model_dump() for claim in long_plan.claims if claim.id in section.claim_ids
             ],
@@ -9254,7 +9287,9 @@ or document markup."""
             body, _ = await call_with_safe_retry(
                 section_input,
                 reserve=len(long_plan.sections) - len(saved_sections) - 1,
-                instructions=section_instructions,
+                instructions=(
+                    section_instructions + "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
+                ),
                 schema_name="sigma_long_paper_section",
                 response_model=LongSectionDraft,
                 max_input_bytes=220_000,
@@ -10414,6 +10449,9 @@ async def _proofread_tex_single_pass(
                             "exact_tex_chunk": chunk,
                             "diagnostics": checkpoint["diagnostics"][:20],
                             "chunk_sha256": hashlib.sha256(chunk.encode()).hexdigest(),
+                            "publication_guidance_delivery": paper_writing_sources.publication_delivery(
+                                state
+                            ),
                             "editorial_checklist": publication_reference_compiler.guidance(
                                 state.get("publication_compilation", {}),
                                 list(state.get("writing_sources", [])),
@@ -11257,10 +11295,14 @@ async def _generate_impl(
                 ),
                 {},
             )
+            selection_diagnostics: dict[str, Any] = {}
             writing_sources, writing_selection = await paper_writing_sources.select(
                 project_source if isinstance(project_source, dict) else {},
                 previous,
+                diagnostics=selection_diagnostics,
             )
+            if paper_writing_sources.valid_selection_diagnostics(selection_diagnostics):
+                work["writing_source_diagnostics"] = selection_diagnostics
             work["writing_sources"] = writing_sources
             work["writing_source_selection"] = writing_selection
             _save_work(path, work)
@@ -11516,6 +11558,12 @@ async def _generate_impl(
                             {
                                 **package,
                                 "paper_writing_methodology": compiled_writing_methodology,
+                                "domain_guidance_delivery": {
+                                    "publication": paper_writing_sources.publication_delivery(work),
+                                    "research_methodology": paper_writing_sources.frozen_research_guidance(
+                                        package
+                                    ),
+                                },
                             },
                             initial_auth,
                             config,
@@ -11770,6 +11818,11 @@ async def _generate_impl(
                 "source_reference_map": source_reference_records,
                 "writing_sources": writing_sources,
                 "writing_source_selection": writing_selection,
+                **(
+                    {"writing_source_diagnostics": work["writing_source_diagnostics"]}
+                    if "writing_source_diagnostics" in work
+                    else {}
+                ),
                 "publication_compilation": compilation,
                 "reference_compilation_efficiency": reference_comparison,
                 "publication_compiler_calls": int(work.get("publication_compiler_calls", 0)),

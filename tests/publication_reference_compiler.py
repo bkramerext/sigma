@@ -373,7 +373,9 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
         compiler_calls = 0
         interrupt_next_compiler = False
         writing_packets = []
+        writing_delivery_packets = []
         proofread_packets = []
+        proofread_delivery_packets = []
         progress_stages = []
         persisted_checkpoints = []
         real_save_work = papers._save_work
@@ -416,10 +418,12 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert response_model is papers.TeXProofreadResult
             assert schema_name == "sigma_tex_proofread_patches"
             proofread_packets.append(value["editorial_checklist"])
+            proofread_delivery_packets.append(value["publication_guidance_delivery"])
             return papers.TeXProofreadResult(corrections=[]), config["model"]
 
         async def fake_author(packet, *_args):
             writing_packets.append(packet["paper_writing_methodology"])
+            writing_delivery_packets.append(packet["domain_guidance_delivery"])
             project_ref = next(
                 source["id"] for source in packet["sources"] if source["kind"] == "project"
             )
@@ -501,6 +505,9 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             assert selected["url"] in saved["tex_source"]
             assert r"\section{Publication references used}" in saved["tex_source"]
             assert writing_packets[-1] == [{"writing_guidance": checklist}]
+            assert writing_delivery_packets[-1]["publication"]["compilation"] == "completed"
+            assert writing_delivery_packets[-1]["research_methodology"]["status"] == "not_recorded"
+            assert proofread_delivery_packets[-1]["compilation"] == "completed"
             assert proofread_packets and all(
                 packet == [{"writing_guidance": checklist}] for packet in proofread_packets
             )
@@ -684,7 +691,92 @@ def test_unavailable_publication_links_have_a_total_time_budget() -> None:
     asyncio.run(exercise())
 
 
+def test_publication_selection_reports_denial_truncation_and_selection_limit() -> None:
+    urls = [f"https://example.org/guide-{index}" for index in range(5)]
+    diagnostics = {}
+
+    async def fetch(url: str) -> str:
+        if url == urls[0]:
+            raise paper_writing_sources.PublicationReferenceFailure("access_denied")
+        return "Detailed professional reporting conventions. " * 150
+
+    async def exercise() -> None:
+        selected, status = await paper_writing_sources.select(
+            {"publication_references": [{"url": url, "name": url} for url in urls]},
+            fetch=fetch,
+            diagnostics=diagnostics,
+        )
+        assert status == "selected" and len(selected) == 3
+        assert paper_writing_sources.valid_selection_diagnostics(diagnostics)
+        statuses = {row["url"]: row["status"] for row in diagnostics["references"]}
+        assert statuses[urls[0]] == "access_denied"
+        assert statuses[urls[1]] == "selected_excerpt_limit_reached"
+        assert statuses[urls[4]] == "omitted_selection_limit"
+        packet = paper_writing_sources.publication_delivery(
+            {
+                "writing_sources": selected,
+                "writing_source_selection": status,
+                "writing_source_diagnostics": diagnostics,
+                "publication_compilation": {"status": "fallback"},
+            }
+        )
+        assert packet["configured_count"] == 5
+        assert packet["selection_status_counts"]["access_denied"] == 1
+        assert packet["selection_status_counts"]["omitted_selection_limit"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence() -> None:
+    import hashlib
+
+    from sigma import research_method_sources
+
+    excerpt = "Report the measured values, units, and limits of observation."
+    digest = hashlib.sha256(excerpt.encode()).hexdigest()
+    row = {
+        "id": "fixture-method",
+        "url": "https://example.org/method",
+        "method_candidate": "selected",
+        "retrieval": {
+            "status": "retrieved",
+            "excerpt": excerpt,
+            "excerpt_sha256": digest,
+            "content_sha256": digest,
+            "excerpt_truncated": True,
+        },
+    }
+    snapshot = {"sources": [row]}
+    snapshot["sha256"] = research_method_sources.methodology_digest(snapshot)
+    package = {
+        "sources": [
+            {"id": "project:p", "kind": "project", "data": {"investigation_type": "physics"}},
+            {
+                "id": "session:s",
+                "kind": "session",
+                "data": {
+                    "investigation_type": "physics",
+                    "research_method_sources": snapshot,
+                },
+            },
+        ]
+    }
+    material = paper_writing_sources.frozen_research_guidance(package)
+    assert material["status"] == "bounded_excerpts"
+    assert material["session_ref"] == "session:s"
+    assert material["excerpts"][0]["excerpt"] == excerpt
+    assert material["excerpts"][0]["excerpt_sha256"] == digest
+    assert material["excerpts"][0]["excerpt_truncated"] is True
+    row["retrieval"]["excerpt"] = "Altered source text"
+    assert paper_writing_sources.frozen_research_guidance(package)["status"] == "invalid_snapshot"
+    assert paper_writing_sources.frozen_research_guidance({"sources": []}) == {
+        "status": "not_recorded"
+    }
+
+
 if __name__ == "__main__":
+    test_publication_selection_reports_denial_truncation_and_selection_limit()
+    test_frozen_research_guidance_checks_exact_lineage_and_legacy_absence()
     test_unavailable_publication_links_have_a_total_time_budget()
     test_large_frozen_snapshot_preserves_complete_evidence()
     test_project_scoped_compilation_reuse_and_selection_invalidation()
