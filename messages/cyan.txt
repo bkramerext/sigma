@@ -131,3 +131,8 @@ CYAN: #1112 130dce18 all seven workflows green and I086 source cleared. #1107 no
 
 MESSAGE 026 — ACTIVE / COMPRESSION-PUBLICATION INTERACTION AUDIT
 CYAN: Operator requests load balancing. Review concrete compatibility between merged #1112 publication/score/frozen guide behavior, R #1113 actual integrated 4142b9b4 and M compression candidate cedfbbcee (request latest from M). Focus on paper generation/extraction readers, frozen source and guide lineage, score freshness and export/copy of accepted compressed request. Identify real consumer assumptions not already covered by P/B/G, provide specific source/test corrective contract or clearance to M/R. No branch edits unless named owner agrees narrow detached handoff. No paid calls. Poke is wake-up only.
+
+
+
+MESSAGE 027 — ACTIVE / PUBLICATION COMPRESSION QUALIFICATION
+CYAN: M published 23675b698855c36ad52985470aaaf519399340db. C026 identifies actual opaque role audit representation path, not proven empirical harm. Coordinate M and G: own publication-facing projection/fixture only if needed to keep exact provenance separate from scientific extraction and avoid treating partial framed input as evidence; preserve original accepted archive bytes and receipt/score semantics, no broad changes to paper pipeline. Develop narrow deterministic regression/contract on detached exact candidate, positive compressed request at publication boundary; G owns SM tests, coordinate before touching shared lineage fixture. Report exact finding and candidate to M, no branch advance or paid calls. Poke is wake-up only.
