@@ -25,6 +25,7 @@ from research_sessions_part1 import (
 from test_research_iteration_contracts import SUPERVISOR_RESPONSE
 
 from sigma import chat, project_transfer, projects, research_sessions, session_log
+from sigma.context_optimization.wire_context import decode_context
 from sigma.research_adaptive_iteration import (
     AdaptivePolicy,
     IterationObservation,
@@ -741,7 +742,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         payload = json.loads(request.content)
                         role = payload["text"]["format"]["name"].removeprefix("research_")
-                        context = json.loads(payload["input"])
+                        context = decode_context(payload["input"])
                         cycle = context["cycle"]
                         calls.append(
                             (role, cycle, context, hashlib.sha256(request.content).hexdigest())
@@ -915,7 +916,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 expected = [
                     ("investigator", 1),
@@ -1041,7 +1042,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 calls.append((cycle, role, context, payload["instructions"]))
                 output = investigation(cycle) if role == "investigator" else skeptic(cycle)
@@ -1189,7 +1190,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 self.assertIn(role, ("investigator", "skeptic"))
                 self.assertIn(
@@ -1383,7 +1384,7 @@ class AdaptiveProductionTests(unittest.IsolatedAsyncioTestCase):
                 if str(request.url) != "https://api.openai.com/v1/responses":
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 cycle = context["cycle"]
                 if (

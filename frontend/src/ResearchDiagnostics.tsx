@@ -96,6 +96,7 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
   const resources = row(metrics.resources);
   const economics = row(metrics.economics);
   const usage = row(economics.session);
+  const optimization = row(economics.context_optimization);
   const reviews = rows(saved.supervisor_reviews);
   const recent = reviews.slice(-8);
   const attempts = rows(economics.attempts);
@@ -160,6 +161,17 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
         <ul>{['unknown', 'unknown_supervisor_abandoned', 'unknown_compiler_abandoned', 'reserved'].filter(key => (number(liability[key]) ?? 0) > 0).map(key => <li key={key}><DiagnosticLabel id={diagnosticStatusId("attempt", key)}>{label(key, attemptLabels)}</DiagnosticLabel>: {count(liability[key])} · <DiagnosticLabel id="retainedBound">retained bound</DiagnosticLabel> {money(heldCost[key])}</li>)}</ul>
         <p>Unknown usage is not zero. Opening this disclosure never retries a request. Existing Resume safeguards remain in effect.</p>
       </section></details>
+      {optimization.version === 1 && (row(optimization.config).compression === true || row(optimization.config).compact_json === true || row(optimization.config).toon === true) && <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="usage">Context compression</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Context compression">
+        <p>{count(optimization.measured_attempts)} of {count(optimization.identified_role_attempts)} identified role attempts measured{optimization.coverage_complete !== true ? ' (partial coverage)' : ''}.</p>
+        <p>Context bytes: {count(optimization.baseline_context_bytes)} → {count(optimization.final_context_bytes)}. Saved: {count(optimization.saved_context_bytes)} bytes{number(optimization.saved_context_percent) !== null ? ' (' + Number(optimization.saved_context_percent).toFixed(1) + '%)' : ''}.</p>
+        <p>Serialized request bytes saved: {count(optimization.saved_request_bytes)}. Applied: {count(optimization.applied_attempts)} · fallback: {count(optimization.fallback_attempts)}.</p>
+        {number(optimization.saved_tokens) !== null ? <p>Estimated context token savings: {Number(optimization.saved_tokens).toLocaleString('en-US')}{number(optimization.saved_tokens_percent) !== null ? ' (' + Number(optimization.saved_tokens_percent).toFixed(1) + '%)' : ''} · {count(optimization.token_measured_attempts)} measured attempts. Local o200k_base proxy, not a verified GPT-6 tokenizer or billed usage.</p> : <p>Local token estimate unavailable. Bytes are not tokens.</p>}
+        <p>Only verified provider receipts are credited. Provider-reported usage remains separate.</p>
+        {attempts.filter(attempt => row(attempt.context_optimization).status != null).map((attempt, index) => {
+          const measured = row(attempt.context_optimization);
+          return <p key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · Pair {count(attempt.cycle)} · {String(measured.status)} · {count(measured.saved_context_bytes)} context bytes saved</p>;
+        })}
+      </section></details>}
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="capability">Execution capability</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Execution capability">
         {(['python', 'sagemath'] as const).map(runtime => {
           const tool = row(capabilities[runtime]);

@@ -6,7 +6,6 @@ never performs acquisition, edits a record, or grants citation permissions.
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from datetime import datetime
@@ -75,7 +74,9 @@ def _exact_context(step: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(value, str):
         return None
     try:
-        context = json.loads(value)
+        from sigma.context_optimization.wire_context import decode_context
+
+        context = decode_context(value)
         if (
             not isinstance(context, dict)
             or context.get("cycle") != step.get("cycle")

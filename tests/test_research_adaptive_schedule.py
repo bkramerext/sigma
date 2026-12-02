@@ -39,6 +39,7 @@ from sigma import (
     session_log,
 )
 from sigma import research_sessions as sessions
+from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_adaptive_schedule import (
     EvidenceReopeningFacts,
@@ -107,6 +108,114 @@ def configure_role_only(path, *, cap=3):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_parked_history_recheck_accepts_verified_compressed_wire(self):
+        import base64
+        import zlib
+
+        from sigma.context_optimization import pipeline, structural
+        from sigma.research_evidence_dependencies import EvidenceScope, annotate_final_outcomes
+
+        context = {
+            "strategy": {"id": "a"},
+            "cycle": 1,
+            "context_retrieval_results": [
+                {
+                    "kind": "historical_artifact",
+                    "target": "artifact-x",
+                    "request_id": "request-x",
+                    "requested_by": "investigator",
+                    "origin_cycle": 1,
+                    "destination_role": "skeptic",
+                    "destination_cycle": 1,
+                    "status": "not_found_or_inaccessible",
+                }
+            ],
+            "prior_artifacts": [
+                {"description": "Repeated evidence. " * 40, "sequence": i} for i in range(20)
+            ],
+        }
+        annotate_final_outcomes(EvidenceScope("p", "session", "a"), context)
+        row = context["context_retrieval_results"][0]
+        key = row["dependency_key"]
+        original = json.dumps(context, ensure_ascii=False)
+        encoded = pipeline.HEADER + structural.encode(original, len)
+        pipeline.verify(original, encoded)
+        self.assertLess(len(encoded), len(original))
+
+        def audit(wire, role="skeptic"):
+            body = sessions._serialized_role_request(
+                {
+                    "input": wire,
+                    "text": {"format": {"name": f"research_{role}"}},
+                }
+            )
+            return {
+                "version": 1,
+                "kind": "exact_provider_request_body",
+                "status": "provider_response_received",
+                "encoding": "zlib+base64-json",
+                "request_body_bytes": len(body),
+                "request_body_sha256": hashlib.sha256(body).hexdigest(),
+                "request_body_compressed": base64.b64encode(zlib.compress(body)).decode("ascii"),
+            }
+
+        record = {
+            "project_id": "p",
+            "id": "session",
+            "strategy_id": "a",
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "strategy_runs": [
+                {
+                    "strategy_id": "a",
+                    "adaptive_schedule": {
+                        "state": "parked",
+                        "cycle": 1,
+                        "basis_step_ids": ["i", "s"],
+                        "reopening": {
+                            "dependency_id": key,
+                            "condition_fingerprint": row["condition_fingerprint"],
+                        },
+                    },
+                }
+            ],
+            "steps": [
+                {
+                    "id": "i",
+                    "role": "investigator",
+                    "status": "completed",
+                    "strategy_id": "a",
+                    "cycle": 1,
+                },
+                {
+                    "id": "s",
+                    "role": "skeptic",
+                    "status": "completed",
+                    "strategy_id": "a",
+                    "cycle": 1,
+                },
+            ],
+        }
+
+        def recheck(saved_audit):
+            record["steps"][1]["provider_input_audit"] = saved_audit
+            unresolved = []
+            result = research_context_access._parked_history_recheck(
+                record, "investigator", 2, sessions._expand_role_input_audit, unresolved
+            )
+            return result, unresolved
+
+        expected, unresolved = recheck(audit(original))
+        self.assertEqual(unresolved, [])
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(expected[0]["target"], "artifact-x")
+        self.assertTrue(expected[0]["dependency_recheck"])
+        self.assertEqual(recheck(audit(encoded)), (expected, []))
+        self.assertEqual(recheck(audit(pipeline.HEADER + "not-json")), ([], [key]))
+        self.assertEqual(recheck(audit(encoded, role="investigator")), ([], [key]))
+        corrupt = audit(encoded)
+        corrupt["request_body_sha256"] = "0" * 64
+        self.assertEqual(recheck(corrupt), ([], [key]))
+
     def test_slot_accounting_rejects_false_completion(self):
         rows = [
             {"id": role, "role": role, "strategy_id": "a", "cycle": 1, "status": "completed"}
@@ -814,7 +923,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 if str(request.url) != "https://api.openai.com/v1/responses":
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 cycle = context["cycle"]
                 if len(calls) >= 8 or (role, cycle) != (
@@ -1204,7 +1313,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
 
             async def handler(request):
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 cycle = context["cycle"]
                 calls.append((role, cycle, context))
@@ -1487,7 +1596,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
 
             async def handler(request):
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 strategy = context["strategy"]["id"]
                 cycle = context["cycle"]
@@ -1636,7 +1745,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                 "usage": {"input_tokens": 120, "output_tokens": 80},
                             },
                         )
-                    context = json.loads(payload["input"])
+                    context = decode_context(payload["input"])
                     role = payload["text"]["format"]["name"].removeprefix("research_")
                     sid, cycle = context["strategy"]["id"], context["cycle"]
                     seen.append((sid, role, cycle))
@@ -2125,7 +2234,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                             "usage": {"input_tokens": 120, "output_tokens": 80},
                         },
                     )
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 sid, cycle = context["strategy"]["id"], context["cycle"]
                 slot = (sid, role, cycle)
@@ -2461,7 +2570,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
 
             async def handler(request):
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 strategy = context["strategy"]["id"]
                 cycle = context["cycle"]
@@ -2561,7 +2670,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     raise ReplayMismatch("Unexpected legacy provider endpoint")
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 expected = [
                     ("investigator", 1),
@@ -2696,7 +2805,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 lane = lanes[context["strategy"]["id"]]
                 cycle = context["cycle"]
                 key = (lane, role, cycle)
@@ -2921,7 +3030,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 if (
                     str(request.url) != "https://api.openai.com/v1/responses"
@@ -3017,7 +3126,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 if (
                     role not in ("investigator", "skeptic")
@@ -3203,7 +3312,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     if "text" in payload:
                         role = payload["text"]["format"]["name"].removeprefix("research_")
-                        context = json.loads(payload["input"])
+                        context = decode_context(payload["input"])
                         strategy_id = context["strategy"]["id"]
                         cycle = context["cycle"]
                         slot = (strategy_id, role, cycle)
@@ -3386,7 +3495,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 lane = context["strategy"]["id"]
                 label = ownership[lane]
                 sequence = roles.setdefault(lane, [])
@@ -3510,7 +3619,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 if (
                     len(requests) >= len(expected)
@@ -3629,7 +3738,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
                 role = payload["text"]["format"]["name"].removeprefix("research_")
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 cycle = context["cycle"]
                 if (
                     len(requests) >= len(expected)
@@ -3823,7 +3932,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 if str(request.url) != "https://api.openai.com/v1/responses":
                     raise ReplayMismatch("Unexpected provider endpoint")
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 lane = context["strategy"]["id"]
                 cycle = context["cycle"]
@@ -4007,7 +4116,7 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 nonlocal selector, target_id, blocked
                 payload = json.loads(request.content)
-                context = json.loads(payload["input"])
+                context = decode_context(payload["input"])
                 role = payload["text"]["format"]["name"].removeprefix("research_")
                 lane = context["strategy"]["id"]
                 cycle = context["cycle"]
@@ -4256,7 +4365,7 @@ async def create_parked_browser_fixture(path):
             raise ReplayMismatch("Unexpected provider endpoint")
         payload = json.loads(request.content)
         role = payload["text"]["format"]["name"].removeprefix("research_")
-        context = json.loads(payload["input"])
+        context = decode_context(payload["input"])
         if context["cycle"] != 1 or context["strategy"]["id"] != strategy.id:
             raise ReplayMismatch("Unexpected role slot")
         seen.append(role)

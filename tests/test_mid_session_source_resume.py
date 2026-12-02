@@ -29,6 +29,7 @@ from research_sessions_part1 import investigation, provider_response, setup, ske
 
 from sigma import project_evidence, research_supplied_evidence
 from sigma import research_sessions as sessions
+from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import ProjectError, create_strategy
 from sigma.research_source_versions import current_receipt, wire_reference
 from sigma.rq_architecture_profiles import profiles
@@ -77,7 +78,7 @@ def _context(body: bytes) -> dict[str, Any]:
     value = json.loads(body)["input"]
     if isinstance(value, list):
         value = value[0]["content"]
-    return json.loads(value)
+    return decode_context(value)
 
 
 def _assert_history(

@@ -23,6 +23,9 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from sigma.context_optimization import TokenCounter, wire_context
+from sigma.context_optimization.wire_context import decode_context
+
 ENDPOINT = "https://api.openai.com/v1/responses"
 REAL_CLIENT = httpx.AsyncClient
 
@@ -52,7 +55,7 @@ def request_lane(request: httpx.Request) -> str:
         context = payload["input"]
         if isinstance(context, list):
             context = context[0]["content"]
-        lane = json.loads(context)["strategy"]["id"]
+        lane = decode_context(context)["strategy"]["id"]
         if not isinstance(lane, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", lane):
             raise ValueError("invalid strategy identity")
         return lane
@@ -495,6 +498,20 @@ def assert_attempt_timing(result: dict, duration: float, *, enabled: bool) -> No
     assert observability["provider_attempt_seconds"] == duration * len(steps)
 
 
+def assert_compression_audit(record: dict) -> None:
+    assert record["context_optimization_config"] == {"version": 3, "compression": True}
+    steps = [step for step in record["steps"] if step["role"] in ("investigator", "skeptic")]
+    assert steps
+    for step in steps:
+        audit = step["provider_input_audit"]
+        measurement = audit["context_optimization"]
+        assert "elapsed_seconds" not in measurement
+        assert measurement["config"] == record["context_optimization_config"]
+        assert measurement["final_request_bytes"] == audit["request_body_bytes"]
+        assert measurement["baseline_request_bytes"] >= measurement["final_request_bytes"]
+        assert measurement["baseline_bytes"] >= measurement["final_bytes"]
+
+
 async def production_replay(root: Path) -> None:
     from research_sessions import investigation, provider_response, setup, skeptic, wait_for
 
@@ -541,6 +558,7 @@ async def production_replay(root: Path) -> None:
             finished = await wait_for(path, started["id"])
             session_log.flush()
             assert_attempt_timing(finished, duration, enabled=timing_enabled)
+            assert_compression_audit(research_sessions._read(str(path), finished["id"]))
             return finished
 
     original = await run(recorded_path, record)
@@ -587,6 +605,65 @@ async def production_replay(root: Path) -> None:
         print("PASS actual persisted provider timing drift rejected by strict outcome equality")
     else:
         print("UNVERIFIED integrated attempt clock: RED seam not present on standalone head")
+    # V3 wall time is deliberately not durable. Exercise storage drift at
+    # the real measurement boundary instead, with a separately recorded tape.
+    # A constant, explicitly synthetic counter admits no token-saving
+    # candidate; changing its count changes durable metadata, not the wire.
+    # Never label this counter as the pinned vocabulary or provider usage.
+    codec_tape: list[Exchange] = []
+    codec_outputs = iter((investigation(1), skeptic(1)))
+
+    def record_codec(request: httpx.Request) -> httpx.Response:
+        response = httpx.Response(200, json=provider_response(next(codec_outputs)))
+        codec_tape.append(Exchange(request_digest(request), response.content))
+        return response
+
+    codec_base, codec_drift = root / "codecbase.sigma", root / "codecdrft.sigma"
+    for path in (codec_base, codec_drift):
+        shutil.copytree(baseline, path)
+    identity = "synthetic-replay-counter"
+    with patch.object(
+        wire_context, "counter_for_model", return_value=TokenCounter(identity, lambda _: 1)
+    ):
+        measured = await run(codec_base, record_codec)
+    assert len(codec_tape) == 2
+    codec_replay = StrictReplay(decode_tape(encode_tape(codec_tape)))
+    with patch.object(
+        wire_context, "counter_for_model", return_value=TokenCounter(identity, lambda _: 100)
+    ):
+        changed = await run(codec_drift, codec_replay)
+    codec_replay.assert_complete()
+    assert changed["calls_used"] == measured["calls_used"] == 2
+    assert changed["status"] == measured["status"] == "ended"
+    for path, result, count in ((codec_base, measured, 1), (codec_drift, changed, 100)):
+        saved = research_sessions._read(str(path), result["id"])
+        for step in saved["steps"]:
+            audit = step["provider_input_audit"]
+            measurement = audit["context_optimization"]
+            assert measurement["tokenizer"] == identity
+            assert measurement["baseline_tokens"] == measurement["final_tokens"] == count
+            assert measurement["saved_tokens"] == 0
+            assert measurement["stages"] == []
+            assert measurement["baseline_request_sha256"] == audit["request_body_sha256"]
+        assert [step["provider_input_audit"]["request_body_sha256"] for step in saved["steps"]] == [
+            item.request_sha256 for item in codec_tape
+        ]
+    original_member = codec_base / "research-sessions" / f"{measured['id']}.json"
+    changed_member = codec_drift / "research-sessions" / f"{changed['id']}.json"
+    assert changed_member.stat().st_size > original_member.stat().st_size
+    original_storage = measured["outcome"]["metrics"]["operational"][7]
+    changed_storage = changed["outcome"]["metrics"]["operational"][7]
+    assert original_storage["label"] == changed_storage["label"] == "Artifacts and storage"
+    assert original_storage["value"] != changed_storage["value"]
+    differences = outcome_difference_paths(measured["outcome"], changed["outcome"])
+    assert differences == ["outcome.metrics.operational[7].value"], differences
+    try:
+        assert_accepted_equivalence(measured, changed)
+    except AssertionError as exc:
+        assert "outcome.metrics.operational[7].value" in str(exc), str(exc)
+    else:
+        raise AssertionError("Strict replay accepted changed durable optimizer measurement")
+    print("PASS actual durable compression measurement drift rejected by strict equality")
     assert [step["provider_input_audit"]["request_body_sha256"] for step in original["steps"]] == [
         item.request_sha256 for item in tape
     ]
@@ -873,7 +950,7 @@ async def parallel_stream_replay(root: Path) -> None:
         payload = json.loads(request.content)
         assert payload["stream"] is True
         assert request.headers["Accept"] == SSE_TYPE
-        context = json.loads(payload["input"][0]["content"])
+        context = decode_context(payload["input"][0]["content"])
         role = payload["text"]["format"]["name"]
         assert not context["prior_artifacts"]
         assert not context["prior_session_artifact_ids"]
@@ -958,8 +1035,12 @@ async def parallel_stream_replay(root: Path) -> None:
                 *(session(index, item) for index, item in enumerate(baselines))
             )
             session_log.flush()
-            for result in results:
+            for index, result in enumerate(results):
                 assert_attempt_timing(result, 0.125, enabled=timing_enabled)
+                if not drift:
+                    assert_compression_audit(
+                        research_sessions._read(str(root / f"{label}-{index}.sigma"), result["id"])
+                    )
         assert overlapping.is_set()
         return results
 
@@ -1049,7 +1130,7 @@ async def paired_peer_resume(root: Path) -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal target
         payload = json.loads(request.content)
-        context = json.loads(payload["input"])
+        context = decode_context(payload["input"])
         assert context["evidence_catalog"] == build_catalog(context)
         lane = context["strategy"]["id"]
         cycle = context["cycle"]
@@ -1191,7 +1272,7 @@ async def supervisor_wire_replay(root: Path) -> None:
     def classify(request):
         payload = json.loads(request.content)
         if "text" in payload:
-            context = json.loads(payload["input"])
+            context = decode_context(payload["input"])
             return context["strategy"]["id"], payload["text"]["format"]["name"]
         transcript = payload["input"][0]["content"]
         try:
@@ -1339,6 +1420,7 @@ async def supervisor_wire_replay(root: Path) -> None:
             )
             result = await wait_for(path, started["id"])
             session_log.flush()
+            assert_compression_audit(research_sessions._read(str(path), result["id"]))
         assert not ordering_failures, ordering_failures
         assert completed == list(reversed(lanes)), completed
         assert result["status"] == "ended", result["message"]
