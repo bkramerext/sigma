@@ -1,0 +1,109 @@
+"""Provider-free regression for the full core benchmark plan and equivalence check."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from ci_parallel_benchmark import Mandatory, candidate, mandatory_plan, run_arm, signature, successful
+from ci_parallel_probe import Job, Result
+
+WORKFLOW = """jobs:
+  verify:
+    steps:
+      - name: Mandatory adaptive scheduling boundaries
+        if: ${{ always() && matrix.shard == '8' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-adaptive-scheduling-boundaries {0}
+        run: uv run --locked --no-sync python tests/test_research_adaptive_schedule.py
+      - name: Mandatory combined source and peer context contract
+        if: ${{ always() && matrix.shard == '4' }}
+        shell: bash scripts/ci_timed_step.sh strict mandatory-combined-source-and-peer-context-contract {0}
+        run: |
+          uv run --locked --no-sync python -c "assert True"
+          uv run --locked --no-sync python tests/test_context_access_wave2.py
+      - name: Mandatory offline research architecture profile validation
+        if: ${{ always() && matrix.shard == '6' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-offline-research-architecture-profile-validation {0}
+        run: uv run --locked --no-sync python tests/test_rq_architecture_profiles.py
+      - name: Upload per-shard test timing
+        if: always()
+        uses: actions/upload-artifact@v4
+  real-paper-pdf:
+    steps:
+      - name: Mandatory ignored other job
+"""
+
+
+def check_benchmark() -> None:
+    steps = mandatory_plan(WORKFLOW)
+    assert [row.shard for row in steps] == ["8", "4", "6"]
+    assert steps[1].body.splitlines() == [
+        'uv run --locked --no-sync python -c "assert True"',
+        "uv run --locked --no-sync python tests/test_context_access_wave2.py",
+    ]
+    assert steps[1].strict
+    assert candidate(steps[0]) == "adaptive"
+    assert candidate(steps[2]) is None
+    for unsupported in (
+        WORKFLOW.replace("always() && matrix.shard", "success() && matrix.shard"),
+        WORKFLOW.replace("Mandatory adaptive", "Unrecognized adaptive"),
+        WORKFLOW.replace("        run: |", "        env: {}\n        run: |"),
+    ):
+        try:
+            mandatory_plan(unsupported)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported mandatory step accepted")
+    ids = ["fixture.A.test_one", "fixture.A.test_two"]
+    normal = [Job(0, ("normal",))]
+    plan = [steps[0], Mandatory("Mandatory final", "8", "final command", False)]
+    calls: list[tuple[int, list[str | None]]] = []
+
+    def fake_batch(jobs: list[Job], workers: int, output: Path) -> list[Result]:
+        calls.append((workers, [job.case_id for job in jobs]))
+        rows = []
+        for job in jobs:
+            log = output / f"{job.index}.log"
+            if job.case_id is None and job.command[-1] == "final command":
+                log.write_text("final")
+            else:
+                actual = [job.case_id] if job.case_id else ids
+                record = {
+                    "ids": actual,
+                    "ran": len(actual),
+                    "skipped": 0,
+                    "failures": 0,
+                    "errors": 0,
+                    "expected_failures": 0,
+                    "unexpected_successes": 0,
+                }
+                log.write_text("SIGMA_PROBE_CASES " + json.dumps(record) + "\n")
+            rows.append(Result(job.index, job.command, 0, 1.0, str(log), job.case_id))
+        return rows
+
+    with (
+        TemporaryDirectory() as tmp,
+        patch("ci_parallel_benchmark.normal_plan", return_value=normal),
+        patch("ci_parallel_benchmark.run_normal") as run_normal,
+        patch("ci_parallel_benchmark.discover", return_value=ids) as discover,
+        patch("ci_parallel_benchmark.run_batch", side_effect=fake_batch),
+    ):
+        root = Path(tmp)
+        run_normal.return_value = ([Result(0, ("normal",), 0, 1.0, "", None)], [])
+        baseline = run_arm("8", plan, 1, False, root / "serial", {})
+        parallel = run_arm("8", plan, 2, True, root / "parallel", {ids[1]: 4.0})
+        assert successful(baseline) and successful(parallel)
+        assert signature(baseline) == signature(parallel)
+        assert calls == [(1, [None]), (1, [None]), (2, ids[::-1]), (1, [None])]
+        # Mandatory gates must continue after either a normal failure or split discovery failure.
+        run_normal.return_value = ([Result(0, ("normal",), 7, 1.0, "", None)], [])
+        discover.side_effect = RuntimeError("discovery failed")
+        failure = run_arm("8", plan, 2, True, root / "failure", {})
+        assert not successful(failure)
+        assert (root / "failure" / "2.log").read_text() == "final"
+
+
+if __name__ == "__main__":
+    check_benchmark()
+    print("PASS complete mandatory plan parsing, equivalence, scheduling and failure continuation")
