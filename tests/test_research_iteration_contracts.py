@@ -339,6 +339,11 @@ class IterationContractTests(unittest.TestCase):
                 "research_iteration",
             },
             "research_adaptive_schedule": {"research_budget", "research_iteration"},
+            "research_budget_extension": {
+                "research_adaptive_iteration_records",
+                "research_adaptive_schedule",
+                "research_iteration_checkpoints",
+            },
             "research_budget": set(),
             "research_evidence_dependencies": set(),
             "research_targeted_context": {"research_context_access"},
