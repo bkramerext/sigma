@@ -211,7 +211,7 @@ def test_compiler_funding_guard_preserves_first_writer_call() -> None:
         assert result["provider_calls_attempted"] == 0
         assert result["failure_reason"] == "insufficient_writing_headroom"
         assert compiler.read(path, compiler.fingerprint("pid", "mathematics", sources)) == result
-        assert compiler.guidance(result, sources)[0]["writing_guidance_excerpt"]
+        assert compiler.guidance(result, sources) == paper_writing_sources.prompt_material(sources)
 
     with tempfile.TemporaryDirectory() as temp:
         asyncio.run(exercise(Path(temp) / "publication.json"))

@@ -3235,6 +3235,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         project.update(
             {
                 "investigation_type": domain,
+                "difficulty": "easy",
                 "problem": "é" * 2_000 + "a" * 17_977 + " Final question matters",
                 "desired_outcomes": "é" * 2_000 + "b" * 17_985 + " Final outcome.",
                 "paper_requirements": "é" * 2_000 + "c" * 17_970 + f" Write {deliverable}.",
@@ -3243,15 +3244,16 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         package["editorial_guide"] = guide
         session = package["sources"][1]["data"]
         session["investigation_type"] = domain
-        session["reasoning_steps"].append("Measured sample: " + "é" * 5_000)
+        evidence_sentinel = "Measured sample: independently recorded 17 observations."
+        session["reasoning_steps"].append(evidence_sentinel + " " + "é" * 5_000)
         method_rows = []
         writing_sources = []
         references = []
         for index in range(paper_writing_sources.MAX_SELECTED):
             url = f"https://example.org/editorial/{index}/" + "a" * 400
-            excerpt = f"Editorial convention {index}: ".ljust(
-                paper_writing_sources.MAX_EXCERPT_CHARS, "x"
-            )
+            prefix = f"Editorial convention {index}: "
+            escaped = 'é"\\'
+            excerpt = (prefix + escaped * 3_500)[:paper_writing_sources.MAX_EXCERPT_CHARS]
             sha = hashlib.sha256(excerpt.encode()).hexdigest()
             writing_sources.append(
                 {
@@ -3316,6 +3318,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             "domain_guidance_delivery": domain_delivery,
         }
         frozen_bytes = papers._json(package)
+        assert not papers._paper_long_form(package)
+        assert papers._paper_long_form(package, force_long_form=True)
         coverage = papers.PaperIntentItem(
             source_field="problem",
             excerpt="Final question matters",
@@ -3327,6 +3331,13 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         short = short.model_copy(update={"intent_coverage": [coverage]})
         seen: list[str] = []
         billable: dict[str, int] = {}
+        reservations: list[tuple[float, int]] = []
+        denied = False
+
+        def reserve(_job_id, _call_id, amount, tokens):
+            if denied:
+                raise papers.cloud_research.CloudResearchUnavailable("Fixture reservation denied")
+            reservations.append((amount, tokens))
 
         async def handler(request: httpx.Request) -> httpx.Response:
             payload = json.loads(request.content)
@@ -3344,6 +3355,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 config["model"], billable[stage], 12_000
             )
             assert amount > 0 and tokens == billable[stage] + 12_000
+            assert reservations[len(seen) - 1] == (amount, tokens)
             assert marker in payload["instructions"]
             assert papers.cloud_research.provider_request_input_bytes(payload) > len(
                 payload["input"].encode()
@@ -3351,6 +3363,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             result: papers.PaperDraft | papers.LongPaperPlan | papers.LongSectionDraft
             if stage == "sigma_research_paper":
                 assert input_value["sources"][0]["data"] == project
+                assert input_value["sources"][1]["data"] == session
                 result = short
             else:
                 assert input_value["project_question"] == project["problem"]
@@ -3362,6 +3375,9 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 else:
                     assert stage == "sigma_long_paper_section"
                     assert input_value["commissioned_items"] == [coverage.model_dump()]
+                    assert evidence_sentinel in json.dumps(
+                        input_value["evidence_notes"], ensure_ascii=False
+                    )
                     result = papers.LongSectionDraft(
                         paragraphs=["The saved evidence leaves the final question unanswered."]
                     )
@@ -3380,22 +3396,38 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             )
 
         async def exercise():
+            nonlocal denied
             _, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
             state = papers._new_work(digest, "fast-fixture", "b" * 64, config["model"], "high")
             state.update(copy.deepcopy(guidance_state))
-            with patch(
-                "sigma.papers.httpx.AsyncClient",
-                side_effect=lambda **kwargs: real_client(
-                    transport=httpx.MockTransport(handler), **kwargs
+            with (
+                patch(
+                    "sigma.papers.httpx.AsyncClient",
+                    side_effect=lambda **kwargs: real_client(
+                        transport=httpx.MockTransport(handler), **kwargs
+                    ),
                 ),
+                patch.object(papers.cloud_workspaces, "enabled", return_value=True),
+                patch.object(papers, "cloud_credential", return_value=True),
+                patch.object(papers.cloud_research, "billing_enabled", return_value=True),
+                patch.object(
+                    papers.cloud_research, "begin_standalone_inference", return_value="fixture-job"
+                ),
+                patch.object(papers.cloud_research, "reserve_call", side_effect=reserve),
+                patch.object(papers.cloud_research, "settle_call"),
+                patch.object(papers.cloud_research, "finish_standalone_inference"),
             ):
-                short_draft, _ = await papers._provider(short_package, binding, config)
+                short_draft, _ = await papers._provider(
+                    short_package, binding, config, "fast-fixture", "fixture-path"
+                )
                 long_draft, calls, batches = await papers._generate_long_draft(
                     package,
                     binding,
                     config,
                     state,
                     lambda _state: None,
+                    project_id="fast-fixture",
+                    project_path_value="fixture-path",
                     structured_fast_path=True,
                 )
                 restored = json.loads(json.dumps(state))
@@ -3406,6 +3438,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     config,
                     restored,
                     lambda _state: None,
+                    project_id="fast-fixture",
+                    project_path_value="fixture-path",
                     structured_fast_path=True,
                 )
                 assert resumed_calls == calls
@@ -3435,6 +3469,16 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 else:
                     raise AssertionError("Oversized commission was dispatched")
                 assert denied_state.get("provider_calls_total", 0) == 0
+                denied = True
+                try:
+                    await papers._provider(
+                        short_package, binding, config, "fast-fixture", "fixture-path"
+                    )
+                except ProjectError as exc:
+                    assert "reservation denied" in str(exc)
+                else:
+                    raise AssertionError("Denied reservation reached HTTP")
+                assert len(reservations) == len(seen) == 3
             assert papers._json(package) == frozen_bytes
             return short_draft, long_draft, calls, batches
 
@@ -3456,7 +3500,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         with (
             patch.object(papers.cloud_research, "billing_enabled", return_value=True),
             patch.object(papers.cloud_research, "snapshot", return_value=funding),
-            patch.object(papers.cloud_research, "_admin_has_unlimited_spend", return_value=True),
+            patch.object(papers.cloud_research, "_admin_has_unlimited_spend", return_value=False),
+            patch.object(papers.cloud_research, "_positive_int", return_value=2_000_000),
             patch.object(
                 papers.cloud_research, "standalone_call_reservation", wraps=actual_reservation
             ) as quote,
@@ -3471,8 +3516,23 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     else billable["sigma_research_paper"]
                 )
                 assert quote.call_args.args[1] >= stage_bytes
-            funding["remaining_usd"] = 0.0
+            compiler_args, writer_args = [item.args for item in quote.call_args_list[-2:]]
+            compiler_cost, compiler_tokens = actual_reservation(*compiler_args)
+            writer_cost, writer_tokens = actual_reservation(*writer_args)
+            required_usd = compiler_cost + writer_cost
+            required_tokens = compiler_tokens + writer_tokens
+            funding["remaining_usd"] = required_usd - 0.01
             assert not papers._publication_compiler_has_writing_headroom(
+                config["model"], package, long_form=True, writing_state=guidance_state
+            )
+            funding["remaining_usd"] = required_usd
+            funding["global_remaining_usd"] = required_usd
+            funding["user_reserved_or_observed_tokens"] = 2_000_000 - required_tokens + 1
+            assert not papers._publication_compiler_has_writing_headroom(
+                config["model"], package, long_form=True, writing_state=guidance_state
+            )
+            funding["user_reserved_or_observed_tokens"] -= 1
+            assert papers._publication_compiler_has_writing_headroom(
                 config["model"], package, long_form=True, writing_state=guidance_state
             )
 
