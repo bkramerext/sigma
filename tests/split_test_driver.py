@@ -9,6 +9,7 @@ scenarios run in one intact group, without modifying their AST.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import os
 import sys
@@ -41,7 +42,7 @@ _EXPECTED_FAULT_LOGS = {
 
 
 @contextmanager
-def _fixture_logs(suite: str):
+def _fixture_logs(suite: str, counts: dict[str, int] | None = None):
     """Capture only known fault-injection diagnostics; reject any new noisy error.
 
     Keep the complete unexpected record visible if a regression occurs. A changed
@@ -85,6 +86,8 @@ def _fixture_logs(suite: str):
                 f"Unreviewed {suite} warning/error logs: {unexpected}; "
                 f"fault-injection count over baseline: {excess}"
             )
+        if counts is not None:
+            counts.update(observed)
         if observed:
             summary = ", ".join(f"{key}={value}" for key, value in sorted(observed.items()))
             print(f"PASS expected fault-injection diagnostics captured: {summary}")
@@ -143,11 +146,40 @@ def _time_selected(name: str, original: Callable[..., Any]) -> Callable[..., Any
     return measured_sync
 
 
+def _record_direct_call(
+    name: str, original: Callable[..., Any], calls: list[str]
+) -> Callable[..., Any]:
+    def dispatch(*args: Any, **kwargs: Any) -> Any:
+        frame = inspect.currentframe()
+        caller = frame.f_back if frame is not None else None
+        if caller is not None and caller.f_code.co_name == "main":
+            calls.append(f"{name}:{caller.f_lineno}")
+        return original(*args, **kwargs)
+
+    return dispatch
+
+
 def run_split(
-    name: str, count: int, part: int, *, paper: bool = False, half: int | None = None
+    name: str,
+    count: int,
+    part: int,
+    *,
+    paper: bool = False,
+    half: int | None = None,
+    case_group: str | None = None,
 ) -> None:
     if not 1 <= part <= count:
         raise ValueError(f"Invalid {name} part {part}/{count}")
+    if case_group is not None and (
+        name != "research_sessions"
+        or part != 3
+        or half not in (2, 3)
+        or paper
+        or case_group not in {"all", "heavy", "remaining"}
+    ):
+        raise ValueError("Unsupported experimental case group")
+    calls: list[str] = []
+    fault_counts: dict[str, int] = {}
     directory = Path(__file__).resolve().parent
     namespace: dict[str, Any] = {
         "__name__": f"_{name}_test_definitions",
@@ -187,17 +219,30 @@ def run_split(
             key for index, key in enumerate(group_names) if heavy.get(key, index % 3 + 1) == half
         }
         assert selected_half and len(selected_half) < len(group_names)
+        if case_group is not None:
+            heavy_names = {key for key, group in heavy.items() if group == half}
+            if not heavy_names or not heavy_names <= selected_half:
+                raise ValueError("Experimental heavy scenario is not in its original half")
+            if case_group == "heavy":
+                selected_half &= heavy_names
+            elif case_group == "remaining":
+                selected_half -= heavy_names
+            if not selected_half:
+                raise ValueError("Empty experimental case group")
 
     driver = directory / f"{name}_driver.py"
     exec(compile(driver.read_text(encoding="utf-8"), str(driver), "exec"), namespace)  # noqa: S102
     for key, group in assigned.items():
         if group != part or (selected_half is not None and key not in selected_half):
             namespace[key] = _skip_unselected(key, namespace[key])
-        elif os.environ.get("CI"):
-            namespace[key] = _time_selected(key, namespace[key])
+        else:
+            if os.environ.get("CI"):
+                namespace[key] = _time_selected(key, namespace[key])
+            if case_group is not None:
+                namespace[key] = _record_direct_call(key, namespace[key], calls)
     assert sum(group == part for group in assigned.values()) > 0
     if not paper:
-        with _fixture_logs(name):
+        with _fixture_logs(name, fault_counts if case_group is not None else None):
             namespace["main"](part)
     else:
         # Preserve the entire former main() integration scenario as one
@@ -231,6 +276,22 @@ def run_split(
     label = (
         f" group {half}/3 ({len(selected_half)} definitions)" if selected_half is not None else ""
     )
+    if case_group is not None:
+        if not calls or len(calls) != len(set(calls)):
+            raise AssertionError("Empty or ambiguous direct scenario inventory")
+        print(
+            "SIGMA_SERIAL_CASES "
+            + json.dumps(
+                {
+                    "group": case_group,
+                    "ids": calls,
+                    "fault_counts": fault_counts,
+                    "fault_limits": _EXPECTED_FAULT_LOGS[name],
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
     print(f"PASS {name}: part {part}/{count}{label}")
 
 

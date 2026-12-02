@@ -216,11 +216,15 @@ async def verify_complete_54_call_session(path: Path) -> None:
     )
 
 
-async def main() -> None:
+async def main(group: str = "all") -> None:
+    if group not in {"all", "legacy", "54-call"}:
+        raise ValueError("Unknown Crucible group")
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        await verify_versioned_settings_and_peer_evidence(root / "legacy.sigma")
-        await verify_complete_54_call_session(root / "v2.sigma")
+        if group in {"all", "legacy"}:
+            await verify_versioned_settings_and_peer_evidence(root / "legacy.sigma")
+        if group in {"all", "54-call"}:
+            await verify_complete_54_call_session(root / "v2.sigma")
         # Session diagnostics run on daemon writer threads. Drain queued writes
         # before TemporaryDirectory removes the project and its log root.
         session_log.flush()
@@ -230,4 +234,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from ci_serial_cases import script_group
+
+    group = script_group(("legacy", "54-call"))
+    if group is not None:
+        asyncio.run(main(group))
