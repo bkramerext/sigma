@@ -9102,11 +9102,9 @@ async def start_session(
                 )
             optimization_snapshot: dict[str, Any] = {}
             if arm_marker is None:
-                from sigma import global_research_settings
                 from sigma.context_optimization import OptimizationConfig
 
-                preferences = global_research_settings.load_config().get("context_optimization", {})
-                optimization = OptimizationConfig.from_preferences(preferences)
+                optimization = OptimizationConfig.for_new_session()
                 optimization_snapshot = {"context_optimization_config": optimization.snapshot()}
             record = {
                 "schema_version": 1,
