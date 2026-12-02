@@ -352,11 +352,10 @@ def project_write_lock(
     """
     from sigma import project_collaboration
 
-    with _project_file_lock(value) as path:
-        with project_collaboration.write_guard(
-            str(path), advance_revision=advance_revision, allow_project_edit=allow_project_edit
-        ):
-            yield path
+    with _project_file_lock(value) as path, project_collaboration.write_guard(
+        str(path), advance_revision=advance_revision, allow_project_edit=allow_project_edit
+    ):
+        yield path
 
 
 def _timestamp(value: Any) -> datetime:
