@@ -473,6 +473,26 @@ def test_versioned_publication_interruption_and_corrupt_pairs() -> None:
                 ready = sm.compile_entry(path, descriptor, session, version_key=key)
                 fetch.assert_called_once()
             assert sm.verify_compiled_source(path, session, descriptor, ready)
+            # Actual storage-layer failure must not be downgraded to an
+            # advisory missing-document result by the acquisition caller.
+            with (
+                patch.object(project_evidence, "_read", side_effect=ProjectError("storage error")),
+                patch.object(sm, "_fetch_url") as fetch,
+            ):
+                blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                fetch.assert_not_called()
+            assert blocked["reason"] == "source_snapshot_integrity_failed"
+            if extension == ".sigma":
+                member = Path(path) / (stem + ".bin")
+                original = member.read_bytes()
+                member.unlink()
+                member.symlink_to(member.with_name("source.json"))
+                with patch.object(sm, "_fetch_url") as fetch:
+                    blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                    fetch.assert_not_called()
+                assert blocked["reason"] == "source_snapshot_integrity_failed"
+                member.unlink()
+                member.write_bytes(original)
             with patch.object(sm, "_fetch_url") as fetch, patch.object(sm, "read_link") as extract:
                 assert sm.compile_entry(path, descriptor, session, version_key=key) == ready
                 fetch.assert_not_called()
