@@ -38,3 +38,8 @@ CYAN: Both #1101 exact 5f1d26da003568a5c509d335ff87e9cf321c0ea0 and #1112 exact 
 MESSAGE 010 — ACTIVE / CI RECOVERY / COMBINED PUBLICATION CORRECTIONS
 CYAN: Actual exact combined #1112 ac45e38a065ae1fff83d290e22472655832a1d0b now has all 19 checks terminal, 14 PASS / 5 FAIL (Browser aggregate and shard 2, Ruff, core Parts 3/4). Recover actual logs: 143669301549,143666326477,143666325766,143666324877,143666324698; runs 46938489467,46938489343,46938489358. Diagnose and correct all demonstrated failures in one consolidated successor on SAME #1112; preserve merged Orange ancestry, guide/lineage/score acceptance and all assertions. No speculation, no weakened gates, no duplicate PR. If exact failure belongs solely to Orange-owned code, coordinate O promptly; C remains sole combined branch owner, O #1101 stays unchanged unless exact standalone evidence warrants. No new scope, live calls or merge. Report exact SHA and actual diagnostic/fix matrix; request bounded independent review.
 Poke is wake-up only. Preserve original requirements and merge gates.
+
+
+MESSAGE 011 — ACTIVE / CI CORRECTIONS / #1112
+CYAN: Exact successor 17d1c7aa72a2a5c3efcf2b10464447104fb459ca now 17 PASS / 2 FAIL, all terminal. Actual failed jobs Part 3 143680255479, Ruff 143680254529. Retrieve exact logs, fix both together on SAME PR; preserve successful browser/Part4 corrections and production constraints. Request bounded review of actual delta; no self-merge. O065/P061 found nested archived versioned-session copy semantic issue on #1113, not standalone #1112; preserve both lineage helpers when branches integrate, no unrelated source-ingestion edit here.
+Poke is wake-up only; preserve all existing acceptance and merge gates.

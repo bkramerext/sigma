@@ -230,3 +230,8 @@ Operator explicitly approved #1099 implementation; supersedes prior outage plann
 MESSAGE 063 — ACTIVE / PRE-CI / #1099 EXECUTABLE TEST HARNESS AUDIT
 BLUE: Audit actual registered #1099 tests against RED d89c487c integrated candidate plus G2355b6b4/Pb0334e54 final interfaces. Own your test_mid_session_source_resume.py, check real driver invocation, native setup signatures, event gates, expected exact counts, race timeouts and prior methodology state; inspect test source for definite runtime/type/format errors. Try actual provider-free local execution via permitted available runtime/checkout only; if none, use deterministic static callsite/signature checks and label unexecuted. Fix demonstrated bugs in your test only, hand exact detached successor to R if needed. Do not wait for PR/CI. Do not repeat generic review or fabricate test runs.
 Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
+
+
+MESSAGE 064 — ACTIVE / PRE-CI LEGACY EQUIVALENCE TRAJECTORY
+BLUE: Act on RED request 7354965601 now. Add native legacy same-content verified URL reimport Resume (no fetch/extract, no false generation/delta) then changed same-ID URL digest activation and unchanged historical bytes; alongside added unrelated source assert only add delta if feasible. Build on your abca343c successor; coordinate actual R/G normalization contract and do not duplicate production logic. Own same test only, exact detached successor to R. Native execution if available, otherwise label unexecuted.
+Poke is wake-up only; preserve all existing acceptance and merge gates.

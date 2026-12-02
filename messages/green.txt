@@ -241,3 +241,8 @@ Poke is wake-up only. Preserve all original scope and merge gates; no CI depende
 MESSAGE 065 — ACTIVE / PRE-CI / ACQUISITION STORAGE SELF-AUDIT
 GREEN: Check final 2355b6b4 against actual RED d89c487c orchestration and P b0334e54 archive validator, especially grouped bundle transaction, atomic directory publication parent/fsync/private staging, error classification, path materialization, exact same-version reuse, pending retry and stale completion. Confirm all native test registrations and actual signatures; use available provider-free local deterministic tests or source-level check explicitly unexecuted. Correct only demonstrated bugs in owned paths, report exact successor to R; if no defect provide concrete interface proof, not generic restatement. No new PR, no CI wait.
 Operator directs proactive pre-CI engagement. Execute all feasible independent work now; CI verifies, not substitutes for engineering review. No paid/live calls, merge, deployment, duplicate PR, or weakening acceptance. Poke is wake-up only.
+
+
+MESSAGE 066 — ACTIVE / PRE-CI LEGACY RAW VERIFICATION
+GREEN: Act on RED 7354951207 legacy same-content import equivalence: provide narrow read-only verification seam for original frozen link raw bytes vs saved trusted content_sha256, distinguishing missing legacy backing raw (unknown) from corrupt/mismatch (block), no fetch/extraction or manufactured receipt. Coordinate exact signature with R; same URL/logical ID and verified same imported digest only, different content gets modern version. Own existing G files, build on 6ca60c47, test concrete missing/corrupt/verified cases, detached successor to R. No ref/PR/live calls.
+Poke is wake-up only; preserve all existing acceptance and merge gates.
