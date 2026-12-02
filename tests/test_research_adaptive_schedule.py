@@ -337,6 +337,88 @@ class ScheduleTests(unittest.TestCase):
             evidence_reopening(record, branch, {**context, "cycle": 1}, time_remaining=True)
         )
 
+    def test_all_blocker_group_members_must_survive_reopening_wire(self):
+        original = checkpoint()
+        second = {
+            "dependency_id": "source-b",
+            "condition_fingerprint": "old-b",
+            "description": "Second source becomes available",
+        }
+        original["candidates"] = [
+            {
+                "candidate_id": "candidate",
+                "question": "Compare both exact originals",
+                "dependency": original["reopening"],
+                "required_blockers": [original["reopening"], second],
+            }
+        ]
+        original["reviews"] = [{"candidate_id": "candidate", "disposition": "blocked"}]
+        decision = after_pair(
+            original,
+            question=None,
+            cycle=1,
+            cycle_limit=3,
+            remaining_calls=4,
+            guidance_ids=[],
+        )
+        self.assertEqual(decision["reopening_dependencies"], [original["reopening"], second])
+        record = {
+            "adaptive_schedule_version": "adaptive-schedule-v1",
+            "status": "running",
+            "cycle_limit": 3,
+            "call_limit": 6,
+            "calls_used": 2,
+        }
+        branch = {
+            "strategy_id": "a",
+            "status": "ended",
+            "cycle": 1,
+            "adaptive_schedule": decision,
+        }
+        a = {
+            "dependency_key": "source",
+            "dependency_outcome": "delivered",
+            "condition_fingerprint": "new-a",
+            "source_digest": "version-a",
+            "artifact_id": "original-a",
+        }
+        b = {
+            **a,
+            "dependency_key": "source-b",
+            "condition_fingerprint": "new-b",
+            "source_digest": "version-b",
+            "artifact_id": "original-b",
+        }
+        wire = {
+            "strategy": {"id": "a"},
+            "cycle": 2,
+            "question": "Compare both exact originals",
+        }
+        for rows in ([a], [b], [a, {**b, "dependency_outcome": "inaccessible"}]):
+            self.assertIsNone(
+                evidence_reopening(
+                    record,
+                    branch,
+                    {**wire, "context_retrieval_results": rows},
+                    time_remaining=True,
+                )
+            )
+        full_wire = {**wire, "context_retrieval_results": [b, a]}
+        reopened = evidence_reopening(record, branch, full_wire, time_remaining=True)
+        assert reopened is not None
+        self.assertEqual(reopened["reopening_condition_fingerprints"], ["new-a", "new-b"])
+        queued = {**branch, "status": "queued", "adaptive_schedule": reopened}
+        self.assertIsNone(recheck_reopened_dispatch(queued, full_wire))
+        reparked = recheck_reopened_dispatch(queued, {**wire, "context_retrieval_results": [a]})
+        assert reparked is not None
+        self.assertEqual(reparked["state"], "parked")
+        self.assertEqual(reparked["reopening_dependencies"], decision["reopening_dependencies"])
+        self.assertIsNone(
+            evidence_reopening(
+                record, {**branch, "adaptive_schedule": reparked}, full_wire, time_remaining=True
+            )
+        )
+
     def test_scheduler_admission_and_proposals_are_detached(self):
         decision = after_pair(
             checkpoint(), question=None, cycle=1, cycle_limit=3, remaining_calls=4, guidance_ids=[]
@@ -657,7 +739,14 @@ class ScheduleTests(unittest.TestCase):
 
 class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_longitudinal_blocker_does_not_become_feasible_when_retrieval_is_silent(self):
-        for scenario in ("unchanged", "changed", "administrative", "negative", "post_park"):
+        for scenario in (
+            "unchanged",
+            "changed",
+            "administrative",
+            "negative",
+            "post_park",
+            "mixed",
+        ):
             with self.subTest(scenario=scenario):
                 await self._exercise_longitudinal_blocker(scenario)
 
@@ -741,6 +830,11 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     if scenario == "changed":
                         output["claim"] = "A cyclotomic discriminator has a local consequence."
                         output["method"] = "Derive a cyclotomic discriminator."
+                if role == "investigator" and cycle == 3 and scenario == "mixed":
+                    saved = sessions._read(str(path), session_id)
+                    output["context_requests"] = [
+                        {"kind": "historical_artifact", "target": saved["artifacts"][0]["id"]}
+                    ]
                 if role == "investigator" and cycle == 3 and scenario == "negative":
                     output["claim"] = "At n=2, n squared is 4, disproving n squared equals n."
                     output["method"] = "Substitute n=2 and compare 4 with 2."
@@ -774,6 +868,28 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                 stop_reason="no_progress",
                                 next_question="Defer until additional evidence is available",
                             )
+                        elif scenario == "mixed":
+                            available = next(
+                                row
+                                for row in context["context_retrieval_results"]
+                                if row.get("dependency_outcome") == "delivered"
+                            )
+                            output["next_opportunities"] = [
+                                {
+                                    "mode": "challenge",
+                                    "question": equivalent,
+                                    "reason": "An additional source is now available",
+                                    "expected_progress": "Compare both originals",
+                                    "dependency_request_id": available["request_id"],
+                                },
+                                {
+                                    "mode": "reframe",
+                                    "question": new_test,
+                                    "reason": "Distinct test needs neither original",
+                                    "expected_progress": "A finite local result",
+                                    "dependency_request_id": None,
+                                },
+                            ]
                         elif scenario == "post_park":
                             # Explicitly renew the exact request for the next slot.
                             # Carry-forward without a renewal belongs to #1090.
@@ -817,14 +933,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 session_id = session["id"]
                 await wait_for(path, session_id)
                 final = sessions._read(str(path), session_id)
-                expected_calls = 8 if scenario in ("changed", "negative") else 6
+                expected_calls = 8 if scenario in ("changed", "negative", "mixed") else 6
                 self.assertEqual(final["calls_used"], expected_calls)
                 self.assertEqual(len(calls), expected_calls)
                 self.assertEqual(final["supervisor_ceiling_calls"], 0)
                 self.assertEqual(calls[2][2]["question"], first_alternative)
                 self.assertEqual(calls[4][2]["question"], second_alternative)
                 self.assertFalse(calls[4][2].get("context_retrieval_results"))
-                self.assertFalse(calls[5][2].get("context_retrieval_results"))
+                if scenario != "mixed":
+                    self.assertFalse(calls[5][2].get("context_retrieval_results"))
                 self.assertEqual(len(final["artifacts"]), expected_calls // 2)
                 third = final["artifacts"][2]
                 adaptive = third["iteration_checkpoint"]["proposal"]["adaptive"]
@@ -839,6 +956,24 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                         all(row["dependency_outcome"] == "delivered" for row in delivered)
                     )
                     self.assertEqual(calls[6][2]["question"], equivalent)
+                elif scenario == "mixed":
+                    self.assertEqual(calls[6][2]["question"], new_test)
+                    rows = calls[5][2]["context_retrieval_results"]
+                    self.assertTrue(any(row["dependency_outcome"] == "delivered" for row in rows))
+                    candidate = next(
+                        row for row in adaptive["candidates"] if row["question"] == equivalent
+                    )
+                    initial = final["artifacts"][0]["iteration_checkpoint"]["proposal"]["adaptive"]
+                    old = next(row for row in initial["candidates"] if row["question"] == blocked)
+                    self.assertEqual(candidate["dependency"], old["dependency"])
+                    self.assertEqual(
+                        next(
+                            row["disposition"]
+                            for row in adaptive["reviews"]
+                            if row["candidate_id"] == candidate["candidate_id"]
+                        ),
+                        "blocked",
+                    )
                 elif scenario == "negative":
                     self.assertEqual(calls[6][2]["question"], new_test)
                     self.assertIn("disproving", third["investigator_output"]["claim"])

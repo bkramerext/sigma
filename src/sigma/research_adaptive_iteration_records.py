@@ -173,7 +173,8 @@ def _retrieval_dependencies(
     """Keep stable accepted delivery facts; silence is not changed evidence."""
     known: dict[str, ReopeningCondition] = {}
     latest: dict[str, tuple[ReopeningCondition, bool]] = {}
-    current: dict[str, ReopeningCondition] = {}
+    current: set[str] = set()
+    pair_rows: dict[str, set[tuple[ReopeningCondition, bool]]] = {}
     aliases: dict[str, set[str]] = {}
     step_ids = {pair.investigator.step_id, pair.skeptic.step_id}
 
@@ -203,16 +204,29 @@ def _retrieval_dependencies(
         )
         known[request_id] = dep
         known[stable_key] = dep
-        latest[stable_key] = (dep, blocked_outcome(row))
+        observation = (dep, blocked_outcome(row))
+        if history is None:
+            latest[stable_key] = observation
+        else:
+            pair_rows.setdefault(stable_key, set()).add(observation)
         aliases.setdefault(request_id, set()).add(stable_key)
-        if not historical:
-            current[stable_key] = dep
+
+    def commit_observations() -> None:
+        # A paired delivery failure is not proof that a source vanished.
+        # But neither role's successful wire proves that its peer saw it.
+        # Prefer any actual incomplete delivery in the same accepted pair;
+        # a later unambiguous successful pair can supersede it. The chosen
+        # fingerprint is an actual observation, never an invented condition.
+        for key, rows in pair_rows.items():
+            latest[key] = min(rows, key=lambda row: (not row[1], row[0].condition_fingerprint))
+        pair_rows.clear()
 
     for _, steps in history or []:
         for step in steps:
             audit = step["provider_input_audit"]
             for row in audit.get("context_retrieval_outcomes", []):
                 observe(row, historical=True)
+        commit_observations()
 
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
@@ -225,17 +239,23 @@ def _retrieval_dependencies(
         for row in [*retrieval, *verification]:
             observe(row, historical=False)
     if history is not None:
+        current = {dep.condition_fingerprint for rows in pair_rows.values() for dep, _ in rows}
+        commit_observations()
+        for key, (dep, _) in latest.items():
+            known[key] = dep
         # A fresh accepted observation of the same stable dependency supersedes
         # every older causal alias. Ambiguous aliases confer no authority.
         for request_id, keys in aliases.items():
             if len(keys) == 1:
                 known[request_id] = latest[next(iter(keys))][0]
-            elif request_id not in latest:
+            else:
                 known.pop(request_id, None)
     blocked = tuple(dep for dep, is_blocked in latest.values() if is_blocked)
     # Historical blockers affect feasibility, not the current-pair evidence
     # fingerprint used to compare actual scientific opportunities.
-    evidence = sorted({dep.condition_fingerprint for dep in current.values()})
+    if history is None:
+        current = {dep.condition_fingerprint for dep, _ in latest.values()}
+    evidence = sorted(current)
     return known, blocked, evidence
 
 
@@ -268,10 +288,13 @@ def _historical_dependencies(
                 or not isinstance(dependency, dict)
             ):
                 continue
-            identifier = dependency.get("dependency_id")
-            dep = by_key.get(identifier) if isinstance(identifier, str) else None
-            if dep is not None:
-                matches.add(dep)
+            for requirement in [dependency, *candidate.get("required_blockers", [])]:
+                if not isinstance(requirement, dict):
+                    continue
+                identifier = requirement.get("dependency_id")
+                dep = by_key.get(identifier) if isinstance(identifier, str) else None
+                if dep is not None:
+                    matches.add(dep)
     # Retain separate bindings for the same proposition. Never erase all
     # dependencies because an unstructured question is ambiguous.
     return tuple(sorted(matches, key=lambda dep: dep.dependency_id))
@@ -414,6 +437,8 @@ def build_checkpoint(
     attempts, attempt = _attempts(record, branch, output, strict=revised)
     candidates: list[Opportunity] = []
     seen: set[str] = set()
+    required_blockers: dict[str, set[ReopeningCondition]] = {}
+    blocked_set = set(blocked)
 
     def add(
         mode: Any,
@@ -422,8 +447,9 @@ def build_checkpoint(
         expected: str,
         source: str,
         dependency: ReopeningCondition | None = None,
+        requirements: tuple[ReopeningCondition, ...] = (),
     ) -> None:
-        if not question.strip() or len(candidates) >= policy.candidate_limit:
+        if not question.strip() or (not longitudinal and len(candidates) >= policy.candidate_limit):
             return
         candidate = Opportunity(
             CandidateAction(pair.scope, source, mode, question, dependency),
@@ -432,6 +458,8 @@ def build_checkpoint(
             condition,
             policy.repeat_matching,
         )
+        if requirements:
+            required_blockers.setdefault(candidate.identity, set()).update(requirements)
         if candidate.identity in seen:
             return
         seen.add(candidate.identity)
@@ -445,12 +473,17 @@ def build_checkpoint(
         source: str,
         dependency: ReopeningCondition | None = None,
     ) -> None:
-        if dependency is not None:
+        carried = set(_historical_dependencies(history, blocked, question)) if history else set()
+        if dependency is not None and dependency in blocked_set:
+            carried.add(dependency)
+        if carried:
+            # A new available dependency cannot discharge a different prior
+            # prerequisite. One candidate represents the conjunction; the
+            # policy sees a real blocked member, and all members are retained.
+            requirements = tuple(sorted(carried, key=lambda dep: dep.dependency_id))
+            add(mode, question, reason, expected, source, requirements[0], requirements)
+        else:
             add(mode, question, reason, expected, source, dependency)
-            return
-        carried = _historical_dependencies(history, blocked, question) if history else ()
-        for bound in carried or (None,):
-            add(mode, question, reason, expected, source, bound)
 
     # Do not let an unstructured fallback erase an explicit evidence dependency.
     structured_questions = {
@@ -538,21 +571,55 @@ def build_checkpoint(
     ):
         supervisor_redirect = False
     redirect = redirect or supervisor_redirect
-    proposal = policy.propose(
-        IterationObservation(
+    def observation(items: list[Opportunity]) -> IterationObservation:
+        return IterationObservation(
             pair,
-            tuple(candidates),
+            tuple(items),
             attempts,
             blocked,
             output.get("objective_status") == "achieved",
             condition,
             redirect,
         )
-    )
+
+    if longitudinal and len(candidates) > policy.candidate_limit:
+        # There are at most six distinct role suggestions, independent of
+        # historical dependency count. Preserve the best feasible candidate
+        # even with a deliberately small configured diagnostic candidate cap.
+        full = AdaptivePolicy(
+            candidate_limit=len(candidates),
+            repeat_limit=policy.repeat_limit,
+            repeat_matching=policy.repeat_matching,
+        ).propose(observation(candidates))
+        retained = candidates[: policy.candidate_limit]
+        keep = full.selected
+        if keep is None and full.reopening is not None:
+            keep = next(
+                (item for item in candidates if item.action.reopening == full.reopening), None
+            )
+        if keep is not None and keep not in retained:
+            retained[-1] = keep
+        candidates = [item for item in candidates if item in retained]
+    proposal = policy.propose(observation(candidates))
     selected = proposal.selected
 
     def serialize(item: Opportunity) -> dict[str, Any]:
+        requirements = required_blockers.get(item.identity, set())
         return {
+            **(
+                {
+                    "required_blockers": [
+                        {
+                            "dependency_id": dep.dependency_id,
+                            "condition_fingerprint": dep.condition_fingerprint,
+                            "description": dep.description,
+                        }
+                        for dep in sorted(requirements, key=lambda dep: dep.dependency_id)
+                    ]
+                }
+                if len(requirements) > 1
+                else {}
+            ),
             "candidate_id": item.candidate_id,
             "identity": item.identity,
             "source_step_id": item.action.source_step_id,
@@ -659,6 +726,20 @@ def selected_question(pair: PairObservation, checkpoint: Mapping[str, Any]) -> s
             raise ValueError("Saved candidate reviews do not match candidates")
         if selected is not None and selected not in raw_candidates:
             raise ValueError("Saved selected opportunity is not a candidate")
+        for row, item, review in zip(raw_candidates, candidates, reviews, strict=True):
+            if "required_blockers" not in row:
+                continue
+            raw_requirements = row["required_blockers"]
+            if not isinstance(raw_requirements, list) or len(raw_requirements) < 2:
+                raise ValueError("Invalid saved blocker group")
+            requirements = tuple(ReopeningCondition(**dep) for dep in raw_requirements)
+            keys = [dep.dependency_id for dep in requirements]
+            if (
+                keys != sorted(set(keys))
+                or item.action.reopening != requirements[0]
+                or review.disposition != "blocked"
+            ):
+                raise ValueError("Saved blocker group is inconsistent")
         reopening = checkpoint.get("reopening")
         proposal = AdaptiveProposal(
             pair,
