@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             expect(advanced).to_be_visible()
             expect(advanced.locator(".outcome-other-details")).to_have_count(0)
             conclusion = advanced.locator(".outcome-conclusion > summary")
-            check_hint(page, conclusion, "Conclusion", "saved session conclusion")
+            check_hint(page, conclusion, "Conclusions so far", "saved session conclusion")
             provenance = advanced.locator(":scope > details > summary").filter(
                 has_text=re.compile(r"^Provenance$")
             )

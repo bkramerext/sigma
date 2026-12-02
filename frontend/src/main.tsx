@@ -1347,11 +1347,11 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
       {/* Keep the shared ledger mounted when an original-evidence reveal enables Advanced Outcome. */}
       <div className={advancedOutcomeDetails ? "outcome-subsections outcome-advanced" : undefined}>
         {advancedOutcomeDetails && <details className="outcome-subsection outcome-conclusion" open={collapseGeneration === 0}>
-          <summary data-tooltip={getHoverText('conclusionSection')}><DisclosureChevron expanded={false}/>Conclusion</summary>
+          <summary data-tooltip={getHoverText('conclusionSection')}><DisclosureChevron expanded={false}/>Conclusions so far</summary>
           <div className="outcome-subsection-content outcome-conclusion-content">
             {!session.outcome.conclusion && <span className="outcome-summary-kicker" tabIndex={0} data-tooltip={getHoverText('summaryKicker')}>{resultLabel}</span>}
             {session.outcome.conclusion && activeSections.has('conclusion')
-              ? <div className="outcome-markdown"><Suspense fallback={<p role="status">Preparing formatted Conclusion…</p>}><RenderedMarkdown body={renderSession.outcome.conclusion || session.outcome.conclusion}/></Suspense></div>
+              ? <div className="outcome-markdown"><Suspense fallback={<p role="status">Preparing formatted conclusions…</p>}><RenderedMarkdown body={renderSession.outcome.conclusion || session.outcome.conclusion}/></Suspense></div>
               : !session.outcome.conclusion && activeSections.has('conclusion') ? <div className="outcome-markdown"><Suspense fallback={<p>{resultText}</p>}><RenderedMarkdown body={researchOutcomeMarkdown(renderSession)}/></Suspense></div>
                 : <div className="outcome-conclusion-source">{resultText}</div>}
             {primaryEvidenceIds.length > 0 && <p className="outcome-primary-evidence"><strong tabIndex={0} data-tooltip={getHoverText('supportingEvidence')}>Supporting evidence:</strong> {outcomeArtifactReferences(primaryEvidenceIds, session)}</p>}
@@ -1359,6 +1359,29 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             {(session.outcome.caveats?.length || review?.open_obligations?.length || review?.unresolved_objections?.length) ? <div className="outcome-qualifications"><strong tabIndex={0} data-tooltip={getHoverText('qualifications')}>Qualifications and unresolved questions</strong>{!!session.outcome.caveats?.length && <ul>{session.outcome.caveats.map((item, index) => <li key={`caveat-${index}`}>{item}</li>)}</ul>}{!!review?.open_obligations?.length && <ul>{review.open_obligations.map((item, index) => <li key={`obligation-${index}`}>{item}</li>)}</ul>}{!!review?.unresolved_objections?.length && <ul>{review.unresolved_objections.map((item, index) => <li key={`objection-${index}`}>{item}</li>)}</ul>}</div> : null}
           </div>
         </details>}
+        {advancedOutcomeDetails && (canIntervene || !!session.interventions?.length || (interventionWindowOpen && !supportsIntervention)) && <details className="human-interventions outcome-subsection" aria-label="Human research feedback">
+        <summary data-tooltip={getHoverText('humanFeedback')}><DisclosureChevron expanded={false}/>Human feedback</summary>
+        <div className="human-interventions-content">
+        {!supportsIntervention && <p className="human-intervention-note">Feedback is unavailable for this legacy session because it has no strategy-bound execution steps.</p>}
+        {supportsIntervention && interventionWindowOpen && interventionCount.filter(item => item.status !== 'rejected').length >= 24 && <p className="human-intervention-note">This session reached its 24-feedback limit.</p>}
+        {canIntervene && <form className="human-intervention-form" onSubmit={submitIntervention}>
+          <fieldset className="human-intervention-type" aria-label="Feedback type"><label><input type="radio" name={`feedback-type-${session.id}`} value="priority" checked={interventionKind === 'priority'} onChange={() => setInterventionKind('priority')}/> Priority</label><label><input type="radio" name={`feedback-type-${session.id}`} value="objection" checked={interventionKind === 'objection'} onChange={() => setInterventionKind('objection')}/> Objection</label><label><input type="radio" name={`feedback-type-${session.id}`} value="evidence" checked={interventionKind === 'evidence'} onChange={() => setInterventionKind('evidence')}/> New Evidence</label></fieldset>
+          <fieldset className="human-intervention-target" aria-label="Feedback recipient"><label><input type="radio" name={`feedback-target-${session.id}`} value="investigator" checked={targetAgentRole === 'investigator'} onChange={() => setTargetAgentRole('investigator')}/> For investigator</label><label><input type="radio" name={`feedback-target-${session.id}`} value="skeptic" checked={targetAgentRole === 'skeptic'} onChange={() => setTargetAgentRole('skeptic')}/> For skeptic</label></fieldset>
+          <div className="human-intervention-strategy"><SigmaSelect ariaLabel="Strategy" value={interventionStrategy}
+            options={[{ value: '*', label: 'All strategies' }, ...targetStrategies.map(item => ({ value: item.strategy_id, label: item.strategy_title }))]}
+            onChange={setInterventionStrategy}/></div>
+          <label className="human-intervention-text">Feedback<textarea value={interventionText} rows={3} onChange={event => setInterventionText(event.target.value)} placeholder="Add a research instruction or evidence note."/></label>
+          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
+          {interventionError && <p className="error" role="alert">{interventionError}</p>}
+        </form>}
+        {!!session.interventions?.length && <ol className="human-intervention-history">{session.interventions.slice(-8).reverse().map(item => <li key={item.id}>
+          <div><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}</div>
+          <p>{item.text}</p>
+          {item.rejection_reason && <small>{item.rejection_reason}</small>}
+          {!!item.deliveries.length && <ul>{item.deliveries.map((delivery, index) => <li key={`${delivery.strategy_id}:${delivery.role}:${index}`}><span>{targetStrategies.find(strategy => strategy.strategy_id === delivery.strategy_id)?.strategy_title ?? 'Strategy'} · {delivery.role}{delivery.target_cycle ? ` · cycle ${delivery.target_cycle === 'next_eligible' ? 'pending' : delivery.target_cycle}` : ''}</span>{delivery.status !== 'queued' && <span>{delivery.status}{delivery.uptake ? ` · ${delivery.uptake}` : ''}</span>}{delivery.rationale && <small>{delivery.rationale}</small>}{delivery.attempts.length > 1 && <small>{delivery.attempts.length} delivery attempts; interrupted attempts remain in the audit.</small>}</li>)}</ul>}
+        </li>)}</ol>}
+        </div>
+      </details>}
         {researchReferences}
         {researchLedger}
         <ResearchDiagnostics session={session} path={path} guest={guest}/>
@@ -1448,29 +1471,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             {!!session.events.length && <section className="research-activity" aria-label="Recent session activity"><h4><button type="button" data-tooltip={`${activityExpanded ? 'Collapse' : 'Expand'} recent activity`} aria-expanded={activityExpanded} aria-controls={`session-activity-${session.id}`} onClick={() => setActivityExpanded(value => !value)}><DisclosureChevron expanded={activityExpanded}/>Recent activity</button></h4><ol id={`session-activity-${session.id}`} hidden={!activityExpanded}>{session.events.slice(-8).map(event => <li key={event.sequence}><time dateTime={event.timestamp}>{dateLabel(event.timestamp)}</time><span>{event.message}</span></li>)}</ol></section>}
           </div>
         </details>
-          {(canIntervene || !!session.interventions?.length || (interventionWindowOpen && !supportsIntervention)) && <details className="human-interventions outcome-subsection" aria-label="Human research feedback">
-        <summary data-tooltip={getHoverText('humanFeedback')}><DisclosureChevron expanded={false}/>Human feedback</summary>
-        <div className="human-interventions-content">
-        {!supportsIntervention && <p className="human-intervention-note">Feedback is unavailable for this legacy session because it has no strategy-bound execution steps.</p>}
-        {supportsIntervention && interventionWindowOpen && interventionCount.filter(item => item.status !== 'rejected').length >= 24 && <p className="human-intervention-note">This session reached its 24-feedback limit.</p>}
-        {canIntervene && <form className="human-intervention-form" onSubmit={submitIntervention}>
-          <fieldset className="human-intervention-type" aria-label="Feedback type"><label><input type="radio" name={`feedback-type-${session.id}`} value="priority" checked={interventionKind === 'priority'} onChange={() => setInterventionKind('priority')}/> Priority</label><label><input type="radio" name={`feedback-type-${session.id}`} value="objection" checked={interventionKind === 'objection'} onChange={() => setInterventionKind('objection')}/> Objection</label><label><input type="radio" name={`feedback-type-${session.id}`} value="evidence" checked={interventionKind === 'evidence'} onChange={() => setInterventionKind('evidence')}/> New Evidence</label></fieldset>
-          <fieldset className="human-intervention-target" aria-label="Feedback recipient"><label><input type="radio" name={`feedback-target-${session.id}`} value="investigator" checked={targetAgentRole === 'investigator'} onChange={() => setTargetAgentRole('investigator')}/> For investigator</label><label><input type="radio" name={`feedback-target-${session.id}`} value="skeptic" checked={targetAgentRole === 'skeptic'} onChange={() => setTargetAgentRole('skeptic')}/> For skeptic</label></fieldset>
-          <div className="human-intervention-strategy"><SigmaSelect ariaLabel="Strategy" value={interventionStrategy}
-            options={[{ value: '*', label: 'All strategies' }, ...targetStrategies.map(item => ({ value: item.strategy_id, label: item.strategy_title }))]}
-            onChange={setInterventionStrategy}/></div>
-          <label className="human-intervention-text">Feedback<textarea value={interventionText} rows={3} onChange={event => setInterventionText(event.target.value)} placeholder="Add a research instruction or evidence note."/></label>
-          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
-          {interventionError && <p className="error" role="alert">{interventionError}</p>}
-        </form>}
-        {!!session.interventions?.length && <ol className="human-intervention-history">{session.interventions.slice(-8).reverse().map(item => <li key={item.id}>
-          <div><strong>{item.kind.replaceAll('_', ' ')}</strong>{item.status !== 'queued' && <span>{item.status.replaceAll('_', ' ')}</span>}</div>
-          <p>{item.text}</p>
-          {item.rejection_reason && <small>{item.rejection_reason}</small>}
-          {!!item.deliveries.length && <ul>{item.deliveries.map((delivery, index) => <li key={`${delivery.strategy_id}:${delivery.role}:${index}`}><span>{targetStrategies.find(strategy => strategy.strategy_id === delivery.strategy_id)?.strategy_title ?? 'Strategy'} · {delivery.role}{delivery.target_cycle ? ` · cycle ${delivery.target_cycle === 'next_eligible' ? 'pending' : delivery.target_cycle}` : ''}</span>{delivery.status !== 'queued' && <span>{delivery.status}{delivery.uptake ? ` · ${delivery.uptake}` : ''}</span>}{delivery.rationale && <small>{delivery.rationale}</small>}{delivery.attempts.length > 1 && <small>{delivery.attempts.length} delivery attempts; interrupted attempts remain in the audit.</small>}</li>)}</ul>}
-        </li>)}</ol>}
-        </div>
-      </details>}
+
         </>}
       </div>
     </section>

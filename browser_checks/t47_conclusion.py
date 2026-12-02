@@ -404,7 +404,20 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 conclusion = outcome.locator("details.outcome-conclusion")
                 expect(conclusion).to_be_visible()
                 assert conclusion.get_attribute("open") is not None
-                assert conclusion.locator("summary").inner_text().strip() == "Conclusion"
+                expect(conclusion.locator(":scope > summary")).to_have_text("Conclusions so far")
+                feedback = outcome.locator(".outcome-subsections > .human-interventions")
+                expect(feedback).to_be_visible()
+                assert feedback.evaluate(
+                    "el => el.previousElementSibling.matches('.outcome-conclusion')"
+                ), "Human feedback must immediately follow Conclusions so far"
+                gaps = outcome.locator(".outcome-subsections").evaluate(
+                    """el => {
+                        const boxes = [...el.children].filter(child => child.getClientRects().length)
+                            .map(child => child.getBoundingClientRect());
+                        return boxes.slice(1).map((box, i) => box.top - boxes[i].bottom);
+                    }"""
+                )
+                assert len(gaps) > 1 and all(abs(gap - 7) < 1 for gap in gaps), gaps
                 prelude = outcome.locator(".outcome-evidence-prelude")
                 expect(prelude).to_be_visible()
                 # A lifecycle notice appears only by the Session metadata.
@@ -579,6 +592,14 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 assert font_sizes["h2"] <= 17, f"Outcome H2 too large: {font_sizes}"
                 outcome.locator(".outcome-evidence-subsection > summary").click()
                 expect(outcome.locator(".outcome-evidence-subsection")).to_be_visible()
+                artifact_summary = outcome.locator(
+                    ".research-artifacts > ol > li > details > summary"
+                ).first
+                expect(artifact_summary).to_be_visible()
+                expect(artifact_summary.locator(":scope > .disclosure-chevron")).to_have_count(1)
+                assert artifact_summary.evaluate(
+                    "el => ['none', 'normal'].includes(getComputedStyle(el, '::before').content)"
+                ), "An explicit disclosure chevron must not have a second CSS arrow"
                 expect(outcome).to_contain_text("Bound the pieces made by the new line")
                 expect(outcome).to_contain_text("The intersection bound yields at most n pieces.")
                 page.screenshot(
