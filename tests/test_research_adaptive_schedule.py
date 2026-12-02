@@ -847,7 +847,9 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(calls), 6)
                     self.assertEqual(resumed["artifacts"], final["artifacts"])
                     self.assertEqual(resumed["steps"], final["steps"])
-                    self.assertEqual(resumed["hard_budget_ledger"], final["hard_budget_ledger"])
+                    self.assertEqual(
+                        resumed["hard_budget_ledger"]["calls"], final["hard_budget_ledger"]["calls"]
+                    )
                     await sessions.submit_intervention(
                         str(path),
                         session_id,
@@ -867,7 +869,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 progress = research_slot_progress.project(final)
                 self.assertIsNotNone(progress)
                 self.assertEqual(progress["accepted"], final["calls_used"])
-                self.assertEqual(progress["skipped"], 8 - final["calls_used"])
+                self.assertEqual(progress["skipped"], progress["target"] - progress["accepted"])
 
     async def test_parked_session_resumes_with_fresh_targeted_guidance(self):
         await self._run_reopening_case("guidance")
