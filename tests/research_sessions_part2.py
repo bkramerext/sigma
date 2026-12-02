@@ -849,6 +849,7 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
     strategy_ids = ["strategy-a", "strategy-b"]
     steps = [
         {
+            "id": f"{strategy_id}-{cycle}-{role}",
             "strategy_id": strategy_id,
             "role": role,
             "cycle": cycle,
@@ -862,7 +863,11 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
         "id": str(uuid4()),
         "status": "ended",
         "strategy_ids": strategy_ids,
+        "scheduler_version": 2,
         "cycle_limit": 3,
+        "strategy_runs": [
+            {"strategy_id": sid, "status": "ended", "cycle": 3} for sid in strategy_ids
+        ],
         "steps": steps,
         "artifacts": [{}, {}, {}],
         "events": [],
@@ -883,6 +888,9 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
         **record,
         "id": str(uuid4()),
         "cycle_limit": 2,
+        "strategy_runs": [
+            {"strategy_id": sid, "status": "ended", "cycle": 2} for sid in strategy_ids
+        ],
         "call_limit": 12,
         "calls_used": 8,
         "steps": [step for step in steps if step["cycle"] <= 2],
@@ -908,6 +916,39 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
     assert incomplete["current_action"] == "Ended · research incomplete"
     assert incomplete["termination_reason_code"] == "round_limit_reached"
 
+
+    # Preserve valid legacy finite completion as well as the current scheduler.
+    legacy = deepcopy(record)
+    legacy.pop("scheduler_version")
+    legacy["events"] = []
+    legacy["termination_reason_code"] = "round_limit_reached"
+    assert research_sessions._mark_protocol_complete(legacy)
+    assert legacy["termination_reason_code"] == "protocol_complete"
+    assert legacy["events"][-1]["kind"] == "session.protocol_complete"
+
+    # Neither scheduler may claim completion from malformed/contradictory slots.
+    for baseline in (record, legacy):
+        for changes in (
+            {"cycle": True},
+            {"cycle": ["unhashable"]},
+            {"strategy_id": ["unhashable"]},
+            {"strategy_id": "foreign-strategy"},
+            {"attempt_status": "not_dispatched"},
+        ):
+            invalid = deepcopy(baseline)
+            invalid["termination_reason_code"] = "round_limit_reached"
+            invalid["events"] = []
+            invalid["steps"][-1].update(changes)
+            assert not research_sessions._mark_protocol_complete(invalid)
+            assert invalid["termination_reason_code"] == "round_limit_reached"
+            assert not invalid["events"]
+        duplicate = deepcopy(baseline)
+        duplicate["termination_reason_code"] = "round_limit_reached"
+        duplicate["events"] = []
+        duplicate["steps"].append({**duplicate["steps"][-1], "id": "duplicate-slot"})
+        assert not research_sessions._mark_protocol_complete(duplicate)
+        assert duplicate["termination_reason_code"] == "round_limit_reached"
+        assert not duplicate["events"]
 
 def test_worker_cancel_before_dispatch_does_not_claim_provider_call():
     record = {"id": str(uuid4()), "status": "running", "steps": [], "events": []}
