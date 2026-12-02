@@ -52,9 +52,9 @@ def _read(path: Path) -> str:
         return ""
 
 
-def capacity(requested: int, memory_mib: int) -> int:
+def capacity(requested: int | None, memory_mib: int) -> int:
     """Conservative logical CPU/visible cgroup limits; explicit lower caps win."""
-    if requested < 1 or memory_mib < 1:
+    if (requested is not None and requested < 1) or memory_mib < 1:
         raise ValueError("worker and memory limits must be positive")
     process_count = getattr(os, "process_cpu_count", os.cpu_count)
     cpu = process_count() or 1
@@ -98,7 +98,7 @@ def capacity(requested: int, memory_mib: int) -> int:
     else:
         # Unknown memory capacity must not authorize aggressive parallelism.
         cpu = min(cpu, 2)
-    return max(1, min(cpu, requested))
+    return max(1, cpu if requested is None else min(cpu, requested))
 
 
 @dataclass(frozen=True)
@@ -406,7 +406,7 @@ def main() -> int:
     mode.add_argument("--internal-list", choices=tuple(SUITES), help=argparse.SUPPRESS)
     mode.add_argument("--internal-run", choices=tuple(SUITES), help=argparse.SUPPRESS)
     parser.add_argument("--case", help=argparse.SUPPRESS)
-    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--workers", type=int, help="optional upper bound; default: auto")
     parser.add_argument("--memory-per-worker-mib", type=int, default=1024)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--execute-isolated-offline", action="store_true")

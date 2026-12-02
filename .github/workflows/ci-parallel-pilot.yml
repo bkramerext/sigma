@@ -19,7 +19,7 @@ jobs:
       github.event.pull_request.head.ref == 'ci/yellow-parallel-probe-1108' &&
       (github.event.action == 'reopened' ||
        (github.event.action == 'synchronize' &&
-        github.event.before == 'b417243b3845ab7b4eddc8cab123963c1c0c0b52'))
+        github.event.before == 'fa007bb9bc760bfde67e4e0c9e3b1a2e76eea5be'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -65,7 +65,7 @@ jobs:
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_probe.py"
             "$1/.venv/bin/python" "$1/tests/test_ci_parallel_benchmark.py"
             "$1/.venv/bin/python" "$1/tests/ci_parallel_benchmark.py" \
-              --shard 8 --workers 4 --repeats 1 --execute-isolated-offline \
+              --shard 8 --repeats 1 --execute-isolated-offline \
               --output "$2/results"
           '
       - name: Preserve pilot evidence

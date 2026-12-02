@@ -205,10 +205,23 @@ def successful(report: dict[str, object]) -> bool:
     )
 
 
+def benchmark_arms(cap: int) -> list[tuple[int, bool]]:
+    """Serial baseline, powers of two, and the actual resource ceiling."""
+    if cap < 1:
+        raise ValueError("worker ceiling must be positive")
+    levels = {cap}
+    workers = 2
+    while workers <= cap:
+        levels.add(workers)
+        workers *= 2
+    return [(1, False), *((n, True) for n in sorted(levels))]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", required=True, choices=tuple(str(i) for i in range(1, 9)))
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, help="optional upper bound; default: auto")
+    parser.add_argument("--memory-per-worker-mib", type=int, default=1024)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seed", type=int, default=1108)
     parser.add_argument("--output", type=Path)
@@ -221,8 +234,9 @@ def main() -> int:
         for step in mandatory_plan((ROOT / ".github/workflows/verify.yml").read_text())
         if step.shard == args.shard
     ]
-    cap = capacity(args.workers, 1024)
-    arms = [(1, False), *((n, True) for n in sorted({min(2, cap), cap}))]
+    cap = capacity(args.workers, args.memory_per_worker_mib)
+    arms = benchmark_arms(cap)
+    print(f"SIGMA_PARALLEL_CAPACITY workers={cap} arms={arms}", flush=True)
     if not args.execute_isolated_offline:
         print(json.dumps({"arms": arms, "mandatory": [step.__dict__ for step in steps]}, indent=2))
         return 0

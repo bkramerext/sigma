@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from ci_parallel_probe import normal_plan
 from ci_rebalance_inventory import check_ci_rebalance_inventory
+from test_ci_parallel_benchmark import check_benchmark
 from test_ci_parallel_probe import check_parallel_probe
 
 from sigma.cli import main as cli_main
@@ -818,6 +819,7 @@ def main() -> None:
     with redirect_stdout(output), redirect_stderr(output):
         check_failures()
         check_parallel_probe()
+        check_benchmark()
         check_browser_pdf_ci_distribution()
         check_start_cli()
         check_command_help()

@@ -18,11 +18,13 @@ speedup: most large integration commands are still serial.
 The six named unittest suites can be discovered and partitioned by stable case
 ID, with a fresh process, state/project/auth/home/temp directories and log per
 case. Custom class/module fixtures and ambiguous discovery fail closed.
-Compare an unsplit baseline with 1/2/4/detected-cap workers; the manifest
+Compare an unsplit baseline with powers of two through the detected cap
+(e.g. 1/2/4/8 on an eight-core runner), plus the cap itself; the manifest
 verifies actual started IDs and case count rather than merely planned IDs.
 Nested subtests remain part of their case; existing assertions are unchanged.
 The process runner clamps concurrency by affinity, visible cgroup quota,
-memory headroom and the operator's lower cap. The default reservation is
+memory headroom and an optional operator-specified lower cap. Without
+--workers, both experimental commands automatically detect the resource ceiling. The default reservation is
 1 GiB per worker plus 512 MiB for shared runtime, conservative estimates
 rather than measured peak usage. Unknown memory caps at two workers.
 Process groups are terminated on interruption; a leftover child group
@@ -39,17 +41,19 @@ separate HOME/TMPDIR and SIGMA roots, and disables cloud auth/package downloads;
 absolute paths, shared repository files, and escaped child processes still
 need external isolation. Do not use a live user checkout.
 
-Dry plan (no real checks):
+Dry plan (no real checks; automatic resource limit):
 
-    uv run --locked --no-sync python tests/ci_parallel_probe.py --shard 8 --workers 4
+    uv run --locked --no-sync python tests/ci_parallel_probe.py --shard 8
 
-An offline case benchmark, first without splitting, then at 1/2/4
-workers (each invocation needs a new output directory):
+An offline case benchmark, first without splitting, then at 2/4/8 or
+higher workers as resources allow (each invocation needs a new output directory):
 
     uv run --locked --no-sync python tests/ci_parallel_probe.py --suite adaptive --unsplit --workers 1 --execute-isolated-offline --output /tmp/sigma-adaptive-baseline
     uv run --locked --no-sync python tests/ci_parallel_probe.py --suite adaptive --workers 2 --execute-isolated-offline --output /tmp/sigma-adaptive-2
 
 The other named suites are attention, iteration, architecture, combined, finite.
+Architecture profiles uses custom load_tests composition and is not a
+case-splitting candidate; its original executable must remain intact.
 Do not assume those case groups are parallel-safe merely because discovery
 succeeds; serial/parallel equivalence and repeated runs must establish that.
 Run the same normal shard experiment using --shard 1 through 8. Output
@@ -79,6 +83,10 @@ fixture groups and measured timing projections.
 
 Once actual parallel results exist, rebalance all eight core shards and all
 four browser groups from repeatable measured distributions, preserving exact
-inventory and gates. No additional paid benchmark jobs or default CI changes
-are authorized by this prototype. Review this PR, then obtain explicit
-authorization for the offline experiment or additional runner expense.
+inventory and gates. No default CI changes are authorized. The operator authorized one bounded
+Part 8 pilot in PR #1110, with automatic resource detection and one repeat
+per arm. The temporary workflow uses a private network namespace, private
+/tmp and non-root execution, and has a 25-minute job timeout. It fails
+closed if the host cannot provide isolation. No additional runner expense
+or repeat beyond that pilot is authorized. Remove the temporary workflow
+before merge; actual hosted measurements and independent review are pending.

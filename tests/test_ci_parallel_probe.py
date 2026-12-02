@@ -23,7 +23,33 @@ from ci_parallel_probe import (
 )
 
 
+def check_capacity() -> None:
+    # Simulate resource limits independently of the machine running this test.
+    files = {
+        "/proc/self/cgroup": "0::/",
+        "/proc/meminfo": "MemAvailable: 16777216 kB",
+        "/sys/fs/cgroup/cpu.max": "max 100000",
+    }
+    with (
+        patch("ci_parallel_probe.os.process_cpu_count", return_value=8, create=True),
+        patch("ci_parallel_probe.os.sched_getaffinity", return_value=set(range(8)), create=True),
+        patch("ci_parallel_probe._read", side_effect=lambda path: files.get(str(path), "")),
+    ):
+        assert capacity(None, 1024) == 8
+        assert capacity(4, 1024) == 4
+        assert capacity(16, 1024) == 8
+        files["/sys/fs/cgroup/cpu.max"] = "400000 100000"
+        assert capacity(None, 1024) == 4
+        files["/sys/fs/cgroup/cpu.max"] = "max 100000"
+        files["/sys/fs/cgroup/memory.max"] = str(4 * 1024**3)
+        files["/sys/fs/cgroup/memory.current"] = "0"
+        assert capacity(None, 1024) == 3
+        assert capacity(None, 512) == 7
+
+
 def check_parallel_probe() -> None:
+    check_capacity()
+    assert capacity(None, 1024) >= 1
     assert 1 <= capacity(4, 1024) <= 4
     assert capacity(1, 1024) == 1
     prefix = ("uv", "run", "--locked", "--no-sync", "python")

@@ -5,7 +5,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from ci_parallel_benchmark import Mandatory, candidate, mandatory_plan, run_arm, signature, successful
+from ci_parallel_benchmark import (
+    Mandatory,
+    benchmark_arms,
+    candidate,
+    mandatory_plan,
+    run_arm,
+    signature,
+    successful,
+)
 from ci_parallel_probe import Job, Result
 
 WORKFLOW = """jobs:
@@ -35,6 +43,11 @@ WORKFLOW = """jobs:
 
 
 def check_benchmark() -> None:
+    assert benchmark_arms(1) == [(1, False), (1, True)]
+    assert benchmark_arms(3) == [(1, False), (2, True), (3, True)]
+    assert benchmark_arms(8) == [(1, False), (2, True), (4, True), (8, True)]
+    assert benchmark_arms(12) == [(1, False), (2, True), (4, True), (8, True), (12, True)]
+    assert benchmark_arms(16)[-1] == (16, True)
     steps = mandatory_plan(WORKFLOW)
     assert [row.shard for row in steps] == ["8", "4", "6"]
     assert steps[1].body.splitlines() == [
