@@ -8,6 +8,7 @@ session whose historical artifacts and settlement records may have changed.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -56,6 +57,7 @@ def _objective_coverage(
     reported: set[str] = set()
     basis_recorded: set[str] = set()
     unmatched: set[str] = set()
+    whole_text_reported = False
     coverage = research_continuity.desired_outcome_coverage(entries, [record])
     reports = {
         row["source"]["artifact_id"]: row
@@ -68,10 +70,11 @@ def _objective_coverage(
         if not isinstance(raw, list):
             continue
         exact = {item for item in raw if isinstance(item, str) and item.strip()}
-        matches = requirements if desired in exact else requirements & exact
+        matches = requirements & exact
         unmatched.update(exact - requirements - {desired})
         if not str(review.get("rationale") or "").strip():
             continue
+        whole_text_reported |= desired in exact
         reported.update(matches)
         native = reports.get(artifact["id"], {})
         if (
@@ -92,6 +95,7 @@ def _objective_coverage(
             }
             for item in sorted(requirements)
         ],
+        "whole_desired_text_assessment_reported": whole_text_reported,
         "unmatched_review_requirements": len(unmatched),
         "retained_reports_omitted": sum(row["reports_omitted"] for row in coverage),
         "qualification": "Literal desired-outcome lines only; no semantic coverage or scientific closure.",
@@ -129,28 +133,122 @@ def _attempt_inventory(
     native, gap = session_observability.attempts(record, include_auxiliary=True)
     complete = (
         complete
-        and session_observability.inventory_complete(
-            record, native, gap, include_auxiliary=True
-        )
+        and session_observability.inventory_complete(record, native, gap, include_auxiliary=True)
         and sum(row.get("attempt_status") != "not_dispatched" for row in native)
         == len(attempts)
     )
     return attempts, complete
 
 
+def _attention_audit(
+    record: dict[str, Any],
+    expanded_steps: list[dict[str, Any]],
+    *,
+    identity_state: bytes | None,
+) -> dict[str, Any]:
+    """Intersect exact omitted pointers with current saved ledger prerequisites.
+
+    A later ledger does not prove the prerequisite's status at an older
+    dispatch. Aliases remain the existing ledger's decisions, not our own.
+    """
+    from sigma import research_metrics, research_sessions
+    from sigma.obligation_lifecycle import OPEN_STATES
+    from sigma.research_obligation_attention import prerequisite_ids
+
+    ledger = research_sessions.obligation_ledger_view(
+        record["artifacts"],
+        accepted_steps=record["steps"],
+        identity_state=identity_state,
+    )
+    rows = ledger["obligations"]
+    if len(rows) > MAX_ROWS * 8:
+        return {"status": "unavailable", "reason": "ledger_size_limit"}
+    by_id = {row["obligation_id"]: row for row in rows}
+    aliases: dict[str, set[str]] = {}
+    for key, row in by_id.items():
+        for alias in row.get("alias_ids", []):
+            aliases.setdefault(alias, set()).add(key)
+    required = prerequisite_ids(rows)
+    unresolved = {
+        key for key, row in by_id.items() if row.get("status") in OPEN_STATES
+    }
+    known = 0
+    missing = 0
+    possible = set()
+    unmapped = set()
+    for step in expanded_steps:
+        if step.get("role") not in ("investigator", "skeptic"):
+            continue
+        audit = _object(step.get("provider_input_audit"))
+        body = audit.get("request_body")
+        if (
+            not isinstance(body, dict)
+            or session_observability.receipt_state(step) != "confirmed"
+            or session_observability.audit_receipt_basis(step) != "verified_body"
+            or hashlib.sha256(research_metrics._json(body).encode()).hexdigest()
+            != audit.get("request_body_sha256")
+            or research_metrics._wire_bytes(body) != audit.get("request_body_bytes")
+        ):
+            continue
+        context = research_metrics._context_from_body(body)
+        if context is None:
+            continue
+        pointers = context.get("obligation_ledger_omitted_ids")
+        count = context.get("obligation_ledger_omitted_count")
+        if (
+            not isinstance(pointers, list)
+            or type(count) is not int
+            or count < len(pointers)
+            or any(not isinstance(pointer, str) for pointer in pointers)
+            or len(set(pointers)) != len(pointers)
+        ):
+            continue
+        known += 1
+        missing += count - len(pointers)
+        for pointer in pointers:
+            candidates = aliases.get(pointer, set()) | ({pointer} if pointer in by_id else set())
+            if len(candidates) != 1:
+                unmapped.add(_id(pointer))
+                continue
+            key = next(iter(candidates))
+            if key in required and key in unresolved:
+                possible.add(_id(key))
+    return {
+        "status": "partial_current_checkpoint_audit",
+        "frozen_identity_available": identity_state is not None,
+        "current_session_ledger_counts": ledger["counts"],
+        "current_open_prerequisites": len(required & unresolved),
+        "alias_history_complete": ledger["alias_history_complete"],
+        "recorded_alias_groups": sum(bool(row.get("alias_ids")) for row in rows),
+        "exact_wires_with_omission_inventory": known,
+        "omitted_pointers_not_retained": missing,
+        "unmapped_distinct_omitted_pointers": len(unmapped),
+        "possible_current_prerequisite_omission_sha256": sorted(possible),
+        "qualification": (
+            "Current session ledger only; an intersection warrants investigation, "
+            "not a finding about historical dispatch status or semantic equivalence."
+        ),
+    }
+
+
 def checkpoint(
-    record: dict[str, Any], economics: dict[str, Any]
+    record: dict[str, Any],
+    economics: dict[str, Any],
+    *,
+    expanded_steps: list[dict[str, Any]] | None = None,
+    identity_state: bytes | None = None,
 ) -> dict[str, Any]:
     """Project a captured record and its native economics; aggregate only."""
     from sigma import research_slot_progress, research_state
+    from sigma.projects import ProjectError
 
     try:
         project, session = _id(record.get("project_id")), _id(record.get("id"))
         saved_at = _time(record.get("updated_at")).isoformat()
         artifacts = _rows(record.get("artifacts"))
         _rows(record.get("steps"))
-        if len(rq_benchmarks.freeze(record)) != 64:
-            raise ValueError("Invalid checkpoint digest")
+        if len(json.dumps(record, ensure_ascii=False).encode()) > MAX_CHECKPOINT_BYTES:
+            raise ValueError("Checkpoint exceeds comparison size limit")
         ids = {_id(row.get("id")) for row in artifacts}
         if len(ids) != len(artifacts) or any(
             row.get("project_id") != record["project_id"]
@@ -160,6 +258,8 @@ def checkpoint(
             for row in artifacts
         ):
             raise ValueError("Conflicting or incomplete artifact identity")
+        if len({row["sequence"] for row in artifacts}) != len(artifacts):
+            raise ValueError("Ambiguous artifact sequence")
         entries: list[research_continuity.Entry] = [
             (
                 record,
@@ -182,12 +282,11 @@ def checkpoint(
         changes = research_continuity.recorded_changes(
             entries, explicit_changes=explicit_changes
         )
-        kinds = {
-            row["source"]["artifact_id"]: row["kind"] for row in changes
-        }
+        kinds = {row["source"]["artifact_id"]: row["kind"] for row in changes}
         findings = [
             {
                 "finding_sha256": _id(row["id"]),
+                "content_sha256": rq_benchmarks.freeze(row),
                 "kind": kinds[row["id"]],
                 "negative_result_reported": (
                     row.get("coordinator_decision") == "stop_decisive_counterexample"
@@ -206,7 +305,7 @@ def checkpoint(
         latest: dict[str, dict[str, Any]] = {}
         for _, row, _ in entries:
             latest[row["strategy_id"]] = dict(row)
-        material = set()
+        material: set[str] = set()
         for row in latest.values():
             impacts = _object(row.get("scientific_objective_review")).get(
                 "obligation_impacts", []
@@ -237,13 +336,16 @@ def checkpoint(
             "findings": findings,
             "material_prerequisites_reported": sorted(material),
             "material_prerequisites_scope": "latest_saved_strategy_reviews_not_complete_ledger",
+            "attention_audit": _attention_audit(
+                record, expanded_steps or [], identity_state=identity_state
+            ),
             "attempts": attempts,
             "attempt_inventory_complete": complete,
             "slot_progress": research_slot_progress.project(record),
             "execution_settings": session_observability.execution_settings(record),
             "independent_advancement": None,
         }
-    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+    except (ProjectError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return {"version": 1, "status": "unavailable", "reason": "checkpoint_incomplete"}
 
 
@@ -268,23 +370,25 @@ def compare(
         or _time(earlier.get("saved_at")) >= _time(later.get("saved_at"))
     ):
         raise ValueError("Comparison requires chronological checkpoints of the same objective")
-    before = {row["finding_sha256"] for row in _rows(earlier["findings"])}
-    after = {row["finding_sha256"] for row in _rows(later["findings"])}
-    if not before <= after:
+    before = {row["finding_sha256"]: row for row in _rows(earlier["findings"])}
+    after = {row["finding_sha256"]: row for row in _rows(later["findings"])}
+    if (
+        len(before) != len(earlier["findings"])
+        or len(after) != len(later["findings"])
+        or not before.keys() <= after.keys()
+    ):
         raise ValueError("Finding inventory is not longitudinally comparable")
     new = [row for row in later["findings"] if row["finding_sha256"] not in before]
-    previous_attempts = {
-        row["attempt_sha256"]: row for row in _rows(earlier["attempts"])
-    }
-    current_attempts = {
-        row["attempt_sha256"]: row for row in _rows(later["attempts"])
-    }
+    previous_attempts = {row["attempt_sha256"]: row for row in _rows(earlier["attempts"])}
+    current_attempts = {row["attempt_sha256"]: row for row in _rows(later["attempts"])}
     added = [row for key, row in current_attempts.items() if key not in previous_attempts]
     previous_changed = sum(
         current_attempts.get(key) != row for key, row in previous_attempts.items()
     )
     complete = (
-        earlier.get("attempt_inventory_complete") is True
+        len(previous_attempts) == len(earlier["attempts"])
+        and len(current_attempts) == len(later["attempts"])
+        and earlier.get("attempt_inventory_complete") is True
         and later.get("attempt_inventory_complete") is True
         and not previous_changed
     )
@@ -316,6 +420,11 @@ def compare(
         ):
             raise ValueError("Independent review does not bind to the later saved output")
         new_ids = {row["finding_sha256"] for row in new}
+        bound_findings = {
+            _id(key): digest for key, digest in verified["output"]["finding_digests"].items()
+        }
+        if bound_findings != {key: row["content_sha256"] for key, row in after.items()}:
+            raise ValueError("Checkpoint finding inventory differs from reviewed output")
         selected = [
             row
             for row in verified["evaluation"]["evidence"]
@@ -336,12 +445,21 @@ def compare(
                 else None
             ),
         )
+        negative_ids = {
+            row["finding_sha256"] for row in new if row["negative_result_reported"]
+        }
         independent = {
             "assessed": len(observed),
+            "supported_material_negative_results": sum(
+                _id(row["finding_id"]) in negative_ids
+                and row["kind"] in ("new", "refinement", "correction")
+                and row["rigor"] == "supported"
+                and row["importance"] == "material"
+                and row["alignment"] == "objective"
+                for row in selected
+            ),
             "unassessed": len(new_ids - observed),
-            "material_supported_contributions": evaluation[
-                "material_supported_objective_contributions"
-            ],
+            "material_supported_contributions": evaluation["material_supported_objective_contributions"],
             "contribution_kinds": evaluation["material_supported_contribution_kinds"],
             "contributions_per_100k_tokens": evaluation["contributions_per_100k_tokens"],
             "qualification": "Explicit independent reviewer attestation, not proof or authentication.",
@@ -351,6 +469,10 @@ def compare(
         "earlier_saved_at": earlier["saved_at"],
         "later_saved_at": later["saved_at"],
         "new_findings": len(new),
+        "earlier_finding_records_revised": sum(
+            row["content_sha256"] != after[key]["content_sha256"]
+            for key, row in before.items()
+        ),
         "recorded_change_kinds": dict(Counter(row["kind"] for row in new)),
         "negative_results_reported": sum(row["negative_result_reported"] for row in new),
         "new_requirements_assessed": sum(
@@ -372,6 +494,8 @@ def compare(
         "no_longer_reported_prerequisites_not_proven_closed": len(
             earlier_material - later_material
         ),
+        "earlier_attention_audit": earlier["attention_audit"],
+        "later_attention_audit": later["attention_audit"],
         "earlier_slots": earlier["slot_progress"],
         "later_slots": later["slot_progress"],
         "earlier_execution_settings": earlier["execution_settings"],

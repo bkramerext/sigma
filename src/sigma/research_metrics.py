@@ -882,6 +882,7 @@ def from_saved_record(
     *,
     expand_audit: Callable[[dict[str, Any]], None],
     estimate_cost: Callable[[str, dict[str, int | None]], float | None],
+    identity_state: bytes | None = None,
 ) -> dict[str, Any]:
     """Recompute the same projection for an explicitly private diagnostic export."""
     diagnostic_steps = []
@@ -935,7 +936,9 @@ def from_saved_record(
 
     from sigma import research_advancement
 
-    economics["advancement_checkpoint"] = research_advancement.checkpoint(record, economics)
+    economics["advancement_checkpoint"] = research_advancement.checkpoint(
+        record, economics, expanded_steps=expanded_steps, identity_state=identity_state
+    )
     return economics
 
 

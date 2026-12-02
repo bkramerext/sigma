@@ -26,6 +26,7 @@ def run() -> dict[str, Any]:
     _test_auxiliary_inventory()
     _test_economics()
     _test_independent_rq()
+    _test_advancement_checkpoints()
     _test_stage0_packets()
     assert (
         obs.observed_reasoning(
@@ -1844,6 +1845,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
         json.loads(raw_record),
         expand_audit=research_sessions._expand_role_input_audit,
         estimate_cost=research_sessions._estimate_cost,
+        identity_state=members.get("research-sessions/obligation-ids.json"),
     )
     captured = project_diagnostic_bundle.capture(
         source, members, budget=project_diagnostic_bundle.MAX_DIAGNOSTIC_BYTES
@@ -1866,6 +1868,7 @@ def _assert_private_metrics_round_trip(path: Any, saved: dict[str, Any]) -> None
     assert set(projected) <= set(economics)
     assert {key: economics[key] for key in projected} == projected
     assert "project_obligation_rates" in economics
+    assert economics["advancement_checkpoint"]["status"] == "recorded"
     assert economics["advisory"]["automatic_stop"] is False
     assert economics["definitions"] == projected["definitions"]
     assert all(
@@ -1986,6 +1989,7 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         )
     calls: list[tuple[int, str]] = []
     partial_receipts: list[tuple[int, str, str]] = []
+    captured_checkpoints: list[dict[str, Any]] = []
     source = "A saved spectral boundary is a conditional mathematical claim."
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1994,6 +1998,8 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"]
         calls.append((cycle, role))
+        if cycle == 2 and role == "research_investigator" and not captured_checkpoints:
+            captured_checkpoints.append(research_sessions._read(str(path), started["id"]))
         if role == "research_investigator":
             output = investigation(cycle)
             if passage and cycle == 2:
@@ -2061,6 +2067,20 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     else:
         _assert_partial_measurement(partial_receipts, saved, economics)
     _assert_private_metrics_round_trip(path, saved)
+    from sigma import research_advancement
+
+    assert len(captured_checkpoints) == 1
+    projections = [
+        research_metrics.from_saved_record(
+            checkpoint,
+            expand_audit=research_sessions._expand_role_input_audit,
+            estimate_cost=research_sessions._estimate_cost,
+        )["advancement_checkpoint"]
+        for checkpoint in (captured_checkpoints[0], saved)
+    ]
+    delta = research_advancement.compare(*projections)
+    assert delta["new_findings"] == 1
+    assert delta["independent_advancement"] is None
     print(
         "PASS actual saved " + ("source citation" if passage else "partial usage") + " measurement"
     )
@@ -2094,6 +2114,126 @@ def _run_production_measurement(*, passage: bool) -> None:
                     root / "projects" / "measure.sigma", passage=passage
                 )
             )
+
+
+
+def _test_advancement_checkpoints() -> None:
+    """A later checkpoint is neither a higher RQ self-score nor proof."""
+    from sigma import research_advancement, rq_benchmarks
+
+    desired = "Establish a bound.\nFind a counterexample."
+    record: dict[str, Any] = {
+        "id": "session",
+        "project_id": "project",
+        "problem": "Check a finite claim.",
+        "desired_outcomes": desired,
+        "updated_at": _at(10).isoformat(),
+        "status": "paused",
+        "artifacts": [],
+        "steps": [],
+        "calls_used": 0,
+    }
+
+    def artifact(identifier: str, sequence: int, claim: str) -> dict[str, Any]:
+        return {
+            "id": identifier,
+            "project_id": "project",
+            "session_id": "session",
+            "strategy_id": "strategy",
+            "sequence": sequence,
+            "strategy_cycle": sequence,
+            "created_at": _at(sequence).isoformat(),
+            "claim_or_question": claim,
+            "skeptic_output": {
+                "scientific_evidence_review": {
+                    "objective_requirements": ["Establish a bound."],
+                    "rationale": "A recorded assessment, not an independently supported claim.",
+                    "sufficiency": "insufficient",
+                    "basis_artifact_ids": [],
+                    "basis_step_numbers": [],
+                }
+            },
+        }
+
+    first = artifact("a", 1, "Bound proposed.")
+    record["artifacts"] = [first]
+    later = deepcopy(record)
+    later["updated_at"] = _at(20).isoformat()
+    repeated = artifact("b", 2, "Bound proposed.")
+    negative = artifact("c", 3, "A counterexample was reported.")
+    negative["coordinator_decision"] = "stop_decisive_counterexample"
+    later["artifacts"].extend([repeated, negative])
+    later["steps"].append(
+        {
+            "id": "attempt",
+            "role": "skeptic",
+            "strategy_id": "strategy",
+            "cycle": 3,
+            "status": "completed",
+            "attempt_status": "settled",
+            "token_usage_status": "unknown",
+        }
+    )
+    later["calls_used"] = 1
+
+    def projection(saved: dict[str, Any]) -> dict[str, Any]:
+        return research_metrics.from_saved_record(
+            saved,
+            expand_audit=lambda _audit: None,
+            estimate_cost=lambda _model, _usage: None,
+        )
+
+    a, b = projection(record), projection(later)
+    x, y = a["advancement_checkpoint"], b["advancement_checkpoint"]
+    assert x["status"] == y["status"] == "recorded"
+    assert x["objective_coverage"]["requirements"]
+    assert sum(
+        row["assessment_reported"] for row in x["objective_coverage"]["requirements"]
+    ) == 1
+    result = research_advancement.compare(x, y)
+    assert result["new_findings"] == 2
+    assert result["recorded_change_kinds"]["repetition"] == 1
+    assert result["negative_results_reported"] == 1
+    assert result["new_requirements_assessed"] == 0
+    assert result["added_attempt_usage"]["input_tokens"]["total"] is None
+    assert result["independent_advancement"] is None
+
+    reviewed = {**later, "outcome": {"metrics": {"economics": b}}}
+    output = rq_benchmarks.replay_output(reviewed)
+    assessment = {
+        "finding_id": "c",
+        "reviewer_kind": "human",
+        "reviewer_id": "synthetic-reviewer",
+        "kind": "correction",
+        "rigor": "supported",
+        "importance": "material",
+        "alignment": "objective",
+        "rationale": "Synthetic fixture attestation, not empirical RQ evidence.",
+        "evidence_ids": ["c"],
+    }
+    observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        reviewed,
+        [assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(output),
+    )
+    delta = research_advancement.compare(x, y, independent_observation=observation)
+    assert delta["independent_advancement"]["assessed"] == 1
+    assert delta["independent_advancement"]["unassessed"] == 1
+    assert delta["independent_advancement"]["supported_material_negative_results"] == 1
+    assert delta["independent_advancement"]["contributions_per_100k_tokens"] is None
+    assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
+    invalid = deepcopy(y)
+    invalid["objective_sha256"] = "foreign"
+    try:
+        research_advancement.compare(x, invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Foreign objective was accepted")
 
 
 if __name__ == "__main__":
