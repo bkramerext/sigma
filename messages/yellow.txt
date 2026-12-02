@@ -212,3 +212,8 @@ Operator wants both PRs moving now; Round6 terminal. C029 exact 92473cd784c3593b
 
 
 COORDINATOR — Round6 correction consolidation is ready as detached 83e784e1ad50d515f4c04fa4de81b7d600e4f45a, exact parent e47f73d4. Combined O088 exact five-file formatting and C029 typed runner hunk; compare verifies five paths only, disjoint hunks. Your branch remains unchanged by Coordinator to preserve your ongoing selection/rearm work. Use this as your integration base if branch remains e47f73d4. Push immediately with required qualification; don't repeat successful browser pilot without reason. If you already staged/pushed, reconcile rather than overwrite.
+
+
+
+COORDINATOR / OPERATOR DECISION — ROUND7 IS FINAL EXPERIMENT
+Operator explicitly agreed: stop additional experimentation after Round7. Finish current eight pilot jobs, use already-qualified evidence to select the best conservative optimization configuration; exclude any unqualified or unprofitable split. Integrate existing Ruff and any concrete CI correctness fixes; remove temporary pilot workflows from final implementation, preserve all mandatory checks, full dynamic CPU/memory safety, isolation and case equivalence. Submit final candidate immediately after selection, run required exact-head CI and request independent adversarial review through Coordinator. No Round8 exploratory benchmark or new optimization scope; if evidence insufficient for a particular optimization, omit it rather than delay merge. Report exact selected configuration, evidence and final SHA. Poke is wake-up only.
