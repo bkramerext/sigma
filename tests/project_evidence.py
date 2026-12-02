@@ -276,9 +276,10 @@ def test_verify_legacy_link_snapshot_read_only() -> None:
                     project_evidence._write(path, {member: original[member]})
                 project_evidence._write(path, dict.fromkeys(original))
                 assert sm.verify_legacy_link_snapshot(path, session, row) == "missing"
-                assert sm.verify_legacy_link_snapshot(
-                    path, session, {**row, "snapshot_path": None}
-                ) == "missing"
+                assert (
+                    sm.verify_legacy_link_snapshot(path, session, {**row, "snapshot_path": None})
+                    == "missing"
+                )
                 fetch.assert_not_called()
                 extract.assert_not_called()
             assert all(project_evidence._read(path, member) is None for member in original)
@@ -407,9 +408,10 @@ def test_versioned_source_reuse_replacement_and_integrity() -> None:
         with patch.object(
             sm, "_fetch_url", return_value=(b"Second verified premise.", "text/plain", url)
         ):
-            assert sm.import_link(path, url, identifier=link["id"], expected_url=url)[
-                "status"
-            ] == "imported"
+            assert (
+                sm.import_link(path, url, identifier=link["id"], expected_url=url)["status"]
+                == "imported"
+            )
         replacement = sm.source_descriptor(path, entry)
         new_key = sm.source_version_key(replacement)
         assert new_key != key
