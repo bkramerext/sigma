@@ -191,6 +191,7 @@ def decode(envelope: Any) -> Any:
         if type(data) is not dict or data.get("kind") != kind:
             raise ValueError("Invalid structural layer")
         visited = 0
+        expanded_bytes = 0
         if kind == "K":
             if set(data) != {"kind", "aliases", "data"}:
                 raise ValueError("Invalid alias layer")
@@ -217,6 +218,17 @@ def decode(envelope: Any) -> Any:
             ):
                 raise ValueError("Invalid reference dictionary")
 
+        @lru_cache(maxsize=MAX_ENTRIES)
+        def reference_size(index: int) -> tuple[int, int]:
+            value = values[index]
+            return len(compact(value).encode("utf-8")), sum(1 for _ in walk(value))
+
+        def charge(size: int) -> None:
+            nonlocal expanded_bytes
+            expanded_bytes += size
+            if expanded_bytes > MAX_INPUT_BYTES:
+                raise ValueError("Structural expansion byte limit")
+
         def expand(node: Any, depth: int = 0) -> Any:
             nonlocal visited
             visited += 1
@@ -229,19 +241,28 @@ def decode(envelope: Any) -> Any:
                         raise ValueError("Invalid reference index")
                     value = values[index]
                     # References in dictionary values are literal in this layer.
-                    visited += sum(1 for _ in walk(value, depth)) - 1
+                    size, node_count = reference_size(index)
+                    charge(size)
+                    visited += node_count - 1
                     if visited > MAX_NODES:
                         raise ValueError("Structural expansion limit")
+                    # Check depth before returning the literal subtree.
+                    for _ in walk(value, depth):
+                        pass
                     return value
+                charge(2 + max(0, len(node) - 1))
                 result = {}
                 for key, value in node.items():
                     restored = aliases.get(key, key) if kind == "K" else key
                     if restored in result:
                         raise ValueError("Alias collision")
+                    charge(len(compact(restored).encode("utf-8")) + 1)
                     result[restored] = expand(value, depth + 1)
                 return result
             if isinstance(node, list):
+                charge(2 + max(0, len(node) - 1))
                 return [expand(value, depth + 1) for value in node]
+            charge(len(compact(node).encode("utf-8")))
             return node
 
         data = expand(data["data"])
