@@ -202,6 +202,9 @@ def _attention_audit(
     dispositions: Counter[str] = Counter()
     for saved in eligible:
         step = expanded.get(saved.get("id"))
+        if saved.get("observability_conflict"):
+            dispositions["unverified_or_corrupt"] += 1
+            continue
         if step is None:
             kind = "unverified_or_unexpanded" if saved.get("provider_input_audit") else "absent"
             dispositions[kind] += 1
@@ -250,7 +253,9 @@ def _attention_audit(
         "current_session_ledger_counts": ledger["counts"],
         "current_open_prerequisites": len(required & unresolved),
         "current_open_prerequisite_sha256": (
-            sorted(_id(key) for key in required & unresolved) if identity_state is not None else None
+            sorted(_id(key) for key in required & unresolved)
+            if identity_state is not None
+            else None
         ),
         "eligible_saved_role_attempts": len(eligible),
         "wire_dispositions": dict(dispositions),

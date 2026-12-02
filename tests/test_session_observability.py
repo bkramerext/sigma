@@ -2257,7 +2257,6 @@ def _test_advancement_checkpoints() -> None:
     assert independent["unassessed"] == 0
     revised = deepcopy(later)
     revised["artifacts"][0]["claim_or_question"] = "Corrected bound."
-    revised["artifacts"][1]["note"] = "Administrative metadata only."
     revised_economics = projection(revised)
     revised_result = {**revised, "outcome": {"metrics": {"economics": revised_economics}}}
     revised_output = rq_benchmarks.replay_output(revised_result)
@@ -2284,9 +2283,29 @@ def _test_advancement_checkpoints() -> None:
     assert result_with_revision["independent_advancement"]["material_supported_contributions"] == 2
     metadata_only = deepcopy(later)
     metadata_only["artifacts"][0]["note"] = "Administrative metadata only."
-    metadata = research_advancement.compare(x, projection(metadata_only)["advancement_checkpoint"])
+    metadata_economics = projection(metadata_only)
+    metadata_result = {**metadata_only, "outcome": {"metrics": {"economics": metadata_economics}}}
+    metadata_output = rq_benchmarks.replay_output(metadata_result)
+    metadata_review = {
+        **revision_review,
+        "later_content_sha256": rq_benchmarks.freeze(metadata_only["artifacts"][0]),
+    }
+    metadata_observation = rq_benchmarks.replay_observation(
+        {"fixture": "checkpoint"},
+        metadata_result,
+        [metadata_review, assessment],
+        seed=0,
+        controls={},
+        variant_settings={"supervisor_mode": "light"},
+        reviewed_output_sha256=rq_benchmarks.freeze(metadata_output),
+    )
+    metadata = research_advancement.compare(
+        x, metadata_economics["advancement_checkpoint"], independent_observation=metadata_observation
+    )
     assert metadata["earlier_finding_records_revised"] == 1
     assert metadata["substantive_revisions_recorded"] == 0
+    assert metadata["independent_advancement"]["revised_findings_assessed"] == 0
+    assert metadata["independent_advancement"]["material_supported_contributions"] == 1
     assert research_advancement.compare(x, json.loads(json.dumps(y))) == result
     invalid = deepcopy(y)
     invalid["objective_sha256"] = "foreign"
