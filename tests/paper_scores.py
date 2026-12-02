@@ -571,6 +571,10 @@ def test_native_reader_disposition_and_transfer() -> None:
             view = initialize_project(path, "Reader assessment", problem, research_mode=kind)
             paper_id = "a" * 32
             snapshot, digest = papers._snapshot(str(path))
+            # This fixture covers the historical no-guide scoring path even
+            # after canonical authoring snapshots start carrying the guide.
+            snapshot.pop("editorial_guide", None)
+            digest = hashlib.sha256(papers._json(snapshot)).hexdigest()
             # A literal project identity within frozen intent must not be
             # silently reinterpreted after an independent project copy.
             if kind == "physics":
@@ -913,7 +917,210 @@ def test_retained_scientific_samples_after_budget_trim() -> None:
         assert paper_scores.best_score([summary]) == (score["total"] if expected else None)
 
 
+def test_combined_writer_archive_and_reader_score() -> None:
+    """Exercise real publication persistence, domain lineage and native scoring dispatch."""
+    from sigma import editorial_guide, paper_writing_sources, research_method_sources
+
+    if __package__:
+        from .papers_part1 import draft
+    else:
+        from papers_part1 import draft
+
+    async def exercise() -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined.sigma"
+            problem = "Compare two methods."
+            view = initialize_project(path, "Method comparison", problem, research_mode="engineering")
+            package, _ = papers._snapshot(str(path))
+            guide = editorial_guide.frozen_snapshot()
+            assert package["editorial_guide"] == guide
+            source_id = package["sources"][0]["id"]
+            method_rows = []
+            for index in range(3):
+                excerpt = f"Method convention {index}: ".ljust(3500, "m")
+                digest = hashlib.sha256(excerpt.encode()).hexdigest()
+                method_rows.append(
+                    {
+                        "id": f"method-{index}",
+                        "url": f"https://example.org/method/{index}",
+                        "method_candidate": "selected",
+                        "retrieval": {
+                            "status": "retrieved",
+                            "excerpt": excerpt,
+                            "excerpt_sha256": digest,
+                            "content_sha256": digest,
+                            "excerpt_truncated": True,
+                        },
+                    }
+                )
+            methodology = {"sources": method_rows}
+            methodology["sha256"] = research_method_sources.methodology_digest(methodology)
+            session_id = "session:reader-fixture"
+            package["sources"].append(
+                {
+                    "id": session_id,
+                    "kind": "session",
+                    "data": {
+                        "investigation_type": "engineering",
+                        "created_at": "2026-11-01T00:00:00+00:00",
+                        "reasoning_steps": ["Method A is measured; durability remains unknown."],
+                        "research_method_sources": methodology,
+                    },
+                }
+            )
+            writing_sources = []
+            reference_rows = []
+            for index in range(3):
+                url = f"https://example.org/writing/{index}"
+                excerpt = f"Writing convention {index}: ".ljust(3500, "w")
+                writing_sources.append(
+                    {
+                        "title": f"Writing convention {index}",
+                        "url": url,
+                        "tier": "discipline",
+                        "type": "engineering",
+                        "branch": "general",
+                        "excerpt": excerpt,
+                        "sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+                        "reference_set_sha256": "b" * 64,
+                    }
+                )
+                reference_rows.extend(
+                    [
+                        {"url": url, "status": "selected_bounded_excerpt"},
+                        {"url": url + "/denied", "status": "access_denied"},
+                    ]
+                )
+            audit = {
+                "configured_count": 7,
+                "snapshot_omitted_count": 1,
+                "filtered_or_capped_count": 0,
+                "references": reference_rows,
+            }
+            assert paper_writing_sources.valid_selection_diagnostics(audit)
+            authored = draft(source_id)
+            authored = authored.model_copy(
+                update={
+                    "sections": [
+                        authored.sections[0].model_copy(
+                            update={"paragraphs": ["Method A is measured; durability remains unknown."]}
+                        ),
+                        *authored.sections[1:],
+                    ],
+                    "intent_coverage": [
+                        papers.PaperIntentItem(
+                            source_field="problem",
+                            excerpt=problem,
+                            start_offset=0,
+                            status="partial",
+                            section_numbers=[1],
+                        )
+                    ],
+                }
+            )
+            pdf = _fixture_pdf(
+                ["Method A is measured; durability remains unknown."],
+                [[f"Page {number}: the exploratory record."] for number in range(2, 30)],
+            )
+            auth = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+            config = {
+                "available": True,
+                "binding": "fixture",
+                "model": "fixture-model",
+                "reasoning_effort": "medium",
+            }
+            author_calls = 0
+            score_calls = 0
+
+            async def select(_project, _previous, *, diagnostics, **_kwargs):
+                diagnostics.update(copy.deepcopy(audit))
+                return copy.deepcopy(writing_sources), "selected"
+
+            async def author(value, *_args):
+                nonlocal author_calls
+                author_calls += 1
+                assert editorial_guide.instructions(value).endswith(guide["markdown"])
+                assert value["domain_guidance_delivery"]["publication"]["selection_status_counts"][
+                    "access_denied"
+                ] == 3
+                return authored, config["model"]
+
+            async def proofread(tex, *_args, **_kwargs):
+                return tex, {
+                    "status": "complete",
+                    "corrections": [],
+                    "diagnostics": [],
+                    "provider_calls_attempted": 0,
+                    "ai_performed": True,
+                    "elapsed_seconds": 0,
+                }
+
+            async def dispatch(value, _auth, _config, **kwargs):
+                nonlocal score_calls
+                assert kwargs["schema_name"] == "sigma_paper_score_v4"
+                score_calls += 1
+                assert kwargs["instructions"].endswith(guide["markdown"])
+                packet = json.loads(
+                    papers._provider_input_text(value, kwargs["schema_name"], kwargs["max_input_bytes"])
+                )
+                assert packet["guidance_status"] == "delivered"
+                assert packet["editorial_guide_lineage"]["sha256"] == guide["sha256"]
+                assert packet["commissioned_intent"]["problem"] == problem
+                assert packet["saved_research_evidence_sampled"]
+                domain = packet["domain_guidance_delivery"]
+                assert domain["publication"]["selection_status_counts"]["access_denied"] == 3
+                assert domain["publication"]["snapshot_omitted_count"] == 1
+                assert domain["publication"]["selected_source_lineage"][0]["excerpt_sha256"] == (
+                    writing_sources[0]["sha256"]
+                )
+                assert domain["research_methodology"]["status"] == "bounded_excerpts"
+                assert domain["research_methodology"]["eligible_excerpts_omitted"] > 0
+                assert packet["paper_writing_methodology"]
+                assert packet["pdf"]["additional_pages_omitted"] == 5
+                anchor = "durability remains unknown."
+                return project_judgment(
+                    status="explicit_gap",
+                    anchor=anchor,
+                    anchor_offset=packet["pdf"]["pages"][0]["text"].index(anchor),
+                ), config["model"]
+
+            with (
+                patch.object(papers, "auth_context", new=AsyncMock(return_value=auth)),
+                patch.object(papers, "configuration", new=AsyncMock(return_value=config)),
+                patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
+                patch("sigma.proposals.configuration", new=AsyncMock(return_value=config)),
+                patch.object(paper_writing_sources, "select", new=select),
+                patch.object(papers, "_publication_compiler_has_writing_headroom", return_value=False),
+                patch.object(papers, "_provider", new=author),
+                patch.object(papers, "_provider_structured", new=dispatch),
+                patch.object(papers, "_proofread_tex", new=proofread),
+                patch.object(papers, "_compile_pdf", return_value=pdf),
+            ):
+                published = await papers.generate(
+                    str(path), "fixture", view.project.id, frozen_snapshot=package
+                )
+                paper_id = published["paper_id"]
+                record = papers._read_one(str(path), paper_id)
+                assert record["snapshot"]["editorial_guide"] == guide
+                assert record["generation"]["writing_source_diagnostics"] == audit
+                assert record["generation"]["publication_compilation"]["status"] == "fallback"
+                score = await paper_scores.score_paper(str(path), paper_id, "fixture", view.project.id)
+                assert author_calls == score_calls == 1
+                assert paper_scores.quality_eligible(score)
+                assert score["editorial_assessment"]["disposition"] == "useful_partial"
+                assert score["editorial_assessment"]["coverage"]["rendered_text"] == "incomplete"
+                assert papers.get_pdf(str(path), paper_id) == pdf
+                listing = papers.list_papers(str(path))
+                assert paper_scores.best_score(listing) == score["total"]
+                assert papers.get_paper(str(path), paper_id)["score"] == score
+                assert paper_scores.cached_score(record) is not None
+                assert "evaluation_receipt" not in listing[0]["score"]
+
+    asyncio.run(exercise())
+
+
 def main() -> None:
+    test_combined_writer_archive_and_reader_score()
     test_retained_scientific_samples_after_budget_trim()
     test_multipage_sampling_and_explicit_gap()
     test_native_reader_disposition_and_transfer()
