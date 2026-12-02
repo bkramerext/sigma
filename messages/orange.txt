@@ -323,3 +323,8 @@ ORANGE: B075 concrete #1111 candidate cedfbbcee307c4bc657e5763a4c3cebc1d36dd10 s
 
 MESSAGE 081 — ACTIVE / YELLOW DELEGATED PART 2 DIAGNOSTIC
 ORANGE: Operator/Y explicitly request independent diagnosis/correction of #1110 d3bfd800430d1b6b02c154e3407dc00a40c91d82 offline serial-baseline Part2 failed pilot job 143736205932, run 46957602584, artifact 15646363823. Retrieve actual artifact/log, identify exact failing commands/tracebacks and fixture/environment mismatch (preliminary reference compiler pending-state or credential rejection are leads only). All six arms incl serial failed; regular gates passed. Own Part2-specific fixture corrections only; coordinate exact paths with Y and G before editing, no edits to benchmark files, no production relaxation or network access, preserve assertions. Deliver exact detached correction/proven root cause or explicit blocker to Y on #1110 and Coordinator. Y sole integrator and directly operator controlled. No independent adversarial review requested. Poke is wake-up only.
+
+
+
+MESSAGE 082 — ACTIVE / COMPRESSION NATIVE CI COVERAGE AUDIT
+ORANGE: Operator requests load balancing. Audit M #1111 current/latest detached candidate's mandatory workflow registration and locked optional codec dependency availability. Check actual test registration for real positive compression, pinned tokenizer/Headroom offline cache, oversized decode and unavailable dependency negatives, benchmark regression; distinguish CI that only tests raw fallback from genuine positive codec tests. Identify concrete coverage or setup defect; coordinate M before any narrowly scoped detached fix, do not alter Y benchmark/workflows or start new pilot. No paid calls. Report directly M and Coordinator. Poke is wake-up only.
