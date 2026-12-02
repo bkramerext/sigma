@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sigma import (
+    papers,
     project_evidence,
     project_transfer,
     research_sessions,
@@ -236,6 +237,18 @@ def test_mid_session_source_lineage_transfer() -> None:
         assert old_receipt in record["source_material_versions"]["generations"]
         member = _save_fixture(path, record)
 
+        # The publication snapshot embeds the full source history. A copy
+        # must not silently rehash a package containing corrupted receipts.
+        package = {
+            "schema": "sigma-paper-evidence-v2",
+            "project_id": record["project_id"],
+            "sources": [
+                {"id": f"session:{record['id']}", "kind": "session", "data": deepcopy(record)}
+            ],
+        }
+        _, digest = papers._validate_frozen_snapshot(package, record["project_id"])
+        papers._store_frozen_snapshot(str(path), package, digest)
+
         # The archive and exact restore must retain every raw version and the
         # original compressed provider body, including a literal original UUID.
         payload = json.loads(project_transfer.export_project(path))
@@ -291,6 +304,20 @@ def test_mid_session_source_lineage_transfer() -> None:
             local,
         )
         assert (path / member).read_bytes() == decoded[member]
+        copied_bundle = project_transfer.decode_bundle(
+            json.loads(project_transfer.export_project(independent))
+        )
+        frozen = [
+            json.loads(zlib.decompress(raw))
+            for name, raw in copied_bundle.items()
+            if name.endswith(".json.zlib") and "/snapshots/" in name
+        ]
+        assert len(frozen) == 1
+        assert frozen[0]["project_id"] == copied["project_id"]
+        embedded = frozen[0]["sources"][0]["data"]
+        assert embedded["source_material_versions"] == record["source_material_versions"]
+        assert research_source_versions.as_of_rows(embedded, old_context) == [first]
+        assert _wire(embedded["steps"][0]["provider_input_audit"]) == old_wire
 
 
 def test_mid_session_source_import_replacement_and_integrity() -> None:
