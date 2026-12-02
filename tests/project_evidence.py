@@ -225,6 +225,66 @@ def test_link_snapshot_survives_resume() -> None:
         assert source["data"]["content_sha256"] == first["content_sha256"]
 
 
+def test_verify_legacy_link_snapshot_read_only() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        for extension in (".sigma", ".json"):
+            path = str(Path(temporary) / ("legacy" + extension))
+            initialize_project(Path(path), "Legacy source", "Inspect supplied evidence")
+            url = "https://example.org/legacy.txt"
+            link = project_evidence.add_link(path, url)
+            entry = {"id": "uploaded-link:" + link["id"], "url": url}
+            with patch.object(
+                sm, "_fetch_url", return_value=(b"Original legacy premise.", "text/plain", url)
+            ):
+                row = sm.compile_entry(path, entry, session)
+            assert row["status"] == "retrieved"
+            stem = row["snapshot_path"]
+            original = {
+                stem + suffix: project_evidence._read(path, stem + suffix)
+                for suffix in (".bin", ".json")
+            }
+            with (
+                patch.object(sm, "_fetch_url") as fetch,
+                patch.object(sm, "read_link") as extract,
+                patch.object(project_evidence, "_write", wraps=project_evidence._write) as write,
+            ):
+                assert sm.verify_legacy_link_snapshot(path, session, row) == "verified"
+                write.assert_not_called()
+                for bad in (
+                    {**row, "content_sha256": "0" * 64},
+                    {**row, "excerpt": "Changed excerpt"},
+                    {**row, "snapshot_path": stem + "/foreign"},
+                    {**row, "resolved_url": url + "/different"},
+                ):
+                    try:
+                        sm.verify_legacy_link_snapshot(path, session, bad)
+                    except ValueError as exc:
+                        assert str(exc) == "source_snapshot_integrity_failed"
+                    else:
+                        raise AssertionError("Invalid legacy identity accepted")
+                for suffix in (".bin", ".json"):
+                    member = stem + suffix
+                    project_evidence._write(path, {member: None})
+                    try:
+                        sm.verify_legacy_link_snapshot(path, session, row)
+                    except ValueError as exc:
+                        assert str(exc) == "source_snapshot_integrity_failed"
+                    else:
+                        raise AssertionError("Incomplete legacy snapshot accepted")
+                    project_evidence._write(path, {member: original[member]})
+                project_evidence._write(path, dict.fromkeys(original))
+                assert sm.verify_legacy_link_snapshot(path, session, row) == "missing"
+                assert (
+                    sm.verify_legacy_link_snapshot(path, session, {**row, "snapshot_path": None})
+                    == "missing"
+                )
+                fetch.assert_not_called()
+                extract.assert_not_called()
+            assert all(project_evidence._read(path, member) is None for member in original)
+
+
 def test_damaged_frozen_link_snapshot_is_not_refetched() -> None:
     from sigma import research_source_quality
 
@@ -305,6 +365,216 @@ def test_concurrent_link_compilation_preserves_first_committed_snapshot() -> Non
         assert restored["resolved_url"] == link["url"]
         assert restored["requested_url"] == link["url"]
         assert restored["extraction_quality"]["state"] == "adequate"
+
+
+def test_versioned_source_reuse_replacement_and_integrity() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "versioned.sigma")
+        initialize_project(Path(path), "Versioned source", "Inspect supplied evidence")
+        url = "https://example.org/evidence.txt"
+        link = project_evidence.add_link(path, url)
+        entry = {"id": "uploaded-link:" + link["id"], "url": url}
+        descriptor = sm.source_descriptor(path, entry)
+        key = sm.source_version_key(descriptor)
+        with patch.object(
+            sm, "_fetch_url", return_value=(b"First verified premise.", "text/plain", url)
+        ) as fetch:
+            first = sm.compile_entry(path, {**entry, **descriptor}, session, version_key=key)
+            fetch.assert_called_once_with(url)
+        assert first["status"] == "retrieved", first
+        assert sm.verify_compiled_source(path, session, descriptor, first)
+        # Transfer preserves original receipt bytes while materializing a
+        # destination-local snapshot path.
+        other_session = "33333333-3333-4333-8333-333333333333"
+        other_snapshot = first["snapshot_path"].replace(session, other_session)
+        project_evidence._write(
+            path,
+            {
+                other_snapshot + suffix: project_evidence._read(
+                    path, first["snapshot_path"] + suffix
+                )
+                for suffix in (".json", ".bin")
+            },
+        )
+        assert sm.verify_compiled_source(
+            path, other_session, descriptor, {**first, "snapshot_path": other_snapshot}
+        )
+        with patch.object(sm, "_fetch_url") as fetch, patch.object(sm, "read_link") as extract:
+            assert sm.compile_entry(path, descriptor, session, version_key=key) == first
+            fetch.assert_not_called()
+            extract.assert_not_called()
+        with patch.object(
+            sm, "_fetch_url", return_value=(b"Second verified premise.", "text/plain", url)
+        ):
+            assert (
+                sm.import_link(path, url, identifier=link["id"], expected_url=url)["status"]
+                == "imported"
+            )
+        replacement = sm.source_descriptor(path, entry)
+        new_key = sm.source_version_key(replacement)
+        assert new_key != key
+        with patch.object(sm, "_fetch_url") as fetch:
+            second = sm.compile_entry(path, replacement, session, version_key=new_key)
+            fetch.assert_not_called()
+        assert second["excerpt"] == "Second verified premise."
+        assert second["snapshot_path"] != first["snapshot_path"]
+        assert sm.verify_compiled_source(path, session, descriptor, first)
+        assert sm.verify_compiled_source(path, session, replacement, second)
+        with patch.object(
+            sm, "_fetch_url", return_value=(b"Second verified premise.", "text/plain", url)
+        ):
+            sm.import_link(path, url, identifier=link["id"], expected_url=url)
+        assert sm.source_descriptor(path, entry) == replacement
+        with patch.object(
+            sm, "_fetch_url", return_value=(b"Third verified premise.", "text/plain", url)
+        ):
+            sm.import_link(path, url, identifier=link["id"], expected_url=url)
+        # A stale descriptor without a committed receipt cannot silently acquire
+        # different imported content under its old key.
+        stale = sm.compile_entry(
+            path, replacement, "22222222-2222-4222-8222-222222222222", version_key=new_key
+        )
+        assert stale["reason"] == "source_descriptor_changed"
+        assert stale["excerpt"] == ""
+        forged = {**second, "excerpt": "Forged premise"}
+        forged["excerpt_sha256"] = hashlib.sha256(forged["excerpt"].encode()).hexdigest()
+        assert not sm.verify_compiled_source(path, session, replacement, forged)
+        project_evidence._write(path, {second["snapshot_path"] + ".bin": b"corrupt"})
+        assert not sm.verify_compiled_source(path, session, replacement, second)
+        with patch.object(sm, "_fetch_url") as fetch:
+            invalid = sm.compile_entry(path, replacement, session, version_key=new_key)
+            fetch.assert_not_called()
+        assert invalid["reason"] == "source_snapshot_integrity_failed"
+        assert sm.verify_compiled_source(path, session, descriptor, first)
+
+
+def test_versioned_pdf_and_failed_link_retry() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "versioned.sigma")
+        initialize_project(Path(path), "Versioned source", "Inspect supplied evidence")
+        raw = b"%PDF-1.7 fixture"
+        with patch.object(
+            project_evidence, "_extract", return_value=(1, "Verified PDF premise.", False)
+        ) as extract:
+            pdf = project_evidence.add_evidence(path, "paper.pdf", raw)
+            descriptor = sm.source_descriptor(
+                path, {"id": "uploaded-pdf:" + pdf["id"], "sha256": pdf["sha256"]}
+            )
+            key = sm.source_version_key(descriptor)
+            first = sm.compile_entry(path, descriptor, session, version_key=key)
+            assert first["status"] == "retrieved", first
+            before = extract.call_count
+            project_evidence.remove_evidence(path, pdf["id"])
+            assert sm.compile_entry(path, descriptor, session, version_key=key) == first
+            assert extract.call_count == before
+        assert sm.verify_compiled_source(path, session, descriptor, first)
+        link = project_evidence.add_link(path, "https://example.org/retry.txt")
+        descriptor = sm.source_descriptor(
+            path, {"id": "uploaded-link:" + link["id"], "url": link["url"]}
+        )
+        key = sm.source_version_key(descriptor)
+        with patch.object(sm, "_fetch_url_once", side_effect=ValueError("http_403")) as fetch:
+            failed = sm.compile_entry(path, descriptor, session, version_key=key)
+            fetch.assert_called_once()
+        assert failed["reason"] == "http_403"
+        assert failed["excerpt"] == "" and failed["snapshot_path"] is None
+        with (
+            patch.object(
+                sm,
+                "_fetch_url_once",
+                side_effect=[
+                    ValueError("incomplete_http_document"),
+                    (b"Recovered verified premise.", "text/plain", link["url"]),
+                ],
+            ) as fetch,
+            patch.object(sm.time, "sleep") as sleep,
+        ):
+            ready = sm.compile_entry(path, descriptor, session, version_key=key)
+            assert fetch.call_count == 2 and sleep.call_count == 1
+        assert ready["status"] == "retrieved"
+        assert sm.verify_compiled_source(path, session, descriptor, ready)
+
+
+def test_versioned_publication_interruption_and_corrupt_pairs() -> None:
+    sm = research_supplied_evidence
+    session = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        for extension in (".sigma", ".json"):
+            path = str(Path(temporary) / ("atomic" + extension))
+            initialize_project(Path(path), "Atomic source", "Inspect supplied evidence")
+            url = "https://example.org/atomic.txt"
+            link = project_evidence.add_link(path, url)
+            descriptor = sm.source_descriptor(
+                path, {"id": "uploaded-link:" + link["id"], "url": url}
+            )
+            key = sm.source_version_key(descriptor)
+            stem = sm._version_snapshot(session, descriptor, key)
+            response = (b"Atomic verified premise.", "text/plain", url)
+            if extension == ".sigma":
+                # Fail exactly at the publish boundary, after both staged
+                # files have been written; no canonical member may appear.
+                interruption = patch.object(sm.os, "rename", side_effect=OSError("interrupted"))
+            else:
+                from sigma import project_bundle
+
+                interruption = patch.object(
+                    project_bundle, "_publish_members", side_effect=OSError("interrupted")
+                )
+            with patch.object(sm, "_fetch_url", return_value=response), interruption:
+                failed = sm.compile_entry(path, descriptor, session, version_key=key)
+            assert failed["reason"] == "source_snapshot_integrity_failed", failed
+            assert project_evidence._read(path, stem + ".bin") is None
+            assert project_evidence._read(path, stem + ".json") is None
+            # Explicit Resume can retry an uncommitted version normally.
+            with patch.object(sm, "_fetch_url", return_value=response) as fetch:
+                ready = sm.compile_entry(path, descriptor, session, version_key=key)
+                fetch.assert_called_once()
+            assert sm.verify_compiled_source(path, session, descriptor, ready)
+            # Actual storage-layer failure must not be downgraded to an
+            # advisory missing-document result by the acquisition caller.
+            with (
+                patch.object(project_evidence, "_read", side_effect=ProjectError("storage error")),
+                patch.object(sm, "_fetch_url") as fetch,
+            ):
+                blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                fetch.assert_not_called()
+            assert blocked["reason"] == "source_snapshot_integrity_failed"
+            if extension == ".sigma":
+                member = Path(path) / (stem + ".bin")
+                original = member.read_bytes()
+                member.unlink()
+                member.symlink_to(member.with_name("source.json"))
+                with patch.object(sm, "_fetch_url") as fetch:
+                    blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                    fetch.assert_not_called()
+                assert blocked["reason"] == "source_snapshot_integrity_failed"
+                member.unlink()
+                member.write_bytes(original)
+            with patch.object(sm, "_fetch_url") as fetch, patch.object(sm, "read_link") as extract:
+                assert sm.compile_entry(path, descriptor, session, version_key=key) == ready
+                fetch.assert_not_called()
+                extract.assert_not_called()
+            # A committed pair with either member missing is a genuine
+            # integrity failure, not an interrupted unpublished acquisition.
+            for suffix in (".bin", ".json"):
+                saved = project_evidence._read(path, stem + suffix)
+                assert saved is not None
+                project_evidence._write(path, {stem + suffix: None})
+                with (
+                    patch.object(sm, "_fetch_url") as fetch,
+                    patch.object(sm, "read_link") as extract,
+                ):
+                    blocked = sm.compile_entry(path, descriptor, session, version_key=key)
+                    fetch.assert_not_called()
+                    extract.assert_not_called()
+                assert blocked["reason"] == "source_snapshot_integrity_failed"
+                assert not sm.verify_compiled_source(path, session, descriptor, ready)
+                project_evidence._write(path, {stem + suffix: saved})
+                assert sm.verify_compiled_source(path, session, descriptor, ready)
 
 
 def test_unreadable_link_is_retried_without_caching_failure() -> None:
@@ -1596,8 +1866,12 @@ if __name__ == "__main__":
     test_pdf_extraction_covers_every_page()
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
+    test_verify_legacy_link_snapshot_read_only()
     test_damaged_frozen_link_snapshot_is_not_refetched()
     test_concurrent_link_compilation_preserves_first_committed_snapshot()
+    test_versioned_source_reuse_replacement_and_integrity()
+    test_versioned_pdf_and_failed_link_retry()
+    test_versioned_publication_interruption_and_corrupt_pairs()
     test_unreadable_link_is_retried_without_caching_failure()
     test_denied_link_retains_failure_cause_without_caching()
     test_link_rejects_invalid_utf8()

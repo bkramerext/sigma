@@ -322,7 +322,13 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     for source in ordered:
         if budget <= 0:
             break
-        text = json.dumps(source.get("data"), ensure_ascii=False, default=str)
+        data = source.get("data")
+        scope = source.get("source_material_scope")
+        if isinstance(scope, dict):
+            # Put the disposition before potentially long descriptor/extract
+            # text so the bounded score sample cannot confuse read versions.
+            data = {"source_material_disposition": scope.get("disposition"), "data": data}
+        text = json.dumps(data, ensure_ascii=False, default=str)
         excerpt = text[: min(1600, budget)]
         if excerpt:
             research_samples.append(
@@ -375,7 +381,21 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
         "saved_research_source_inventory": [
-            {"id": str(item.get("id", ""))[:100], "kind": str(item.get("kind", ""))[:80]}
+            {
+                "id": str(item.get("id", ""))[
+                    : 120 if isinstance(item.get("source_material_scope"), dict) else 100
+                ],
+                "kind": str(item.get("kind", ""))[:80],
+                **(
+                    {
+                        "source_material_disposition": item["source_material_scope"].get(
+                            "disposition"
+                        )
+                    }
+                    if isinstance(item.get("source_material_scope"), dict)
+                    else {}
+                ),
+            }
             for item in (sources or [])[:100]
             if isinstance(item, dict)
         ],
@@ -466,6 +486,10 @@ def _project_instructions(record: dict[str, Any]) -> str:
         + paper_acceptance.INSTRUCTIONS
         + "\n\n"
         + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
+        + "\n\nFor supplied Source Material, distinguish historical_only, "
+        "prior_read_matches_selection and current_unread. Historical evidence may support "
+        "recorded findings; it is not a current selection or fresh read. An unread pointer "
+        "or preview is not a research-role read. Check exact version references."
     )
     if isinstance(snapshot, dict) and "editorial_guide" in snapshot:
         from importlib import import_module

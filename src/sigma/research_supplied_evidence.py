@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import ssl
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -454,15 +455,433 @@ def _frozen_link_failure(entry: dict, exc: Exception) -> dict:
     }
 
 
+def _descriptor_from_entry(entry: dict) -> dict:
+    identifier = entry.get("id")
+    if not isinstance(identifier, str) or not re.fullmatch(
+        r"uploaded-(?:link|pdf):[0-9a-f]{32}", identifier
+    ):
+        raise ValueError("invalid_source_identity")
+    if identifier.startswith("uploaded-pdf:"):
+        digest = entry.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid_source_identity")
+        return {"id": identifier, "sha256": digest}
+    url = entry.get("url")
+    if (
+        not isinstance(url, str)
+        or not 0 < len(url) <= 2048
+        or url != url.strip()
+        or any(ord(char) < 32 for char in url)
+    ):
+        raise ValueError("invalid_source_identity")
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in {None, 443 if parsed.scheme == "https" else 80}
+        ):
+            raise ValueError("invalid_source_identity")
+    except ValueError as exc:
+        raise ValueError("invalid_source_identity") from exc
+    digest = entry.get("import_sha256")
+    if digest is not None and (
+        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        raise ValueError("invalid_source_identity")
+    return {"id": identifier, "url": url, "import_sha256": digest}
+
+
+def source_descriptor(path: str, entry: dict) -> dict:
+    """Capture a selected logical source and verified explicit import identity.
+
+    No network request or extraction is made. The caller captures the roster
+    and these descriptors under the same project lock.
+    """
+    descriptor = _descriptor_from_entry(entry)
+    if "url" in descriptor:
+        with project_write_lock(path, advance_revision=False):
+            imported = _imported_payload(path, descriptor["url"])
+        descriptor["import_sha256"] = (
+            hashlib.sha256(imported[0][0]).hexdigest() if imported is not None else None
+        )
+    return descriptor
+
+
+def source_version_key(descriptor: dict) -> str:
+    """Stable descriptor identity, not the digest of acquired source content."""
+    canonical = _descriptor_from_entry(descriptor)
+    if canonical != descriptor:
+        raise ValueError("invalid_source_identity")
+    encoded = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_legacy_link_snapshot(path: str, session_id: str, compiled: dict) -> str:
+    """Verify trusted legacy extract against its original frozen link bytes.
+
+    Return "verified" or "missing" (no raw verification is possible).
+    A claimed wrong path, partial pair, invalid metadata, digest mismatch
+    or storage error raises a typed integrity error. Never retrieve,
+    extract, publish or manufacture a version receipt.
+    """
+    try:
+        descriptor = _descriptor_from_entry(compiled)
+        if (
+            "url" not in descriptor
+            or compiled.get("source_version_key") is not None
+            or not isinstance(session_id, str)
+            or not re.fullmatch(r"[0-9a-f-]{36}", session_id)
+        ):
+            raise ValueError("invalid_source_identity")
+        source_id = descriptor["id"].split(":", 1)[1]
+        expected = f"artifacts/source_material/snapshots/{session_id}/{source_id}"
+        claimed = compiled.get("snapshot_path")
+        if claimed is not None and claimed != expected:
+            raise ValueError("invalid_source_snapshot")
+        with project_write_lock(path, advance_revision=False):
+            frozen = _read_frozen_link(path, expected, descriptor["url"])
+        if frozen is None:
+            return "missing"
+        raw, media, resolved = frozen[0]
+        excerpt = compiled.get("excerpt")
+        if (
+            compiled.get("status") != "retrieved"
+            or compiled.get("incomplete_extract")
+            or not isinstance(excerpt, str)
+            or not excerpt.strip()
+            or hashlib.sha256(excerpt.encode("utf-8")).hexdigest() != compiled.get("excerpt_sha256")
+            or hashlib.sha256(raw).hexdigest() != compiled.get("content_sha256")
+            or media != compiled.get("content_type")
+            or resolved != compiled.get("resolved_url")
+        ):
+            raise ValueError("invalid_source_snapshot")
+        return "verified"
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+        project_evidence.ProjectError,
+    ) as exc:
+        raise ValueError("source_snapshot_integrity_failed") from exc
+
+
+def _version_snapshot(session_id: str, descriptor: dict, version_key: str) -> str:
+    if (
+        not isinstance(session_id, str)
+        or not re.fullmatch(r"[0-9a-f-]{36}", session_id)
+        or source_version_key(descriptor) != version_key
+    ):
+        raise ValueError("source_version_identity_mismatch")
+    source_id = descriptor["id"].split(":", 1)[1]
+    return (
+        f"artifacts/source_material/snapshots/{session_id}/{source_id}/versions/{version_key}"
+        "/source"
+    )
+
+
+def _publish_version_pair(
+    path: str, snapshot: str, raw: bytes, receipt: bytes, is_pdf: bool
+) -> None:
+    """Publish a complete new version; never overwrite an existing directory.
+
+    Caller holds the project lock and has checked the canonical receipt.
+    Bundle storage already has a grouped atomic member transaction. A directory
+    project instead stages both files in a private same-filesystem directory
+    outside the exportable project, then atomically renames that directory.
+    An interruption before rename leaves no canonical partial version.
+    """
+    raw_member = snapshot + (".pdf" if is_pdf else ".bin")
+    receipt_member = snapshot + ".json"
+    target = project_path(path)
+    if target.suffix == ".json":
+        project_evidence._write(path, {raw_member: raw, receipt_member: receipt})
+        return
+    destination = (target / snapshot).parent
+    ancestor = destination
+    while ancestor != target:
+        if ancestor.is_symlink():
+            raise ValueError("source_snapshot_integrity_failed")
+        ancestor = ancestor.parent
+    if os.path.lexists(destination):
+        raise ValueError("source_snapshot_integrity_failed")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sigma-source-", dir=target.parent) as temporary:
+        from pathlib import Path
+
+        staged = Path(temporary)
+        for member, payload in ((raw_member, raw), (receipt_member, receipt)):
+            with (staged / member.rsplit("/", 1)[1]).open("xb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+        fd = os.open(staged, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        # Same-filesystem rename is the publication boundary. EXDEV or
+        # permission failure is explicit; there is no nonatomic fallback.
+        if os.path.lexists(destination):
+            raise ValueError("source_snapshot_integrity_failed")
+        os.rename(staged, destination)
+        fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _version_ready(row: dict) -> bool:
+    excerpt = row.get("excerpt")
+    quality = row.get("extraction_quality")
+    return (
+        row.get("status") == "retrieved"
+        and row.get("retrieval_status") == "retrieved"
+        and row.get("incomplete_extract") is False
+        and isinstance(quality, dict)
+        and quality.get("state") == "adequate"
+        and isinstance(excerpt, str)
+        and bool(excerpt.strip())
+        and len(excerpt) <= MAX_EXTRACT
+        and hashlib.sha256(excerpt.encode("utf-8")).hexdigest() == row.get("excerpt_sha256")
+    )
+
+
+def _version_receipt(path: str, snapshot: str, descriptor: dict, version_key: str) -> dict | None:
+    """Read one immutable raw/receipt pair under the caller's project lock."""
+    is_pdf = "sha256" in descriptor
+    raw_member = snapshot + (".pdf" if is_pdf else ".bin")
+    try:
+        raw = project_evidence._read(path, raw_member)
+        receipt = project_evidence._read(path, snapshot + ".json")
+        if raw is None and receipt is None:
+            target = project_path(path)
+            if target.suffix != ".json" and os.path.lexists((target / snapshot).parent):
+                raise ValueError("invalid_source_snapshot")
+            return None
+        if raw is None or receipt is None or len(raw) > MAX_REMOTE_BYTES:
+            raise ValueError("incomplete_source_snapshot")
+        saved = json.loads(receipt)
+        # The receipt is path-independent so independent project/session
+        # copies can retain its original bytes without rewriting evidence.
+        row = {
+            **saved["compiled"],
+            "snapshot_path": raw_member if is_pdf else snapshot,
+        }
+        digest = hashlib.sha256(raw).hexdigest()
+        if (
+            saved["descriptor"] != descriptor
+            or saved["version_key"] != version_key
+            or saved["content_sha256"] != digest
+            or row.get("content_sha256") != digest
+            or row.get("source_version_key") != version_key
+            or _descriptor_from_entry(row) != descriptor
+            or "snapshot_path" in saved["compiled"]
+            or not _version_ready(row)
+            or (is_pdf and (digest != descriptor["sha256"] or not raw.startswith(b"%PDF-")))
+            or (
+                not is_pdf
+                and (
+                    descriptor["import_sha256"] not in {None, digest}
+                    or row.get("content_type") not in _SUPPORTED_MEDIA_TYPES
+                    or not isinstance(row.get("resolved_url"), str)
+                    or not row["resolved_url"]
+                )
+            )
+        ):
+            raise ValueError("invalid_source_snapshot")
+        return row
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+        project_evidence.ProjectError,
+    ) as exc:
+        raise ValueError("source_snapshot_integrity_failed") from exc
+
+
+def verify_compiled_source(path: str, session_id: str, descriptor: dict, compiled: dict) -> bool:
+    """Verify a versioned ready extract against its immutable raw receipt.
+
+    This does not claim fresh extraction or network access. A missing or
+    damaged modern receipt fails closed; legacy extract-only policy is separate.
+    """
+    try:
+        key = source_version_key(descriptor)
+        snapshot = _version_snapshot(session_id, descriptor, key)
+        with project_write_lock(path, advance_revision=False):
+            saved = _version_receipt(path, snapshot, descriptor, key)
+        return saved is not None and saved == compiled
+    except (ValueError, OSError, project_evidence.ProjectError):
+        return False
+
+
+def _compile_versioned_entry(
+    path: str,
+    entry: dict,
+    session_id: str,
+    version_key: str,
+    *,
+    alternative_transport: Callable[[str], tuple[bytes, str, str]] | None,
+    port: EvidenceIOPort | None,
+) -> dict:
+    """Use native retrieval/extraction, with an immutable per-version receipt."""
+    try:
+        descriptor = _descriptor_from_entry(entry)
+        snapshot = _version_snapshot(session_id, descriptor, version_key)
+        is_pdf = "sha256" in descriptor
+        with project_write_lock(path, advance_revision=False):
+            saved = _version_receipt(path, snapshot, descriptor, version_key)
+            if saved is not None:
+                return saved
+            if is_pdf:
+                try:
+                    metadata, raw = project_evidence.get_pdf(path, entry["id"].split(":", 1)[1])
+                except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                    raise ValueError("source_descriptor_changed") from exc
+                if (
+                    metadata["sha256"] != descriptor["sha256"]
+                    or hashlib.sha256(raw).hexdigest() != descriptor["sha256"]
+                ):
+                    raise ValueError("source_descriptor_changed")
+                imported = None
+            else:
+                try:
+                    imported = _imported_payload(path, descriptor["url"])
+                except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                    raise ValueError("imported_source_integrity_failed") from exc
+                observed = hashlib.sha256(imported[0][0]).hexdigest() if imported else None
+                if observed != descriptor["import_sha256"]:
+                    raise ValueError("source_descriptor_changed")
+        if is_pdf:
+            pages, text, truncated = project_evidence._extract(raw)
+            if not text.strip():
+                raise ValueError("no_extractable_text")
+            result = {
+                "status": "retrieved",
+                "retrieval_status": "retrieved",
+                "content_sha256": descriptor["sha256"],
+                "extraction_quality": research_source_quality.assess_extraction(
+                    text, incomplete=truncated
+                ),
+                "pages": pages,
+                "excerpt": text,
+                "excerpt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "incomplete_extract": truncated,
+                "reason": None,
+                "provenance": "User-supplied document; claims are unverified source assertions.",
+            }
+        else:
+            if imported is None:
+                fetched = _fetch_url(descriptor["url"])
+                import_metadata = {}
+            else:
+                fetched, import_metadata = imported
+            raw = fetched[0]
+            result = read_link(descriptor["url"], fetched)
+            if result["status"] == "retrieved" and import_metadata:
+                result.update(
+                    _source_import_metadata(import_metadata, import_metadata.get("retrieved_at"))
+                )
+            if port is not None and result.get("extraction_quality", {}).get("reason") in {
+                "navigation_or_index_only",
+                "headings_only",
+            }:
+                alternatives = _discover_supplied_alternatives(
+                    path, session_id, entry, fetched, alternative_transport, port=port
+                )
+                if alternatives is not None:
+                    result["approved_alternative_discovery"] = alternatives
+            result["provenance"] = (
+                "User-supplied external document; extracted assertions are unverified."
+            )
+        row = {
+            **entry,
+            **descriptor,
+            **result,
+            "source_version_key": version_key,
+            "snapshot_path": snapshot + ".pdf" if is_pdf else snapshot,
+        }
+        if not _version_ready(row):
+            # Failed or partial extraction is advisory, never a frozen usable
+            # extract; explicit Resume may retry under existing transport caps.
+            reason = row.get("reason") or row.get("extraction_quality", {}).get("reason")
+            return {
+                **row,
+                "status": "unavailable",
+                "reason": reason or "incomplete_extract",
+                "excerpt": "",
+                "excerpt_sha256": None,
+                "incomplete_extract": True,
+                "snapshot_path": None,
+            }
+        with project_write_lock(path):
+            saved = _version_receipt(path, snapshot, descriptor, version_key)
+            if saved is not None:
+                return saved
+            digest = hashlib.sha256(raw).hexdigest()
+            if row["content_sha256"] != digest:
+                raise ValueError("source_snapshot_integrity_failed")
+            receipt = json.dumps(
+                {
+                    "descriptor": descriptor,
+                    "version_key": version_key,
+                    "content_sha256": digest,
+                    "compiled": {
+                        key: value for key, value in row.items() if key != "snapshot_path"
+                    },
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+            try:
+                _publish_version_pair(path, snapshot, raw, receipt, is_pdf)
+            except (OSError, ValueError, project_evidence.ProjectError) as exc:
+                # Publication failure is a storage/integrity blocker, not
+                # an ordinary inaccessible-document advisory.
+                raise ValueError("source_snapshot_integrity_failed") from exc
+        return row
+    except (ValueError, OSError, http.client.HTTPException, project_evidence.ProjectError) as exc:
+        return {
+            **_frozen_link_failure(entry, exc),
+            "source_version_key": version_key,
+            "content_sha256": None,
+            "excerpt_sha256": None,
+            "incomplete_extract": True,
+            "snapshot_path": None,
+        }
+
+
 def compile_entry(
     path: str,
     entry: dict,
     session_id: str | None = None,
     *,
+    version_key: str | None = None,
     alternative_transport: Callable[[str], tuple[bytes, str, str]] | None = None,
     port: EvidenceIOPort | None = None,
 ) -> dict:
     """Convert a frozen source entry into a content-bearing evidence record."""
+    if version_key is not None:
+        if session_id is None:
+            return _frozen_link_failure(entry, ValueError("source_version_identity_mismatch"))
+        return _compile_versioned_entry(
+            path,
+            entry,
+            session_id,
+            version_key,
+            alternative_transport=alternative_transport,
+            port=port,
+        )
     if entry["id"].startswith("uploaded-pdf:"):
         try:
             identifier = entry["id"].split(":", 1)[1]

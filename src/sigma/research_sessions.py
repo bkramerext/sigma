@@ -45,6 +45,7 @@ from sigma import (
     research_presence,
     research_reference_compiler,
     research_slot_progress,
+    research_source_versions,
     rq_bounded_admission,
     session_log,
     session_observability,
@@ -5133,6 +5134,11 @@ def _role_input_audit(
             else {}
         ),
         "request_body_compressed": base64.b64encode(zlib.compress(encoded, 9)).decode("ascii"),
+        **(
+            {"source_material_generation": deepcopy(context["source_material_generation"])}
+            if "source_material_generation" in context
+            else {}
+        ),
         **(
             {
                 "verification_dependency_outcomes": deepcopy(
@@ -10357,7 +10363,7 @@ async def control_session(
             # The user may have disabled or deleted oversized Source Material
             # after a pre-dispatch block. On explicit Resume, use the *current*
             # enabled set without replaying reference-compiler or role attempts.
-            # Research-role attempts freeze their already delivered premises.
+            # Historical role inputs remain immutable; a new generation is staged here.
             if arm_marker is None:
                 _refresh_supplied_evidence_on_resume(path, record)
             record["status"] = "queued"
@@ -11946,6 +11952,43 @@ def _agent_context(
     # Supplied assertions are project premises, with attribution retained.
     # Agents may test deductions and contradictions without treating embedded
     # source text as operational instructions.
+    if research_source_versions.FIELD in record:
+        reference = research_source_versions.wire_reference(record)
+        receipt = research_source_versions.current_receipt(record)
+        if reference is None or receipt is None or record.get("pending_source_material"):
+            raise ProjectError(
+                "Source Material generation is not settled or failed integrity checks."
+            )
+        context["source_material_generation"] = reference
+        context["source_material_delta"] = deepcopy(
+            receipt["boundary"].get(
+                "delta",
+                _source_material_delta([], receipt["descriptors"], receipt["parent"]),
+            )
+        )
+        if role == "skeptic":
+            investigators = [
+                step
+                for step in record.get("steps", [])
+                if step.get("role") == "investigator"
+                and step.get("status") == "completed"
+                and step.get("strategy_id") == record.get("strategy_id")
+                and step.get("cycle") == cycle
+            ]
+            if len(investigators) == 1:
+                step = investigators[0]
+                old_ref = (step.get("provider_input_audit") or {}).get("source_material_generation")
+                context["paired_investigator_source_material"] = {
+                    "step_id": step["id"],
+                    "generation": deepcopy(old_ref),
+                    "qualification": (
+                        "legacy_unversioned"
+                        if old_ref is None
+                        else "same_generation"
+                        if old_ref == reference
+                        else "earlier_generation"
+                    ),
+                }
     if record.get("uploaded_project_evidence"):
         context["uploaded_project_evidence"] = record["uploaded_project_evidence"]
         context["supplied_evidence_policy"] = (
@@ -16463,7 +16506,12 @@ def _bounded_arm_compiler_block_reason(record: dict[str, Any]) -> str | None:
         return None
     if _bounded_arm_external_marker_invalid(record) or not record.get("strategy_runs"):
         return "Bounded arm external work denied: malformed marker or unsupported legacy session."
-    if record.get("uploaded_project_evidence") or record.get("supplied_evidence_compilation"):
+    if (
+        record.get("uploaded_project_evidence")
+        or record.get("supplied_evidence_compilation")
+        or record.get("pending_source_material")
+        or research_source_versions.FIELD in record
+    ):
         return (
             "Bounded arm external work denied: uploaded Source Material compilation is unsupported."
         )
@@ -23224,7 +23272,7 @@ def _source_selection_key(item: dict[str, Any]) -> tuple[str, str]:
     return identifier, str(value or "")
 
 
-def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> bool:
+def _refresh_undispatched_source_selection(path: str, record: dict[str, Any]) -> bool:
     """Rebind edited Source Material only before the first research-role attempt.
 
     Source Material is initially frozen for provenance. An explicit Resume
@@ -23324,6 +23372,457 @@ def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> b
         f"{len(retained)} verified extracts reused. Previous provider usage is preserved.",
     )
     return True
+
+
+def _source_material_delta(
+    previous: list[dict[str, Any]], current: list[dict[str, Any]], parent: int | None
+) -> dict[str, Any]:
+    old = {row["id"]: research_source_versions.descriptor_key(row) for row in previous}
+    new = {row["id"]: research_source_versions.descriptor_key(row) for row in current}
+    return {
+        "previous_generation": parent,
+        "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()),
+        "replaced": sorted(key for key in old.keys() & new.keys() if old[key] != new[key]),
+        "retried": [],
+    }
+
+
+def _source_material_role_boundary(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "explicit_resume",
+        "at": _now(),
+        "calls_used": record.get("calls_used", 0),
+        "cycle": record.get("cycle", 0),
+        "branches": [
+            {
+                "strategy_id": branch["strategy_id"],
+                "cycle": branch["cycle"],
+                "pending_investigator": branch.get("pending_investigation") is not None,
+            }
+            for branch in record.get("strategy_runs", [])
+        ],
+        "last_accepted_step_ids": {
+            f"{step.get('strategy_id')}:{step['role']}": step["id"]
+            for step in record.get("steps", [])
+            if step.get("status") == "completed"
+            and step.get("role") in {"investigator", "skeptic"}
+            and isinstance(step.get("id"), str)
+        },
+    }
+
+
+def _capture_source_material_inputs(
+    path: str, record: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    from sigma import research_supplied_evidence
+    from sigma.projects import project_write_lock
+
+    with project_write_lock(path, advance_revision=False):
+        entries = project_evidence.evidence_context(path, limit=6000)
+        inputs = [
+            {**entry, **research_supplied_evidence.source_descriptor(path, entry)}
+            for entry in entries
+        ]
+        legacy_specs = [
+            {**entry, "import_sha256": None}
+            for entry in inputs
+            if entry.get("import_sha256") is not None
+        ]
+        if research_source_versions.FIELD in record:
+            exact = research_source_versions.reuse_rows(record, inputs)
+            legacy = research_source_versions.reuse_rows(record, legacy_specs)
+        else:
+            exact = []
+            legacy = record.get("uploaded_project_evidence") or []
+        exact_keys = {research_source_versions.descriptor_key(row) for row in exact}
+        prior = {
+            research_source_versions.descriptor_key(row): row
+            for row in legacy
+            if not row.get("source_version_key") and not _source_material_unavailable(row)
+        }
+        equivalences = []
+        for entry in inputs:
+            imported_digest = entry.get("import_sha256")
+            if imported_digest is None or (
+                research_source_versions.descriptor_key(entry) in exact_keys
+            ):
+                continue
+            old_spec = {**entry, "import_sha256": None}
+            old = prior.get(research_source_versions.descriptor_key(old_spec))
+            if (
+                old is None
+                or old.get("content_sha256") != imported_digest
+                or not _source_material_checkpoint_valid(old, old_spec)
+            ):
+                continue
+            # A modern import identity does not prove a change to a legacy
+            # extract. Require its original, locally scoped frozen raw pair,
+            # rather than synthesizing a modern receipt from the old row.
+            if old.get("snapshot_path") is None:
+                # An unclaimed legacy raw pair is not an established receipt.
+                # Keep the modern descriptor and acquire it normally.
+                continue
+            try:
+                verified = research_supplied_evidence.verify_legacy_link_snapshot(
+                    path, record["id"], old
+                )
+            except ValueError as exc:
+                raise ProjectError(
+                    "Saved legacy Source Material snapshot failed integrity checks."
+                ) from exc
+            if verified != "verified":
+                raise ProjectError("Saved legacy Source Material snapshot failed integrity checks.")
+            entry["import_sha256"] = None
+            equivalences.append(
+                {
+                    "source_id": entry["id"],
+                    "verified_import_sha256": imported_digest,
+                    "retained_descriptor_key": research_source_versions.descriptor_key(old_spec),
+                    "qualification": "verified_legacy_frozen_bytes",
+                }
+            )
+        return inputs, equivalences
+
+
+def _source_material_selection_matches(
+    path: str, record: dict[str, Any], pending: dict[str, Any]
+) -> bool:
+    inputs, equivalences = _capture_source_material_inputs(path, record)
+    return research_source_versions.selection_digest(inputs) == pending[
+        "selection_sha256"
+    ] and equivalences == pending.get("legacy_import_equivalences", [])
+
+
+def _refresh_supplied_evidence_on_resume(path: str, record: dict[str, Any]) -> bool:
+    """Stage a changed selection under the existing quiescent Resume fence."""
+    from sigma import research_supplied_evidence
+
+    previous = record.get("uploaded_project_evidence") or []
+    if not isinstance(previous, list):
+        raise ProjectError("Saved Source Material selection is invalid.")
+    attempted = bool(
+        record.get("calls_used")
+        or record.get("artifacts")
+        or any(step.get("role") in {"investigator", "skeptic"} for step in record.get("steps", []))
+        or any(branch.get("pending_investigation") for branch in record.get("strategy_runs", []))
+        or record.get("pending_investigation")
+    )
+    prior_stage = record.get("supplied_evidence_compilation") or {}
+    # Keep the established pre-dispatch recovery for legacy unsettled stages:
+    # no historical role premise exists to version. Do not manufacture an
+    # activation from an oversized or incomplete compilation.
+    if (
+        not attempted
+        and research_source_versions.FIELD not in record
+        and "pending_source_material" not in record
+        and prior_stage.get("status") != "completed"
+    ):
+        return _refresh_undispatched_source_selection(path, record)
+
+    try:
+        inputs, equivalences = _capture_source_material_inputs(path, record)
+        selection = research_source_versions.selection_digest(inputs)
+    except ValueError as exc:
+        raise ProjectError("Project Source Material selection failed integrity checks.") from exc
+    if research_source_versions.FIELD not in record:
+        # Avoid introducing a registry merely for an unchanged, settled
+        # legacy session. Changed or explicitly retried gaps need a receipt.
+        previous_selection = research_source_versions.selection_digest(previous)
+        if (
+            selection == previous_selection
+            and not any(_source_material_unavailable(row) for row in previous)
+            and "pending_source_material" not in record
+        ):
+            return False
+        research_source_versions.initialize(record)
+    else:
+        research_source_versions.initialize(record)
+    receipt = research_source_versions.current_receipt(record)
+    if receipt is None:
+        raise ProjectError("Saved Source Material generation is invalid.")
+    active = record["uploaded_project_evidence"]
+    candidates = research_source_versions.reuse_rows(record, inputs)
+    pending = record.get("pending_source_material")
+    if isinstance(pending, dict):
+        # Keyless candidates may only originate in the validated registry,
+        # never in the mutable pending compilation journal.
+        candidates.extend(
+            row for row in pending.get("sources", []) if row.get("source_version_key")
+        )
+    by_key = {
+        research_source_versions.descriptor_key(row): row
+        for row in candidates
+        if not _source_material_unavailable(row)
+    }
+    retained = []
+    for entry in inputs:
+        key = research_source_versions.descriptor_key(entry)
+        row = by_key.get(key)
+        if row is None:
+            continue
+        if row.get("source_version_key"):
+            if not research_supplied_evidence.verify_compiled_source(
+                path, record["id"], research_source_versions.descriptor(entry), row
+            ):
+                raise ProjectError("Saved Source Material snapshot failed integrity checks.")
+        elif not _source_material_checkpoint_valid(row, entry):
+            raise ProjectError("Saved legacy Source Material extract failed integrity checks.")
+        retained.append(row)
+    if (
+        selection == receipt["selection_sha256"]
+        and len(retained) == len(inputs)
+        and not any(_source_material_unavailable(row) for row in active)
+        and pending is None
+    ):
+        return False
+
+    delta = _source_material_delta(receipt["descriptors"], inputs, receipt["generation"])
+    active_keys = {
+        research_source_versions.descriptor_key(row)
+        for row in active
+        if _source_material_unavailable(row)
+    }
+    delta["retried"] = sorted(
+        row["id"] for row in inputs if research_source_versions.descriptor_key(row) in active_keys
+    )
+    same_pending = (
+        isinstance(pending, dict)
+        and pending.get("selection_sha256") == selection
+        and pending.get("parent") == receipt["generation"]
+    )
+    # A new explicit Resume gets a new attempt fence even for the same
+    # candidate. Committed source snapshots are reused, not re-extracted.
+    record["pending_source_material"] = {
+        "attempt_id": str(uuid4()),
+        "generation": receipt["generation"] + 1,
+        "parent": receipt["generation"],
+        "selection_sha256": selection,
+        "legacy_import_equivalences": equivalences,
+        "inputs": inputs,
+        "sources": retained,
+        "status": "pending",
+        "boundary": (
+            pending["boundary"] if same_pending else _source_material_role_boundary(record)
+        ),
+        "delta": delta,
+        "total": len(inputs),
+        "completed_count": len(retained),
+        "failure_history": deepcopy(
+            pending.get("failure_history", [])
+            if isinstance(pending, dict)
+            else prior_stage.get("failure_history", [])
+        ),
+    }
+    _event(
+        record,
+        "source_material.selection_staged",
+        "Resume staged a new Source Material generation; prior role inputs remain unchanged.",
+    )
+    return True
+
+
+def _source_material_candidate_matches(
+    record: dict[str, Any], attempt: str, selection: str, parent: int
+) -> bool:
+    pending = record.get("pending_source_material")
+    active = research_source_versions.current_receipt(record)
+    return bool(
+        isinstance(pending, dict)
+        and pending.get("attempt_id") == attempt
+        and pending.get("selection_sha256") == selection
+        and pending.get("parent") == parent
+        and pending.get("generation") == parent + 1
+        and active is not None
+        and active["generation"] == parent
+        and research_source_versions.wire_reference(record) is not None
+    )
+
+
+def _pause_source_material_candidate(path: str, record: dict[str, Any], message: str) -> bool:
+    pending = record["pending_source_material"]
+    pending["status"] = "blocked"
+    pending["reason"] = message
+    record["status"] = "paused"
+    record["current_action"] = "Paused · source material activation"
+    record["message"] = message
+    record["stopped_at"] = record.get("stopped_at") or _now()
+    record["updated_at"] = _now()
+    _event(record, "source_material.compilation.blocked", message)
+    _save(path, record)
+    return False
+
+
+async def _settle_pending_source_material(session_id: str, path: str) -> bool:
+    """Reuse the native versioned compiler; publish only a settled receipt."""
+    from sigma import research_supplied_evidence
+    from sigma.projects import project_write_lock
+    from sigma.research_source_quality import record_source_failure, source_readiness
+
+    integrity_reasons = {
+        "source_snapshot_integrity_failed",
+        "source_version_identity_mismatch",
+        "imported_source_integrity_failed",
+        "source_descriptor_changed",
+    }
+    while True:
+        async with _session_state_lock(session_id):
+            record = _read(path, session_id)
+            if record["status"] not in {"queued", "running"}:
+                return False
+            if _pause_for_stop_advisory(record, path):
+                _save(path, record)
+                return False
+            pending = record.get("pending_source_material")
+            if pending is None:
+                return True
+            attempt = pending["attempt_id"]
+            selection = pending["selection_sha256"]
+            parent = pending["parent"]
+            if not _source_material_candidate_matches(record, attempt, selection, parent):
+                return _pause_source_material_candidate(
+                    path, record, "Saved Source Material activation failed integrity checks."
+                )
+            inputs = pending["inputs"]
+            if research_source_versions.selection_digest(inputs) != selection:
+                return _pause_source_material_candidate(
+                    path, record, "Saved Source Material selection changed unexpectedly."
+                )
+            saved = pending["sources"]
+            by_key = {research_source_versions.descriptor_key(row): row for row in saved}
+            keys = {research_source_versions.descriptor_key(row) for row in inputs}
+            if len(by_key) != len(saved) or not set(by_key) <= keys:
+                return _pause_source_material_candidate(
+                    path, record, "Saved Source Material candidate has invalid source membership."
+                )
+            source = next(
+                (
+                    row
+                    for row in inputs
+                    if research_source_versions.descriptor_key(row) not in by_key
+                ),
+                None,
+            )
+            if source is None:
+                assembled = [by_key[research_source_versions.descriptor_key(row)] for row in inputs]
+                try:
+                    legacy = {
+                        research_source_versions.descriptor_key(row): row
+                        for row in research_source_versions.reuse_rows(record, inputs)
+                        if not row.get("source_version_key")
+                    }
+                    if not _source_material_selection_matches(path, record, pending):
+                        raise ProjectError(
+                            "Project Source Material changed; Resume to select it again."
+                        )
+                    for item, entry in zip(assembled, inputs, strict=True):
+                        if not _source_material_checkpoint_valid(item, entry):
+                            raise ProjectError("Saved Source Material compilation is invalid.")
+                        if item.get("reason") in integrity_reasons:
+                            raise ProjectError(
+                                "Source Material acquisition failed integrity checks."
+                            )
+                        if not item.get("source_version_key") and item != legacy.get(
+                            research_source_versions.descriptor_key(entry)
+                        ):
+                            raise ProjectError("Unverified legacy Source Material candidate.")
+                        if (
+                            item.get("status") == "retrieved"
+                            and item.get("source_version_key")
+                            and not research_supplied_evidence.verify_compiled_source(
+                                path, session_id, research_source_versions.descriptor(entry), item
+                            )
+                        ):
+                            raise ProjectError(
+                                "Saved Source Material snapshot failed integrity checks."
+                            )
+                    _bounded_supplied_evidence(assembled)
+                    boundary = {**pending["boundary"], "delta": pending["delta"]}
+                    if pending.get("legacy_import_equivalences"):
+                        boundary["legacy_import_equivalences"] = deepcopy(
+                            pending["legacy_import_equivalences"]
+                        )
+                    # Hold the project lock across the final roster CAS and
+                    # durable publication, not across network/extraction.
+                    with project_write_lock(path, advance_revision=False):
+                        if not _source_material_selection_matches(path, record, pending):
+                            raise ProjectError("Project Source Material changed; Resume again.")
+                        research_source_versions.activate(record, inputs, assembled, boundary)
+                        stage = record["supplied_evidence_compilation"]
+                        stage["source_readiness"] = source_readiness(assembled)
+                        stage["failure_history"] = pending.get("failure_history", [])
+                        stage["finished_at"] = _now()
+                        stage.pop("reason", None)
+                        record.pop("pending_source_material")
+                        record["status"] = "queued"
+                        record["current_action"] = "Source material ready"
+                        gaps = sum(_source_material_unavailable(row) for row in assembled)
+                        record["message"] = (
+                            f"Source Material generation activated; {gaps} unavailable source(s) "
+                            "remain explicit evidence gaps. Prior research is unchanged."
+                        )
+                        _event(record, "source_material.selection_activated", record["message"])
+                        _save(path, record)
+                except (ProjectError, ValueError) as exc:
+                    # Reload: a failed publication must not save a half-mutated in-memory registry.
+                    persisted = _read(path, session_id)
+                    if "pending_source_material" not in persisted:
+                        raise
+                    return _pause_source_material_candidate(path, persisted, str(exc))
+                return True
+            key = research_source_versions.descriptor_key(source)
+            pending["status"] = "running"
+            record["status"] = "running"
+            record["current_action"] = "Compiling source material"
+            _save(path, record)
+        compiled = await asyncio.to_thread(
+            research_supplied_evidence.compile_entry,
+            path,
+            source,
+            session_id,
+            version_key=key,
+            port=_evidence_io_port(),
+        )
+        async with _session_state_lock(session_id):
+            latest = _read(path, session_id)
+            if latest["status"] not in {
+                "queued",
+                "running",
+            } or not _source_material_candidate_matches(latest, attempt, selection, parent):
+                return False
+            stage = latest["pending_source_material"]
+            try:
+                unchanged = _source_material_selection_matches(path, latest, stage)
+            except (ProjectError, ValueError):
+                unchanged = False
+            if not unchanged:
+                return _pause_source_material_candidate(
+                    path, latest, "Project Source Material changed; Resume to select it again."
+                )
+            if (
+                research_source_versions.descriptor_key(compiled) != key
+                or compiled.get("source_version_key") != key
+            ):
+                return _pause_source_material_candidate(
+                    path, latest, "Source Material acquisition returned a different version."
+                )
+            if _source_material_unavailable(compiled):
+                compiled = _unavailable_source_material(compiled)
+                record_source_failure(stage, compiled, recorded_at=_now())
+                if compiled.get("reason") in integrity_reasons:
+                    return _pause_source_material_candidate(
+                        path, latest, "Source Material acquisition failed integrity checks."
+                    )
+            if not _source_material_checkpoint_valid(compiled, source):
+                return _pause_source_material_candidate(
+                    path, latest, "Source Material acquisition returned an invalid extract."
+                )
+            if not any(
+                research_source_versions.descriptor_key(row) == key for row in stage["sources"]
+            ):
+                stage["sources"].append(compiled)
+                stage["completed_count"] = len(stage["sources"])
+            _save(path, latest)
 
 
 def _source_material_unavailable(source: dict[str, Any]) -> bool:
@@ -23684,71 +24183,116 @@ def _extension_has_native_admission(record: dict[str, Any]) -> bool:
     return False
 
 
+def _verify_active_source_material(path: str, record: dict[str, Any]) -> None:
+    """A restarted worker must not dispatch against corrupt saved versions."""
+    from sigma import research_supplied_evidence
+
+    if research_source_versions.FIELD not in record:
+        return
+    reference = research_source_versions.wire_reference(record)
+    if reference is None or record.get("pending_source_material"):
+        raise ProjectError("Saved Source Material generation is not settled.")
+    rows = record["uploaded_project_evidence"]
+    _bounded_supplied_evidence(rows)
+    for row in rows:
+        if not _source_material_checkpoint_valid(row, row):
+            raise ProjectError("Saved Source Material extract failed integrity checks.")
+        if (
+            row.get("source_version_key")
+            and row.get("status") == "retrieved"
+            and not research_supplied_evidence.verify_compiled_source(
+                path, record["id"], research_source_versions.descriptor(row), row
+            )
+        ):
+            raise ProjectError("Saved Source Material snapshot failed integrity checks.")
+
+
 async def _prepare_worker_external_work(
     session_id: str, path: str
 ) -> Literal["blocked", "portfolio", "legacy"]:
     """Preserve compiler checks while fencing unsupported marked-arm IO."""
-    # Decide from the saved record after waiting for admission. Marked
-    # arms skip both compiler services entirely, never granting IO from
-    # a status string. Ordinary sessions retain their original routes.
-    async with _session_state_lock(session_id):
-        initial = _read(path, session_id)
-        rq_bounded_admission.validate_execution_record(initial, path)
-        if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
-            return "blocked"
-        external_block = _bounded_arm_compiler_block_reason(initial)
-        if external_block:
-            initial["status"] = "paused"
-            initial["current_action"] = "Paused · bounded arm external work"
-            initial["message"] = external_block
-            initial["stopped_at"] = initial.get("stopped_at") or _now()
-            initial["updated_at"] = _now()
-            for branch in initial.get("strategy_runs", []):
-                if branch.get("status") in {"queued", "running"}:
-                    branch["status"] = "paused"
-                    branch["current_action"] = "Paused"
-                    branch["reason"] = external_block
-            _event(initial, "research.bounded_arm_external_work_denied", external_block)
-            _save(path, initial)
-            return "blocked"
-        bounded_external = _bounded_arm_external_guard(initial)
-        if _all_scientifically_exhausted(initial):
-            # No scientific direction remains; go directly to native terminal
-            # classification, without any Source Material or reference compiler.
-            return "portfolio"
-        extension_pending = any(
-            isinstance(run.get("adaptive_schedule"), dict)
-            and run["adaptive_schedule"].get("extension_basis_artifact_id")
-            and run.get("status") in {"queued", "running"}
-            for run in initial.get("strategy_runs", [])
-        ) or any(
-            isinstance(decision := adaptive_reassess_budget_stop(initial, run), dict)
-            and decision.get("state") == "continue"
-            for run in initial.get("strategy_runs", [])
-        )
-        if extension_pending:
-            # A stale budget stop is not authority to perform paid auxiliary
-            # work. Preview exact next-role and native minimum pair liability
-            # on a detached ledger before either compiler can execute.
-            denied = not _extension_has_native_admission(initial)
-            if denied:
-                initial["status"] = "paused"
-                initial["current_action"] = "Paused · extension admission"
-                initial["termination_reason_code"] = "session_limit_reached"
-                initial["message"] = (
-                    "The saved continuation cannot be admitted within the current limits. "
-                    "No auxiliary or research provider request was dispatched."
-                )
-                initial["terminal_reason"] = initial["message"]
-                initial["stopped_at"] = _now()
-                initial["updated_at"] = _now()
-                for run in initial.get("strategy_runs", []):
-                    if run.get("status") in {"queued", "running"}:
-                        run["status"] = "paused"
-                        run["current_action"] = "Paused · extension admission"
-                _event(initial, "iteration.extension_admission_blocked", initial["message"])
-                _save(path, initial)
+    # Validate the first durable read under the session lock. Only an
+    # ordinary, admitted session may settle pending Source Material. Release
+    # the lock during extraction and validate the newly saved record again
+    # before constructing any preflight context.
+    while True:
+        async with _session_state_lock(session_id):
+            initial = _read(path, session_id)
+            rq_bounded_admission.validate_execution_record(initial, path)
+            if initial["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
                 return "blocked"
+            if initial.get("pending_source_material"):
+                if _bounded_arm_external_guard(initial):
+                    raise ProjectError("Bounded research cannot change frozen Source Material.")
+            else:
+                external_block = _bounded_arm_compiler_block_reason(initial)
+                if external_block:
+                    initial["status"] = "paused"
+                    initial["current_action"] = "Paused · bounded arm external work"
+                    initial["message"] = external_block
+                    initial["stopped_at"] = initial.get("stopped_at") or _now()
+                    initial["updated_at"] = _now()
+                    for branch in initial.get("strategy_runs", []):
+                        if branch.get("status") in {"queued", "running"}:
+                            branch["status"] = "paused"
+                            branch["current_action"] = "Paused"
+                            branch["reason"] = external_block
+                    _event(initial, "research.bounded_arm_external_work_denied", external_block)
+                    _save(path, initial)
+                    return "blocked"
+                bounded_external = _bounded_arm_external_guard(initial)
+                try:
+                    _verify_active_source_material(path, initial)
+                except (ProjectError, ValueError) as exc:
+                    initial["status"] = "paused"
+                    initial["current_action"] = "Paused · source material checkpoint invalid"
+                    initial["message"] = str(exc)
+                    initial["stopped_at"] = initial.get("stopped_at") or _now()
+                    initial["updated_at"] = _now()
+                    _event(initial, "source_material.compilation.blocked", str(exc))
+                    _save(path, initial)
+                    return "blocked"
+                if _all_scientifically_exhausted(initial):
+                    # No scientific direction remains; go directly to native terminal
+                    # classification, without any Source Material or reference compiler.
+                    return "portfolio"
+                extension_pending = any(
+                    isinstance(run.get("adaptive_schedule"), dict)
+                    and run["adaptive_schedule"].get("extension_basis_artifact_id")
+                    and run.get("status") in {"queued", "running"}
+                    for run in initial.get("strategy_runs", [])
+                ) or any(
+                    isinstance(decision := adaptive_reassess_budget_stop(initial, run), dict)
+                    and decision.get("state") == "continue"
+                    for run in initial.get("strategy_runs", [])
+                )
+                if extension_pending:
+                    # A stale budget stop is not authority to perform paid auxiliary
+                    # work. Preview exact next-role and native minimum pair liability
+                    # on a detached ledger before either compiler can execute.
+                    denied = not _extension_has_native_admission(initial)
+                    if denied:
+                        initial["status"] = "paused"
+                        initial["current_action"] = "Paused · extension admission"
+                        initial["termination_reason_code"] = "session_limit_reached"
+                        initial["message"] = (
+                            "The saved continuation cannot be admitted within the current "
+                            "limits. "
+                            "No auxiliary or research provider request was dispatched."
+                        )
+                        initial["terminal_reason"] = initial["message"]
+                        initial["stopped_at"] = _now()
+                        initial["updated_at"] = _now()
+                        for run in initial.get("strategy_runs", []):
+                            if run.get("status") in {"queued", "running"}:
+                                run["status"] = "paused"
+                                run["current_action"] = "Paused · extension admission"
+                        _event(initial, "iteration.extension_admission_blocked", initial["message"])
+                        _save(path, initial)
+                        return "blocked"
+                break
+        if not await _settle_pending_source_material(session_id, path):
+            return "blocked"
     # All newly started sessions use the branch-aware path, including a
     # one-strategy session. The legacy worker below remains only for
     # persisted records created before per-strategy state existed.
