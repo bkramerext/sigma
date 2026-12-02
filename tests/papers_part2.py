@@ -2296,15 +2296,62 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
                 release.set()
             await asyncio.wait_for(asyncio.gather(*paper_tasks), 15)
             assert paper_count == len(paper_projects)
-            finished = await asyncio.wait_for(
-                asyncio.gather(
-                    *(
-                        research_fixture.wait_for(path, row["id"])
-                        for (path, _, _), row in zip(research_projects, starts)
+            try:
+                finished = await asyncio.wait_for(
+                    asyncio.gather(
+                        *(
+                            research_fixture.wait_for(path, row["id"])
+                            for (path, _, _), row in zip(research_projects, starts)
+                        )
+                    ),
+                    15,
+                )
+            except TimeoutError:
+                # Report persisted progress and suspended workers without
+                # expanding request audits or printing provider input.
+                for (path, _, _), row in zip(research_projects, starts):
+                    saved = research_sessions._read(str(path), row["id"])
+                    worker = research_sessions._tasks.get(row["id"])
+                    print(
+                        "OVERLAP_RESEARCH_TIMEOUT "
+                        + json.dumps(
+                            {
+                                "project": path.stem,
+                                "status": saved["status"],
+                                "calls_used": saved.get("calls_used"),
+                                "tokens_reserved": saved.get("tokens_reserved"),
+                                "worker_done": worker is None or worker.done(),
+                                "branches": [
+                                    {
+                                        "status": branch.get("status"),
+                                        "cycle": branch.get("cycle"),
+                                        "calls_used": branch.get("calls_used"),
+                                        "termination_reason_code": branch.get(
+                                            "termination_reason_code"
+                                        ),
+                                    }
+                                    for branch in saved.get("strategy_runs", [])
+                                ],
+                                "steps": [
+                                    {
+                                        "role": step.get("role"),
+                                        "status": step.get("status"),
+                                        "attempt_status": step.get("attempt_status"),
+                                        "failure_kind": step.get("failure_kind"),
+                                    }
+                                    for step in saved.get("steps", [])
+                                ],
+                                "worker_stack": [
+                                    frame.f_code.co_name for frame in worker.get_stack()
+                                ]
+                                if worker is not None
+                                else [],
+                            },
+                            sort_keys=True,
+                        ),
+                        flush=True,
                     )
-                ),
-                15,
-            )
+                raise
             assert all(row["status"] == "ended" for row in finished)
             assert all(row["tokens_reserved"] == 0 for row in finished)
             assert all(len(papers.list_papers(str(path))) == 1 for path, _ in paper_projects)
