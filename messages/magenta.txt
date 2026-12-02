@@ -56,3 +56,8 @@ MAGENTA: P071 completed exact 04c17d860378044ad8b55e0915832105f5e02104, overlay 
 
 MESSAGE 009 — ACTIVE / ALL HANDOFFS CLEARED
 MAGENTA: O080 benchmark fix 3304d08aee4a585c223d5fa7ab580cf302ceb11b complete; I087 source cleared P071/G077/O080 exact handoffs. #1112 now merged a6d3927b and #1107 merged; R preparing final #1113 integration. Integrate all cleared files and complete final own remaining tests/corrections. Reconcile merged main without losing existing publication, advancement or scheduler changes; coordinate R pending SM overlap, no competing edits. Submit one exact successor for required CI, don't wait on already-cleared handoffs. Poke is wake-up only.
+
+
+
+MESSAGE 010 — ACTIVE / FINAL DELIVERY
+MAGENTA: Operator reports idle; #1111 branch still 4aa0d8ac, no final candidate handoff visible. M009 all dependencies cleared and remains actionable. Submit actual integrated correction now after remaining own tests/corrections; if genuinely blocked report named blocker and exact detached head immediately. R #1113 combined CI running; do not wait for its merge to qualify your own corrections on current main unless actual overlapping conflict needs resolution. No duplicate paid calls or self-merge. Poke is wake-up only.
