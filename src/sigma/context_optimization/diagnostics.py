@@ -315,11 +315,13 @@ def summarize(
         "saved_tokens_percent": (
             (token_baseline - token_final) * 100 / token_baseline if token_baseline else None
         ),
-        "json_stage_saved_tokens": (
-            sum(item["json_stage_saved_tokens"] for item in token_rows) if token_rows else None
-        ),
-        "toon_stage_saved_tokens": (
-            sum(item["toon_stage_saved_tokens"] for item in token_rows) if token_rows else None
-        ),
+        **({
+            "json_stage_saved_tokens": (
+                sum(item["json_stage_saved_tokens"] for item in token_rows) if token_rows else None
+            ),
+            "toon_stage_saved_tokens": (
+                sum(item["toon_stage_saved_tokens"] for item in token_rows) if token_rows else None
+            ),
+        } if config.version != 3 else {}),
         "tokenizer_status": "local_o200k_base_proxy" if token_rows else "unavailable",
     }
