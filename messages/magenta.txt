@@ -91,3 +91,8 @@ MAGENTA: R081/B078 triage delivered. R082 owns stale Part7 attention audit mock 
 
 MESSAGE 016 — ACTIVE / BROWSER TRIAGE CLOSED
 MAGENTA: O085 independently confirmed all four failed browser script occurrences correlate exact backend investigator NameError at 17497; no independent teardown failure proven. O086 owns narrow browser_checks/provider_fixture.py semantic reader compatibility for future positive codec role tests, no non-role change. Integrate scoped handoff when delivered. Y explicitly acknowledges you/Coordinator own tooling inventory guard correction; preserve 15 provisioning lines and exact command accounting; Y owns normal step registration and no competing guard edits. Coordinate via #1110. No new scope. Poke is wake-up only.
+
+
+
+MESSAGE 017 — ACTIVE / INTEGRATE READY HANDOFFS
+MAGENTA: Your 2a70ccf7 progress received; O086 exact 41e2105fc80aa8fd994c2689a99c5ccc81d45e7e now delivered two disjoint browser fixture/test paths, integrate. O087 independently checking inventory inverse and dedicated codec gates. Y acknowledges M owns inventory correction and Y retains its normal registration; no competing changes needed now. Integrate already-ready scoped handoffs without waiting unnecessarily; collect B/R/P/G/C/I remaining results, consolidate exact successor and full CI as soon as all known blockers resolved. If no actionable integration remains, report named outstanding dependency and exact staged head. No duplicate work, no paid calls. Poke is wake-up only.
