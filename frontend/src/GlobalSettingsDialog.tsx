@@ -455,7 +455,7 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
           </div>
           {modelsUnavailable && <p className="settings-hint">Model choices are unavailable; your saved settings remain unchanged.</p>}
           <p className="settings-hint">Model and Thinking belong to your account, even in a shared project. Other collaborators cannot change your choices. Existing work keeps its recorded model.</p>
-          <div>
+          <div style={{ marginTop: 16 }}>
             <div>Token optimization</div>
             <label className="project-preference-checkbox">
               <input type="checkbox" checked={config.context_optimization?.compact_json ?? false}
