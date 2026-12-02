@@ -14,6 +14,8 @@ from html.parser import HTMLParser
 from typing import Any, Literal, TypedDict
 from urllib.parse import urljoin, urlsplit
 
+from sigma import research_source_versions
+
 MAX_PASSAGE_CHARS = 1600
 MAX_PASSAGES = 4
 MAX_SOURCE_CHARS = 512_000
@@ -307,12 +309,67 @@ def _source_usable(source: Mapping[str, Any]) -> bool:
     )
 
 
-def _frozen_rows(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    stage = record.get("supplied_evidence_compilation")
-    sources = stage.get("sources") if isinstance(stage, Mapping) else None
-    if not isinstance(sources, list):
-        sources = record.get("uploaded_project_evidence", [])
+def _frozen_rows(
+    record: Mapping[str, Any], *, historical_context: Mapping[str, Any] | None = None
+) -> list[Mapping[str, Any]]:
+    sources = (
+        research_source_versions.current_rows(record)
+        if historical_context is None
+        else research_source_versions.as_of_rows(record, historical_context)
+    )
+    if (
+        historical_context is not None
+        and research_source_versions.FIELD in record
+        and not research_source_versions.valid_historical_reference(record, historical_context)
+    ):
+        return []
+    if sources is None:
+        stage = record.get("supplied_evidence_compilation")
+        sources = stage.get("sources") if isinstance(stage, Mapping) else None
+        if not isinstance(sources, list):
+            sources = record.get("uploaded_project_evidence", [])
     optional = record.get("optional_external_evidence", [])
+    # Retired mandatory URLs must not regain current authority through a
+    # previously acquired optional alias. Historical audit reads are separate.
+    if historical_context is None and research_source_versions.FIELD in record:
+        if research_source_versions.wire_reference(record) is None:
+            return []
+        active_urls = {
+            url
+            for row in sources
+            for url in (row.get("url"), row.get("resolved_url"))
+            if isinstance(url, str)
+        }
+        history = research_source_versions.historical_rows(record)
+        retired_urls = {
+            url
+            for row in history
+            for url in (row.get("url"), row.get("resolved_url"))
+            if isinstance(url, str) and url not in active_urls
+        }
+        active_versions = {(row.get("url"), row.get("content_sha256")) for row in sources}
+        retired_versions = {
+            (row.get("url"), row.get("content_sha256"))
+            for row in history
+            if (row.get("url"), row.get("content_sha256")) not in active_versions
+            and isinstance(row.get("url"), str)
+            and isinstance(row.get("content_sha256"), str)
+        }
+        if isinstance(optional, list):
+            optional = [
+                row
+                for row in optional
+                if isinstance(row, Mapping)
+                and not any(
+                    row.get(key) in retired_urls
+                    for key in ("url", "resolved_url", "acquisition_parent_url")
+                    if isinstance(row.get(key), str)
+                )
+                and not any(
+                    (row.get(key), row.get("content_sha256")) in retired_versions
+                    for key in ("url", "resolved_url")
+                )
+            ]
     sources = sources if isinstance(sources, list) else []
     optional = optional if isinstance(optional, list) else []
     return [row for row in [*sources, *optional] if isinstance(row, Mapping)]
@@ -326,9 +383,11 @@ def _source_key(source: Mapping[str, Any]) -> tuple[Any, Any, Any]:
     )
 
 
-def _trusted_sources(record: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
+def _trusted_sources(
+    record: Mapping[str, Any], *, historical_context: Mapping[str, Any] | None = None
+) -> tuple[list[Mapping[str, Any]], int]:
     """Reject inconsistent same-version records and explicit source retractions."""
-    rows = _frozen_rows(record)
+    rows = _frozen_rows(record, historical_context=historical_context)
     valid: dict[tuple[Any, Any, Any], Mapping[str, Any]] = {}
     denied: set[tuple[Any, Any, Any]] = set()
     unusable = 0
@@ -573,7 +632,10 @@ def valid_passage(row: Any) -> bool:
 
 
 def passage_permissions(
-    context: Mapping[str, Any], *, record: Mapping[str, Any] | None = None
+    context: Mapping[str, Any],
+    *,
+    record: Mapping[str, Any] | None = None,
+    historical: bool = False,
 ) -> set[str]:
     """Authorize only final-wire passages matching independent server-side originals.
 
@@ -584,7 +646,11 @@ def passage_permissions(
     rows = context.get("retrieved_source_passages")
     if not isinstance(rows, list) or record is None:
         return set()
-    sources, _ = _trusted_sources(record)
+    if not historical and research_source_versions.FIELD in record:
+        reference = research_source_versions.wire_reference(record)
+        if reference is None or context.get(research_source_versions.WIRE_FIELD) != reference:
+            return set()
+    sources, _ = _trusted_sources(record, historical_context=context if historical else None)
     by_key = {_source_key(source): source for source in sources}
     accepted: dict[str, Any] = {}
     denied: set[str] = set()
@@ -685,10 +751,15 @@ def claim_basis(
 
 
 def read_saved_extract(
-    record: Mapping[str, Any], *, source_id: str, content_sha256: str, extract_sha256: str
+    record: Mapping[str, Any],
+    *,
+    source_id: str,
+    content_sha256: str,
+    extract_sha256: str,
+    historical_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return exact frozen original extract by version, not a new URL retrieval."""
-    sources, _ = _trusted_sources(record)
+    """Return an exact extract; historical_context must be a verified saved wire."""
+    sources, _ = _trusted_sources(record, historical_context=historical_context)
     for source in sources:
         if _source_key(source) == (source_id, content_sha256, extract_sha256):
             return {

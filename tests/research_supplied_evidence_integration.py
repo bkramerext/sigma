@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import hashlib
 import sys
 from datetime import UTC, datetime, timedelta
@@ -483,23 +484,47 @@ async def check_remove_last_source_resume() -> None:
 
 
 async def check_role_dispatch_freezes_sources() -> None:
-    """A session with role attempts must not silently rewrite past premises."""
+    """Resume stages a new selection without rewriting historical role inputs."""
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "past-research.sigma"
-        await setup(path)
+        view, strategy, _, _ = await setup(path)
         link = project_evidence.add_link(str(path), "https://example.org/old.txt")
-        old = [{"id": f"uploaded-link:{link['id']}", "url": link["url"]}]
+        selected = project_evidence.evidence_context(str(path), limit=6000)
+        session_id = str(uuid4())
+        with patch.object(
+            research_supplied_evidence,
+            "_fetch_url",
+            return_value=(b"Original immutable premise", "text/plain", link["url"]),
+        ):
+            old = research_supplied_evidence.compile_entry(str(path), selected[0], session_id)
+        prior_attempt = {"id": str(uuid4()), "role": "investigator", "status": "interrupted"}
         record = {
-            "uploaded_project_evidence": old,
+            "id": session_id,
+            "project_id": view.project.id,
+            "uploaded_project_evidence": [old],
+            "supplied_evidence_compilation": {"status": "completed", "sources": [old]},
+            "reference_compilation": {
+                "status": "completed",
+                "attempts": [{"id": "earlier-compiler-call", "usage_status": "settled"}],
+                "token_usage": {"input_tokens": 100, "output_tokens": 20},
+            },
             "calls_used": 1,
             "artifacts": [],
-            "steps": [{"role": "investigator", "status": "interrupted"}],
+            "steps": [prior_attempt],
             "strategy_runs": [],
         }
+        before = deepcopy(record)
         project_evidence.remove_evidence(str(path), link["id"])
-        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record) is False
-        assert record["uploaded_project_evidence"] == old
-        assert "source_material_selection_history" not in record
+        assert research_sessions._refresh_supplied_evidence_on_resume(str(path), record)
+        assert record["uploaded_project_evidence"] == before["uploaded_project_evidence"]
+        assert record["steps"] == before["steps"]
+        assert record["calls_used"] == before["calls_used"]
+        assert record["reference_compilation"] == before["reference_compilation"]
+        pending = record["pending_source_material"]
+        assert pending["generation"] == 1 and pending["inputs"] == []
+        assert pending["delta"]["removed"] == [old["id"]]
+        assert record["source_material_versions"]["generations"][0]["sources"] == [old]
+
 
 
 def check_robust_link_retrieval() -> None:
@@ -684,5 +709,5 @@ if __name__ == "__main__":
     asyncio.run(check_remove_last_source_resume())
     asyncio.run(check_role_dispatch_freezes_sources())
     print(
-        "PASS advisory Source Material, corrected-selection Resume, and immutable dispatched premises"
+        "PASS advisory Source Material, corrected-selection Resume, and immutable historical premises"
     )
