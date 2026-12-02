@@ -16,6 +16,7 @@ from ci_parallel_benchmark import (
     successful,
 )
 from ci_parallel_probe import Job, Result
+from ci_parallel_resources import ProcessTreeSampler, tree_rss_bytes
 
 WORKFLOW = """jobs:
   verify:
@@ -185,7 +186,37 @@ def check_failed_arm_does_not_abort_comparison() -> None:
         assert len(list(output.glob("repeat-*/report.json"))) == 6
 
 
+def check_resource_sampling() -> None:
+    with TemporaryDirectory() as tmp:
+        proc = Path(tmp)
+
+        def row(pid: int, parent: int, rss: int) -> None:
+            path = proc / str(pid)
+            path.mkdir()
+            fields = ["S", str(parent), *["0"] * 19, str(rss)]
+            (path / "stat").write_text(f"{pid} (name with ) space) " + " ".join(fields))
+
+        row(10, 1, 3)
+        row(11, 10, 5)
+        row(12, 11, 7)
+        row(20, 1, 500)
+        (proc / "30").mkdir()  # process disappeared
+        assert tree_rss_bytes(proc, 10, 4096) == 15 * 4096
+        assert tree_rss_bytes(proc, 99, 4096) is None
+    with patch("ci_parallel_resources.tree_rss_bytes", side_effect=[100, 200]):
+        with ProcessTreeSampler(interval_seconds=100) as sampler:
+            pass
+        assert sampler.report()["sampled_peak_tree_rss_bytes"] == 200
+        assert sampler.report()["rss_sample_count"] == 2
+    with patch("ci_parallel_resources.tree_rss_bytes", return_value=None):
+        with ProcessTreeSampler(interval_seconds=100) as sampler:
+            pass
+        assert sampler.report()["sampled_peak_tree_rss_bytes"] is None
+        assert sampler.report()["rss_unavailable_samples"] == 2
+
+
 if __name__ == "__main__":
+    check_resource_sampling()
     check_benchmark()
     check_failed_arm_does_not_abort_comparison()
     print("PASS complete mandatory plan parsing, equivalence, scheduling and failure continuation")

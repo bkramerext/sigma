@@ -27,6 +27,7 @@ from ci_parallel_probe import (
     run_normal,
     verify_cases,
 )
+from ci_parallel_resources import ProcessTreeSampler
 
 # Explicit provisional candidates for the isolated matrix comparison only.
 # Each uses unittest.main with no module/class fixtures found in source.
@@ -304,7 +305,9 @@ def main() -> int:
         for workers, split in order:
             label = f"{workers}-{'split' if split else 'serial'}"
             directory = output / f"repeat-{repeat:02d}-{label}"
-            report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
+            with ProcessTreeSampler() as memory:
+                report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
+            report.update(memory.report())
             (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             if not successful(report):
                 print(f"Failed arm: {directory}", flush=True)

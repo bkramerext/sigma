@@ -261,3 +261,15 @@ commit-to-green. On the prior exact head, longest regular job was 223s
 while other core jobs took up to 187s. Current 20–25% overall estimate
 and roughly 39% test-execution estimate are projections contingent on
 successful corrected comparisons and actual critical-path adoption.
+
+## Next measurement instrumentation
+
+The next experiment records sampled process-tree RSS for the benchmark
+supervisor and visible descendants every 250 ms, independently of the
+reaped-child CPU counter. Missing observations are counted explicitly;
+unavailable RSS is null, not zero. RSS sums can double-count shared
+pages, snapshots may miss short-lived peaks and reparented descendants,
+and this is neither a cgroup peak nor a hard memory bound. No extra
+monitor subprocesses are spawned. Synthetic fixtures cover nested
+descendants, unrelated processes, disappearing proc entries, peak
+aggregation and unavailable measurements. No production gate changes.
