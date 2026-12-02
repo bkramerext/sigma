@@ -106,6 +106,8 @@ def case_manifest(results: list[Result], expected: list[str]) -> dict[str, objec
     totals = dict.fromkeys(
         ("ran", "skipped", "failures", "errors", "expected_failures", "unexpected_successes"), 0
     )
+    durations: dict[str, float] = {}
+    outcomes: dict[str, list[str]] = {key: [] for key in totals if key != "ran"}
     for result in results:
         line = next(
             row.removeprefix("SIGMA_PROBE_CASES ")
@@ -115,7 +117,21 @@ def case_manifest(results: list[Result], expected: list[str]) -> dict[str, objec
         record = json.loads(line)
         for key in totals:
             totals[key] += record[key]
-    return {"ids": sorted(expected), **totals}
+        measured = record["case_seconds"]
+        if set(measured) != set(record["ids"]) or set(measured) & durations.keys():
+            raise ValueError("missing or duplicated case timings")
+        durations.update(measured)
+        for key, entries in outcomes.items():
+            actual = record["outcome_ids"][key]
+            if len(actual) != record[key]:
+                raise ValueError(f"case outcome count mismatch: {key}")
+            entries.extend(actual)
+    return {
+        "ids": sorted(expected),
+        **totals,
+        "case_seconds": durations,
+        "outcome_ids": {key: sorted(entries) for key, entries in outcomes.items()},
+    }
 
 
 def run_arm(
@@ -196,7 +212,17 @@ def signature(report: dict[str, object]) -> object:
         row["normal_plan"],
         [(r["index"], r["command"], r["code"]) for r in row["normal_results"]],
         row["skipped"],
-        [(r["name"], r["body"], r["code"], r["manifest"]) for r in row["mandatory"]],
+        [
+            (
+                r["name"],
+                r["body"],
+                r["code"],
+                None if r["manifest"] is None else {
+                    key: value for key, value in r["manifest"].items() if key != "case_seconds"
+                },
+            )
+            for r in row["mandatory"]
+        ],
     )
 
 
@@ -252,18 +278,19 @@ def main() -> int:
     scores: dict[str, list[float]] = {}
     case_seconds: dict[str, float] = {}
     reference = None
+    # First serial arm calibrates case-level longest-first scheduling. Reverse
+    # the arm order on alternating repetitions so each configuration changes
+    # its position relative to baseline. Freeze weights after first calibration.
+    parallel_arms = arms[1:]
+    rng.shuffle(parallel_arms)
+    forward = [arms[0], *parallel_arms]
     for repeat in range(args.repeats):
-        order = list(arms)
-        rng.shuffle(order)
-        reports = []
+        order = forward if repeat % 2 == 0 else list(reversed(forward))
         for workers, split in order:
             label = f"{workers}-{'split' if split else 'serial'}"
             directory = output / f"repeat-{repeat:02d}-{label}"
-            # Use a duration snapshot at the start of each repetition so arms
-            # within a pair get the same scheduling information.
             report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
             (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-            reports.append(report)
             if not successful(report):
                 print(f"Failed arm: {directory}")
                 return 1
@@ -276,11 +303,10 @@ def main() -> int:
             duration = float(json.loads(json.dumps(report))["wall_seconds"])
             scores.setdefault(label, []).append(duration)
             print(f"SIGMA_PARALLEL_PILOT arm={label} seconds={duration:.3f}", flush=True)
-        for report in reports:
-            for unit in json.loads(json.dumps(report))["mandatory"]:
-                for row in unit["results"]:
-                    if row["case_id"] is not None:
-                        case_seconds[row["case_id"]] = row["seconds"]
+            if repeat == 0 and not split:
+                for unit in json.loads(json.dumps(report))["mandatory"]:
+                    if unit["manifest"] is not None:
+                        case_seconds.update(unit["manifest"]["case_seconds"])
     summary = {
         name: {"samples": values, "median": statistics.median(values)}
         for name, values in scores.items()

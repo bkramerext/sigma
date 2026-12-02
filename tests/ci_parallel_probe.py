@@ -318,11 +318,18 @@ def run_cases(suite: str, selected: str | None) -> int:
         if len(cases) != 1:
             raise ValueError("unknown or ambiguous case ID")
     actual_ids: list[str] = []
+    case_started: dict[str, float] = {}
+    case_seconds: dict[str, float] = {}
 
     class RecordingResult(unittest.TextTestResult):
         def startTest(self, test: unittest.TestCase) -> None:
             actual_ids.append(test.id())
+            case_started[test.id()] = time.monotonic()
             super().startTest(test)
+
+        def stopTest(self, test: unittest.TestCase) -> None:
+            case_seconds[test.id()] = round(time.monotonic() - case_started[test.id()], 6)
+            super().stopTest(test)
 
     class RecordingRunner(unittest.TextTestRunner):
         def _makeResult(self) -> RecordingResult:
@@ -334,6 +341,14 @@ def run_cases(suite: str, selected: str | None) -> int:
         + json.dumps(
             {
                 "ids": actual_ids,
+                "case_seconds": case_seconds,
+                "outcome_ids": {
+                    "skipped": sorted(test.id() for test, _ in result.skipped),
+                    "failures": sorted(test.id() for test, _ in result.failures),
+                    "errors": sorted(test.id() for test, _ in result.errors),
+                    "expected_failures": sorted(test.id() for test, _ in result.expectedFailures),
+                    "unexpected_successes": sorted(test.id() for test in result.unexpectedSuccesses),
+                },
                 "ran": result.testsRun,
                 "skipped": len(result.skipped),
                 "failures": len(result.failures),

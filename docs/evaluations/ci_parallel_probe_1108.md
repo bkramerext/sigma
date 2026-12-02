@@ -130,3 +130,26 @@ used a private network namespace, private /tmp and non-root execution.
 It is removed in the successor to prevent further automatic paid pilots.
 Retain the opt-in runner and evidence; any additional paid benchmark needs
 operator authorization. Independent review is required before landing.
+
+## Round 2 — operator-authorized continued optimization
+
+The original historical-extension method executed four scenarios sequentially
+through the same async helper. Replace only that wrapper with four discoverable
+methods, one per scenario (fresh, productive, scientific_exhaustion,
+all_exhausted). The entire helper and its assertions are unchanged, as are
+all other 25 test cases. Expected inventory: 29 cases; 26 original logical
+cases with one 4-scenario case replaced by four scenario methods. Required
+serial CI still executes every scenario. The new methods have independent
+IsolatedAsyncioTestCase event loops and the existing per-scenario temp project.
+No application code or workflow gates change. Compare exact case IDs and
+outcome ID lists across arms, excluding durations from equivalence.
+
+Reintroduce the temporary pilot for one synchronization, with two repetitions
+in opposite order (first serial, randomized parallel levels; then reverse).
+Use measured serial per-case durations as fixed longest-first launch weights
+for every split arm. Keep dynamic capacity; no runner upgrade or eight-core
+result assumed. Preserve complete reports and case durations. This is a
+paired exploratory comparison with ordinary CI gates intact, not permission
+to merge or enable a default parallel scheduler. Operator explicitly
+superseded the earlier additional-paid-run restriction on Dec 2 and requested
+iterative CI experiments until optimizations are tested and chosen.

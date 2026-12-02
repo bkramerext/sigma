@@ -84,6 +84,14 @@ def check_benchmark() -> None:
                 actual = [job.case_id] if job.case_id else ids
                 record = {
                     "ids": actual,
+                    "case_seconds": dict.fromkeys(actual, 1.0),
+                    "outcome_ids": {
+                        "skipped": [],
+                        "failures": [],
+                        "errors": [],
+                        "expected_failures": [],
+                        "unexpected_successes": [],
+                    },
                     "ran": len(actual),
                     "skipped": 0,
                     "failures": 0,
@@ -108,6 +116,12 @@ def check_benchmark() -> None:
         parallel = run_arm("8", plan, 2, True, root / "parallel", {ids[1]: 4.0})
         assert successful(baseline) and successful(parallel)
         assert signature(baseline) == signature(parallel)
+        different = json.loads(json.dumps(parallel))
+        different["mandatory"][0]["manifest"]["outcome_ids"]["skipped"] = [ids[0]]
+        assert signature(baseline) != signature(different)
+        different = json.loads(json.dumps(parallel))
+        different["mandatory"][0]["manifest"]["case_seconds"][ids[0]] = 99.0
+        assert signature(baseline) == signature(different)
         assert calls == [(1, [None]), (1, [None]), (2, ids[::-1]), (1, [None])]
         # Mandatory gates must continue after either a normal failure or split discovery failure.
         run_normal.return_value = ([Result(0, ("normal",), 7, 1.0, "", None)], [])
