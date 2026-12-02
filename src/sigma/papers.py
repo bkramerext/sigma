@@ -11732,7 +11732,7 @@ async def _generate_impl(
             # A score is owned by the canonical on-disk paper record, not
             # the in-memory snapshot used to publish its PDF. Always consult
             # the durable record when crossing the Score -> Finish boundary.
-            durable_score = paper_scores.cached_score(get_paper(path, paper_id, include_tex=False))
+            durable_score = get_paper(path, paper_id, include_tex=False).get("score")
             if durable_score is None:
                 await report("scoring", None, None)
                 try:
@@ -11743,9 +11743,7 @@ async def _generate_impl(
                     )
                     # A returned judgment is insufficient: success requires a
                     # valid score actually persisted on this paper's PDF hash.
-                    durable_score = paper_scores.cached_score(
-                        get_paper(path, paper_id, include_tex=False)
-                    )
+                    durable_score = get_paper(path, paper_id, include_tex=False).get("score")
                     if durable_score is None:
                         raise ProjectError(
                             "Automatic scoring finished without persisting a valid score"
@@ -13647,13 +13645,14 @@ def _paper_listing_summary(value: Any) -> tuple[str, dict[str, Any]] | None:
     if not isinstance(value, dict):
         return None
     try:
-        from sigma.paper_scores import cached_score
+        from sigma.paper_scores import score_projection
 
         generation = value["generation"]
         if not isinstance(generation, dict):
             return None
         digest = value.get("pdf_sha256")
         size = value.get("pdf_size_bytes")
+        score = score_projection(value, listing=True)
         return (
             value["project_id"],
             {
@@ -13681,7 +13680,10 @@ def _paper_listing_summary(value: Any) -> tuple[str, dict[str, Any]] | None:
                     and 0 < size <= 80_000_000
                 ),
                 "pdf_sha256": digest,
-                "score": cached_score(value),
+                "score": score,
+                "score_status": (
+                    "current" if score else "stale" if value.get("score") else "never_scored"
+                ),
             },
         )
     except (KeyError, TypeError):
@@ -13799,9 +13801,13 @@ def get_paper(path: str, paper_id: str, *, include_tex: bool = True) -> dict[str
         record["tex_source"] = _paper_tex_source(path, paper_id, record)
     elif not include_tex:
         record.pop("tex_source", None)
-    from sigma.paper_scores import cached_score
+    from sigma.paper_scores import score_projection
 
-    record["score"] = cached_score(record) if record["pdf_available"] else None
+    score = score_projection(record) if record["pdf_available"] else None
+    record["score_status"] = (
+        "current" if score else "stale" if record.get("score") else "never_scored"
+    )
+    record["score"] = score
     return record
 
 

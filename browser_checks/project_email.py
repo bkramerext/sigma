@@ -20,7 +20,7 @@ def paper(identifier: str, version: int, score: int) -> dict:
         "created_at": f"2026-11-0{version}T12:00:00+00:00",
         "download_basename": "paper-" + identifier,
         "pdf_available": True,
-        "score": {"total": score},
+        "score": {"total": score, "rubric_version": 3},
     }
 
 
@@ -69,6 +69,15 @@ def main() -> None:
         path = created["body"]["path"]
         project_id = created["body"]["project"]["id"]
         stars = [paper("new", 3, 20), paper("star", 2, 70), paper("old", 1, 52)]
+        # A high numerical v4 score without material coverage is not starred.
+        stars[0]["score"] = {
+            "total": 99,
+            "rubric_version": 4,
+            "editorial_assessment": {
+                "disposition": "useful_partial",
+                "coverage_status": "unverified",
+            },
+        }
         state = {"papers": stars, "fail": True, "fail_email": False}
         requests: list[dict] = []
 
@@ -110,6 +119,7 @@ def main() -> None:
         # Newest starred paper is preferred to a newer unstarred version.
         expect(select).to_have_value("star")
         assert "★" in select.locator("option[value=star]").inner_text()
+        assert "★" not in select.locator("option[value=new]").inner_text()
         dialog.get_by_label("Also attach paper as PDF and its source LaTeX").check()
         select.select_option("new")
         dialog.get_by_role("button", name="Cancel").click()
