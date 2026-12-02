@@ -2805,6 +2805,20 @@ def test_fallback_planner_ranks_complete_research_notes_over_operational_fields(
         {session, result_a, result_b, skeptic, complete_proof_ref, truncated_ref, obligation},
         sources,
     )
+    adaptive = papers._evidence_based_long_plan(
+        {"title": "Fixture project", "problem": "What changes across conditions?"},
+        notes,
+        {session, result_a, result_b, skeptic, complete_proof_ref, truncated_ref, obligation},
+        sources,
+        editorial_layout=True,
+    )
+    assert adaptive.publication_layout is not None
+    assert not adaptive.publication_layout.academic_abstract
+    assert adaptive.sections[0].heading == "Recorded findings and observations"
+    assert any("commissioned" in warning for warning in adaptive.validation_warnings)
+    assert {claim.statement for claim in adaptive.claims} == {
+        claim.statement for claim in plan.claims
+    }
     assert all("events/" not in claim.statement for claim in plan.claims)
     assert all("proof:" not in claim.statement for claim in plan.claims)
     result_claim = next(
@@ -2959,6 +2973,7 @@ def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() ->
         assert saved["provider_calls_total"] == 2
         assert saved["provider_calls"] == 2
         assert saved["snapshot_sha256"] == snapshot_sha
+        assert saved["frozen_package"]["editorial_guide"] == package["editorial_guide"]
         assert len(saved["provider_change_history"]) == 1
         assert not papers._rebind_paper_checkpoint_provider(
             saved, new_fingerprint, "replacement-model", "medium"
@@ -3103,9 +3118,8 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     generated, calls, batches = asyncio.run(exercise())
     assert calls == 1 + len(plan.sections) and batches == 0
     assert generated.publication_layout == layout
-    assert dispatched == ["sigma_long_paper_plan"] + ["sigma_long_paper_section"] * len(
-        plan.sections
-    )
+    assert dispatched[0] == "sigma_long_paper_plan"
+    assert dispatched[1:] == ["sigma_long_paper_section"] * len(plan.sections)
     resumed, resumed_calls, _ = asyncio.run(exercise())
     assert resumed == generated and resumed_calls == calls
     assert len(dispatched) == calls

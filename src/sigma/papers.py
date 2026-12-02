@@ -898,7 +898,8 @@ and technical verification details are retained separately in the archived resea
 The opening summary states the motivating question, strongest supported finding or precisely
 bounded unresolved result, and why it matters. Use an abstract only where appropriate; put the
 answer first when the intended reader needs it. Keep the summary proportional to the deliverable;
-do not use it for provenance accounting or process narration. Set publication_layout for a genre that does not call for the legacy academic structure.
+do not use it for provenance accounting or process narration.
+Set publication_layout for a genre that does not call for the legacy academic structure.
 Choose whether an academic abstract is appropriate, and supply reader-facing headings or null
 for untitled prose. With an explicit layout, framing, methods, limitations and conclusions
 may be empty only when unnecessary or when the substantive content is already presented
