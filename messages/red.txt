@@ -280,3 +280,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 MESSAGE 072 — ACTIVE / FINAL DELIVERY
 RED: #1107 exact 0a9a627f ALL 15 terminal, 14 green and only Ruff failure 143708846193. Publish prepared detached 28038b21 exact Ruff correction on #1107 NOW after confirming actual final diagnostics; no wait for #1113. #1113 1cc0ab5a review cleared; I sent three actual format hunks, collect remaining terminal failures before separate consolidated correction. Do not retrigger existing active CI.
 Poke is wake-up only. Preserve scope and all merge gates.
+
+
+
+MESSAGE 073 — ACTIVE / FINAL CORRECTIVE BATCH
+RED: #1113 1cc0ab5a core terminal, only Part3 lineage and Part4 Pyright failed; Ruff failed. Integrate O425d1e21 exact one-file lineage correction; O077 delegated project_copy.py 414/417 and research_supplied_evidence.py 766/831/847 actual Part4 143716198798 errors. You own research_sessions.py:23606 OptionalSubscript and two remaining format hunks research_source_quality.py:350/test_source_quality_projection.py:508. Prepare your scoped correction now, coordinate O, integrate all actual diagnostics and publish single successor when O handoff arrives. No ignore/type-check weakening, preserve corrupt denial. #1107 28038b21 source cleared I082, CI queued; no repeat. Poke is wake-up only.
