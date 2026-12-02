@@ -217,7 +217,9 @@ from sigma.api import app
                     )
                     expect(disclosure).not_to_have_attribute("open", "")
                     summary = disclosure.locator(":scope > summary")
-                    expect(summary.locator(".knowledge-summary")).to_contain_text("recorded sources")
+                    expect(summary.locator(".knowledge-summary")).to_contain_text(
+                        "recorded sources"
+                    )
                     summary.focus()
                     summary.press("Enter")
                     # This does not touch the obligation original/reveal path.
