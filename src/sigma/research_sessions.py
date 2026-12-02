@@ -17099,26 +17099,42 @@ async def _portfolio_role_call(
     # capacity and session locks. Final admission independently reconstructs
     # canonical context, validates every guard, and accepts only the same digest.
     precomputed = None
-    if arm_marker is None:
-        preview = _read(path, session_id)
-        if _automatic_compression_enabled(preview) and config["available"]:
-            try:
-                preview_branch = next(
-                    item for item in preview["strategy_runs"] if item["strategy_id"] == strategy_id
-                )
-                preview_context, *_ = _portfolio_dispatch_context(
-                    preview, preview_branch, role, cycle, strategy_id, arm_marker, tools
-                )
-                preview["model"] = str(config["model"])
-                preview["reasoning_effort"] = str(config["reasoning_effort"])
-                precomputed = await _prepare_v3_candidate(
-                    preview, role, preview_context, credential.get("token")
-                )
-            except (ProjectError, ValueError, KeyError, StopIteration):
-                # Preview is advisory, never a grant of dispatch authority.
-                pass
-            view, _guard = _snapshot(path)
-            credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
+    if (
+        arm_marker is None
+        and _automatic_compression_enabled(record_for_preflight)
+        and config["available"]
+    ):
+        from sigma.context_optimization import wire_context
+        from sigma.context_optimization.background import prepare_bounded
+
+        # No v3 stage can be selected without a local token counter. Probe
+        # availability before the expensive duplicate context assembly; the
+        # same bounded executor also declines when preparation is saturated.
+        # Cold vocabulary initialization must remain off the event loop.
+        model = str(config["model"])
+        counter = await prepare_bounded(lambda: wire_context.counter_for_model(model))
+        if counter is not None:
+            preview = _read(path, session_id)
+            if _automatic_compression_enabled(preview):
+                try:
+                    preview_branch = next(
+                        item for item in preview["strategy_runs"] if item["strategy_id"] == strategy_id
+                    )
+                    preview_context, *_ = _portfolio_dispatch_context(
+                        preview, preview_branch, role, cycle, strategy_id, arm_marker, tools
+                    )
+                    preview["model"] = model
+                    preview["reasoning_effort"] = str(config["reasoning_effort"])
+                    precomputed = await _prepare_v3_candidate(
+                        preview, role, preview_context, credential.get("token")
+                    )
+                except (ProjectError, ValueError, KeyError, StopIteration):
+                    # Preview is advisory, never a grant of dispatch authority.
+                    pass
+        # Recheck identity and credentials after optional off-loop work,
+        # including a timed-out availability probe.
+        view, _guard = _snapshot(path)
+        credential = await asyncio.wait_for(auth_context(), timeout=PREFLIGHT_TIMEOUT)
     # A user may change Model/Thinking while this request is waiting for the
     # provider gate. Resolve again after admission, before any paid reservation.
     async with _portfolio_global_gate(session_id):
