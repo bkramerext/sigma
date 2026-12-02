@@ -1258,9 +1258,7 @@ def _edited_session_configuration(
     return _requested_session_configuration(value, default_turn_limit=default_turn_limit)
 
 
-def _same_admission_settings(
-    existing: dict[str, Any], requested: dict[str, Any]
-) -> bool:
+def _same_admission_settings(existing: dict[str, Any], requested: dict[str, Any]) -> bool:
     saved = _session_configuration(existing.get("session_settings"))
     # The prospective default is server-owned. An unchanged retry from a
     # client predating v2 must still identify its original admission.
@@ -4846,8 +4844,7 @@ def _role_request_payload(
     if policy_version in (1, 2):
         instructions_context["agent_role_policy_version"] = policy_version
     if (
-        policy_version == 2
-        or session_supervisor.steering_v2(context.get("session_settings"))
+        policy_version == 2 or session_supervisor.steering_v2(context.get("session_settings"))
     ) and context.get("supervisor_guidance"):
         from sigma.session_supervisor import safe_guidance_text
 
@@ -6954,9 +6951,9 @@ async def update_session_configuration(
                 new_settings = _edited_session_configuration(
                     settings, current, default_turn_limit=old_cycles
                 )
-                if (
-                    new_settings.get("supervisor_mode") == "medium"
-                    and not isinstance(record.get("session_settings"), dict)
+                if new_settings.get("supervisor_mode") == "medium" and (
+                    not isinstance(record.get("session_settings"), dict)
+                    or record.get("supervisor_ceiling_calls") == 0
                 ):
                     raise ProjectError(
                         "This historical role-only Session has no existing Supervisor review policy."
@@ -11554,9 +11551,7 @@ def _agent_context(
                     "brainstorm_mode": record["session_settings"].get("brainstorm_mode", False),
                     "supervisor_mode": record["session_settings"].get("supervisor_mode", "none"),
                     **(
-                        {
-                            session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2
-                        }
+                        {session_supervisor.STEERING_KEY: session_supervisor.STEERING_V2}
                         if session_supervisor.steering_v2(record["session_settings"])
                         else {}
                     ),
@@ -19670,6 +19665,7 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
         if (
             record.get("status") not in {"running", "queued"}
             or not isinstance(settings, dict)
+            or record.get("supervisor_ceiling_calls") == 0
             or settings.get("supervisor_mode") not in {"none", "light", "medium", "heavy"}
         ):
             return
@@ -19796,10 +19792,11 @@ async def _portfolio_supervisor_call(
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
             mode = settings.get("supervisor_mode") if isinstance(settings, dict) else "none"
-            if mode not in {"none", "light", "medium", "heavy"} or record["status"] not in {
-                "running",
-                "queued",
-            }:
+            if (
+                mode not in {"none", "light", "medium", "heavy"}
+                or record["status"] not in {"running", "queued"}
+                or record.get("supervisor_ceiling_calls") == 0
+            ):
                 return
             reviews = record.setdefault("supervisor_reviews", [])
             if any(item.get("pair_key") == pair_key for item in reviews):
@@ -19831,7 +19828,9 @@ async def _portfolio_supervisor_call(
             # Conservatively bound the provider envelope, not only the raw pair.
             versioned = session_supervisor.steering_v2(settings)
             if arm_marker is not None and versioned:
-                raise ProjectError("Frozen bounded arms retain their original Supervisor steering policy")
+                raise ProjectError(
+                    "Frozen bounded arms retain their original Supervisor steering policy"
+                )
             safe_process_policy = record.get("agent_role_policy_version") == 2 or versioned
             repeated_text = session_supervisor.steering_prompt(mode, versioned)
             request_body = json.dumps(
