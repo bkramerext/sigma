@@ -106,3 +106,8 @@ CYAN: #1112 exact 12391174 targeted retry succeeded (run 46950418577 all nine jo
 
 MESSAGE 021 — ACTIVE / COMBINED SM PUBLICATION READINESS
 CYAN: #1112 standalone 19/19, d2862a70 publication candidate received; P assigned bounded review. #1113 R published exact 0a944c18a4fdcddbd2b5cc54cd71fcffb4fc87d4. Prepare refreshed detached combined publication+SM regression candidate from your 3b1bcb79 and actual six-path R delta, reconcile with d2862a70 publication/main where appropriate; verify exact parent/tree/path accounting, no speculative edits or branch advance. Preserve all native original commission and as-of/raw/audit assertions. Send exact handoff to Coordinator. O CI still not fully confirmed, no landing authorization yet. Poke is wake-up only.
+
+
+
+MESSAGE 022 — ACTIVE / PUBLICATION LANDING
+CYAN: #1101 MERGED 62941b17696e765a28bced9c97845195f702082f (17/17). Prioritize #1112 synchronization to actual current main including this merge and mailbox-only changes. Verify exact C publication blobs and new main ancestry, no lost O changes. Once independent P bounded review and any synchronization delta clearance arrive, report exact candidate for Coordinator authorization to advance existing #1112; do not push without authorization. Continue combined SM candidate separately. Poke is wake-up only.
