@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sigma.context_optimization import OptimizationConfig, compact_json, mixed, toon
+from sigma.context_optimization import OptimizationConfig, compact_json, mixed, pipeline, toon
 from sigma.context_optimization.tokenization import counter_for_model
 
 
@@ -17,6 +17,8 @@ def decode_context(text: str) -> Any:
     """Decode actual input without consulting preferences or changing its bytes."""
     if is_mixed(text):
         return mixed.decode(text, toon.codec())
+    if pipeline.is_encoded(text):
+        return pipeline.decode(text)
     return json.loads(text)
 
 
@@ -27,6 +29,11 @@ def canonical_text(text: str) -> str:
 def verify_context(original: str, prepared: str, config: OptimizationConfig) -> None:
     """Independent source-relative verifier, never calls an encoder."""
     if prepared == original:
+        return
+    if config.version == 3:
+        if not config.enabled:
+            raise ValueError("Unconfigured context transformation")
+        pipeline.verify(original, prepared)
         return
     if is_mixed(prepared):
         if not config.toon or canonical_text(prepared) != original:
@@ -43,6 +50,14 @@ def prepare_input(
     # Token counting is only requested for actual attempt preparation, not
     # ordinary preliminary quotes. Actual admission always uses the saved wire.
     counter = counter_for_model(model) if measure else None
+    if config.version == 3:
+        result = pipeline.prepare(
+            original, counter.count if counter else None, measure=measure and config.enabled,
+        )
+        return result.text, {
+            **result.metadata,
+            "tokenizer": counter.identity if counter else None,
+        }
     if not config.toon:
         from sigma.context_optimization import prepare_context
 
