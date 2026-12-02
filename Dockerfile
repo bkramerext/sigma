@@ -27,7 +27,9 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_LINK_MODE=copy \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    HEADROOM_OFFLINE=1 \
+    TIKTOKEN_CACHE_DIR=/opt/sigma-tokenizer-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends zstd \
     && rm -rf /var/lib/apt/lists/*
@@ -39,8 +41,11 @@ WORKDIR /opt/sigma
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY samples ./samples
-RUN uv sync --locked --no-dev --no-install-project \
-    && uv sync --locked --no-dev \
+RUN uv sync --locked --no-dev --extra context-compression --no-install-project \
+    && uv sync --locked --no-dev --extra context-compression \
+    && mkdir -p "$TIKTOKEN_CACHE_DIR" \
+    && /opt/venv/bin/python -c 'import tiktoken; assert tiktoken.get_encoding("o200k_base").encode_ordinary("test")' \
+    && chmod -R a+rX "$TIKTOKEN_CACHE_DIR" \
     && mkdir -p /var/lib/sigma-auth /opt/sigma/demo \
     && chown -R 10001:10001 /var/lib/sigma-auth /opt/sigma/demo
 
