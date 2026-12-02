@@ -16821,8 +16821,8 @@ def _portfolio_dispatch_context(
     strategy_id: str,
     arm_marker: Any,
     tools: list[dict[str, Any]],
-) -> tuple[dict[str, Any], bool]:
-    """Assemble the same canonical context at preview and final admission."""
+) -> tuple[dict[str, Any], bool, list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """Return the canonical context and exact admission-time delivery/retry state."""
     context = _portfolio_context(record, branch, role, cycle, finalize=False)
     clipped_prior_attempts = sum(
         step.get("status") == "incomplete"
@@ -16842,8 +16842,7 @@ def _portfolio_dispatch_context(
         and item.get("strategy_id") == strategy_id
     ]
     validation_recovery_already_scheduled = any(
-        item.get("validation_recovery_scheduled") is True
-        for item in prior_role_attempts
+        item.get("validation_recovery_scheduled") is True for item in prior_role_attempts
     )
     if (
         role == "skeptic"
@@ -16891,7 +16890,13 @@ def _portfolio_dispatch_context(
             strategy_id=strategy_id,
             role=role,
         )
-    return context, validation_recovery_already_scheduled
+    return (
+        context,
+        validation_recovery_already_scheduled,
+        human_guidance,
+        clipped_prior_attempts,
+        prior_role_attempts,
+    )
 
 
 async def _portfolio_role_call(
@@ -17051,10 +17056,9 @@ async def _portfolio_role_call(
         if _automatic_compression_enabled(preview) and config["available"]:
             try:
                 preview_branch = next(
-                    item for item in preview["strategy_runs"]
-                    if item["strategy_id"] == strategy_id
+                    item for item in preview["strategy_runs"] if item["strategy_id"] == strategy_id
                 )
-                preview_context, _ = _portfolio_dispatch_context(
+                preview_context, *_ = _portfolio_dispatch_context(
                     preview, preview_branch, role, cycle, strategy_id, arm_marker, tools
                 )
                 preview["model"] = str(config["model"])
@@ -17143,7 +17147,13 @@ async def _portfolio_role_call(
             ):
                 return False
             try:
-                context, validation_recovery_already_scheduled = _portfolio_dispatch_context(
+                (
+                    context,
+                    validation_recovery_already_scheduled,
+                    human_guidance,
+                    clipped_prior_attempts,
+                    prior_role_attempts,
+                ) = _portfolio_dispatch_context(
                     record, branch, role, cycle, strategy_id, arm_marker, tools
                 )
             except Exception as exc:  # noqa: BLE001 — fail this strategy branch without losing peers
