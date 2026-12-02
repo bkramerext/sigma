@@ -831,7 +831,29 @@ async def test_pause_counts_interrupted_call(path: Path):
         stopped = research_sessions.get_session(str(path), stopped_start["id"])
     assert stopped["status"] == "stopped" and stopped["calls_used"] == 1
     assert stopped["steps"][-1]["status"] == "interrupted"
-    with patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)):
+    # Exercise native model-catalog preflight with a deterministic HTTP 401,
+    # not the network's response to the synthetic fixture token.
+    rejected_credential = {**credential, "token": f"rejected-fixture-{uuid4()}"}
+    catalog_requests = []
+
+    async def reject_catalog(request):
+        assert request.method == "GET"
+        assert request.url.path.endswith("/models")
+        assert request.headers["authorization"] == f"Bearer {rejected_credential['token']}"
+        catalog_requests.append(request)
+        return httpx.Response(401, json={"error": {"message": "Fixture authentication rejected"}})
+
+    with (
+        patch.object(
+            research_sessions, "auth_context", new=AsyncMock(return_value=rejected_credential)
+        ),
+        patch(
+            "sigma.openai_connection.httpx.AsyncClient",
+            side_effect=lambda **kwargs: REAL_CLIENT(
+                transport=httpx.MockTransport(reject_catalog), **kwargs
+            ),
+        ),
+    ):
         rejection_message = ""
         try:
             await research_sessions.control_session(str(path), stopped_start["id"], "resume")
@@ -840,6 +862,7 @@ async def test_pause_counts_interrupted_call(path: Path):
             assert "authentication (401)" in rejection_message.lower()
         else:
             raise AssertionError("Rejected provider credentials must visibly reject resume")
+    assert len(catalog_requests) == 1
     rejected = research_sessions.get_session(str(path), stopped_start["id"])
     assert rejected["status"] == "stopped"  # rejected credentials leave it stopped
     assert rejected["message"] == rejection_message

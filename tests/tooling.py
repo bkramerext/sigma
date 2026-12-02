@@ -10,7 +10,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
 
+from ci_parallel_probe import normal_plan
 from ci_rebalance_inventory import check_ci_rebalance_inventory
+from test_ci_parallel_benchmark import check_benchmark
+from test_ci_parallel_probe import check_parallel_probe
 
 from sigma.cli import main as cli_main
 from sigma.projects import ROOT
@@ -167,6 +170,8 @@ def check_failures() -> None:
             assert all(
                 "SIGMA_CI_TEST_SHARD" not in item.kwargs["env"] for item in run.call_args_list
             )
+    for shard in shard_names:
+        assert [list(job.command) for job in normal_plan(shard)] == plans[shard]
     whole = plans[""]
     combined = [step for shard in shard_names for step in plans[shard]]
     assert all(len(plans[shard]) >= 5 for shard in shard_names)
@@ -776,8 +781,16 @@ def check_browser_pdf_ci_distribution() -> None:
     assert "Browser acceptance (${{ matrix.group }}/4)" in browser_workflow
     assert "Require all four browser groups to pass" in browser_workflow
     assert "needs: browser" in browser_workflow
+    # Validate both the live dispatch and its complete original fixture recipes.
+    serial_workflow = (ROOT / "tests/ci_browser_serial_workflow.yml").read_text(encoding="utf-8")
+    assert browser_workflow.count("BROWSER_GROUP: ${{ matrix.group }}") == 1
+    dispatch = 'python browser_checks/parallel_pilot.py --group "$BROWSER_GROUP"'
+    assert browser_workflow.count(dispatch) == 1
+    assert "steps.dependencies.outcome == 'success'" in browser_workflow
+    assert "steps.chromium.outcome == 'success'" in browser_workflow
+    assert 'test "$BROWSER_RESULT" = "success"' in browser_workflow
     for group in range(1, 5):
-        assert f"matrix.group == '{group}'" in browser_workflow
+        assert f"matrix.group == '{group}'" in serial_workflow
     scripts = (
         "issue525_project_diagnostics.py",
         "guest_samples.py",
@@ -794,10 +807,13 @@ def check_browser_pdf_ci_distribution() -> None:
         "save_as_contract.py",
     )
     for filename in scripts:
-        assert browser_workflow.count(f"python browser_checks/{filename}") == 1, filename
+        assert serial_workflow.count(f"python browser_checks/{filename}") == 1, filename
     # Both evidence uploads must include the relocated collaboration output.
     assert browser_workflow.count("            /tmp/collaboration-local-accounts.log") == 2
     assert "pipefail" in browser_workflow
+    assert "pipefail" in serial_workflow
+    for evidence in ("report.json", "fixture-*/output.log", "fixture-*/evidence/**"):
+        assert browser_workflow.count(f"sigma-browser-parallel/{evidence}") == 2
 
     pdf_workflow = (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8")
     assert "Two-creator real PDF acceptance" in pdf_workflow
@@ -813,6 +829,8 @@ def main() -> None:
     output = StringIO()
     with redirect_stdout(output), redirect_stderr(output):
         check_failures()
+        check_parallel_probe()
+        check_benchmark()
         check_browser_pdf_ci_distribution()
         check_start_cli()
         check_command_help()

@@ -2032,4 +2032,11 @@ def load_tests(loader, tests, pattern):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    from sys import argv, modules
+
+    if len(argv) == 1 or not argv[1].startswith("--ci-"):
+        unittest.main()
+    else:
+        from ci_serial_cases import architecture_main
+
+        raise SystemExit(architecture_main(modules[__name__], argv[1:]))

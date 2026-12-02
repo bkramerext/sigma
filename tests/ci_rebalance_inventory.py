@@ -138,7 +138,11 @@ def check_ci_rebalance_inventory() -> None:
         ("core", ".github/workflows/verify.yml"),
         ("browser", ".github/workflows/browser-verification.yml"),
     ):
-        original = _restore_workflow(_read(path), kind, inventory)
+        # #1108: pin the reviewed production dispatch and independently
+        # reverse the complete preserved serial recipe to the original baseline.
+        assert _blob_digest(_read(path)) == inventory["parallel_activation_1108"][kind], kind
+        serial_path = f"tests/ci_{kind}_serial_workflow.yml"
+        original = _restore_workflow(_read(serial_path), kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
     assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
