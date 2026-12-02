@@ -12,8 +12,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from sigma.research_adaptive_iteration_records import selected_question
 from sigma.research_budget import budget_diagnostics
 from sigma.research_iteration import ReopeningCondition
+from sigma.research_iteration_checkpoints import accepted_pair, restore_proposal
 
 VERSION = "adaptive-schedule-v1"
 MAX_REJECTED_PREVIEW_FINGERPRINTS = 128
@@ -94,6 +96,128 @@ def after_pair(
         },
         "observed_guidance_ids": sorted(set(guidance_ids)),
     }
+
+
+def reassess_budget_stop(
+    record: Mapping[str, Any], branch: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Recover a saved opportunity, not a new scientific judgment or funding grant.
+
+    The old ceiling took precedence over the accepted proposal at commit time.
+    Re-evaluate that exact proposal only when another configured pair now fits
+    the roster. Callers still own explicit Resume and all actual admission.
+    """
+    saved = branch.get("adaptive_schedule")
+    cycle = branch.get("cycle")
+    limit = record.get("cycle_limit")
+    sid = branch.get("strategy_id")
+    if (
+        not enabled(record)
+        or branch.get("status") != "ended"
+        or branch.get("last_decision") != "stop_budget_exhausted"
+        or branch.get("pending_investigation") is not None
+        or branch.get("pending_skeptic") is not None
+        or not isinstance(saved, dict)
+        or saved.get("version") != VERSION
+        or saved.get("state") != "budget_exhausted"
+        or saved.get("reason") != "configured_pair_or_call_ceiling"
+        or saved.get("redistribution") is not False
+        or saved.get("cycle") != cycle
+        or type(cycle) is not int
+        or type(limit) is not int
+        or not 0 < cycle < limit
+        or not isinstance(sid, str)
+    ):
+        return None
+    artifacts = branch.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        return None
+    matches = [
+        row
+        for row in record.get("artifacts", [])
+        if isinstance(row, dict)
+        and row.get("id") == artifacts[-1]
+        and row.get("strategy_id") == sid
+        and row.get("strategy_cycle") == cycle
+    ]
+    if len(matches) != 1 or matches[0].get("adaptive_schedule") != saved:
+        return None
+    checkpoint = matches[0].get("iteration_checkpoint")
+    if not isinstance(checkpoint, dict):
+        return None
+    roles = ("investigator", "skeptic")
+    accepted = {}
+    for step in record.get("steps", []):
+        if not isinstance(step, dict) or step.get("strategy_id") != sid:
+            continue
+        role, step_cycle = step.get("role"), step.get("cycle")
+        if role not in roles:
+            continue
+        if type(step_cycle) is not int or not 1 <= step_cycle <= cycle:
+            # A later attempted role must use ordinary protocol recovery.
+            return None
+        if step.get("status") != "completed":
+            continue
+        slot = (role, step_cycle)
+        if (
+            slot in accepted
+            or step.get("attempt_status") == "not_dispatched"
+            or not isinstance(step.get("id"), str)
+            or not step["id"]
+        ):
+            return None
+        accepted[slot] = step
+    if set(accepted) != {(role, n) for role in roles for n in range(1, cycle + 1)}:
+        return None
+    investigator, skeptic = (accepted[(role, cycle)] for role in roles)
+    basis = [investigator["id"], skeptic["id"]]
+    if (
+        len(set(basis)) != 2
+        or saved.get("basis_step_ids") != basis
+        or checkpoint.get("investigator_step_id") != basis[0]
+        or checkpoint.get("skeptic_step_id") != basis[1]
+    ):
+        return None
+    try:
+        pair = accepted_pair(
+            record,
+            {
+                **branch,
+                "pending_investigation": investigator["output"],
+                "pending_skeptic": skeptic["output"],
+            },
+            record["id"],
+            cycle,
+        )
+        proposal = checkpoint["proposal"]
+        restore_proposal(pair, proposal)
+        adaptive = proposal["adaptive"]
+        question = selected_question(pair, adaptive)
+        # This is a counterfactual classification of the saved proposal, not
+        # reservation of two additional calls. Native admission remains final.
+        decision = after_pair(
+            adaptive,
+            question=question,
+            cycle=cycle,
+            cycle_limit=cycle + 1,
+            remaining_calls=2,
+            guidance_ids=[
+                item["id"]
+                for item in record.get("interventions", [])
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and any(
+                    isinstance(delivery, dict)
+                    and delivery.get("strategy_id") == sid
+                    and delivery.get("role") == "investigator"
+                    and delivery.get("status") != "queued"
+                    for delivery in item.get("deliveries", [])
+                )
+            ],
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {**decision, "extension_basis_artifact_id": matches[0]["id"]}
 
 
 @dataclass(frozen=True, slots=True)

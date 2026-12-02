@@ -1009,6 +1009,107 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 9)
             self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
 
+    async def test_extended_budget_stop_recovers_saved_opportunity(self):
+        # Real native paired worker, settings and explicit Resume, with an
+        # ended branch alongside a genuine scientifically exhausted sibling.
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped), TemporaryDirectory() as directory:
+                path = Path(directory) / "extension.sigma"
+                with patch(
+                    "sigma.global_research_settings._path",
+                    return_value=Path(directory) / "research-settings.json",
+                ):
+                    view, first, credential, config = await setup(path)
+                    second = create_strategy(
+                        path, "Second", "Test a separate construction."
+                    ).project.strategies[-1]
+                    configure_role_only(path, cap=2)
+                    seen = []
+
+                    async def handler(request):
+                        payload = json.loads(request.content)
+                        context = json.loads(payload["input"])
+                        role = payload["text"]["format"]["name"].removeprefix("research_")
+                        sid, cycle = context["strategy"]["id"], context["cycle"]
+                        seen.append((sid, role, cycle))
+                        output = (
+                            investigation(cycle) if role == "investigator" else skeptic(cycle)
+                        )
+                        output["next_opportunities"] = []
+                        if role == "skeptic":
+                            output["prior_opportunity_outcome"] = None
+                            output["next_question"] = (
+                                "Compare a finite recurrence with its distinct dual construction."
+                                if sid == first.id and cycle == 1
+                                else "Check the inverse mapping for a boundary counterexample."
+                                if sid == first.id and cycle == 2
+                                else ""
+                            )
+                        return httpx.Response(200, json=provider_response(output))
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+                                "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+                                "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+                                "SIGMA_OBLIGATION_ATTENTION": "legacy-v1",
+                                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+                            },
+                        ),
+                        synthetic_transport(credential, config, handler),
+                    ):
+                        started = await sessions.start_session(
+                            str(path),
+                            first.id,
+                            str(uuid4()),
+                            view.project.id,
+                            credential["identity"],
+                            strategy_ids=[first.id, second.id],
+                        )
+                        identifier = started["id"]
+                        await wait_for(path, identifier)
+                        before = sessions._read(str(path), identifier)
+                        self.assertEqual(before["strategy_runs"][0]["cycle"], 2)
+                        self.assertEqual(
+                            before["strategy_runs"][0]["adaptive_schedule"]["state"],
+                            "budget_exhausted",
+                        )
+                        self.assertEqual(
+                            before["strategy_runs"][1]["adaptive_schedule"]["state"], "exhausted"
+                        )
+                        if stopped:
+                            # Reconstruct a sanitized legacy stopped checkpoint:
+                            # completed pairs and terminal sibling metadata are unchanged.
+                            sessions._save(str(path), {**before, "status": "stopped"})
+                        updated = await sessions.update_session_configuration(
+                            str(path),
+                            identifier,
+                            {**before["session_settings"], "turn_limit": 3},
+                        )
+                        self.assertEqual(updated["cycle_limit"], 3)
+                        self.assertEqual(updated["protocol_slot_progress"]["accepted"], 6)
+                        self.assertEqual(updated["protocol_slot_progress"]["skipped"], 4)
+                        await sessions.control_session(str(path), identifier, "resume")
+                        await wait_for(path, identifier)
+                        final = sessions._read(str(path), identifier)
+                    self.assertEqual(
+                        seen[-2:], [(first.id, "investigator", 3), (first.id, "skeptic", 3)]
+                    )
+                    self.assertEqual(len(seen), 8)
+                    self.assertEqual(len(set(seen)), 8)
+                    self.assertEqual(final["artifacts"][:3], before["artifacts"])
+                    self.assertEqual(final["steps"][:6], before["steps"])
+                    self.assertEqual(final["call_limit"], updated["call_limit"])
+                    self.assertEqual(final["strategy_runs"][1], before["strategy_runs"][1])
+                    progress = sessions.get_session(str(path), identifier)["protocol_slot_progress"]
+                    self.assertEqual(
+                        (progress["accepted"], progress["skipped"], progress["unstarted"]),
+                        (8, 4, 0),
+                    )
+                    self.assertEqual(progress["resolved"], progress["target"])
+
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.sigma"

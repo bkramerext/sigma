@@ -300,9 +300,9 @@ function compilationBarrierActive(session: ResearchSession): boolean {
 }
 
 function sessionRoleProgressLabel(session: ResearchSession): string {
-  const completed = session.protocol_completed_calls ?? 0;
-  const calls = `${completed} completed agent calls`;
   const progress = session.protocol_slot_progress;
+  const completed = progress?.accepted ?? session.protocol_completed_calls ?? 0;
+  const calls = `${completed} completed agent calls`;
   if (!progress) return calls;
   const counts: [number, string][] = [
     [progress.skipped, 'skipped'], [progress.failed, 'failed'],

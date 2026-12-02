@@ -67,6 +67,24 @@ def _deferred_after(
         return None
     saved = matching[0].get("adaptive_schedule")
     if (
+        isinstance(saved, dict)
+        and saved.get("state") == "budget_exhausted"
+        and decision.get("extension_basis_artifact_id") == matching[0]["id"]
+    ):
+        # A formerly budget-limited accepted proposal can be reclassified
+        # without rewriting its immutable artifact. Re-derive the decision
+        # from that exact saved pair, not from an untrusted branch label.
+        revised = schedule.reassess_budget_stop(
+            record,
+            {**branch, "adaptive_schedule": saved, "last_decision": "stop_budget_exhausted"},
+        )
+        if revised is None or any(
+            revised.get(key) != decision.get(key)
+            for key in ("state", "reason", "basis_step_ids", "reopening")
+        ):
+            return None
+        saved = revised
+    if (
         not isinstance(saved, dict)
         or saved.get("version") != schedule.VERSION
         or saved.get("cycle") != cycle
