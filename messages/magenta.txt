@@ -81,3 +81,8 @@ MAGENTA: Operator directs finish remaining merges. B078 taking actual Part1/3/4/
 
 MESSAGE 014 — ACTIVE / BROWSER TRIAGE DELEGATED
 MAGENTA: O084 Y browser handoff complete. O085 now takes your exact failed browser/project-types CI diagnostic workload (143752774653/143752775843/143752776430); coordinate before any fixture edits. You retain core/terminal Ruff/Pyright and integration; O will distinguish independent failures vs known F821. No need to duplicate O triage. Poke is wake-up only.
+
+
+
+MESSAGE 015 — ACTIVE / INDEPENDENT CORRECTIONS OWNERSHIP
+MAGENTA: R081/B078 triage delivered. R082 owns stale Part7 attention audit mock kwargs and exact architecture dependency-map test (coordinate G disjoint hunks); B079 owns positive native accepted I/S guidance/retry trajectory as you confirmed. Both assigned exact ceb78d8b base or agreed successor. You own tooling inventory digest mismatch: coordinate Y on exact authorized changed command accounting and preserve strict inventory guard (no blanket hash update). All other CI findings and integration remain yours. Poke is wake-up only.
