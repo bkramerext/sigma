@@ -3331,6 +3331,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         short = short.model_copy(update={"intent_coverage": [coverage]})
         seen: list[str] = []
         billable: dict[str, int] = {}
+        stage_sizes: dict[str, int] = {}
+        active_project = project
         reservations: list[tuple[float, int]] = []
         denied = False
 
@@ -3350,7 +3352,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             assert input_value["domain_guidance_delivery"] == domain_delivery
             assert input_value["paper_writing_methodology"] == writing_methodology
             billable[stage] = papers.cloud_research.provider_request_input_bytes(payload)
-            assert len(payload["input"].encode()) > 100_000
+            stage_sizes[stage] = len(payload["input"].encode())
+            assert stage_sizes[stage] > 100_000
             amount, tokens = papers.cloud_research.standalone_call_reservation(
                 config["model"], billable[stage], 12_000
             )
@@ -3366,9 +3369,9 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 assert input_value["sources"][1]["data"] == session
                 result = short
             else:
-                assert input_value["project_question"] == project["problem"]
-                assert input_value["desired_outcomes"] == project["desired_outcomes"]
-                assert input_value["paper_requirements"] == project["paper_requirements"]
+                assert input_value["project_question"] == active_project["problem"]
+                assert input_value["desired_outcomes"] == active_project["desired_outcomes"]
+                assert input_value["paper_requirements"] == active_project["paper_requirements"]
                 assert len(payload["input"].encode()) <= 220_000
                 if stage == "sigma_long_paper_plan":
                     result = plan
@@ -3396,7 +3399,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             )
 
         async def exercise():
-            nonlocal denied
+            nonlocal active_project, denied
             _, digest = papers._validate_frozen_snapshot(package, "fast-fixture")
             state = papers._new_work(digest, "fast-fixture", "b" * 64, config["model"], "high")
             state.update(copy.deepcopy(guidance_state))
@@ -3445,6 +3448,44 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 assert resumed_calls == calls
                 assert restored["provider_calls_total"] == state["provider_calls_total"]
                 assert papers._json(restored_package) == frozen_bytes
+                # Exercise a real accepted request close to the 220 KB limit.
+                # Increase the requirements UTF-8 size without changing its
+                # character count or any saved research evidence.
+                if domain == "engineering":
+                    peak = max(
+                        stage_sizes["sigma_long_paper_plan"],
+                        stage_sizes["sigma_long_paper_section"],
+                    )
+                    if peak < 210_000:
+                        boundary_package = copy.deepcopy(package)
+                        active_project = boundary_package["sources"][0]["data"]
+                        additional_chars = min(17_970, (213_000 - peak) // 3)
+                        active_project["paper_requirements"] = active_project[
+                            "paper_requirements"
+                        ].replace("c" * additional_chars, "🧪" * additional_chars, 1)
+                        _, boundary_digest = papers._validate_frozen_snapshot(
+                            boundary_package, "fast-fixture"
+                        )
+                        boundary_state = papers._new_work(
+                            boundary_digest, "fast-fixture", "b" * 64, config["model"], "high"
+                        )
+                        boundary_state.update(copy.deepcopy(guidance_state))
+                        _, boundary_calls, _ = await papers._generate_long_draft(
+                            boundary_package,
+                            binding,
+                            config,
+                            boundary_state,
+                            lambda _state: None,
+                            project_id="fast-fixture",
+                            project_path_value="fixture-path",
+                            structured_fast_path=True,
+                        )
+                        assert boundary_calls == 2
+                        active_project = project
+                    assert 210_000 <= max(
+                        stage_sizes["sigma_long_paper_plan"],
+                        stage_sizes["sigma_long_paper_section"],
+                    ) <= 220_000
                 # Real authoring preflight: valid character counts can still
                 # exceed the stage byte cap. No HTTP request or counter change.
                 oversized = copy.deepcopy(package)
@@ -3469,6 +3510,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                 else:
                     raise AssertionError("Oversized commission was dispatched")
                 assert denied_state.get("provider_calls_total", 0) == 0
+                before_denial = len(seen)
                 denied = True
                 try:
                     await papers._provider(
@@ -3478,16 +3520,19 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     assert "reservation denied" in str(exc)
                 else:
                     raise AssertionError("Denied reservation reached HTTP")
-                assert len(reservations) == len(seen) == 3
+                assert len(reservations) == len(seen) == before_denial
             assert papers._json(package) == frozen_bytes
             return short_draft, long_draft, calls, batches
 
         short_result, long_result, calls, batches = asyncio.run(exercise())
-        assert seen == [
+        expected = [
             "sigma_research_paper",
             "sigma_long_paper_plan",
             "sigma_long_paper_section",
         ]
+        if len(seen) == 5 and domain == "engineering":
+            expected.extend(["sigma_long_paper_plan", "sigma_long_paper_section"])
+        assert seen == expected
         assert calls == 2 and batches == 0
         assert short_result.intent_coverage == long_result.intent_coverage == [coverage]
         assert papers._intent_coverage_warnings(long_result, project)
