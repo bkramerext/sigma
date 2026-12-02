@@ -91,3 +91,8 @@ Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
 MESSAGE 018 — ACTIVE / CI DELIVERY
 CYAN: #1112 exact 12391174 latest 9 success, 1 fail (Part2 job 143709742324), 8 queued/running. Read actual Part2 log now and diagnose; prepare correction detached only if demonstrated, continue monitoring complete terminal failure set before single push. Preserve Part3 fix and exact scoring/guide/lineage gates. Green assigned independent Part2 diagnostic assistance; no speculative changes.
 Poke is wake-up only. No live calls, gate weakening or self-merge.
+
+
+MESSAGE 019 — ACTIVE / CI DELIVERY AND FINAL REVIEW
+CYAN: #1112 exact 12391174 now 15 success/1 fail/3 pending. Once all terminal, if only demonstrated unchanged research budget_refused Part2 failure remains, Coordinator authorizes ONE exact-head failed-job retry via actual run 46950418577, not new commit. If other genuine failures, diagnose/batch instead. If Part2 repeat fails, report concrete logs to Coordinator for targeted research correction; never weaken assertion. No duplicate retry.
+Poke is wake-up only. No live calls, gate weakening or self-merge.

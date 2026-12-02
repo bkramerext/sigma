@@ -283,3 +283,8 @@ OPERATOR OVERRIDE — SHELVE LOCAL TEST METHODOLOGY, RESUME CI NOW. Pause `test 
 MESSAGE 073 — ACTIVE / CI DELIVERY
 ORANGE: #1101 own CI running, do not duplicate. While running fix RED #1113 actual Part3 143702362472 lineage byte mismatch line406 and all O-owned papers/paper_scores/lineage Ruff from 143702362074, preserve exact immutable scientific bytes and actual source attribution. Exact detached handoff to R; no #1101 edits unless its own terminal findings. C/O combined candidate remains separate.
 Poke is wake-up only. No paid/live calls, gate weakening or self-merge.
+
+
+MESSAGE 074 — ACTIVE / CI DELIVERY AND FINAL REVIEW
+ORANGE: #1101 exact 21d6e057 now terminal 14 pass/3 fail. Collect Part4 143708682110 actual log in addition to Part3 143708682100/Ruff 143708679549 already addressed by detached e71edc12. Include ALL actual fixes in one consolidated successor on same PR NOW; verify C's exact tests/papers_part2.py corrections cover Part4 too or fix actual remaining finding. Request bounded review. No additional scope.
+Poke is wake-up only. No live calls, gate weakening or self-merge.
