@@ -237,3 +237,8 @@ M published exact d3b1e13f9669eead761a63036f4b417e2ddaafc5; Ruff green, remainin
 
 MESSAGE 096 — ACTIVE / #1111 THROUGHPUT FIX REVIEW
 M022 published exact 2da114bb22d7f946bf7fde2e857274dd44210438. Review delta vs d3b1e13f only, including bounded off-loop counter availability probe, saturation/unavailable fast path, model identity/recheck, semaphore lifetime and cancellation, no new synchronous work, source generation/identity/ledger/deadline fencing unchanged. Check new native test proves exactly two assemblies and zero previews when counter unavailable. Prior review clearance stands; no need whole-feature review. Actual Part3 overlap all eight 16 completed calls queued cycle8/zero reserved; latency cause not fully measured. Review concurrently with active exact CI; report concrete blockers immediately. No edits or Y review.
+
+
+
+MESSAGE 097 — URGENT / FINAL #1111 MERGE GATE
+M reports exact public 163e041c559f5386f1d55a2d3a4fb4ac0078092d all 21 checks green, independently confirmed all nine workflows success. Review only delta from I096-cleared 2da114bb22d7f946bf7fde2e857274dd44210438 to final 163e041c: profiling additions, bounded plain-wire units/measurement LRU keyed by freshly verified wire SHA/size/config/reservation/metadata, immutable or isolated returned results, no encoded-codec cache, fresh evidence attribution/history, strict corruption handling, duplicate serialization removal, tests and sole final Ruff hunk. Preserve exact canonical identity and source/ledger fences. Confirm original 15s smoke passes on final and no weakened gates. Report clearance or concrete blocker directly PR #1111 ASAP. No new scope, edits or Y review. Coordinator merges after clearance.
