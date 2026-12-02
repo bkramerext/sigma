@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 from research_economics import check_economics, install_economics_fixture
 
@@ -618,21 +619,54 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                 ).first
                 expect(artifact_summary).to_be_visible()
                 expect(artifact_summary.locator(":scope > .disclosure-chevron")).to_have_count(1)
-                assert artifact_summary.evaluate(
-                    "el => ['none', 'normal'].includes(getComputedStyle(el, '::before').content)"
-                ), "An explicit disclosure chevron must not have a second CSS arrow"
-                assert artifact_summary.evaluate(
-                    """el => {
-                        const arrow = el.querySelector(':scope > .disclosure-chevron');
-                        const style = getComputedStyle(el);
-                        const top = el.getBoundingClientRect().top + parseFloat(style.paddingTop);
-                        const rect = arrow.getBoundingClientRect();
-                        const lineHeight = parseFloat(getComputedStyle(arrow).lineHeight);
-                        return getComputedStyle(arrow).alignSelf === 'flex-start'
-                            && rect.top >= top - 1
-                            && rect.top + rect.height / 2 <= top + (lineHeight || 24);
-                    }"""
-                ), "The disclosure arrow must stay on the first line"
+                # Preference refresh can replace the entire session row. Measure
+                # one connected, laid-out snapshot, not an expired element handle.
+                artifact_alignment = """sessionId => {
+                    const row = document.querySelector(
+                        'li[data-session-id="' + sessionId + '"]'
+                    );
+                    const el = row?.querySelector(
+                        '.outcome-evidence-subsection .research-artifacts > ol > li'
+                        + ' > details > summary'
+                    );
+                    const arrows = el?.querySelectorAll(':scope > .disclosure-chevron');
+                    const arrow = arrows?.[0];
+                    if (!el?.isConnected || !arrow?.isConnected
+                            || !el.getClientRects().length || !arrow.getClientRects().length) {
+                        return null;
+                    }
+                    const style = getComputedStyle(el);
+                    const arrowStyle = getComputedStyle(arrow);
+                    const rect = arrow.getBoundingClientRect();
+                    const top = el.getBoundingClientRect().top
+                        + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+                    const lineHeight = parseFloat(style.lineHeight);
+                    const center = rect.top + rect.height / 2;
+                    const before = getComputedStyle(el, '::before').content;
+                    return {
+                        display: style.display, alignSelf: arrowStyle.alignSelf,
+                        top, center, lineHeight, width: rect.width, height: rect.height, before,
+                        count: arrows.length, arrowTop: rect.top,
+                        valid: arrows.length === 1 && style.display === 'flex'
+                            && arrowStyle.alignSelf === 'flex-start'
+                            && rect.width > 0 && rect.height > 0
+                            && Number.isFinite(lineHeight) && rect.top >= top - 1
+                            && center <= top + lineHeight
+                            && ['none', 'normal'].includes(before),
+                    };
+                }"""
+                try:
+                    page.wait_for_function(
+                        f"sessionId => ({artifact_alignment})(sessionId)?.valid === true",
+                        arg=session["id"],
+                        timeout=5000,
+                    )
+                except PlaywrightTimeoutError as exc:
+                    layout = page.evaluate(artifact_alignment, session["id"])
+                    page.screenshot(path=str(SCREENSHOT_DIR / "artifact-chevron-failure.png"))
+                    raise AssertionError(
+                        f"Expected one chevron on the first text line; computed layout: {layout}"
+                    ) from exc
                 expect(outcome).to_contain_text("Bound the pieces made by the new line")
                 expect(outcome).to_contain_text("The intersection bound yields at most n pieces.")
                 page.screenshot(
