@@ -101,3 +101,8 @@ Poke is wake-up only. No live calls, gate weakening or self-merge.
 
 MESSAGE 020 — ACTIVE / PUBLICATION INTEGRATION
 CYAN: #1112 exact 12391174 targeted retry succeeded (run 46950418577 all nine jobs green; seven reported workflows green). Confirm complete required checks and report R4R. PR currently mergeable=false; reconcile exact #1101 e71edc12 and current main, prepare detached combined publication candidate preserving both reviewed branches and commissioned-guide/reader-facing score regression, full conflict accounting, no branch advance until Coordinator authorizes after O CI/merge. Preserve SM combined candidate 3b1bcb79 separately, refresh only once R new successor exists. Do not rerun green standalone or widen scope. Poke is wake-up only.
+
+
+
+MESSAGE 021 — ACTIVE / COMBINED SM PUBLICATION READINESS
+CYAN: #1112 standalone 19/19, d2862a70 publication candidate received; P assigned bounded review. #1113 R published exact 0a944c18a4fdcddbd2b5cc54cd71fcffb4fc87d4. Prepare refreshed detached combined publication+SM regression candidate from your 3b1bcb79 and actual six-path R delta, reconcile with d2862a70 publication/main where appropriate; verify exact parent/tree/path accounting, no speculative edits or branch advance. Preserve all native original commission and as-of/raw/audit assertions. Send exact handoff to Coordinator. O CI still not fully confirmed, no landing authorization yet. Poke is wake-up only.
