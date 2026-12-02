@@ -2,16 +2,17 @@
 
 ## Operator-selected design (December 2, 2026)
 
-One user preference, **Context compression**, off by default. No independent
-algorithm controls. New sessions freeze version 3 with a single compression
-boolean; prior version 1/2 snapshots remain readable and retain their old
-behavior. Previously enabled experimental user preferences migrate to enabled;
-missing or all-off preferences remain off. No new session selects TOON.
+Operator superseding decision: compression is automatic, with one application-wide
+policy and no user settings or algorithm controls. New ordinary sessions freeze
+version 3 enabled; historical frozen snapshots (including disabled ones) retain
+their original behavior. Obsolete saved user preference fields are ignored and
+removed on the next settings save. Bounded research arms remain unmodified.
+No new session selects TOON.
 Longitudinal compression is separate (#1114).
 
 ```text
-User Settings / Model
-  -> global_research_settings + OptimizationConfig (version 3)
+Ordinary session creation
+  -> OptimizationConfig.for_new_session() (version 3 enabled)
   -> immutable session context_optimization_config
   -> research_sessions._role_input_audit / _role_request_payload
   -> wire_context.prepare_input -> pipeline.prepare
@@ -120,8 +121,18 @@ decoded canonical context. Private diagnostic exports decode first and omit
 malformed/unavailable or protected compressed text rather than leaking an
 opaque payload. Algorithm names are not user settings.
 
-Outstanding qualification: resolve and review uv.lock, execute exact-head
-tests and historical replay (including fanout), qualify Docker build and
-dependency/offline behavior, obtain adversarial review and current-head CI,
-and have operator disposition of comprehension/RQ/PQ limitations. No new
-paid model calls without explicit approval. The feature remains off by default.
+Production replay at 87a25af95a3eb86286715d8266bfa15532d36674 (operator-run):
+326 requests, 16,527,705 -> 12,827,506 estimated tokens (22.3879% saved).
+Structural saved 3,343,795; Headroom 352,857; JSON fallback 3,547.
+All 326 reconstructed; identical aggregate results at 1 and 32 workers.
+Serial wall 128.27 s, CPU 127.70 s, p95 0.656 s, RSS 336.58 MiB;
+32 workers wall 105.41 s, CPU 148.33 s, p95 12.366 s, RSS 846.89 MiB.
+The real Headroom control passed and the 19 targeted tests passed on the
+identical implementation immediately before the lock-only commit. The lock
+resolved 85 packages. Concurrency cost and dependency footprint are review
+risks. The latest policy-only change requires fresh tests and CI.
+
+Outstanding qualification: review the dependency diff, qualify Docker build
+and offline behavior, obtain adversarial review and current-head CI, and
+obtain operator disposition of comprehension/RQ/PQ limitations. No new
+paid model calls without explicit approval. The automatic policy does not override historical frozen sessions or bounded arms.
