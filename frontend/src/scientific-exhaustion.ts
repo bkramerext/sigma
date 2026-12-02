@@ -7,6 +7,7 @@ type Session = {
   id: string;
   project_id?: string;
   session_number: number;
+  strategy_ids?: readonly unknown[];
   events: readonly unknown[];
   artifacts: readonly unknown[];
 };
@@ -53,7 +54,10 @@ export function scientificExhaustionTransitions(session: Session): ScientificExh
   for (const raw of session.events) {
     const event = row(raw);
     if (!event || !positiveInt(event.sequence)) continue;
-    const warning = canonical(event);
+    const candidate = canonical(event);
+    // A typed transition must belong to the saved session's strategy roster.
+    const warning = candidate && Array.isArray(session.strategy_ids)
+      && session.strategy_ids.includes(candidate.strategyId) ? candidate : null;
     if (!bySequence.has(event.sequence)) bySequence.set(event.sequence, warning);
     else if (JSON.stringify(bySequence.get(event.sequence)) !== JSON.stringify(warning))
       bySequence.set(event.sequence, null);
@@ -100,31 +104,66 @@ export function scientificExhaustionHistory(session: Session): ScientificExhaust
   return history;
 }
 
-/** Store only event identities, never research text. The initial historical
- * snapshot seeds a silent baseline; later transitions survive reloads.
+/** Persist only displayed or historical-baseline identities, never research
+ * text. Queued warnings are process-local until actually rendered; an
+ * interrupted queue is reconstructed from the next authorized saved snapshot.
  */
-export class ScientificExhaustionObserver {
-  private readonly seen = new Map<string, Set<string>>();
+type ObservationMode = 'history' | 'admission' | 'defer';
+type Delivery = { delivered: Set<string>; queued: Set<string> };
 
-  observe(projectId: string, session: Session, storage?: SeenStorage): ScientificExhaustion[] {
-    if (!nonempty(projectId) || session.project_id !== projectId || !nonempty(session.id)) return [];
-    const storageKey = 'sigma.scientificExhaustionSeen:' + JSON.stringify([projectId, session.id]);
-    const memory = this.seen.get(storageKey);
-    let stored: string[] | null = null;
+export class ScientificExhaustionObserver {
+  private readonly deliveries = new Map<string, Delivery>();
+
+  private key(projectId: string, sessionId: string): string {
+    return 'sigma.scientificExhaustionSeen:' + JSON.stringify([projectId, sessionId]);
+  }
+
+  private read(key: string, storage?: SeenStorage): string[] | null {
     try {
-      const raw: unknown = JSON.parse(storage?.getItem(storageKey) ?? 'null');
-      if (Array.isArray(raw) && raw.every(nonempty)) stored = raw;
+      const raw: unknown = JSON.parse(storage?.getItem(key) ?? 'null');
+      if (Array.isArray(raw) && raw.every(nonempty)) return raw;
     } catch { /* Blocked or corrupt storage cannot authorize historical replay. */ }
+    return null;
+  }
+
+  private persist(key: string, delivered: Set<string>, storage?: SeenStorage) {
+    try { storage?.setItem(key, JSON.stringify([...delivered])); }
+    catch { /* In-memory delivery still deduplicates this page lifetime. */ }
+  }
+
+  observe(projectId: string, session: Session, storage?: SeenStorage,
+    mode: ObservationMode = 'history'): ScientificExhaustion[] {
+    if (!nonempty(projectId) || session.project_id !== projectId || !nonempty(session.id)) return [];
+    const key = this.key(projectId, session.id);
+    const memory = this.deliveries.get(key);
+    const stored = this.read(key, storage);
     const known = memory !== undefined || stored !== null;
-    const seen = new Set([...(memory ?? []), ...(stored ?? [])]);
+    if (!known && mode === 'defer') return [];
+    const state = memory ?? { delivered: new Set<string>(), queued: new Set<string>() };
+    for (const id of stored ?? []) state.delivered.add(id);
     const transitions = scientificExhaustionTransitions(session);
-    const fresh = known ? transitions.filter(warning => !seen.has(warning.key)) : [];
-    for (const warning of transitions) seen.add(warning.key);
-    this.seen.set(storageKey, seen);
-    if (!stored || stored.length !== seen.size || stored.some(key => !seen.has(key))) {
-      try { storage?.setItem(storageKey, JSON.stringify([...seen])); }
-      catch { /* In-memory dedup still works; a fresh reload seeds history silently. */ }
+    // A fresh admission has no historical baseline, even when its first
+    // response already contains a completed early-exhaustion transition.
+    if (!known && mode === 'history') {
+      for (const warning of transitions) state.delivered.add(warning.key);
     }
+    const fresh = transitions.filter(warning =>
+      !state.delivered.has(warning.key) && !state.queued.has(warning.key));
+    for (const warning of fresh) state.queued.add(warning.key);
+    this.deliveries.set(key, state);
+    // Persist an empty baseline too: after reload, undelivered queue items
+    // must not be mistaken for old, never-observed historical events.
+    this.persist(key, state.delivered, storage);
     return fresh;
+  }
+
+  markShown(projectId: string, sessionId: string, eventKey: string, storage?: SeenStorage) {
+    const key = this.key(projectId, sessionId);
+    const state = this.deliveries.get(key);
+    if (!state?.queued.has(eventKey)) return;
+    for (const id of this.read(key, storage) ?? []) state.delivered.add(id);
+    state.queued.delete(eventKey);
+    state.delivered.add(eventKey);
+    this.persist(key, state.delivered, storage);
   }
 }

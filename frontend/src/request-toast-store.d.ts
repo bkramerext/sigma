@@ -1,5 +1,5 @@
 export type RequestToastPhase = 'visible' | 'exiting';
-export type RequestToast = { id: number; message: string; phase: RequestToastPhase };
+export type RequestToast = { id: number; message: string; phase: RequestToastPhase; identity?: string };
 
 export class RequestToastStore {
   constructor(options?: {

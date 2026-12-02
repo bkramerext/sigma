@@ -646,6 +646,17 @@ def main():
                     saved_view,
                     id=active_id,
                     project_id=archived["project"]["id"],
+                    strategy_ids=[
+                        *saved_view.get("strategy_ids", []),
+                        "alpha",
+                        "beta",
+                        "ordinary",
+                        "budget",
+                        "objective",
+                        "unlimited",
+                        "parked",
+                        *[f"burst-{index}" for index in range(7)],
+                    ],
                     session_number=saved_view["session_number"] + 1,
                     status="running",
                     supplied_evidence_compilation={"status": "retrieving"},
@@ -716,6 +727,7 @@ def main():
                 expect(active_warnings).to_contain_text("https://example.org/active-d")
                 expect(active_warnings).not_to_contain_text("https://example.org/active-a")
                 expect(warnings.locator(".session-source-warning")).to_have_count(1)
+
                 # Typed transitions arrive while a sibling remains active.
                 # No provider or scheduler is invoked by the browser.
                 def exhaustion(sequence, strategy_id, title, **changes):
@@ -786,6 +798,25 @@ def main():
                 expect(scientific).to_have_count(1, timeout=15000)
                 expect(scientific).to_contain_text("4 of 8 completed turns")
                 expect(history.locator("li")).to_have_count(3)
+                # Eight simultaneous distinct pending/visible warnings cannot
+                # all fit in the existing five-warning stack. Reload before
+                # the queued entries show, then verify only those are restored.
+                active_warning_session["events"].extend(
+                    exhaustion(30 + index, f"burst-{index}", f"Burst strategy {index}")
+                    for index in range(7)
+                )
+                expect(history.locator("li")).to_have_count(10, timeout=15000)
+                expect(scientific).to_have_count(5)
+                visible_before = scientific.all_inner_texts()
+                page.reload()
+                expect(history.locator("li")).to_have_count(10)
+                expect(scientific).to_have_count(3, timeout=15000)
+                visible_after = scientific.all_inner_texts()
+                assert not set(visible_before) & set(visible_after)
+                assert all("Burst strategy" in text for text in visible_after)
+                page.reload()
+                expect(history.locator("li")).to_have_count(10)
+                expect(scientific).to_have_count(0)
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

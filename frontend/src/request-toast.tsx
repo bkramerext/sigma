@@ -1,10 +1,11 @@
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useSyncExternalStore } from 'react';
 import './request-toast.css';
 import { RequestToastStore } from './request-toast-store.js';
 import { providerInterruptionCopy } from './provider-usage-guidance';
 
 const toastStore = new RequestToastStore();
 const warningStore = new RequestToastStore({ preserveOverflow: true });
+const warningShown = new Map<string, () => void>();
 
 
 const FETCH_UNREACHABLE_HINT = 'The request could not reach the server. In production, the SIGMA backend may not be running or may be unreachable. Check the backend service and its logs; a network interruption can also cause this error.';
@@ -23,7 +24,8 @@ export function reportRequestFailure(message: string) {
   toastStore.add(actionableRequestMessage(message));
 }
 
-export function reportScientificExhaustion(identity: string, message: string) {
+export function reportScientificExhaustion(identity: string, message: string, onShown: () => void) {
+  warningShown.set(identity, onShown);
   warningStore.add(message, identity);
 }
 
@@ -98,6 +100,16 @@ export function installRequestErrorToasts() {
 export function RequestErrorToasts() {
   const failures = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot, toastStore.getSnapshot);
   const warnings = useSyncExternalStore(warningStore.subscribe, warningStore.getSnapshot, warningStore.getSnapshot);
+  useLayoutEffect(() => {
+    // A queued warning is not delivered. Persist its identity only after the
+    // visible notification has been committed to the existing toast stack.
+    for (const warning of warnings) {
+      if (warning.phase !== 'visible' || !warning.identity) continue;
+      const onShown = warningShown.get(warning.identity);
+      warningShown.delete(warning.identity);
+      onShown?.();
+    }
+  }, [warnings]);
   const notifications = [...failures.map(failure => ({ failure, warning: false })),
     ...warnings.map(failure => ({ failure, warning: true }))];
   return <div className="request-toast-stack" aria-label="Request errors and warnings">

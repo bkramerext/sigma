@@ -1681,17 +1681,24 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   const eligible = useMemo(() => strategies.filter(strategy => !strategy.removed_at && strategy.enabled), [strategies]);
   const [sessions, setSessions] = useState<ResearchSession[]>([]);
   const exhaustionObserver = useRef(new ScientificExhaustionObserver());
-  useEffect(() => {
+  const idempotencyKey = useRef<string | null>(null);
+  const reportExhaustionSnapshot = useCallback((session: ResearchSession, admission = false) => {
     if (guest) return;
     let storage: Storage | undefined;
     try { storage = window.localStorage; } catch { /* Use the in-memory observer. */ }
-    for (const session of sessions) {
-      for (const warning of exhaustionObserver.current.observe(projectId, session, storage)) {
-        reportScientificExhaustion(JSON.stringify([projectId, session.id, warning.key]),
-          'Session ' + session.session_number + ' · ' + warning.detail);
-      }
+    const observer = exhaustionObserver.current;
+    // A list response may arrive before the Start response. Do not silently
+    // seed a new session as historical while its idempotent admission is unresolved.
+    const mode = admission ? 'admission' : idempotencyKey.current ? 'defer' : 'history';
+    for (const warning of observer.observe(projectId, session, storage, mode)) {
+      reportScientificExhaustion(JSON.stringify([projectId, session.id, warning.key]),
+        'Session ' + session.session_number + ' · ' + warning.detail,
+        () => observer.markShown(projectId, session.id, warning.key, storage));
     }
-  }, [guest, projectId, sessions]);
+  }, [guest, projectId]);
+  useEffect(() => {
+    for (const session of sessions) reportExhaustionSnapshot(session);
+  }, [sessions, reportExhaustionSnapshot]);
   const [invalidSessionCount, setInvalidSessionCount] = useState(0);
   const [maxConcurrentSessions, setMaxConcurrentSessions] = useState(1);
   const [currentUnderstanding, setCurrentUnderstanding] = useState<CurrentUnderstanding | null>(null);
@@ -1829,7 +1836,6 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       void reloadDiagnostics().catch(() => {});
     }
   };
-  const idempotencyKey = useRef<string | null>(null);
   const deletingSessionIds = useRef<Set<string>>(new Set());
   const deletedSessionIds = useRef<Set<string>>(new Set());
   const submittingStart = useRef(false);
@@ -2054,6 +2060,10 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       const next = mockResearch
         ? await post<ResearchSession>('research-sessions/mock', { path, strategy_id: pendingStrategyIds[0], expected_project_id: projectId, idempotency_key: idempotencyKey.current, continue_using_saved_type_settings: continueWithSavedType.current, ...(sessionSettings ? { session_settings: sessionSettings } : {}) })
         : await post<ResearchSession>('research-sessions/start', { path, strategy_id: pendingStrategyIds[0], strategy_ids: pendingStrategyIds, expected_project_id: projectId, expected_binding: config.binding, expected_limits: limits, idempotency_key: idempotencyKey.current, browser_presence_required: true, continue_using_saved_type_settings: continueWithSavedType.current, ...(sessionSettings ? { session_settings: sessionSettings } : {}) });
+      // Register the admitted run before any list/control snapshot can turn
+      // its first saved exhaustion into a silent historical baseline.
+      const admittedSnapshot = sessionForDisplay(next);
+      if (admittedSnapshot) reportExhaustionSnapshot(admittedSnapshot, true);
       idempotencyKey.current = null;
       setConfirmStart(false); selectedSessionId.current = next.id;
       // Start can be stopped before the first server response. Its identifier
@@ -2607,7 +2617,7 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                     && <SessionRenderBoundary key={`${item.id}:notice:${sessionNoticeKey(item)}`} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at} fallback={<div role="alert" className="session-render-error">Session {item.session_number} status notice could not be displayed; its saved record remains in project export.</div>}><StoppedSessionNotice session={item} dismissed={dismissedNoticeKeys.has(sessionNoticeKey(item))} onDismiss={() => dismissSessionNotice(sessionNoticeKey(item))}/></SessionRenderBoundary>}
                 <SourceMaterialWarnings key={item.id} session={item} dismissed={dismissedNoticeKeys} onDismiss={dismissSessionNotice}/>
                 {(() => {
-                  const history = scientificExhaustionHistory(item);
+                  const history = item.project_id === projectId ? scientificExhaustionHistory(item) : [];
                   return history.length > 0 && <ul className="session-strategy-live-status session-scientific-exhaustion-history" aria-label="Recorded scientific exhaustion">
                     {history.map(warning => <li key={warning.key}><strong>Scientific exhaustion:</strong> {warning.detail}</li>)}
                   </ul>;
