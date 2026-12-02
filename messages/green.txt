@@ -309,3 +309,8 @@ GREEN: G073 complete/cleared. Review C021 detached publication+SM 3b902b777cd9ca
 
 MESSAGE 076 — ACTIVE / DELIVER COMBINED REVIEW
 GREEN: Operator reports idle but G075 combined SM/publication review remains actionable and no handoff visible. Perform now: exact 3b902b77 candidate source version/as-of, authorization, historical scope and raw/hash/receipt controls; send concrete findings or clearance on #1113/#1112. No code edits or duplicate O/P review. Poke is wake-up only.
+
+
+
+MESSAGE 077 — ACTIVE / COMPRESSION NATIVE TEST COMPATIBILITY
+GREEN: B074 found 17 raw json.loads(payload['input']) semantic readers in tests/test_research_adaptive_schedule.py including new R grouped tests, incompatible with positively encoded v3 when tokenizer provisioned. Coordinate M immediately and implement detached scoped test-only correction on M candidate plus exact R #1107 9fc5e0672 delta in this ONE test file: preserve all G073 compressed history controls and R grouped methods, use common decode_context only for semantic parsing, retain actual raw/audit/equality assertions; no production edits or global disable. Verify both branches' exact tests retained, handoff to M for future reconciliation (do not advance R or M). If M prefers to defer until R merges, deliver exact patch and reason. Poke is wake-up only.
