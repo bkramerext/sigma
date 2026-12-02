@@ -916,7 +916,6 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
     assert incomplete["current_action"] == "Ended · research incomplete"
     assert incomplete["termination_reason_code"] == "round_limit_reached"
 
-
     # Preserve valid legacy finite completion as well as the current scheduler.
     legacy = deepcopy(record)
     legacy.pop("scheduler_version")
@@ -949,6 +948,7 @@ def test_protocol_completion_label_requires_every_configured_role_turn():
         assert not research_sessions._mark_protocol_complete(duplicate)
         assert duplicate["termination_reason_code"] == "round_limit_reached"
         assert not duplicate["events"]
+
 
 def test_worker_cancel_before_dispatch_does_not_claim_provider_call():
     record = {"id": str(uuid4()), "status": "running", "steps": [], "events": []}
