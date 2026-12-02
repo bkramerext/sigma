@@ -5092,10 +5092,14 @@ def _role_request_payload(
             _assert_safe_role_request(payload, credential_token)
             baseline_digest = hashlib.sha256(_serialized_role_request(payload)).hexdigest()
             prepared = prepare_context(input_text, optimization)
+            candidate = dict(payload)
             if record.get("mode") == "chatgpt":
-                payload["input"] = [{"role": "user", "content": prepared.text}]
+                candidate["input"] = [{"role": "user", "content": prepared.text}]
             else:
-                payload["input"] = prepared.text
+                candidate["input"] = prepared.text
+            _assert_compact_role_equivalence(payload, candidate)
+            _assert_safe_role_request(candidate, credential_token)
+            payload = candidate
             if optimization_measurement is not None:
                 optimization_measurement.update(
                     {
@@ -5271,6 +5275,46 @@ def _accepted_pair_verification_outcomes(
     )
 
 
+def _assert_compact_role_equivalence(
+    baseline: dict[str, Any], prepared: dict[str, Any]
+) -> None:
+    """Independently verify the only permitted change, without rewriting wire."""
+    from sigma.context_optimization.compact_json import verify_equivalent
+
+    try:
+        original_input = baseline["input"]
+        actual_input = prepared["input"]
+        normalized = dict(prepared)
+        if isinstance(original_input, str) and isinstance(actual_input, str):
+            verify_equivalent(original_input, actual_input)
+            normalized["input"] = original_input
+        elif (
+            isinstance(original_input, list)
+            and len(original_input) == 1
+            and isinstance(original_input[0], dict)
+            and isinstance(original_input[0].get("content"), str)
+            and isinstance(actual_input, list)
+            and len(actual_input) == 1
+            and isinstance(actual_input[0], dict)
+            and isinstance(actual_input[0].get("content"), str)
+        ):
+            original_text = original_input[0]["content"]
+            verify_equivalent(original_text, actual_input[0]["content"])
+            normalized["input"] = [{**actual_input[0], "content": original_text}]
+        else:
+            raise ValueError("Unsupported role input shape")
+        # Exact serialized comparison covers instructions, model, schema,
+        # output ceiling, mode, message metadata and all other wire fields.
+        if _serialized_role_request(normalized) != _serialized_role_request(baseline):
+            raise ValueError("Non-input role fields changed")
+        if len(_serialized_role_request(prepared)) > len(_serialized_role_request(baseline)):
+            raise ValueError("Prepared role request exceeds canonical byte bound")
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ProjectError(
+            "Optimized role request is not equivalent to the canonical input; no request was sent."
+        ) from exc
+
+
 def _prepared_role_payload_from_audit(audit: dict[str, Any]) -> dict[str, Any]:
     """Recover the exact prepared wire, without running the optimizer again."""
     decoded = dict(audit)
@@ -5330,6 +5374,8 @@ def _optimized_role_payload_for_dispatch(
         "baseline_request_sha256"
     ):
         raise ProjectError("Canonical role input changed after optimization reservation.")
+    _assert_compact_role_equivalence(baseline, payload)
+    _assert_safe_role_request(payload, credential_token)
     hard = record.get("hard_budget_ledger")
     if isinstance(hard, dict):
         reservations = [

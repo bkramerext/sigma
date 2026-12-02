@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from importlib import import_module
 from typing import Any
 
@@ -42,6 +43,8 @@ def _validate_json_domain(value: Any) -> None:
             _validate_json_domain(item)
     elif type(value) not in (str, int, float, bool, type(None)):
         raise ValueError("Non-JSON value type")
+    elif type(value) is float and not math.isfinite(value):
+        raise ValueError("Nonfinite JSON number")
 
 
 def _typed_signature(value: Any) -> str:

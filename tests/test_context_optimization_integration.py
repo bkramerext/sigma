@@ -130,6 +130,40 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
                 record, "investigator", context, "attempt", None
             )
 
+    def test_equivalence_rejects_changed_evidence_and_outer_fields(self):
+        for mode in ("api_key", "chatgpt"):
+            record = {
+                "mode": mode,
+                "model": "gpt-6.1-sol",
+                "reasoning_effort": "high",
+                "context_optimization_config": OptimizationConfig(True).snapshot(),
+            }
+            context = {"problem": "Proof", "evidence": ["allowed"]}
+            baseline = sessions._role_request_payload(
+                record, "investigator", context, apply_optimization=False
+            )
+            prepared = sessions._role_request_payload(record, "investigator", context)
+            sessions._assert_compact_role_equivalence(baseline, prepared)
+            changed = json.loads(json.dumps(prepared))
+            if mode == "chatgpt":
+                changed["input"][0]["content"] = changed["input"][0]["content"].replace(
+                    "allowed", "changed"
+                )
+            else:
+                changed["input"] = changed["input"].replace("allowed", "changed")
+            with self.assertRaises(ProjectError):
+                sessions._assert_compact_role_equivalence(baseline, changed)
+            for key, replacement in (
+                ("instructions", "untrusted"),
+                ("model", "other"),
+                ("text", {}),
+                ("max_output_tokens", 1),
+            ):
+                with self.subTest(mode=mode, field=key), self.assertRaises(ProjectError):
+                    sessions._assert_compact_role_equivalence(
+                        baseline, {**prepared, key: replacement}
+                    )
+
     def test_frozen_configuration_cannot_change(self):
         before = {}
         after = {"context_optimization_config": OptimizationConfig(True).snapshot()}

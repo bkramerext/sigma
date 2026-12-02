@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import zip_longest
 from typing import Any
 
 # JSON permits exactly these four whitespace characters. Match quoted strings
@@ -34,6 +35,24 @@ def _typed_decode(value: str) -> Any:
         parse_float=lambda text: ("decimal", text),
         parse_constant=_reject_constant,
     )
+
+
+# Independent verifier: compare non-whitespace lexical tokens, never select or
+# rewrite a wire representation. Strict parsing rules out ambiguous JSON.
+_VERIFY_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[^ \t\r\n]')
+
+
+def verify_equivalent(original: str, prepared: str) -> None:
+    """Verify that only insignificant JSON whitespace differs."""
+    if original == prepared:
+        # Exact fallback also preserves previously accepted legacy input.
+        return
+    if _typed_decode(original) != _typed_decode(prepared):
+        raise ValueError("Compact JSON typed content mismatch")
+    before = (match[0] for match in _VERIFY_TOKENS.finditer(original))
+    after = (match[0] for match in _VERIFY_TOKENS.finditer(prepared))
+    if any(left != right for left, right in zip_longest(before, after)):
+        raise ValueError("Compact JSON lexical content mismatch")
 
 
 def encode(original: str) -> str:

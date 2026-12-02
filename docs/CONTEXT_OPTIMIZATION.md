@@ -95,3 +95,17 @@ and exact numeric lexeme changes, validates the strict JSON type domain, contain
 optional codec initialization failures and records signed marginal deltas.
 
 Native lifecycle, CI, real-codec replay and tokenizer validation remain required.
+
+## Second Indigo review corrections (increment 5)
+
+The compact request verifier now checks typed and exact lexical equivalence of
+canonical and prepared context (only insignificant whitespace may differ), and
+requires exact outer request equality after restoring the original input field.
+Both pre-reservation preparation and saved-wire recovery use this independent
+verification; no encoder rerun at dispatch, no modification of reserved bytes.
+Mixed decoding validates strict JSON types, finite values and named uniform
+arrays before returning. Offline replay measures the actual intermediate JSON
+stage for each arm and caches counts of identical texts per source request,
+including unavailable counts. Per-block eligibility/rejection/selection counts
+remain visible when other blocks apply. These changes have not yet been verified
+by the full repository test suite or official-codec corpus replay.

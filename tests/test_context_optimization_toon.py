@@ -63,6 +63,44 @@ class ToonCandidateTests(unittest.TestCase):
         self.assertEqual(result.text, source)
         self.assertEqual(result.status, "toon_noncanonical_control")
 
+    def test_mixed_decoder_rejects_codec_domain_and_shape(self):
+        class InvalidCodec:
+            def __init__(self, result):
+                self.result = result
+
+            def loads(self, value, *, strict):
+                return self.result
+
+        frame = mixed.HEADER + '{"json_context":{},"toon_blocks":{"rows":"encoded"}}'
+        for value in (
+            {"rows": ({"x": 1}, {"x": 2})},
+            {"rows": [{1: "x"}, {1: "y"}]},
+            {"rows": [{"x": float("inf")}, {"x": 2}]},
+            {"rows": [{"x": 1}]},
+            {"rows": [{"x": 1}, {"y": 2}]},
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                mixed.decode(frame, InvalidCodec(value))
+
+    def test_actual_json_stage_survives_unavailable_toon(self):
+        from sigma.context_optimization import compact_json
+
+        original = '{"x": 1, "y": 2}'
+        real_encode = compact_json.encode
+        with (
+            patch.object(compact_json, "encode", side_effect=[ValueError("transient"), real_encode(original)]),
+            patch.object(toon, "codec", side_effect=ImportError("absent")),
+        ):
+            standalone = mixed.prepare_candidate(original, compact=True, use_toon=False)
+            combined = mixed.prepare_candidate(original, compact=True, use_toon=True)
+        self.assertEqual(standalone.json_measurement.status, "fallback")
+        self.assertEqual(combined.json_measurement.status, "applied")
+        self.assertEqual(combined.toon_status, "toon_unavailable")
+        self.assertGreater(
+            combined.json_measurement.baseline_bytes - combined.json_measurement.final_bytes, 0
+        )
+        self.assertEqual(combined.json_measurement.final_bytes, len(combined.text.encode("utf-8")))
+
     def test_real_codec_mixed_round_trip(self):
         try:
             module = toon.codec()

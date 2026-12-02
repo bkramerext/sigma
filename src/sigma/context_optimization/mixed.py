@@ -7,8 +7,14 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
-from sigma.context_optimization import OptimizationConfig, TokenCounter, _measure_tokens
-from sigma.context_optimization import compact_json, toon
+from sigma.context_optimization import (
+    Measurement,
+    OptimizationConfig,
+    TokenCounter,
+    _measure_tokens,
+    compact_json,
+    toon,
+)
 
 # The framing and all interpretation instructions are included in the measured
 # prompt text. JSON string framing prevents delimiter injection by source text.
@@ -26,6 +32,10 @@ class CandidateResult:
     blocks: tuple[str, ...]
     codec_version: str | None
     elapsed_seconds: float
+    json_measurement: Measurement
+    final_tokens: int | None
+    toon_status: str
+    block_counts: dict[str, int]
 
 
 def _strict_json(value: str) -> Any:
@@ -57,9 +67,11 @@ def decode(text: str, module: Any) -> dict[str, Any]:
         if key in context or not isinstance(value, str):
             raise ValueError("Duplicate or invalid TOON block")
         decoded = module.loads(value, strict=True)
-        if not isinstance(decoded, dict) or set(decoded) != {key}:
-            raise ValueError("TOON block field mismatch")
+        toon._validate_json_domain(decoded)
+        if type(decoded) is not dict or set(decoded) != {key} or not toon.eligible(decoded[key]):
+            raise ValueError("TOON block field or array shape mismatch")
         context[key] = decoded[key]
+    toon._validate_json_domain(context)
     return context
 
 
@@ -93,9 +105,27 @@ def prepare_candidate(
 
     baseline = prepare_context(original, OptimizationConfig(compact), tokenizer=tokenizer)
     text = baseline.text
+    counts = {
+        "eligible": 0,
+        "ineligible": 0,
+        "integrity_rejected": 0,
+        "no_marginal_benefit": 0,
+        "selected_before_final_gate": 0,
+    }
 
-    def result(status: str, keys: tuple[str, ...] = (), version: str | None = None):
-        return CandidateResult(text, status, keys, version, perf_counter() - start)
+    def result(
+        status: str, keys: tuple[str, ...] = (), version: str | None = None
+    ) -> CandidateResult:
+        final_tokens = (
+            baseline.measurement.final_tokens
+            if text == baseline.text
+            else _measure_tokens(tokenizer, text)
+        )
+        return CandidateResult(
+            text, status, keys, version, perf_counter() - start,
+            baseline.measurement, final_tokens,
+            status if use_toon else "disabled", dict(counts),
+        )
 
     if not use_toon:
         return result(baseline.measurement.status)
@@ -124,14 +154,15 @@ def prepare_candidate(
             return result("toon_noncanonical_control", version=toon.SUPPORTED_VERSION)
         remaining = dict(original_object)
         blocks: dict[str, str] = {}
-        rejected = 0
         for key, value in original_object.items():
             if not toon.eligible(value):
+                counts["ineligible"] += 1
                 continue
+            counts["eligible"] += 1
             try:
                 encoded = toon.encode_block(key, value, module)
             except Exception:
-                rejected += 1
+                counts["integrity_rejected"] += 1
                 continue
             candidate_blocks = {**blocks, key: encoded}
             candidate_remaining = {k: v for k, v in remaining.items() if k != key}
@@ -141,11 +172,21 @@ def prepare_candidate(
             prior = _render(remaining, blocks, compact=compact)
             if _smaller(candidate, prior, tokenizer):
                 remaining, blocks = candidate_remaining, candidate_blocks
+                counts["selected_before_final_gate"] += 1
+            else:
+                counts["no_marginal_benefit"] += 1
         if not blocks:
-            status = "toon_block_integrity_rejected" if rejected else "toon_no_eligible_savings"
+            status = (
+                "toon_block_integrity_rejected"
+                if counts["integrity_rejected"]
+                else "toon_no_eligible_savings"
+            )
             return result(status, version=toon.SUPPORTED_VERSION)
         candidate = _render(remaining, blocks, compact=compact)
-        restored = decode(candidate, module)
+        try:
+            restored = decode(candidate, module)
+        except Exception:
+            return result("toon_roundtrip_failed", version=toon.SUPPORTED_VERSION)
         if (
             toon._typed_signature(restored) != toon._typed_signature(original_object)
             or compact_json._typed_decode(json.dumps(restored, ensure_ascii=False, allow_nan=False))
