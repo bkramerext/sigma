@@ -5753,16 +5753,18 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
         result["protocol_completed_calls"] = (
             progress["accepted"]
             if progress is not None
-            else len({
-                (step.get("strategy_id"), step.get("role"), step.get("cycle"))
-                for step in record.get("steps", [])
-                if isinstance(step, dict)
-                and step.get("status") == "completed"
-                and step.get("attempt_status") != "not_dispatched"
-                and step.get("role") in {"investigator", "skeptic"}
-                and isinstance(step.get("strategy_id"), str)
-                and type(step.get("cycle")) is int
-            })
+            else len(
+                {
+                    (step.get("strategy_id"), step.get("role"), step.get("cycle"))
+                    for step in record.get("steps", [])
+                    if isinstance(step, dict)
+                    and step.get("status") == "completed"
+                    and step.get("attempt_status") != "not_dispatched"
+                    and step.get("role") in {"investigator", "skeptic"}
+                    and isinstance(step.get("strategy_id"), str)
+                    and type(step.get("cycle")) is int
+                }
+            )
         )
         result["protocol_target_calls"] = (
             progress["target"]
@@ -18571,7 +18573,11 @@ def _protocol_completion_recovery_plan(
         }
         if branch_expected <= branch_completed:
             continue
-        budget_extension = adaptive_reassess_budget_stop(record, branch)
+        budget_extension = (
+            adaptive_reassess_budget_stop(record, branch)
+            if rq_bounded_admission.KEY not in record
+            else None
+        )
         if adaptive_schedule_enabled(record) and (
             adaptive_intentionally_deferred(branch)
             or (
@@ -18584,7 +18590,9 @@ def _protocol_completion_recovery_plan(
             continue
         if (
             adaptive_schedule_enabled(record)
-            and branch.get("adaptive_schedule", {}).get("state") == "budget_exhausted"
+            and rq_bounded_admission.KEY not in record
+            and isinstance(branch.get("adaptive_schedule"), dict)
+            and branch["adaptive_schedule"].get("state") == "budget_exhausted"
             and budget_extension is None
         ):
             return None, "The saved budget stop has no validated continuation proposal."
