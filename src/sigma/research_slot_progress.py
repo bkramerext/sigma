@@ -193,6 +193,7 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
     counts: dict[str, int] = dict.fromkeys(
         ("accepted", "skipped", "failed", "cancelled", "in_progress", "unstarted", "unknown"), 0
     )
+    resolved_by_cycle: dict[int, int] = {}
     for sid, branch in by_id.items():
         deferred = _deferred_after(record, branch, attempts)
         active = record.get("status") in {"running", "queued"} and branch.get("status") in {
@@ -212,10 +213,18 @@ def project(record: Mapping[str, Any]) -> dict[str, int] | None:
                 else:
                     disposition = "unstarted"
                 counts[disposition] += 1
+                if disposition in {"accepted", "skipped"}:
+                    resolved_by_cycle[cycle] = resolved_by_cycle.get(cycle, 0) + 1
+    resolved_turns = 0
+    for cycle in range(1, limit + 1):
+        if resolved_by_cycle.get(cycle) != len(by_id) * len(_ROLES):
+            break
+        resolved_turns = cycle
     return {
         **counts,
         "target": len(by_id) * limit * 2,
         "resolved": counts["accepted"] + counts["skipped"],
+        "resolved_turns": resolved_turns,
         "historical_accepted": sum(
             cycle > limit and _attempt_disposition(rows, active=False) == "accepted"
             for (_, _, cycle), rows in attempts.items()
