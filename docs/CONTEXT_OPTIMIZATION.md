@@ -109,3 +109,16 @@ stage for each arm and caches counts of identical texts per source request,
 including unavailable counts. Per-block eligibility/rejection/selection counts
 remain visible when other blocks apply. These changes have not yet been verified
 by the full repository test suite or official-codec corpus replay.
+
+## Increment 7 — confirmed-receipt savings diagnostics
+
+New ordinary sessions persist the effective compact-JSON setting even when off;
+legacy and bounded sessions remain distinguishable. The existing passive research
+economics projection now attributes bytes only to hash-verified confirmed role
+receipts, verifies the canonical baseline digest and actual serialized sizes, and
+credits each attempt identity at most once. The summary exposes measured and
+unmeasured coverage, applied and fallback attempts, and separate context and
+whole-request byte savings. The existing private diagnostic economics export
+includes the same projection. Research Diagnostics shows the new disclosure
+only when compact JSON is enabled. Token savings deliberately remain unavailable
+until compatible counting is validated; no byte-to-token conversion is used.

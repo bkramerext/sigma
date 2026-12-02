@@ -17,6 +17,7 @@ from importlib.util import find_spec
 from typing import Any
 
 from sigma import session_observability as obs
+from sigma.context_optimization import OptimizationConfig, diagnostics as optimization_diagnostics
 
 PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
 DIMENSIONS = (
@@ -603,6 +604,13 @@ def project(
 ) -> dict[str, Any]:
     """Shared passive read model for session diagnostics and offline export."""
     simulated = record.get("simulated") is True or record.get("mode") == "mock"
+    optimization_config = None
+    if "context_optimization_config" in record and not simulated:
+        try:
+            optimization_config = OptimizationConfig.from_snapshot(record["context_optimization_config"])
+        except ValueError:
+            pass
+    credited_optimization_ids: set[str] = set()
     audits: dict[tuple[str, str], dict[str, Any]] = {}
     for step in expanded_steps:
         identifier = _identifier(step)
@@ -703,6 +711,18 @@ def project(
                     )
             else:
                 skipped_wire_attempts += 1
+        if (
+            optimization_config is not None
+            and role in ("investigator", "skeptic")
+            and identifier is not None
+            and identifier not in credited_optimization_ids
+            and verified_wire
+            and expanded is not None
+        ):
+            credited_optimization_ids.add(identifier)
+            measurement = optimization_diagnostics.verified_measurement(optimization_config, expanded)
+            if measurement is not None:
+                entry["context_optimization"] = measurement
         if role == "skeptic" and row.get("status") == "completed":
             if (
                 verified_wire
@@ -837,6 +857,12 @@ def project(
             for key, value in groups.items()
         ],
         "attempts": entries,
+        **(
+            {"context_optimization": optimization_diagnostics.summarize(
+                optimization_config, entries, complete=complete
+            )}
+            if optimization_config is not None else {}
+        ),
         "unattributed_usage": {
             dimension: _summary(
                 [entry for entry in entries if entry[field] == missing], complete=False

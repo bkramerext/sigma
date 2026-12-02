@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from sigma import research_metrics
 from sigma import research_sessions as sessions
-from sigma.context_optimization import Measurement, OptimizationConfig, PreparedContext
+from sigma.context_optimization import Measurement, OptimizationConfig, PreparedContext, diagnostics
 from sigma.projects import ProjectError
 
 
@@ -257,6 +257,38 @@ class ContextOptimizationIntegrationTests(unittest.TestCase):
             with self.assertRaises(ProjectError):
                 sessions._role_input_audit(record, "investigator", context, "allowed")
             optimizer.assert_not_called()
+
+    def test_verified_savings_and_coverage(self):
+        config = OptimizationConfig(True)
+        record = {
+            "mode": "api_key",
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "context_optimization_config": config.snapshot(),
+        }
+        context = {"problem": "Proof", "rows": [{"id": 1}, {"id": 2}]}
+        audit = sessions._role_input_audit(record, "investigator", context, None)
+        audit["reserved_request_sha256"] = audit["request_body_sha256"]
+        sessions._expand_role_input_audit(audit)
+        measurement = diagnostics.verified_measurement(config, audit)
+        assert measurement is not None
+        self.assertGreater(measurement["saved_context_bytes"], 0)
+        self.assertIsNone(measurement["saved_tokens"])
+        result = diagnostics.summarize(
+            config,
+            [
+                {"role": "investigator", "context_optimization": measurement},
+                {"role": "skeptic"},
+                {"role": "supervisor"},
+            ],
+            complete=True,
+        )
+        self.assertEqual(result["measured_attempts"], 1)
+        self.assertEqual(result["unmeasured_attempts"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["saved_context_bytes"], measurement["saved_context_bytes"])
+        audit["context_optimization"]["baseline_request_bytes"] += 1
+        self.assertIsNone(diagnostics.verified_measurement(config, audit))
 
     def test_frozen_configuration_cannot_change(self):
         before = {}

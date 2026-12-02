@@ -9089,10 +9089,9 @@ async def start_session(
                 from sigma import global_research_settings
                 from sigma.context_optimization import OptimizationConfig
 
-                preferences = global_research_settings.load_config()["context_optimization"]
+                preferences = global_research_settings.load_config().get("context_optimization", {})
                 optimization = OptimizationConfig.from_preferences(preferences)
-                if optimization.compact_json:
-                    optimization_snapshot = {"context_optimization_config": optimization.snapshot()}
+                optimization_snapshot = {"context_optimization_config": optimization.snapshot()}
             record = {
                 "schema_version": 1,
                 **optimization_snapshot,
