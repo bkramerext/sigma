@@ -1,0 +1,495 @@
+"""Native provider-free regression of Source Material activation on Resume (#1099).
+
+Only external transport and deterministic scheduling barriers are substituted.
+No saved findings, branch dispositions, role receipts or activation state are fabricated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import sys
+import threading
+import zlib
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from provider_replay import ReplayMismatch, synthetic_transport
+from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
+
+from sigma import project_evidence, research_sessions as sessions, research_supplied_evidence
+from sigma.projects import ProjectError, create_strategy
+from sigma.research_source_versions import current_receipt, wire_reference
+from sigma.rq_architecture_profiles import profiles
+
+OLD = "https://example.org/old-premise.txt"
+NEW = "https://example.org/new-premise.txt"
+STALE = "https://example.org/interrupted-premise.txt"
+OLD_TEXT = b"Original conditional premise: the boundary is finite."
+NEW_TEXT = b"New conditional premise: a different local bound is available."
+STALE_TEXT = b"Superseded interrupted candidate, not active evidence."
+PDF = Path(__file__).resolve().parent / "fixtures/sigma-valid-sample-paper.pdf"
+WAIT = 30
+
+
+def _saved(path: Path, session_id: str) -> dict[str, Any]:
+    return sessions._read(str(path), session_id)
+
+
+def _steps(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        row["id"]: row
+        for row in record["steps"]
+        if row["role"] in {"investigator", "skeptic"} and row["status"] == "completed"
+    }
+
+
+def _artifact_map(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["id"]: row for row in record["artifacts"]}
+
+
+def _audit_body(step: dict[str, Any]) -> bytes:
+    audit = step["provider_input_audit"]
+    assert audit["kind"] == "exact_provider_request_body"
+    assert audit["status"] == "provider_response_received"
+    body = zlib.decompress(base64.b64decode(audit["request_body_compressed"], validate=True))
+    assert len(body) == audit["request_body_bytes"]
+    assert hashlib.sha256(body).hexdigest() == audit["request_body_sha256"]
+    return body
+
+
+def _slot(step: dict[str, Any]) -> tuple[str, int, str]:
+    return step["strategy_id"], step["cycle"], step["role"]
+
+
+def _context(body: bytes) -> dict[str, Any]:
+    value = json.loads(body)["input"]
+    if isinstance(value, list):
+        value = value[0]["content"]
+    return json.loads(value)
+
+
+def _assert_history(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    seen: dict[tuple[str, int, str], bytes],
+) -> None:
+    for field in ("id", "project_id", "strategy_ids", "research_method_sources"):
+        assert after[field] == before[field], field
+    assert after["reference_compilation"] == before["reference_compilation"]
+    assert after.get("supervisor_reviews", []) == before.get("supervisor_reviews", [])
+    old_steps, new_steps = _steps(before), _steps(after)
+    for identifier, old in old_steps.items():
+        assert identifier in new_steps
+        assert new_steps[identifier] == old
+        assert _audit_body(new_steps[identifier]) == seen[_slot(old)]
+    old_artifacts, new_artifacts = _artifact_map(before), _artifact_map(after)
+    assert all(new_artifacts[key] == value for key, value in old_artifacts.items())
+    old_ledger = before["hard_budget_ledger"]["calls"]
+    new_ledger = after["hard_budget_ledger"]["calls"]
+    assert new_ledger[: len(old_ledger)] == old_ledger
+    # The original accepted evidence must yield the identical obligation ledger,
+    # including unresolved scientific status, after activation and later pairs.
+    previous = sessions.obligation_ledger_view(
+        list(old_artifacts.values()), accepted_steps=list(old_steps.values())
+    )
+    preserved = sessions.obligation_ledger_view(
+        [new_artifacts[key] for key in old_artifacts],
+        accepted_steps=[new_steps[key] for key in old_steps],
+    )
+    assert previous == preserved
+
+
+def _assert_sources(
+    context: dict[str, Any],
+    active: dict[str, Any],
+    expected: set[str],
+    added: set[str],
+) -> None:
+    rows = {row["id"]: row for row in context["uploaded_project_evidence"]}
+    assert set(rows) == expected
+    assert context["source_material_generation"] == wire_reference(active)
+    receipt = current_receipt(active)
+    assert receipt is not None
+    assert {row["id"] for row in receipt["sources"]} == expected
+    for row in rows.values():
+        assert row["status"] == "retrieved"
+        assert row["excerpt"]
+        assert hashlib.sha256(row["excerpt"].encode()).hexdigest() == row["excerpt_sha256"]
+        saved = next(item for item in receipt["sources"] if item["id"] == row["id"])
+        assert row["excerpt_sha256"] == saved["excerpt_sha256"]
+    # The role packet must explicitly identify additions, not merely include
+    # additional bytes. RED owns this field's final serialization contract.
+    delta = context["source_material_delta"]
+    assert isinstance(delta, dict)
+    delta_json = json.dumps(delta, sort_keys=True)
+    assert all(identifier in delta_json for identifier in added)
+
+
+def _configure(path: Path, cap: int) -> None:
+    sessions.save_limits(
+        str(path),
+        {
+            **sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 1,
+            "turns_per_round": cap,
+            "model_calls": 6 * cap,
+            "maximum_input_tokens_per_session": 600_000,
+            "maximum_estimated_cost_usd": 10.0,
+        },
+    )
+
+
+async def _trajectory(path: Path, *, pending: bool, parked: bool = False) -> None:
+    view, first, credential, config = await setup(path)
+    extra = [
+        create_strategy(
+            path, f"Independent lane {index}", f"Check the finite case {index} independently."
+        ).project.strategies[-1]
+        for index in (2, 3)
+    ]
+    lanes = [first.id, *(item.id for item in extra)]
+    _configure(path, 3)
+    old_id = "uploaded-link:" + project_evidence.add_link(str(path), OLD)["id"]
+    added: set[str] = set()
+    fetched: list[str] = []
+    seen: dict[tuple[str, int, str], bytes] = {}
+    reached, releasing, release_cleanup = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    armed = True
+    session_id = ""
+    stopped: dict[str, Any] | None = None
+    checked_activation = False
+    missing = {"kind": "historical_artifact", "target": "absent-unrelated-historical-artifact"}
+    original_boundary = sessions._supervise_completed_pairs
+    original_role = sessions._portfolio_role_call_with_recovery
+
+    async def barrier() -> None:
+        reached.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            # Keep the real worker lock held until the test releases teardown.
+            releasing.set()
+            await release_cleanup.wait()
+            raise
+
+    async def boundary(identifier: str, project: str, lock: asyncio.Lock) -> None:
+        nonlocal armed
+        await original_boundary(identifier, project, lock)
+        record = sessions._read(project, identifier)
+        if armed and not pending and len(record["artifacts"]) == 6:
+            assert len(_steps(record)) == 12
+            armed = False
+            await barrier()
+
+    async def role_boundary(
+        identifier: str,
+        project: str,
+        strategy_id: str,
+        role: str,
+        cycle: int,
+        semaphore: asyncio.Semaphore,
+        lock: asyncio.Lock,
+    ) -> bool:
+        nonlocal armed
+        if pending and armed and strategy_id == first.id and role == "skeptic" and cycle == 1:
+            record = sessions._read(project, identifier)
+            branch = next(b for b in record["strategy_runs"] if b["strategy_id"] == strategy_id)
+            assert branch["pending_investigation"] is not None
+            armed = False
+            await barrier()
+        return await original_role(
+            identifier, project, strategy_id, role, cycle, semaphore, lock
+        )
+
+    def fetch(url: str) -> tuple[bytes, str, str]:
+        fetched.append(url)
+        if url == OLD:
+            return OLD_TEXT, "text/plain", url
+        if url == NEW:
+            return NEW_TEXT, "text/plain", url
+        raise ReplayMismatch(f"Unexpected Source Material URL: {url}")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal checked_activation
+        body = bytes(request.content)
+        context = _context(body)
+        role = json.loads(body)["text"]["format"]["name"].removeprefix("research_")
+        lane, cycle = context["strategy"]["id"], context["cycle"]
+        key = (lane, cycle, role)
+        if (
+            key in seen
+            or role not in {"investigator", "skeptic"}
+            or lane not in lanes
+            or cycle not in {1, 2, 3}
+            or role == "skeptic" and (lane, cycle, "investigator") not in seen
+        ):
+            raise ReplayMismatch(f"Unexpected or duplicate actual provider slot: {key}")
+        if stopped is None:
+            assert {row["id"] for row in context["uploaded_project_evidence"]} == {old_id}
+        else:
+            active = _saved(path, session_id)
+            _assert_sources(context, active, {old_id} | added, added)
+            if not checked_activation:
+                _assert_history(stopped, active, seen)
+                checked_activation = True
+            if pending and key == (first.id, 1, "skeptic"):
+                prior = _context(seen[(first.id, 1, "investigator")])
+                assert {row["id"] for row in prior["uploaded_project_evidence"]} == {old_id}
+                assert context["investigator_output"] == next(
+                    b["pending_investigation"]
+                    for b in active["strategy_runs"]
+                    if b["strategy_id"] == first.id
+                )
+            if parked and lane == first.id:
+                raise ReplayMismatch("Unrelated new SM reopened a parked strategy")
+        seen[key] = body
+        output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+        output["context_requests"] = []
+        output["next_opportunities"] = []
+        if role == "investigator" and parked and lane == first.id and cycle == 2:
+            output["context_requests"] = [missing]
+        if role == "skeptic":
+            output["prior_opportunity_outcome"] = None
+            dependency = None
+            mode = "deepen"
+            if parked and lane == first.id and cycle == 2:
+                match = next(
+                    row
+                    for row in context["context_retrieval_results"]
+                    if row["target"] == missing["target"]
+                )
+                assert match["dependency_outcome"] != "delivered"
+                dependency = match["request_id"]
+                mode = "acquire"
+                output["context_requests"] = [missing]
+            if cycle < 3:
+                output["next_opportunities"] = [
+                    {
+                        "mode": mode,
+                        "question": f"Check {lane} at boundary {cycle + 1}.",
+                        "reason": "Distinct finite test of the unresolved claim.",
+                        "expected_progress": "An additional conditional local consequence.",
+                        "dependency_request_id": dependency,
+                    }
+                ]
+        return httpx.Response(200, json=provider_response(output))
+
+    profile = profiles()["combined_deterministic"]
+    with (
+        patch.dict(
+            os.environ,
+            {**profile.environment(), "SIGMA_REFERENCE_COMPILATION_ENABLED": "false"},
+        ),
+        synthetic_transport(credential, config, handler),
+        patch.object(research_supplied_evidence, "_fetch_url", side_effect=fetch),
+        patch.object(sessions, "_supervise_completed_pairs", new=boundary),
+        patch.object(sessions, "_portfolio_role_call_with_recovery", new=role_boundary),
+    ):
+        started = await sessions.start_session(
+            str(path), first.id, str(uuid4()), view.project.id, credential["identity"],
+            strategy_ids=lanes,
+        )
+        session_id = started["id"]
+        try:
+            await asyncio.wait_for(reached.wait(), WAIT)
+            await sessions.control_session(str(path), session_id, "stop", acknowledge_only=True)
+            await asyncio.wait_for(releasing.wait(), WAIT)
+            web_id = "uploaded-link:" + project_evidence.add_link(str(path), NEW)["id"]
+            pdf_id = "uploaded-pdf:" + project_evidence.add_evidence(
+                str(path), "resume-premise.pdf", PDF.read_bytes()
+            )["id"]
+            added.update((web_id, pdf_id))
+            fenced = _saved(path, session_id)
+            try:
+                await sessions.control_session(str(path), session_id, "resume")
+            except ProjectError as exc:
+                assert "still releasing resources" in str(exc)
+            else:
+                raise AssertionError("Resume crossed the live worker fence")
+            assert _saved(path, session_id) == fenced
+        finally:
+            release_cleanup.set()
+        await wait_for(path, session_id, timeout_seconds=WAIT)
+        stopped = _saved(path, session_id)
+        assert stopped["status"] == "stopped"
+        assert set(seen) == {_slot(step) for step in _steps(stopped).values()}
+        if not pending:
+            assert len(seen) == 12 and len(stopped["artifacts"]) == 6
+        if parked:
+            branch = next(b for b in stopped["strategy_runs"] if b["strategy_id"] == first.id)
+            assert branch["adaptive_schedule"]["state"] == "parked"
+        assert fetched == [OLD]
+        await sessions.control_session(str(path), session_id, "resume")
+        await wait_for(path, session_id, timeout_seconds=WAIT)
+        final = _saved(path, session_id)
+        assert checked_activation
+        assert final["status"] in {"ended", "completed", "paused"}
+        _assert_history(stopped, final, seen)
+        assert fetched == [OLD, NEW]
+        expected_slots = {
+            (lane, cycle, role)
+            for lane in lanes
+            for cycle in range(1, 4)
+            for role in ("investigator", "skeptic")
+            if not (parked and lane == first.id and cycle == 3)
+        }
+        assert set(seen) == expected_slots
+        assert len(_steps(final)) == len(expected_slots)
+        assert len(final["artifacts"]) == len(expected_slots) // 2
+        assert final["calls_used"] == len(expected_slots)
+        for step in _steps(final).values():
+            assert _audit_body(step) == seen[_slot(step)]
+        assert sum(row["input_tokens"] for row in final["hard_budget_ledger"]["calls"]) == (
+            120 * len(expected_slots)
+        )
+        assert sum(row["output_tokens"] for row in final["hard_budget_ledger"]["calls"]) == (
+            80 * len(expected_slots)
+        )
+        generations = final["source_material_versions"]["generations"]
+        assert len(generations) == 2
+        assert {row["id"] for row in generations[0]["sources"]} == {old_id}
+        assert {row["id"] for row in generations[1]["sources"]} == {old_id} | added
+        assert current_receipt(final) == generations[1]
+        if parked:
+            branch = next(b for b in final["strategy_runs"] if b["strategy_id"] == first.id)
+            assert branch["adaptive_schedule"]["state"] == "parked"
+
+
+async def _interrupted_candidate(path: Path) -> None:
+    """Stop while real native compilation is awaiting a transport thread.
+
+    Its old request can finish after a newer selection is activated; it must
+    never replace that selection or dispatch against the stale candidate.
+    """
+    view, first, credential, config = await setup(path)
+    _configure(path, 2)
+    reached = asyncio.Event()
+    held, release, finished = threading.Event(), threading.Event(), threading.Event()
+    seen: dict[tuple[str, int, str], bytes] = {}
+    fetched: list[str] = []
+    armed = True
+    original_boundary = sessions._supervise_completed_pairs
+    original_compile = research_supplied_evidence.compile_entry
+
+    async def boundary(identifier: str, project: str, lock: asyncio.Lock) -> None:
+        nonlocal armed
+        await original_boundary(identifier, project, lock)
+        if armed and len(sessions._read(project, identifier)["artifacts"]) == 1:
+            armed = False
+            reached.set()
+            await asyncio.Future()
+
+    def fetch(url: str) -> tuple[bytes, str, str]:
+        fetched.append(url)
+        if url == STALE:
+            held.set()
+            if not release.wait(WAIT):
+                raise ReplayMismatch("Timed out waiting to release interrupted transport")
+            return STALE_TEXT, "text/plain", url
+        if url == NEW:
+            return NEW_TEXT, "text/plain", url
+        raise ReplayMismatch("Unexpected fixture transport URL")
+
+    def compile_entry(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return original_compile(*args, **kwargs)
+        finally:
+            if args[1].get("url") == STALE:
+                finished.set()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = bytes(request.content)
+        context = _context(body)
+        role = json.loads(body)["text"]["format"]["name"].removeprefix("research_")
+        key = (context["strategy"]["id"], context["cycle"], role)
+        if key in seen or role not in {"investigator", "skeptic"}:
+            raise ReplayMismatch(f"Unexpected interrupted-candidate role: {key}")
+        seen[key] = body
+        if context["cycle"] == 2:
+            evidence = context["uploaded_project_evidence"]
+            assert len(evidence) == 1 and evidence[0]["url"] == NEW
+            assert STALE_TEXT.decode() not in json.dumps(evidence)
+        output = (
+            investigation(context["cycle"]) if role == "investigator" else skeptic(context["cycle"])
+        )
+        return httpx.Response(200, json=provider_response(output))
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                **profiles()["paired_control"].environment(),
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            },
+        ),
+        synthetic_transport(credential, config, handler),
+        patch.object(sessions, "_supervise_completed_pairs", new=boundary),
+        patch.object(research_supplied_evidence, "_fetch_url", side_effect=fetch),
+        patch.object(research_supplied_evidence, "compile_entry", side_effect=compile_entry),
+    ):
+        started = await sessions.start_session(
+            str(path), first.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        session_id = started["id"]
+        await asyncio.wait_for(reached.wait(), WAIT)
+        await sessions.control_session(str(path), session_id, "stop")
+        before = _saved(path, session_id)
+        assert len(seen) == 2
+        stale = project_evidence.add_link(str(path), STALE)
+        try:
+            await sessions.control_session(str(path), session_id, "resume")
+            assert await asyncio.to_thread(held.wait, WAIT)
+            assert len(seen) == 2, "Role dispatched before candidate settled"
+            await sessions.control_session(str(path), session_id, "stop")
+            await wait_for(path, session_id, timeout_seconds=WAIT)
+            assert len(seen) == 2
+            project_evidence.set_enabled(str(path), stale["id"], False)
+            project_evidence.add_link(str(path), NEW)
+            await sessions.control_session(str(path), session_id, "resume")
+            await wait_for(path, session_id, timeout_seconds=WAIT)
+            after = _saved(path, session_id)
+            assert len(seen) == 4
+            assert after["status"] in {"ended", "completed"}
+            receipt = current_receipt(after)
+            assert receipt is not None
+            assert [row["url"] for row in receipt["sources"]] == [NEW]
+        finally:
+            release.set()
+            if held.is_set():
+                assert await asyncio.to_thread(finished.wait, WAIT)
+        await asyncio.sleep(0)
+        final = _saved(path, session_id)
+        assert current_receipt(final) == receipt
+        assert final["uploaded_project_evidence"] == after["uploaded_project_evidence"]
+        assert Counter(fetched) == Counter({STALE: 1, NEW: 1})
+        _assert_history(before, final, seen)
+        assert len(_steps(final)) == 4
+        assert len(final["artifacts"]) == 2
+
+
+async def run() -> None:
+    with TemporaryDirectory(prefix="sigma-sm-resume-") as directory:
+        root = Path(directory)
+        await _trajectory(root / "two-pairs.sigma", pending=False)
+        print("PASS three-strategy 12 to 18 accepted role calls, exact SM history")
+        await _trajectory(root / "pending-skeptic.sigma", pending=True)
+        print("PASS pending Skeptic same slot and Stop/Resume teardown fence")
+        await _trajectory(root / "parked.sigma", pending=False, parked=True)
+        print("PASS unrelated Source Material does not reopen parked branch")
+        await _interrupted_candidate(root / "stale-candidate.sigma")
+        print("PASS interrupted candidate cannot replace newer active evidence")
+
+
+if __name__ == "__main__":
+    asyncio.run(run())
