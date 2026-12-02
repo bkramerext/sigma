@@ -502,12 +502,19 @@ def compare(
         selected = []
         for row in verified["evaluation"]["evidence"]:
             key = _id(row["finding_id"])
-            if key in new_ids or key in revised and (
-                row.get("earlier_content_sha256") == before[key]["content_sha256"]
-                and row.get("later_content_sha256") == after[key]["content_sha256"]
+            if (
+                key in new_ids
+                or key in revised
                 and (
-                    row["kind"] in ("administrative", "repetition", "unknown")
-                    or (key in substantive_revised and row["kind"] in ("refinement", "correction"))
+                    row.get("earlier_content_sha256") == before[key]["content_sha256"]
+                    and row.get("later_content_sha256") == after[key]["content_sha256"]
+                    and (
+                        row["kind"] in ("administrative", "repetition", "unknown")
+                        or (
+                            key in substantive_revised
+                            and row["kind"] in ("refinement", "correction")
+                        )
+                    )
                 )
             ):
                 selected.append(row)
