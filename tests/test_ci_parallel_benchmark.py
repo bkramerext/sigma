@@ -9,6 +9,7 @@ from ci_parallel_benchmark import (
     Mandatory,
     benchmark_arms,
     candidate,
+    grouped_run,
     main,
     mandatory_plan,
     run_arm,
@@ -215,7 +216,55 @@ def check_resource_sampling() -> None:
         assert sampler.report()["rss_unavailable_samples"] == 2
 
 
+def check_grouped_run() -> None:
+    command = ("uv", "run", "--locked", "--no-sync", "python", "tests/research_sessions_part3c.py")
+    limits = {"session.recovered": 2}
+    observed: list[tuple[int, list[str]]] = []
+    bad = False
+
+    def fake_batch(jobs: list[Job], workers: int, output: Path) -> list[Result]:
+        groups = [job.command[-1] for job in jobs]
+        observed.append((workers, groups))
+        rows = []
+        for job, group in zip(jobs, groups, strict=True):
+            ids = {"all": ["a:1", "b:2"], "heavy": ["a:1"], "remaining": ["b:2"]}[group]
+            counts = {"session.recovered": 2 if group == "all" else 1}
+            record = {
+                "group": group,
+                "ids": ids,
+                "fault_limits": limits,
+                "fault_counts": counts,
+            }
+            if bad and group == "remaining":
+                counts["session.recovered"] = 2
+            log = output / f"{job.index}.log"
+            log.write_text("SIGMA_SERIAL_CASES " + json.dumps(record) + "\n")
+            rows.append(Result(job.index, job.command, 0, 1.0, str(log), None))
+        return rows
+
+    with (
+        TemporaryDirectory() as tmp,
+        patch("ci_parallel_benchmark.run_batch", side_effect=fake_batch),
+    ):
+        root = Path(tmp)
+        script = Path(command[-1]).name
+        _, manifest = grouped_run(command, script, 1, False, root / "native", {})
+        baseline = {script: manifest}
+        _, parallel = grouped_run(command, script, 4, True, root / "split", baseline)
+        assert manifest == parallel
+        assert observed == [(1, ["all"]), (4, ["heavy", "remaining"])]
+        bad = True
+        for name, reference in (("missing", {}), ("budget", baseline)):
+            try:
+                grouped_run(command, script, 4, True, root / name, reference)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid grouped arm accepted")
+
+
 if __name__ == "__main__":
+    check_grouped_run()
     check_resource_sampling()
     check_benchmark()
     check_failed_arm_does_not_abort_comparison()

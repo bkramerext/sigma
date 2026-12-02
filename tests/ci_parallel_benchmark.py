@@ -183,6 +183,8 @@ def grouped_run(
         manifests = [marker(row, "SIGMA_SERIAL_CASES ") for row in rows]
         native = reference["native"]
         if script == GROUPED_ARCHITECTURE:
+            if not isinstance(inventory, dict):
+                raise ValueError("invalid architecture inventory")
             verify_architecture(inventory, native, manifests)
         else:
             verify_session_partition(native, *manifests)
@@ -190,6 +192,8 @@ def grouped_run(
     rows = run_batch([Job(1, (*command, "--ci-group", "all"))], 1, output)
     native = marker(rows[0], "SIGMA_SERIAL_CASES ")
     if script == GROUPED_ARCHITECTURE:
+        if not isinstance(inventory, dict):
+            raise ValueError("invalid architecture inventory")
         expected = [case for cases in inventory.values() for case in cases]
         if native["group"] != "all" or native["ids"] != expected or native["ran"] != len(expected):
             raise ValueError("native architecture coverage mismatch")
@@ -215,7 +219,10 @@ def grouped_normal(
     start = 0
     for index, job in enumerate(normal):
         script = Path(job.command[-1]).name
-        if script not in GROUPED_SESSIONS:
+        if (
+            job.command != ("uv", "run", "--locked", "--no-sync", "python", f"tests/{script}")
+            or script not in GROUPED_SESSIONS
+        ):
             continue
         if start < index:
             if any(row.code for row in results):
@@ -286,8 +293,7 @@ def run_arm(
     started = time.monotonic()
     cpu_start = resource.getrusage(resource.RUSAGE_CHILDREN)
     normal = normal_plan(shard)
-    grouped = grouped_baseline is not None
-    if grouped:
+    if grouped_baseline is not None:
         results, skipped, group_manifests = grouped_normal(
             normal, workers, split, output, grouped_baseline
         )
@@ -303,8 +309,9 @@ def run_arm(
         error = None
         rows: list[Result] = []
         jobs: list[Job] = []
-        if grouped and step.body == (
-            "uv run --locked --no-sync python tests/" + GROUPED_ARCHITECTURE
+        if (
+            grouped_baseline is not None
+            and step.body == "uv run --locked --no-sync python tests/" + GROUPED_ARCHITECTURE
         ):
             try:
                 rows, manifest = grouped_run(
@@ -462,8 +469,13 @@ def main() -> int:
             with ProcessTreeSampler() as memory:
                 if args.shard in ("6", "7"):
                     report = run_arm(
-                        args.shard, steps, workers, split, directory,
-                        dict(case_seconds), grouped_baseline,
+                        args.shard,
+                        steps,
+                        workers,
+                        split,
+                        directory,
+                        dict(case_seconds),
+                        grouped_baseline,
                     )
                 else:
                     report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
@@ -476,7 +488,10 @@ def main() -> int:
             value = signature(report)
             if reference is None and not split:
                 reference = value
-                grouped_baseline.update(report.get("group_manifests", {}))
+                manifests = report.get("group_manifests", {})
+                if not isinstance(manifests, dict):
+                    raise ValueError("invalid grouped baseline report")
+                grouped_baseline.update(manifests)
             if reference is None or reference != value:
                 print(f"Serial/parallel equivalence failed: {directory}", flush=True)
                 failed.setdefault(label, []).append(repeat)
@@ -487,7 +502,7 @@ def main() -> int:
             if repeat == 0 and not split:
                 for unit in json.loads(json.dumps(report))["mandatory"]:
                     if unit["manifest"] is not None:
-                        case_seconds.update(unit["manifest"]["case_seconds"])
+                        case_seconds.update(unit["manifest"].get("case_seconds", {}))
     summary = {}
     for workers, split in arms:
         name = f"{workers}-{'split' if split else 'serial'}"

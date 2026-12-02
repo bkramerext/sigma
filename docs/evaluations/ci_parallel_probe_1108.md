@@ -348,3 +348,12 @@ partitions into the timed comparison; native-all controls, exact module
 and direct-call inventories, outcome IDs and aggregate session fault caps
 must match before eligible. Original required commands remain unchanged.
 No additional browser pilot rerun until browser implementation changes.
+
+Part8 Round6 artifact 15653968735 first serial arm spent 237.128s
+in adaptive scheduling versus 111.490s in first 4-worker arm. Fresh,
+productive, scientific-exhaustion and all-exhausted historical cases
+took 57.810/49.888/40.294/20.843s serial; corresponding concurrent case
+durations 94.209/89.336/72.584/35.983s. Sampled total process-tree RSS
+351739904 bytes serial versus 889212928 bytes four workers. CPU
+contention, not demonstrated memory pressure, is a remaining candidate
+for cross-shard redistribution. No cross-shard speedup claimed.
