@@ -11,9 +11,12 @@ import hashlib
 import json
 import math
 import re
+from collections import OrderedDict
 from collections.abc import Callable
+from copy import deepcopy
 from importlib import import_module
 from importlib.util import find_spec
+from threading import Lock
 from typing import Any
 
 from sigma import session_observability as obs
@@ -32,6 +35,16 @@ TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_input_tokens", "reasoni
 MAX_FINGERPRINTS = 100_000
 MAX_ANALYZED_WIRE_BYTES = 16_000_000
 MAX_EXPORT_BYTES = 2_000_000
+
+# Cache only bounded derived measurements of verified plain wires, never raw
+# request bodies, receipt authority, or session-relative attribution.
+_MAX_WIRE_CACHE_ENTRIES = 256
+_MAX_CACHED_UNITS = 512
+_wire_cache_lock = Lock()
+_unit_cache: OrderedDict[tuple[str, int], tuple[tuple[str, str, int], ...]] = OrderedDict()
+_measurement_cache: OrderedDict[tuple[str, int, OptimizationConfig, str], dict[str, Any]] = (
+    OrderedDict()
+)
 
 _CONTEXT_CATEGORIES = {
     "objective": "objective_and_strategy",
@@ -494,6 +507,75 @@ def _units(body: dict[str, Any], expected_bytes: Any) -> list[tuple[str, str, in
         return None
 
 
+
+def _plain_role_wire(body: dict[str, Any]) -> bool:
+    """Exclude optional codecs whose availability can change between projections."""
+    value = body.get("input")
+    if isinstance(value, list):
+        if len(value) != 1 or not isinstance(value[0], dict) or value[0].get("role") != "user":
+            return False
+        value = value[0].get("content")
+    return isinstance(value, str) and value.startswith("{")
+
+
+def _units_for_verified_wire(
+    body: dict[str, Any], size: int, digest: str
+) -> list[tuple[str, str, int]] | None:
+    # Caller has freshly checked exact full wire digest, size and receipt.
+    # Each projection still recomputes history/reuse for its own role/strategy.
+    if not _plain_role_wire(body):
+        return _units(body, size)
+    key = (digest, size)
+    with _wire_cache_lock:
+        cached = _unit_cache.get(key)
+        if cached is not None:
+            _unit_cache.move_to_end(key)
+            return list(cached)
+    units = _units(body, size)
+    if units is not None and len(units) <= _MAX_CACHED_UNITS:
+        with _wire_cache_lock:
+            _unit_cache[key] = tuple(units)
+            _unit_cache.move_to_end(key)
+            while len(_unit_cache) > _MAX_WIRE_CACHE_ENTRIES:
+                _unit_cache.popitem(last=False)
+    return units
+
+
+def _measurement_for_verified_wire(
+    config: OptimizationConfig, audit: dict[str, Any]
+) -> dict[str, Any] | None:
+    # The caller freshly checked the actual full wire. Bind all other inputs
+    # used by verified_measurement, including the exact reservation and stage
+    # metadata; changed or corrupt metadata must never hit a previous result.
+    if not _plain_role_wire(audit["request_body"]):
+        return optimization_diagnostics.verified_measurement(config, audit)
+    try:
+        metadata = _json([audit.get("reserved_request_sha256"), audit.get("context_optimization")])
+        if len(metadata) > 16_384:
+            return optimization_diagnostics.verified_measurement(config, audit)
+        key = (
+            audit["request_body_sha256"],
+            audit["request_body_bytes"],
+            config,
+            hashlib.sha256(metadata.encode("utf-8")).hexdigest(),
+        )
+    except (KeyError, TypeError, ValueError, RecursionError, UnicodeError):
+        return optimization_diagnostics.verified_measurement(config, audit)
+    with _wire_cache_lock:
+        cached = _measurement_cache.get(key)
+        if cached is not None:
+            _measurement_cache.move_to_end(key)
+            return deepcopy(cached)
+    result = optimization_diagnostics.verified_measurement(config, audit)
+    if result is not None:
+        with _wire_cache_lock:
+            _measurement_cache[key] = deepcopy(result)
+            _measurement_cache.move_to_end(key)
+            while len(_measurement_cache) > _MAX_WIRE_CACHE_ENTRIES:
+                _measurement_cache.popitem(last=False)
+    return result
+
+
 def _allocate(total: int, weights: dict[str, int]) -> dict[str, int]:
     """Largest remainder apportionment; exactly reconciles to reported input."""
     denominator = sum(weights.values())
@@ -730,12 +812,14 @@ def project(
             size = expanded.get("request_body_bytes")
             if type(size) is int and 0 < size <= MAX_ANALYZED_WIRE_BYTES - analyzed_wire_bytes:
                 analyzed_wire_bytes += size
-                verified_wire = (
-                    hashlib.sha256(_json(expanded["request_body"]).encode("utf-8")).hexdigest()
-                    == digest
-                    and _wire_bytes(expanded["request_body"]) == size
+                wire = _json(expanded["request_body"]).encode("utf-8")
+                actual_digest = hashlib.sha256(wire).hexdigest()
+                verified_wire = actual_digest == digest and len(wire) == size
+                units = (
+                    _units_for_verified_wire(expanded["request_body"], size, actual_digest)
+                    if verified_wire
+                    else _units(expanded["request_body"], size)
                 )
-                units = _units(expanded["request_body"], size)
                 if units is not None and not simulated:
                     entry["passage_development"] = passage_development(
                         record, row, expanded["request_body"]
@@ -751,9 +835,7 @@ def project(
             and expanded is not None
         ):
             credited_optimization_ids.add(identifier)
-            measurement = optimization_diagnostics.verified_measurement(
-                optimization_config, expanded
-            )
+            measurement = _measurement_for_verified_wire(optimization_config, expanded)
             if measurement is not None:
                 entry["context_optimization"] = measurement
         if role == "skeptic" and row.get("status") == "completed":
