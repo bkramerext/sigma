@@ -595,7 +595,12 @@ def read_passive(
     return passive
 
 
-def _saved_evidence(raw: bytes, *, project_rates: dict[str, Any] | None = None) -> dict[str, Any]:
+def _saved_evidence(
+    raw: bytes,
+    *,
+    project_rates: dict[str, Any] | None = None,
+    identity_state: bytes | None = None,
+) -> dict[str, Any]:
     """Index existing durable fields without copying or manufacturing provider history."""
     record = json.loads(raw)
     steps = record.get("steps")
@@ -627,7 +632,10 @@ def _saved_evidence(raw: bytes, *, project_rates: dict[str, Any] | None = None) 
     else:
         economics = _clean_economics(
             research_metrics.from_saved_record(
-                record, expand_audit=_expand_role_input_audit, estimate_cost=_estimate_cost
+                record,
+                expand_audit=_expand_role_input_audit,
+                estimate_cost=_estimate_cost,
+                identity_state=identity_state,
             )
         )
         if project_rates is not None:
@@ -760,7 +768,9 @@ def capture(source: Path, members: dict[str, bytes], *, budget: int) -> dict[str
                 "availability": availability,
                 "coverage": "best_effort_not_complete",
                 "saved_evidence": _saved_evidence(
-                    members[f"research-sessions/{session_id}.json"], project_rates=project_rates
+                    members[f"research-sessions/{session_id}.json"],
+                    project_rates=project_rates,
+                    identity_state=members.get("research-sessions/obligation-ids.json"),
                 ),
                 "events": events,
             }

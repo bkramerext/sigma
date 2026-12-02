@@ -9,6 +9,7 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -486,15 +487,17 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                         **sessions.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 2,
                     })
                     entered = asyncio.Event()
-                    release = asyncio.Event()
+                    release = Event()
+                    loop = asyncio.get_running_loop()
                     observed = []
-                    real_prepare = sessions._prepare_v3_candidate
+                    real_prepare = wire_context.prepare_input
 
-                    async def held(*args, **kwargs):
-                        result = await real_prepare(*args, **kwargs)
-                        entered.set()
-                        await release.wait()
-                        return result
+                    def held(*args, **kwargs):
+                        if kwargs["measure"]:
+                            loop.call_soon_threadsafe(entered.set)
+                            if not release.wait(10):
+                                raise AssertionError("Held preparation was not released")
+                        return real_prepare(*args, **kwargs)
 
                     def handler(request):
                         observed.append(request)
@@ -505,7 +508,7 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
 
                     with (
                         synthetic_transport(credential, config, handler),
-                        patch.object(sessions, "_prepare_v3_candidate", side_effect=held),
+                        patch.object(wire_context, "prepare_input", side_effect=held),
                         patch.object(wire_context, "counter_for_model", return_value=TokenCounter("test", len)),
                         patch("sigma.context_optimization.headroom_codec.encode", side_effect=ValueError),
                     ):
@@ -533,6 +536,110 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(observed, [])
                     self.assertEqual(finished["calls_used"], 0)
                     self.assertEqual(finished["tokens_reserved"], 0)
+
+    async def test_deadline_crossing_during_audit_prevents_reservation_and_dispatch(self):
+        from provider_replay import synthetic_transport
+        from research_sessions import setup
+
+        with TemporaryDirectory(prefix="sigma-compression-final-fence-") as directory:
+            root = Path(directory)
+            for name in ("state", "projects", "auth"):
+                (root / name).mkdir()
+            env = {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            }
+            with patch.dict("os.environ", env):
+                for legacy in (False, True):
+                    with self.subTest(legacy=legacy):
+                        path = root / "projects" / f"legacy-{legacy}.sigma"
+                        view, strategy, credential, config = await setup(path)
+                        sessions.save_limits(
+                            str(path),
+                            {
+                                **sessions.DEFAULT_LIMITS,
+                                "research_rounds": 1,
+                                "model_calls": 2,
+                                "maximum_input_tokens_per_session": 200_000,
+                                "maximum_estimated_cost_usd": 10.0,
+                            },
+                        )
+                        current = datetime.now(UTC)
+                        deadline = current + timedelta(minutes=60)
+                        audited = []
+                        dispatched = []
+                        real_audit = sessions._role_input_audit
+
+                        class AdmissionClock(datetime):
+                            @classmethod
+                            def now(cls, tz=None):
+                                if tz is None:
+                                    return current.replace(tzinfo=None)
+                                return current.astimezone(tz)
+
+                        def cross_deadline(*args, **kwargs):
+                            nonlocal current
+                            audit = real_audit(*args, **kwargs)
+                            audited.append(current)
+                            current = deadline + timedelta(seconds=1)
+                            return audit
+
+                        async def defer_worker(*_args):
+                            return None
+
+                        def handler(request):
+                            dispatched.append(request)
+                            raise AssertionError("Provider dispatch after deadline")
+
+                        with synthetic_transport(credential, config, handler):
+                            with patch.object(sessions, "_worker", side_effect=defer_worker):
+                                started = await sessions.start_session(
+                                    str(path),
+                                    strategy.id,
+                                    str(uuid4()),
+                                    view.project.id,
+                                    credential["identity"],
+                                )
+                            record = sessions._read(str(path), started["id"])
+                            self.assertIsInstance(record["hard_budget_ledger"], dict)
+                            record["deadline_at"] = deadline.isoformat()
+                            record["configured_duration_limit_minutes"] = 60
+                            record["duration_limit_minutes"] = 60
+                            if legacy:
+                                record.pop("strategy_runs")
+                            sessions._save(str(path), record)
+                            with (
+                                patch.object(sessions, "datetime", AdmissionClock),
+                                patch.object(
+                                    sessions, "_role_input_audit", side_effect=cross_deadline
+                                ),
+                                patch.object(
+                                    sessions,
+                                    "reserve_before_dispatch",
+                                    wraps=sessions.reserve_before_dispatch,
+                                ) as reserve,
+                                patch.object(
+                                    wire_context,
+                                    "counter_for_model",
+                                    return_value=TokenCounter("test", len),
+                                ),
+                                patch(
+                                    "sigma.context_optimization.headroom_codec.encode",
+                                    side_effect=ValueError,
+                                ),
+                            ):
+                                await sessions._worker(started["id"], str(path))
+                                reserve.assert_not_called()
+                        finished = sessions._read(str(path), started["id"])
+                        self.assertTrue(audited)
+                        self.assertLess(audited[0], deadline)
+                        self.assertEqual(dispatched, [])
+                        self.assertEqual(finished["calls_used"], 0)
+                        self.assertEqual(finished["tokens_reserved"], 0)
+                        self.assertEqual(finished["steps"], [])
 
 
 if __name__ == "__main__":

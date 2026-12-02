@@ -951,6 +951,7 @@ def from_saved_record(
     *,
     expand_audit: Callable[[dict[str, Any]], None],
     estimate_cost: Callable[[str, dict[str, int | None]], float | None],
+    identity_state: bytes | None = None,
 ) -> dict[str, Any]:
     """Recompute the same projection for an explicitly private diagnostic export."""
     diagnostic_steps = []
@@ -991,7 +992,7 @@ def from_saved_record(
     )
     outcome = record.get("outcome")
     continuity = outcome.get("continuity_synthesis") if isinstance(outcome, dict) else None
-    return project(
+    economics = project(
         record,
         rows,
         expanded_steps,
@@ -1001,6 +1002,13 @@ def from_saved_record(
         expansion_skips=expansion_skips,
         continuity=continuity if isinstance(continuity, dict) else None,
     )
+
+    from sigma import research_advancement
+
+    economics["advancement_checkpoint"] = research_advancement.checkpoint(
+        record, economics, expanded_steps=expanded_steps, identity_state=identity_state
+    )
+    return economics
 
 
 def reservation_estimates(record: dict[str, Any]) -> dict[str, Any]:

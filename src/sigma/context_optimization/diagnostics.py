@@ -236,8 +236,8 @@ def _v3_measurement(
         return result
     previous_bytes = baseline_size
     previous_tokens = meta.get("baseline_tokens")
-    valid_tokens = type(previous_tokens) is int and previous_tokens >= 0
-    token_start = previous_tokens if valid_tokens and type(previous_tokens) is int else 0
+    token_start = previous_tokens if type(previous_tokens) is int and previous_tokens >= 0 else None
+    valid_tokens = token_start is not None
     stages = []
     for (name, wire), row in zip(wires, claimed, strict=True):
         after_bytes = len(wire.encode("utf-8"))
@@ -250,6 +250,7 @@ def _v3_measurement(
         ):
             return result
         after_tokens = row.get("after_tokens")
+        stage_saved_tokens: int | None = None
         if (
             not valid_tokens
             or type(previous_tokens) is not int
@@ -258,13 +259,13 @@ def _v3_measurement(
             or not 0 <= after_tokens < previous_tokens
         ):
             valid_tokens = False
+        else:
+            stage_saved_tokens = previous_tokens - after_tokens
         stages.append(
             {
                 "name": name,
                 "saved_bytes": previous_bytes - after_bytes,
-                "saved_tokens": previous_tokens - after_tokens
-                if valid_tokens and type(previous_tokens) is int and type(after_tokens) is int
-                else None,
+                "saved_tokens": stage_saved_tokens,
             }
         )
         previous_bytes = after_bytes
@@ -274,6 +275,7 @@ def _v3_measurement(
     result.update(stages=stages, stage_statuses=dict(statuses), stage_accounting_verified=True)
     if (
         valid_tokens
+        and token_start is not None
         and type(previous_tokens) is int
         and meta.get("tokenizer") == PROXY_IDENTITY
         and meta.get("final_tokens") == previous_tokens
@@ -375,7 +377,6 @@ def summarize(
                 ),
             }
         ),
-
         "token_measured_attempts": len(token_rows),
         "estimated_baseline_context_tokens": token_baseline if token_rows else None,
         "estimated_final_context_tokens": token_final if token_rows else None,

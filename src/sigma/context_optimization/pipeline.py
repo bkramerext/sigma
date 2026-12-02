@@ -10,7 +10,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 
 from sigma.context_optimization import compact_json, headroom_codec, structural
 
@@ -91,7 +91,7 @@ def prepare(original: str, count: Callable[[str], int] | None, *, measure: bool)
     baseline: int | None = None
     current: int | None = None
     stages: list[dict[str, Any]] = []
-    statuses: dict[str, str] = dict.fromkeys(("structural", "headroom", "json"), "not_attempted")
+    statuses = dict.fromkeys(("structural", "headroom", "json"), "not_attempted")
 
     def measure_tokens(value: str) -> int:
         if count is None:
@@ -101,7 +101,7 @@ def prepare(original: str, count: Callable[[str], int] | None, *, measure: bool)
             raise ValueError("Invalid token count")
         return result
 
-    def accept(name: str, candidate: str) -> None:
+    def accept(name: Literal["structural", "headroom", "json"], candidate: str) -> None:
         nonlocal text, current
         if candidate == text:
             statuses[name] = "unchanged"
