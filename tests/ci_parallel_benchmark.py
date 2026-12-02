@@ -478,7 +478,9 @@ def main() -> int:
                         grouped_baseline,
                     )
                 else:
-                    report = run_arm(args.shard, steps, workers, split, directory, dict(case_seconds))
+                    report = run_arm(
+                        args.shard, steps, workers, split, directory, dict(case_seconds)
+                    )
             report.update(memory.report())
             (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             if not successful(report):

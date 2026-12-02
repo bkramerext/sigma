@@ -51,7 +51,7 @@ def _flatten(group: unittest.TestSuite) -> list[unittest.TestCase]:
         elif isinstance(item, unittest.TestCase):
             cases.append(item)
         else:
-            raise ValueError("Unsupported test node")
+            raise TypeError("Unsupported test node")
     return cases
 
 

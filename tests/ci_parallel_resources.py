@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
+from typing import Self
 
 
 def tree_rss_bytes(proc: Path, root_pid: int, page_size: int) -> int | None:
@@ -76,7 +77,7 @@ class ProcessTreeSampler:
         while not self._done.wait(self.interval_seconds):
             self._sample()
 
-    def __enter__(self) -> ProcessTreeSampler:
+    def __enter__(self) -> Self:
         self._sample()
         self._thread = threading.Thread(target=self._poll, daemon=True)
         self._thread.start()
