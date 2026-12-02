@@ -5269,8 +5269,12 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     : paperProgress?.status === 'failed' ? paperProgress.failure_reason ?? '' : '';
   // A durable published paper supersedes the failed authoring receipt. Errors
   // for that run cannot remain in the project-wide contextual notice.
-  const ownedGenerationFailure = generationFailure?.path === path &&
-    !paperRuns.some(run => run.run_id === generationFailure.runId && !!run.paper_id)
+  const errorRunPublished = generationFailure !== null && generationFailure.path === path &&
+    paperRuns.some(run => run.run_id === generationFailure.runId && !!run.paper_id);
+  useEffect(() => {
+    if (errorRunPublished) setGenerationFailure(null);
+  }, [errorRunPublished]);
+  const ownedGenerationFailure = generationFailure?.path === path && !errorRunPublished
     ? generationFailure : null;
   const rawPaperNotice = paperUserMessage(ownedGenerationFailure?.message || error || paperProgressFailure);
   const informationalPause = /browser disconnect|connection interrupted|connection (was )?lost|browser (was )?closed|work can be continued after reopening|unfinished section needs explicit recovery authorization/i.test(rawPaperNotice);

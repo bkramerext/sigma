@@ -1903,7 +1903,10 @@ with sync_playwright() as playwright:
     # A fresh-start preflight error has no durable paper run to supply its
     # failure_reason. A successful reconciliation must not erase the error.
     paper_fixture.update(checkpoint=False, stopped=False, reset_ready=False)
-    page.reload()
+    with page.expect_response(
+        lambda response: "/api/projects/papers/preflight?" in response.url and response.ok
+    ):
+        page.reload()
     new_paper = page.get_by_role("button", name="New paper", exact=True)
     expect(new_paper).to_be_enabled(timeout=10000)
     start_error = "Current Source Material identity cannot be verified."
@@ -1915,7 +1918,7 @@ with sync_playwright() as playwright:
         times=1,
     )
     with page.expect_response(
-        lambda response: "/api/projects/proposals/config?" in response.url and response.ok
+        lambda response: "/api/projects/papers/preflight?" in response.url and response.ok
     ):
         page.get_by_role("button", name="Start Paper", exact=True).click()
     notice = page.get_by_role("alert", name="Paper generation feedback")
