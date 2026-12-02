@@ -7,15 +7,19 @@ import hashlib
 import json
 import zlib
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
+from sigma import project_evidence, research_sessions, research_supplied_evidence
 from sigma import research_source_projection as projection
 from sigma import research_source_quality as quality
 from sigma import research_source_versions as versions
 from sigma.project_bundle import _decode, portable_bundle
 from sigma.project_copy import _canonical, rebase_copy
-from sigma.projects import ProjectError
+from sigma.projects import ProjectError, initialize_project, inspect_project
 
 
 def _sha(value: str) -> str:
@@ -448,9 +452,96 @@ def test_frozen_uploaded_source_copy() -> None:
         assert hashlib.sha256(_canonical(record[field])).hexdigest() == record["snapshot_sha256"]
 
 
+def test_source_history_storage_refusal() -> None:
+    """A larger registry must never overwrite the previous durable generation."""
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "source.sigma"
+        initialize_project(path, "Source storage limit", "Check the mathematical premise.")
+        project_id = inspect_project(path).project.id
+        session_id = str(uuid4())
+        url = "https://example.org/limit.txt"
+        raw = b"Original mathematical premise. Preserve the complete historical evidence."
+        project_evidence.add_link(str(path), url)
+        entry = project_evidence.evidence_context(str(path), limit=6000)[0]
+        descriptor = research_supplied_evidence.source_descriptor(str(path), entry)
+        key = versions.descriptor_key(descriptor)
+        with patch.object(
+            research_supplied_evidence, "_fetch_url", return_value=(raw, "text/plain", url)
+        ) as fetch:
+            row = research_supplied_evidence.compile_entry(
+                str(path), {**entry, **descriptor}, session_id, version_key=key
+            )
+            fetch.assert_called_once()
+        assert row["status"] == "retrieved"
+        record = saved_session(session_id, row)
+        record.update(
+            project_id=project_id,
+            project_path=str(path.resolve()),
+            session_number=1,
+            status="paused",
+            simulated=True,
+            uploaded_project_evidence=[row],
+        )
+        record["supplied_evidence_compilation"]["status"] = "completed"
+        versions.initialize(record)
+        research_sessions._verify_active_source_material(str(path), record)
+        research_sessions._save(str(path), record)
+        member = path / "research-sessions" / f"{session_id}.json"
+        durable = member.read_bytes()
+        original = research_sessions._read(str(path), session_id)
+        old_ref = versions.wire_reference(original)
+        old_audit = deepcopy(original["steps"][0]["provider_input_audit"])
+        stem = path / row["snapshot_path"]
+        raw_member = Path(str(stem) + ".bin")
+        receipt_member = Path(str(stem) + ".json")
+        old_receipt = receipt_member.read_bytes()
+        assert raw_member.read_bytes() == raw
+
+        candidate = deepcopy(original)
+        # Two distinct selection transitions, not duplicated no-op resumes.
+        versions.activate(candidate, [], [], {"kind": "explicit_resume"})
+        versions.activate(candidate, [row], [row], {"kind": "explicit_resume"})
+        assert versions.wire_reference(candidate) != old_ref
+        assert candidate[versions.FIELD]["generations"][:1] == original[versions.FIELD][
+            "generations"
+        ]
+        candidate_size = len(
+            (json.dumps(candidate, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        )
+        assert candidate_size > len(durable)
+        total = sum(
+            file.stat().st_size
+            for file in member.parent.glob("*.json")
+            if file.is_file() and not file.is_symlink()
+        )
+        # Reduce limits only in this temporary project; production limits and
+        # old saved receipt are unchanged. Exercise both native guards.
+        for limit_name, limit in (("MAX_RECORD", len(durable)), ("MAX_TOTAL", total)):
+            with patch.object(research_sessions, limit_name, limit):
+                try:
+                    research_sessions._save(str(path), deepcopy(candidate))
+                except ProjectError as exc:
+                    assert "storage limit reached" in str(exc)
+                else:
+                    raise AssertionError(f"Registry growth bypassed {limit_name}")
+            assert member.read_bytes() == durable
+            restarted = research_sessions._read(str(path), session_id)
+            assert restarted == original
+            assert versions.wire_reference(restarted) == old_ref
+            assert restarted["steps"][0]["provider_input_audit"] == old_audit
+            context = projection._exact_context(restarted["steps"][0])
+            assert context is not None
+            assert versions.as_of_rows(restarted, context) == [row]
+            assert raw_member.read_bytes() == raw
+            assert receipt_member.read_bytes() == old_receipt
+            research_sessions._verify_active_source_material(str(path), restarted)
+        print("PASS source history growth refusal preserves durable receipt, audit and raw bytes")
+
+
 if __name__ == "__main__":
     test_source_quality_view()
     test_versioned_source_permissions()
     test_versioned_archive_receipt()
     test_redirect_alias_retirement()
     test_frozen_uploaded_source_copy()
+    test_source_history_storage_refusal()
