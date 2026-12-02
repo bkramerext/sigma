@@ -25,7 +25,6 @@ type ResearchConfig = {
   ai_model: string;
   reasoning_effort: string;
   show_advanced_outcome_details: boolean;
-  context_optimization?: { compression: boolean };
 };
 type EthosConfig = { markdown: string; is_override: boolean; version: string; sha256: string };
 type Preference = { allow_unattended_background_execution: boolean; expand_one_project_section_at_a_time: boolean; progress_email: boolean };
@@ -287,7 +286,6 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
           limits: config.limits, default_turn_limit: config.default_turn_limit,
           ai_model: config.ai_model, reasoning_effort: config.reasoning_effort,
           show_advanced_outcome_details: config.show_advanced_outcome_details,
-          context_optimization: config.context_optimization,
         }) as ResearchConfig;
         setConfig(next);
         savedConfigSnapshot.current = JSON.stringify(next);
@@ -455,14 +453,6 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
           </div>
           {modelsUnavailable && <p className="settings-hint">Model choices are unavailable; your saved settings remain unchanged.</p>}
           <p className="settings-hint">Model and Thinking belong to your account, even in a shared project. Other collaborators cannot change your choices. Existing work keeps its recorded model.</p>
-          <div style={{ marginTop: 16 }}>
-            <label className="project-preference-checkbox">
-              <input type="checkbox" checked={config.context_optimization?.compression ?? false}
-                onChange={e => setResearch({ context_optimization: { compression: e.target.checked } })}/>
-              Context compression
-            </label>
-            <p className="settings-hint">Reduce research context input tokens in new sessions using lossless compression. Existing sessions retain their configuration.</p>
-          </div>
         </fieldset>}
         {config && tab === 'limits' && <fieldset disabled={busy} className="sigma-global-limits">
           <div className="sigma-global-limit-row">
