@@ -333,6 +333,9 @@ def checkpoint(
                         "signature": research_continuity._signature(row),
                         "withdrawals": row.get("retracted_by_artifact_ids"),
                         "relations": row.get("finding_relations"),
+                        "coordinator_negative_result": (
+                            row.get("coordinator_decision") == "stop_decisive_counterexample"
+                        ),
                     }
                 ),
                 "kind": kinds[row["id"]],

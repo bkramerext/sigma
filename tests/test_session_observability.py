@@ -2092,9 +2092,10 @@ async def _production_measurement_fixture(path: Any, *, passage: bool) -> None:
     delta = research_advancement.compare(*projections)
     assert delta["new_findings"] == (1 if passage else 0)
     assert delta["independent_advancement"] is None
-    assert imported_checkpoint["reviewed_output_sha256"] == imported_observation[
-        "reviewed_output_sha256"
-    ]
+    assert (
+        imported_checkpoint["reviewed_output_sha256"]
+        == imported_observation["reviewed_output_sha256"]
+    )
     reviewed_delta = research_advancement.compare(
         projections[0], imported_checkpoint, independent_observation=imported_observation
     )
@@ -2298,7 +2299,9 @@ def _test_advancement_checkpoints() -> None:
     assert result_with_revision["negative_results_reported"] == 1
     assert result_with_revision["revised_negative_results_reported"] == 1
     assert result_with_revision["revised_findings_newly_reporting_negative_result"] == 1
-    assert result_with_revision["independent_advancement"]["supported_material_new_id_negatives"] == 1
+    assert (
+        result_with_revision["independent_advancement"]["supported_material_new_id_negatives"] == 1
+    )
     assert (
         result_with_revision["independent_advancement"]["supported_material_revised_id_negatives"]
         == 1
