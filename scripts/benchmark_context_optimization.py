@@ -90,6 +90,7 @@ def benchmark(path: Path, tokenizer: TokenCounter | None = None) -> dict[str, An
                         "elapsed_seconds": candidate.elapsed_seconds,
                     }
                 )
+
     # Rank realized savings only on the intersection of requests whose
     # entire stage chain is measured in every arm. Keep arm-local coverage
     # visible separately; do not mistake a failed candidate measurement for

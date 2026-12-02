@@ -726,6 +726,217 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                 for legacy in (False, True):
                     await exercise(legacy)
 
+    async def test_native_compressed_pair_preserves_guidance_retry_and_reservation(self):
+        import httpx
+        from provider_replay import synthetic_transport
+        from research_sessions import investigation, provider_response, setup, skeptic, wait_for
+
+        with TemporaryDirectory(prefix="sigma-compression-positive-") as directory:
+            root = Path(directory)
+            for name in ("state", "projects", "auth"):
+                (root / name).mkdir()
+            env = {
+                "SIGMA_STATE_DIR": str(root / "state"),
+                "SIGMA_PROJECTS_ROOT": str(root / "projects"),
+                "SIGMA_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_AUTH_ENABLED": "false",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
+            }
+            with patch.dict("os.environ", env):
+                path = root / "projects" / "positive.sigma"
+                view, strategy, credential, config = await setup(path)
+                sessions.save_limits(
+                    str(path),
+                    {
+                        **sessions.DEFAULT_LIMITS,
+                        "research_rounds": 1,
+                        "model_calls": 4,
+                        "maximum_input_tokens_per_session": 600_000,
+                        "maximum_estimated_cost_usd": 10.0,
+                    },
+                )
+                ready = asyncio.Event()
+                requests = []
+                guidance_ids = []
+                # Two genuinely submitted interventions have distinct identities
+                # but identical long text, guaranteeing a lossless string-intern
+                # opportunity without modifying the canonical context builder.
+                guidance_text = (
+                    "Check the recurrence boundary case against the stated assumptions. " * 24
+                ).strip()
+
+                async def handler(request):
+                    await ready.wait()
+                    raw = bytes(request.content)
+                    body = json.loads(raw)
+                    role = body["text"]["format"]["name"].removeprefix("research_")
+                    wire = body["input"]
+                    context = wire_context.decode_context(wire)
+                    saved = sessions._read(str(path), started["id"])
+                    running = [step for step in saved["steps"] if step["status"] == "running"]
+                    self.assertEqual(len(running), 1)
+                    step = running[0]
+                    self.assertEqual(step["role"], role)
+                    self.assertEqual(step["strategy_id"], strategy.id)
+                    self.assertEqual(step["cycle"], 1)
+                    audit = step["provider_input_audit"]
+                    digest = hashlib.sha256(raw).hexdigest()
+                    self.assertEqual(audit["request_body_sha256"], digest)
+                    self.assertEqual(audit["reserved_request_sha256"], digest)
+                    self.assertEqual(audit["request_body_bytes"], len(raw))
+                    self.assertEqual(sessions._prepared_role_payload_from_audit(audit), body)
+                    self.assertEqual(sessions._serialized_role_request(body), raw)
+                    reservations = [
+                        row
+                        for row in saved["hard_budget_ledger"]["calls"]
+                        if row["call_id"] == step["id"]
+                    ]
+                    self.assertEqual(len(reservations), 1)
+                    reservation = reservations[0]
+                    self.assertEqual(reservation["status"], "reserved")
+                    self.assertEqual(reservation["request_body_sha256"], digest)
+                    self.assertEqual(reservation["request_body_bytes"], len(raw))
+                    requests.append((step["id"], role, raw))
+                    if len(requests) == 1:
+                        self.assertEqual(role, "investigator")
+                        self.assertFalse(context["human_guidance"])
+                        self.assertFalse(context.get("retry_after_clipped_response"))
+                        # Queue real guidance while the first attempt is in
+                        # flight; it must be delivered at the next eligible
+                        # Investigator and Skeptic admission boundaries.
+                        for kind in ("priority", "evidence"):
+                            result = await sessions.submit_intervention(
+                                str(path),
+                                started["id"],
+                                kind,
+                                guidance_text,
+                                [strategy.id],
+                                ["investigator", "skeptic"],
+                            )
+                            guidance_ids.append(result["interventions"][-1]["id"])
+                        return httpx.Response(
+                            200,
+                            json={
+                                "status": "incomplete",
+                                "incomplete_details": {"reason": "max_output_tokens"},
+                                "usage": {"input_tokens": 120, "output_tokens": 4000},
+                                "output": [
+                                    {
+                                        "type": "message",
+                                        "content": [
+                                            {
+                                                "type": "output_text",
+                                                "text": '{"claim": "partial untrusted statement',
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                    self.assertLessEqual(len(requests), 3)
+                    self.assertEqual(role, "investigator" if len(requests) == 2 else "skeptic")
+                    self.assertEqual(
+                        bool(context.get("retry_after_clipped_response")), len(requests) == 2
+                    )
+                    self.assertTrue(pipeline.is_encoded(wire))
+                    measurement = audit["context_optimization"]
+                    self.assertEqual(measurement["status"], "applied")
+                    self.assertEqual(measurement["stage_statuses"]["structural"], "applied")
+                    self.assertGreater(measurement["saved_tokens"], 0)
+                    self.assertLess(
+                        measurement["final_request_bytes"], measurement["baseline_request_bytes"]
+                    )
+                    self.assertEqual(
+                        [row["intervention_id"] for row in context["human_guidance"]], guidance_ids
+                    )
+                    self.assertEqual(
+                        [row["text"] for row in context["human_guidance"]], [guidance_text] * 2
+                    )
+                    self.assertEqual(step["human_intervention_ids"], guidance_ids)
+                    output = investigation(1) if role == "investigator" else skeptic(1, "stop")
+                    output["human_guidance_reviews"] = [
+                        {
+                            "intervention_id": identifier,
+                            "uptake": "applied",
+                            "rationale": "The supplied boundary check informed this local result.",
+                        }
+                        for identifier in guidance_ids
+                    ]
+                    return httpx.Response(200, json=provider_response(output))
+
+                with (
+                    synthetic_transport(credential, config, handler),
+                    # Exercise actual structural encoding and decoding, using
+                    # a deterministic length proxy rather than claiming model
+                    # token savings or requiring an optional downloaded codec.
+                    patch.object(
+                        wire_context, "counter_for_model", return_value=TokenCounter("test", len)
+                    ),
+                    patch(
+                        "sigma.context_optimization.headroom_codec.encode",
+                        side_effect=ValueError,
+                    ),
+                ):
+                    started = await sessions.start_session(
+                        str(path),
+                        strategy.id,
+                        str(uuid4()),
+                        view.project.id,
+                        credential["identity"],
+                    )
+                    ready.set()
+                    await wait_for(path, started["id"])
+                final = sessions._read(str(path), started["id"])
+                self.assertEqual(
+                    final["context_optimization_config"],
+                    OptimizationConfig.for_new_session().snapshot(),
+                )
+                self.assertEqual(final["status"], "ended", final.get("message"))
+                self.assertEqual(final["calls_used"], 3)
+                self.assertEqual(
+                    [role for _, role, _ in requests], ["investigator", "investigator", "skeptic"]
+                )
+                steps = final["steps"]
+                self.assertEqual(
+                    [step["status"] for step in steps], ["incomplete", "completed", "completed"]
+                )
+                self.assertEqual(steps[1]["automatic_retry_of"], steps[0]["id"])
+                self.assertEqual(steps[0]["incomplete_reason"], "max_output_tokens")
+                self.assertEqual(steps[0]["human_intervention_ids"], [])
+                self.assertEqual(len(final["artifacts"]), 1)
+                self.assertEqual(
+                    final["artifacts"][0]["investigator_output"]["claim"], investigation(1)["claim"]
+                )
+                self.assertNotIn("partial untrusted statement", json.dumps(final["artifacts"]))
+                self.assertEqual(final["tokens_reserved"], 0)
+                ledger = final["hard_budget_ledger"]["calls"]
+                self.assertEqual(len(ledger), 3)
+                for step, row, (identifier, role, raw) in zip(steps, ledger, requests, strict=True):
+                    self.assertEqual(step["id"], identifier)
+                    self.assertEqual(step["role"], role)
+                    self.assertEqual(row["call_id"], identifier)
+                    self.assertEqual(row["status"], "settled")
+                    self.assertEqual(step["hard_budget_status"], "settled")
+                    audit = step["provider_input_audit"]
+                    self.assertEqual(audit["request_body_sha256"], hashlib.sha256(raw).hexdigest())
+                    self.assertEqual(audit["reserved_request_sha256"], row["request_body_sha256"])
+                    self.assertEqual(audit["request_body_bytes"], row["request_body_bytes"])
+                    self.assertEqual(
+                        sessions._serialized_role_request(
+                            sessions._prepared_role_payload_from_audit(audit)
+                        ),
+                        raw,
+                    )
+                self.assertEqual([row["id"] for row in final["interventions"]], guidance_ids)
+                for intervention in final["interventions"]:
+                    self.assertEqual(len(intervention["deliveries"]), 2)
+                    for delivery, step in zip(intervention["deliveries"], steps[1:], strict=True):
+                        self.assertEqual(delivery["role"], step["role"])
+                        self.assertEqual(delivery["status"], "acknowledged")
+                        self.assertEqual(len(delivery["attempts"]), 1)
+                        self.assertEqual(delivery["attempts"][0]["step_id"], step["id"])
+                        self.assertEqual(delivery["attempts"][0]["status"], "acknowledged")
+
 
 if __name__ == "__main__":
     unittest.main()
