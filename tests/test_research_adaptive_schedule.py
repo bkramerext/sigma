@@ -750,6 +750,11 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(scenario=scenario):
                 await self._exercise_longitudinal_blocker(scenario)
 
+    async def test_grouped_older_dependencies_reopen_without_request_renewal(self):
+        for scenario in ("grouped_restart", "grouped_omitted"):
+            with self.subTest(scenario=scenario):
+                await self._exercise_longitudinal_blocker(scenario)
+
     async def _exercise_longitudinal_blocker(self, scenario):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "longitudinal-blocker.sigma"
@@ -760,6 +765,11 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 if scenario == "changed"
                 else {"kind": "historical_artifact", "target": "absent-source"}
             )
+            grouped = scenario in {"grouped_restart", "grouped_omitted"}
+            missing_requests = [missing]
+            if grouped:
+                missing_requests.append({"kind": "historical_artifact", "target": "absent-second"})
+            targets = {row["target"] for row in missing_requests}
             blocked = "Check whether the original establishes the boundary"
             equivalent = "Determine whether the original establishes the boundary"
             first_alternative = "Calculate the first local recurrence value"
@@ -768,6 +778,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             calls = []
             source_rows = []
             crash_images = []
+            omit_on_final = False
             original_select = sessions.select_requested_history
             original_save = sessions._save
 
@@ -775,13 +786,16 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 # Exercise the real exact resolver and final wire; the test
                 # fixture represents an authorized source becoming available.
                 return original_select(
-                    requests, [*candidates, *source_rows], unavailable_history=unavailable_history
+                    requests,
+                    [*candidates, *(source_rows[:1] if omit_on_final else source_rows)],
+                    unavailable_history=unavailable_history
                 )
 
             def save_then_interrupt(project_path, record):
                 original_save(project_path, record)
+                nonlocal omit_on_final
                 if (
-                    scenario == "post_park"
+                    scenario in {"post_park", "grouped_restart", "grouped_omitted"}
                     and not crash_images
                     and source_rows
                     and record["status"] in {"running", "queued"}
@@ -789,7 +803,12 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     == "reopened"
                 ):
                     crash_images.append(sessions._read(str(path), record["id"]))
-                    raise asyncio.CancelledError
+                    if scenario == "grouped_omitted":
+                        # Source disappears at the actual authorization boundary
+                        # after preview; do not fabricate a missing wire row.
+                        omit_on_final = True
+                    else:
+                        raise asyncio.CancelledError
 
             async def handler(request):
                 if str(request.url) != "https://api.openai.com/v1/responses":
@@ -817,7 +836,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     for guidance in context.get("human_guidance", [])
                 ]
                 if role == "investigator" and cycle == 1:
-                    output["context_requests"] = [missing]
+                    output["context_requests"] = missing_requests
                     output["next_opportunities"] = [
                         {
                             "mode": "deepen",
@@ -842,12 +861,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 if role == "skeptic":
                     output["prior_opportunity_outcome"] = None
                     if cycle == 1:
-                        retrieval = next(
+                        retrievals = [
                             row
                             for row in context["context_retrieval_results"]
-                            if row["target"] == missing["target"]
+                            if row["target"] in targets
+                        ]
+                        self.assertEqual({row["target"] for row in retrievals}, targets)
+                        self.assertTrue(
+                            all(row["dependency_outcome"] != "delivered" for row in retrievals)
                         )
-                        self.assertNotEqual(retrieval["dependency_outcome"], "delivered")
                         output["next_question"] = blocked
                         output["next_opportunities"] = [
                             {
@@ -857,6 +879,7 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                                 "expected_progress": "Inspect the exact original",
                                 "dependency_request_id": retrieval["request_id"],
                             }
+                            for retrieval in retrievals
                         ]
                     elif cycle == 2:
                         output["next_question"] = second_alternative
@@ -1000,10 +1023,24 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     original = next(
                         row for row in initial["candidates"] if row["question"] == blocked
                     )
-                    self.assertEqual(
-                        adaptive["reopening"]["dependency_id"],
-                        original["dependency"]["dependency_id"],
-                    )
+                    if grouped:
+                        original_keys = {
+                            row["dependency"]["dependency_id"]
+                            for row in initial["candidates"]
+                            if row["question"] == blocked
+                        }
+                        conditions = third["adaptive_schedule"]["reopening_dependencies"]
+                        self.assertEqual(len(original_keys), 2)
+                        self.assertEqual(
+                            {row["dependency_id"] for row in conditions}, original_keys
+                        )
+                        self.assertFalse(third["skeptic_output"]["context_requests"])
+                        self.assertFalse(third["investigator_output"]["context_requests"])
+                    else:
+                        self.assertEqual(
+                            adaptive["reopening"]["dependency_id"],
+                            original["dependency"]["dependency_id"],
+                        )
                     # Re-read persisted state and use ordinary explicit Resume.
                     # No fabricated calls or accepted-pair replay on unchanged evidence.
                     await sessions.control_session(str(path), session_id, "resume")
@@ -1015,18 +1052,49 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         resumed["hard_budget_ledger"]["calls"], final["hard_budget_ledger"]["calls"]
                     )
-                    if scenario == "post_park":
-                        # Make a benign, exact synthetic original available at
-                        # the authorized candidate boundary, not a fake delivered row.
-                        source = deepcopy(resumed["artifacts"][0])
-                        source["id"] = missing["target"]
-                        source["session_id"] = str(uuid4())
-                        source["source_session_id"] = source["session_id"]
-                        source_rows.append(("prior", source))
+                    if scenario == "post_park" or grouped:
+                        # Inject authorized originals at the candidate boundary;
+                        # actual native retrieval determines final delivery.
+                        for request in missing_requests:
+                            source = deepcopy(resumed["artifacts"][0])
+                            source["id"] = request["target"]
+                            source["session_id"] = str(uuid4())
+                            source["source_session_id"] = source["session_id"]
+                            source_rows.append(("prior", source))
+                            if grouped and len(source_rows) == 1:
+                                await sessions.control_session(str(path), session_id, "resume")
+                                await wait_for(path, session_id)
+                                partial = sessions._read(str(path), session_id)
+                                self.assertEqual(len(calls), 6)
+                                self.assertEqual(partial["status"], "paused")
+                                self.assertEqual(partial["artifacts"], resumed["artifacts"])
+                                self.assertEqual(partial["steps"], resumed["steps"])
+                                self.assertFalse(crash_images)
                         await sessions.control_session(str(path), session_id, "resume")
                         await wait_for(path, session_id)
                         self.assertEqual(len(crash_images), 1)
                         self.assertEqual(len(calls), 6)
+                        if scenario == "grouped_omitted":
+                            parked = sessions._read(str(path), session_id)
+                            branch = parked["strategy_runs"][0]
+                            self.assertEqual(branch["adaptive_schedule"]["state"], "parked")
+                            self.assertEqual(
+                                branch["adaptive_schedule"]["repark_reason"],
+                                "evidence_not_in_final_wire",
+                            )
+                            self.assertEqual(parked["artifacts"], resumed["artifacts"])
+                            self.assertEqual(parked["steps"], resumed["steps"])
+                            self.assertEqual(parked["calls_used"], 6)
+                            self.assertEqual(
+                                parked["hard_budget_ledger"]["calls"],
+                                resumed["hard_budget_ledger"]["calls"],
+                            )
+                            progress = research_slot_progress.project(parked)
+                            assert progress is not None
+                            self.assertEqual(progress["accepted"], 6)
+                            self.assertEqual(progress["skipped"], progress["target"] - 6)
+                            self.assertEqual(diagnostics(parked)["hard_budget"]["unknown_calls"], 0)
+                            return
                         crash = crash_images[0]
                         self.assertEqual(crash["artifacts"], resumed["artifacts"])
                         self.assertEqual(crash["steps"], resumed["steps"])
@@ -1056,29 +1124,55 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(calls), 8)
                     self.assertEqual(final["calls_used"], 8)
                     self.assertEqual(final["artifacts"][:3], resumed["artifacts"])
-                    if scenario == "post_park":
+                    if scenario == "post_park" or grouped:
                         wire = calls[6][2]
                         self.assertEqual(wire["question"], equivalent)
                         delivered = [
                             row
                             for row in wire["context_retrieval_results"]
-                            if row["target"] == missing["target"]
+                            if row["target"] in targets
                         ]
-                        self.assertTrue(delivered)
+                        self.assertEqual({row["target"] for row in delivered}, targets)
                         self.assertTrue(
                             all(
                                 row["dependency_outcome"] == "delivered"
-                                and row.get("artifact_id") == missing["target"]
+                                and row.get("artifact_id") == row["target"]
                                 and row.get("source_digest")
                                 for row in delivered
                             )
                         )
                         self.assertTrue(
-                            any(
-                                row["id"] == missing["target"]
-                                for row in wire["prior_session_findings"]
-                            )
+                            targets <= {row["id"] for row in wire["prior_session_findings"]}
                         )
+                        if grouped:
+                            initial_rows = calls[1][2]["context_retrieval_results"]
+                            by_target = {row["target"]: row for row in initial_rows}
+                            self.assertTrue(
+                                all(
+                                    row["request_id"] == by_target[row["target"]]["request_id"]
+                                    and row["dependency_key"]
+                                    == by_target[row["target"]]["dependency_key"]
+                                    and row["condition_fingerprint"]
+                                    != by_target[row["target"]]["condition_fingerprint"]
+                                    for row in delivered
+                                )
+                            )
+                            paired = [
+                                row
+                                for row in calls[7][2]["context_retrieval_results"]
+                                if row["target"] in targets
+                            ]
+                            self.assertEqual(
+                                {
+                                    (row["target"], row["source_digest"])
+                                    for row in delivered
+                                },
+                                {
+                                    (row["target"], row["source_digest"])
+                                    for row in paired
+                                    if row["dependency_outcome"] == "delivered"
+                                },
+                            )
                     else:
                         self.assertTrue(calls[6][2]["human_guidance"])
                 self.assertEqual(diagnostics(final)["hard_budget"]["unknown_calls"], 0)

@@ -433,9 +433,7 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertEqual(len(new["candidates"]), 2)
         blocked = new["candidates"][0]
         self.assertEqual(new["reviews"][0]["disposition"], "blocked")
-        self.assertEqual(
-            [row["dependency_id"] for row in blocked["required_blockers"]], list(keys)
-        )
+        self.assertEqual([row["dependency_id"] for row in blocked["required_blockers"]], list(keys))
         self.assertEqual(selected_question(self.pair, new), distinct)
         # Even a one-candidate cap must retain feasible work.
         record["iteration_policy_config"]["candidate_limit"] = 1

@@ -571,6 +571,7 @@ def build_checkpoint(
     ):
         supervisor_redirect = False
     redirect = redirect or supervisor_redirect
+
     def observation(items: list[Opportunity]) -> IterationObservation:
         return IterationObservation(
             pair,
