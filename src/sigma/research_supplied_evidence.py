@@ -156,7 +156,9 @@ def _transient_failure(exc: Exception) -> bool:
     if isinstance(exc, ssl.SSLError):
         return False
     if isinstance(exc, ValueError):
-        return str(exc) in {f"http_{status}" for status in _TRANSIENT_HTTP_STATUSES}
+        return str(exc) == "incomplete_http_document" or str(exc) in {
+            f"http_{status}" for status in _TRANSIENT_HTTP_STATUSES
+        }
     return isinstance(exc, (OSError, http.client.HTTPException))
 
 
@@ -463,21 +465,37 @@ def compile_entry(
                 binary = project_evidence._read(path, snapshot + ".bin")
             except (ValueError, OSError) as exc:
                 return {**entry, "status": "unavailable", "reason": str(exc)[:160]}
-            if metadata is not None and binary is not None:
+            if metadata is not None or binary is not None:
+                # A damaged frozen snapshot is not a cache miss. Never replace
+                # historical evidence with a new network response on recovery.
                 try:
+                    if metadata is None or binary is None:
+                        raise ValueError("incomplete_source_snapshot")
                     saved = json.loads(metadata)
                     if (
-                        saved["url"] == entry["url"]
-                        and saved["sha256"] == hashlib.sha256(binary).hexdigest()
+                        saved["url"] != entry["url"]
+                        or len(binary) > MAX_REMOTE_BYTES
+                        or saved["sha256"] != hashlib.sha256(binary).hexdigest()
+                        or saved["content_type"] not in _SUPPORTED_MEDIA_TYPES
+                        or not isinstance(saved["resolved_url"], str)
+                        or not saved["resolved_url"]
                     ):
-                        fetched = (binary, saved["content_type"], saved["resolved_url"])
-                        import_metadata = {
-                            **saved.get("import_metadata", {}),
-                            # Old snapshots have no reliable retrieval timestamp.
-                            "retrieved_at": saved.get("retrieved_at"),
-                        }
-                except (ValueError, KeyError, TypeError):
-                    pass
+                        raise ValueError("invalid_source_snapshot")
+                    fetched = (binary, saved["content_type"], saved["resolved_url"])
+                    import_metadata = {
+                        **saved.get("import_metadata", {}),
+                        # Old snapshots have no reliable retrieval timestamp.
+                        "retrieved_at": saved.get("retrieved_at"),
+                    }
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    return {
+                        **entry,
+                        "status": "unavailable",
+                        "retrieval_status": "unavailable",
+                        "extraction_quality": research_source_quality.assess_extraction(None),
+                        "reason": "source_snapshot_integrity_failed",
+                        "excerpt": "",
+                    }
             if fetched is None:
                 try:
                     imported = _imported_payload(path, entry["url"])
