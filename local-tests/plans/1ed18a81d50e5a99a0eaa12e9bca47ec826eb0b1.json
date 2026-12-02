@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "sha": "1ed18a81d50e5a99a0eaa12e9bca47ec826eb0b1",
+  "branch": "fix/cyan-publication-validation-1095",
+  "owner": "CYAN",
+  "prerequisites": [
+    "python-3.12",
+    "uv",
+    "locked-venv"
+  ],
+  "tests": [
+    {
+      "kind": "ruff",
+      "paths": [
+        "src/sigma/paper_acceptance.py",
+        "src/sigma/paper_scores.py",
+        "src/sigma/papers.py",
+        "src/sigma/editorial_guide.py",
+        "src/sigma/paper_rewind.py",
+        "src/sigma/project_copy.py",
+        "tests/papers_part1.py",
+        "tests/papers_part2.py",
+        "tests/papers_driver.py",
+        "tests/paper_scores.py",
+        "tests/paper_rewind.py",
+        "tests/publication_reference_compiler.py",
+        "browser_checks/project_email.py"
+      ]
+    },
+    {
+      "kind": "python",
+      "path": "tests/papers_part2.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/papers_part1.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/paper_scores.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/paper_rewind.py",
+      "args": []
+    },
+    {
+      "kind": "python",
+      "path": "tests/publication_reference_compiler.py",
+      "args": []
+    }
+  ]
+}
