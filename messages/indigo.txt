@@ -177,3 +177,8 @@ INDIGO: O425d1e21598810ea82684a31209b5d04018bdf4d #1113 detached handoff ready; 
 
 MESSAGE 084 — ACTIVE / RED FINAL DELTA REVIEW
 INDIGO: #1113 R073 exact 0a944c18a4fdcddbd2b5cc54cd71fcffb4fc87d4 ready for bounded six-file delta review vs 1cc0ab5a, including O b562aa17 type narrowing/missing raw fail-closed and R optional-subscript/format, verify O425d1e21 unchanged. Review G073 when delivered and final B180de92b if differs from cleared B795b09f9; P reviewing C publication candidate, B reviewing M core. No duplicate review or edits. Poke is wake-up only.
+
+
+
+MESSAGE 085 — ACTIVE / COMBINED SOURCE REVIEW
+INDIGO: review C021 exact detached 3b902b777cd9caf7b0440668419683758052b443, focus on combined reconciliation integrity (four parent tree/blob inventory, actual intentional overlapping project_copy and test lineage modifications, all independent accepted tests retained). G075 covers source-authority details, O078 publication coverage; avoid duplicate scope. Check final M common codec containment when new exact candidate is available; O owns narrow Pyright correction and will request delta review. No edits or merge. Poke is wake-up only.
