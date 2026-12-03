@@ -2412,6 +2412,12 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
                     for i, (path, view, strategy) in enumerate(research_projects)
                 )
             )
+            # Retain the actual worker tasks before releasing the barrier.
+            # Polling full public session projections every 10 ms competes
+            # with these workers for the event loop and repeatedly expands
+            # growing audit histories. This test measures concurrent workers,
+            # not high-frequency public-view serialization.
+            research_tasks = [research_sessions._tasks[row["id"]] for row in starts]
             paper_tasks = []
             try:
                 await asyncio.wait_for(research_ready.wait(), 15)
@@ -2431,15 +2437,18 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             await asyncio.wait_for(asyncio.gather(*paper_tasks), 15)
             assert paper_count == len(paper_projects)
             try:
-                finished = await asyncio.wait_for(
-                    asyncio.gather(
-                        *(
-                            research_fixture.wait_for(path, row["id"])
-                            for (path, _, _), row in zip(research_projects, starts)
-                        )
-                    ),
+                # Await real worker completion, then inspect the same public
+                # terminal records once. Preserve the existing wall-clock
+                # deadline and surface worker exceptions instead of masking
+                # them behind repeated snapshot reads.
+                await asyncio.wait_for(
+                    asyncio.gather(*(asyncio.shield(task) for task in research_tasks)),
                     15,
                 )
+                finished = [
+                    research_sessions.get_session(str(path), row["id"])
+                    for (path, _, _), row in zip(research_projects, starts)
+                ]
             except TimeoutError:
                 # Report persisted progress and suspended workers without
                 # expanding request audits or printing provider input.
