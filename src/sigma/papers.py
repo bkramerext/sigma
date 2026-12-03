@@ -3337,9 +3337,12 @@ def _evidence_based_long_plan(
             normalized = " ".join(summary.casefold().split())
             if normalized in seen_summaries:
                 continue
-            if whole_statement_summaries and result_claim is not None:
-                if normalized == " ".join(result_claim.statement.casefold().split()):
-                    continue
+            if (
+                whole_statement_summaries
+                and result_claim is not None
+                and normalized == " ".join(result_claim.statement.casefold().split())
+            ):
+                continue
             seen_summaries.add(normalized)
             selected.append(by_id[claim_id])
             if len(selected) >= 2:

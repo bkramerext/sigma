@@ -3291,7 +3291,7 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     # proposition, not its string or a substring, determines the summary link.
     common = "Determine whether the boundary remains stable under the test conditions."
     longer = common + " This question applies to the separate calibration cohort only."
-    omitted = "Can the test run finish?"
+    omitted = "Can the short calibration test be repeated?"
     entries = [
         ("result-one", "result", common),
         ("result-two", "result", common),
@@ -3332,6 +3332,7 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     assert identity_plan.abstract_claim_ids == [identical[0].id]
     assert identical[0].id in identity_plan.conclusion_claim_ids
     assert identical[1].id not in identity_plan.conclusion_claim_ids
+    assert not any(claim.statement == omitted for claim in identity_plan.claims)
     assert omitted not in " ".join(identity_plan.conclusions)
     body_question_ids = {
         claim.id
