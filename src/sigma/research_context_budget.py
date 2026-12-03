@@ -394,6 +394,21 @@ def compact_dispatch_context(
     if not isinstance(manifest, dict):
         return False
 
+    # Search metadata is not read evidence. Drop complete optional result packets
+    # before sacrificing supplied research evidence; retain the request receipt.
+    for result in context.get("context_retrieval_results", []):
+        if _bytes(context) <= limit:
+            return True
+        if (
+            isinstance(result, dict)
+            and result.get("kind") == "literature_search"
+            and result.get("candidate_metadata")
+        ):
+            result.pop("candidate_metadata")
+            result["status"] = "literature_metadata_omitted_dispatch_budget"
+    if _bytes(context) <= limit:
+        return True
+
     # Method references are optional secondary guidance. Never let a bulky
     # methods packet prevent a real Investigator/Skeptic turn, or cause a
     # proof premise to be discarded sooner than necessary. The full frozen

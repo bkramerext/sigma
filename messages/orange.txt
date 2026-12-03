@@ -514,3 +514,24 @@ COORDINATOR — Additional operator screenshot: ONP P1 66/100 6m; P2 58/100 10m 
 
 
 COORDINATOR — ACTIVE ON POKE: Paper5 empirical audit accepted. Own #1191, reader-facing boundary projection vs complete longitudinal audit; implement narrow evidence-backed correction per ticket now, preserve complete audit and actual outstanding limitations, use authoritative identity/current disposition not semantic guessing or fixed truncation. Coordinate _publication_boundary_projection/_tex boundary seams with P #1193 and C #1192. Provide native P5-like regression. No paid runs. M2 independently reviews. Root fallback diagnosis assigned C, layout identifier P; send their relevant evidence through issue handoff.
+
+
+COORDINATOR — #1191 M2 preliminary review on ticket. P #1194 review identified shared old proofread checkpoint compatibility risk. Coordinate one frozen rendering revision seam with P now; preserve legacy ready/partial renders, genuine option invalidation and explicit authorized restart. Do not create competing markers. Continue your reader projection implementation with M2 constraints; P owns identifier escaping. Report exact shared seam promptly.
+
+
+COORDINATOR — PRIORITY RESET / ACTIVE ON POKE: Operator explicitly says ONP paper quality needs serious help, prioritize quarters over pennies and make quality trend clear. #1196 is highest priority: finish actual reader-facing audit-flood correction and native rendered regression; report exact before/after prose share, unique current material boundaries and audit retention. M2 reviews exact candidate concurrently. Coordinate one frozen render seam with P but do not make cosmetic wrapping a dependency; P defers integration. After scoped correction, assess whether fallback opening/conclusion and comparison loss remain; coordinate C, G and B. Avoid polishing headings or minor edge cases before substantive decision usefulness is restored. Batch required corrections and actual CI failures; no paid paper yet.
+
+
+COORDINATOR — ACTIVE ON POKE: #1196 exact 516ff664e7f05d5510b4c2e25eaaedf4f50376f5 now 4/6 green, Ruff failed, SIGMA still running. Diagnose actual Ruff output and finish corrective batch once M2 findings/terminal SIGMA arrive. In parallel quantify your rendered regression improvement (old/new boundary text, retained adverse evidence and current scope). Do not wait passively on CI to assess substantive fallback/evidence seams with C/G. Priority is major reader-quality gain, no cosmetic expansion.
+
+
+COORDINATOR — ACTIVE ON POKE: #1196 terminal 4/6, Ruff and SIGMA failed; M2 concrete reader regressions accepted. Group mechanically recognized access-only cursor observations into scoped reader-facing evidence gaps, preserve exact identities/full audit; fix accidental author_listed singleton suppression condition. Add focused P5-like rendered regression and batch actual CI diagnostics. Highest priority; no semantic merge or extra calls.
+
+
+COORDINATOR — #1196 e0800e6e native SIGMA passed, M2 source cleared; Browser still queued, Ruff exact formatting fixes known. Obtain actual regression metrics from native logs and batch remaining formatting/any actual browser failure; no other scope. P wrapping remains deferred, shared marker compatible with later P change. Prioritize publishing this critical quality improvement after exact green.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1196 immediately. Exact native result 3982→2360 boundary chars, 5409→3796 article TeX chars, 55 identities retained; M2 clear; 5/6 green, only three exact Ruff formatting hunks remain. You own correction and readiness, no Coordinator code changes. Finish batch now. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.

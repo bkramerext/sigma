@@ -203,6 +203,284 @@ def test_structured_evidence_short_tail_does_not_crash() -> None:
     assert omitted == []
 
 
+def test_paper_evidence_projections_exclude_request_and_acquisition_provenance() -> None:
+    """Request receipts and unread metadata cannot masquerade as domain findings."""
+    substantive = "On 14 May the public statement supported option A subject to consent."
+    adverse = "The same statement did not authorize option B without further agreement."
+    audit = "The historical artifact-access operation returned a record successfully."
+    search = "A newly discovered title is not evidence that its contents were read."
+    package = {
+        "sources": [
+            {
+                "id": "session:comparison",
+                "kind": "session",
+                "data": {
+                    "findings": [substantive],
+                    "negative_findings": [adverse],
+                    "results": {
+                        "comparison": "The comparison remains subject to further agreement.",
+                        "provider_input_audit": {"results": [audit]},
+                        "nested": [{"context_retrieval_results": [{"result": audit}]}],
+                    },
+                    "steps": [
+                        {
+                            "provider_input_audit": {
+                                "kind": "exact_provider_request_body",
+                                "request_body": {
+                                    "input": [{"role": "user", "content": audit}],
+                                    "results": [audit],
+                                },
+                            },
+                            "output": {
+                                "context_retrieval_results": [{"result": audit}],
+                                "context_requests": [{"target": search}],
+                                "reasoning_steps": [{"argument": substantive}],
+                            },
+                        }
+                    ],
+                    "optional_external_evidence": [{"excerpt": audit}],
+                    "literature_search_attempts": [{"results": [search]}],
+                    "literature_search_requests": [{"target": search}],
+                },
+            }
+        ]
+    }
+    original = papers._json(package)
+    notes, omitted = papers._structured_evidence_index(package)
+    indexed = "\n".join(note.statement for note in notes)
+    assert substantive in indexed and adverse in indexed
+    assert audit not in indexed and search not in indexed
+    assert not omitted
+    assert all(note.evidence_refs == ["session:comparison"] for note in notes)
+    records = papers._research_integrity_records(package)
+    excerpts = papers._section_original_excerpts(
+        records, {"session:comparison"}, "option consent agreement historical artifact", 20_000
+    )
+    delivered = "\n".join(row["content_excerpt"] for row in excerpts)
+    assert substantive in delivered and adverse in delivered
+    assert audit not in delivered and search not in delivered
+    assert any(
+        row["field"] == "results/comparison"
+        and row["content"] == "The comparison remains subject to further agreement."
+        for row in records
+    )
+    assert papers._json(package) == original
+    # The reader boundary projection needs every distinct original locator,
+    # including identical prose at different historical paths.
+    all_records = papers._research_integrity_records(package, deduplicate=False)
+    assert any(row["field"] == "findings" for row in all_records)
+    assert any(row["field"] == "steps/0/output/reasoning_steps" for row in all_records)
+    assert audit not in "\n".join(str(row["content"]) for row in all_records)
+
+
+def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
+    package, _ = fast_package()
+    package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
+    assert package["editorial_guide"]["version"] == "1.2"
+    project = package["sources"][0]["data"]
+    project.update(
+        {
+            "title": "Comparison of coastal access and coordination",
+            "problem": "Compare option A and option B using shared coastal access and coordination criteria.",
+        }
+    )
+    alternative_a = "Option A preserves coastal access under the stated weather assumptions."
+    alternative_b = "Option B improves emergency coordination but delays coastal access."
+    adverse = "Option A cannot guarantee coastal access during severe weather."
+    package["sources"][1]["data"] = {
+        "results": {"option_a": alternative_a, "option_b": alternative_b},
+        "negative_findings": [adverse],
+        "context_retrieval_results": {
+            "finding": "Option A and option B coastal access coordination records were retrieved."
+        },
+    }
+    texts = [
+        "On 14 May the public statement supported option A subject to consent.",
+        "On 15 May the comparative study reported a lower delay under option B.",
+        "On 16 May the advisory stated that option B requires further agreement.",
+    ]
+
+    def saved_row(text: str) -> dict[str, Any]:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        return {
+            "status": "retrieved",
+            "excerpt": text,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+        }
+
+    scoped = {
+        "id": "uploaded-pdf:decision",
+        "kind": "uploaded_pdf",
+        "data": saved_row(texts[0]),
+        "source_material_scope": {
+            "disposition": "historical_only",
+            "descriptor": {"title": "Decision statement"},
+        },
+    }
+    optional = []
+    for kind, text in zip(("external_scholarly_source", "external_source"), texts[1:], strict=True):
+        url = f"https://example.org/{kind}"
+        data = {
+            **saved_row(text),
+            "url": url,
+            "id": "external:" + hashlib.sha256(url.encode()).hexdigest(),
+        }
+        ref = papers.paper_source_citations.saved_optional_ref(data)
+        assert ref is not None
+        source = {"id": ref, "kind": kind, "data": data}
+        if kind == "external_scholarly_source":
+            source["scholarly_reference"] = {
+                "authors": ["Fixture Author"],
+                "title": "Comparative study of conditional response options",
+                "year": "2026",
+                "venue": "Fixture Journal",
+                "volume": "",
+                "issue": "",
+                "first_page": "",
+                "last_page": "",
+                "locator": url,
+                "metadata_origin": "inspected_html_citation_tags",
+            }
+        optional.append(source)
+    valid = [scoped, *optional]
+    denied = [
+        {
+            **scoped,
+            "id": "uploaded-pdf:unread",
+            "source_material_scope": {"disposition": "current_unread"},
+        },
+        {
+            **scoped,
+            "id": "uploaded-pdf:tampered",
+            "data": {**scoped["data"], "excerpt": "An invented unconditional claim."},
+        },
+        {**optional[0], "id": "wrong-version"},
+        {
+            **optional[1],
+            "id": "retracted",
+            "data": {**optional[1]["data"], "retracted": True},
+        },
+    ]
+    package["sources"].extend([*valid, *denied])
+    exact_refs = {source["id"] for source in valid}
+    denied_refs = {source["id"] for source in denied}
+    assert optional[0]["id"] in papers.scholarly_references.catalog(package)
+    locators = [
+        "historical_only/excerpt",
+        "optional_external_evidence/excerpt",
+        "optional_external_evidence/excerpt",
+    ]
+    for source, text, locator in zip(valid, texts, locators, strict=True):
+        assert papers._indexed_document_fields(source) == [(locator, text)]
+    assert all(not papers._indexed_document_fields(source) for source in denied)
+
+    notes, omissions = papers._structured_evidence_index(package)
+    assert not omissions
+    for source, text, locator in zip(valid, texts, locators, strict=True):
+        assert any(
+            note.evidence_refs == [source["id"]]
+            and note.statement == f"{locator}: {text}"
+            for note in notes
+        )
+    assert {row["source_ref"] for row in papers.paper_passages.supplied_records(package)} == {
+        scoped["id"]
+    }
+    assert not any(set(note.evidence_refs) & denied_refs for note in notes)
+    project = package["sources"][0]["data"]
+    source_ids = {source["id"] for source in package["sources"]}
+    fallback = papers._evidence_based_long_plan(
+        project,
+        notes,
+        source_ids,
+        package["sources"],
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    assert all(text in fallback.abstract for text in (alternative_a, alternative_b, adverse))
+    assert exact_refs <= {ref for section in fallback.sections for ref in section.evidence_refs}
+    assert not any(set(section.evidence_refs) & denied_refs for section in fallback.sections)
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    state.update(
+        {
+            "planning_fallback_pending": True,
+            "evidence_strategy": "structured_v1",
+            "evidence_indexed": True,
+            "evidence_notes": [
+                papers.EvidenceNote(
+                    statement=f"excerpt: {texts[0]}",
+                    kind="result",
+                    evidence_refs=[scoped["id"]],
+                ).model_dump(),
+                papers.EvidenceNote(
+                    statement="descriptor/title: An unread source is not a verified result.",
+                    kind="result",
+                    evidence_refs=[denied[0]["id"]],
+                ).model_dump(),
+            ],
+            "provider_calls": 1,
+            "provider_calls_total": 1,
+            "progress": {"stage": "snapshot", "status": "running"},
+        }
+    )
+    delivered: set[str] = set()
+    preview, _ = papers._fast_planner_preview(notes)
+    assert any(
+        row["evidence_refs"] == [scoped["id"]]
+        and row["statement"].startswith("historical_only/excerpt: ")
+        for row in preview
+    )
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        assert schema_name == "sigma_long_paper_section"
+        assert not any(
+            set(row["evidence_refs"]) & denied_refs for row in input_value["evidence_notes"]
+        )
+        assert "records were retrieved" not in str(input_value["evidence_notes"])
+        if scoped["id"] in input_value["section_plan"]["evidence_refs"]:
+            assert any(
+                row["evidence_refs"] == [scoped["id"]]
+                and row["statement"].startswith("historical_only/excerpt: ")
+                for row in input_value["evidence_notes"]
+            )
+            assert any(
+                scoped["id"] in claim["evidence_refs"]
+                and "historical_only/excerpt" in claim["reasoning"]
+                for claim in input_value["shared_claim_register"]
+            )
+        for row in input_value["original_research_excerpts"]:
+            ref = row["source_ref"]
+            assert ref not in denied_refs
+            if ref in exact_refs:
+                source = next(source for source in valid if source["id"] == ref)
+                assert row["content_excerpt"] == source["data"]["excerpt"]
+                if ref == scoped["id"]:
+                    assert row["source_material_disposition"] == "historical_only"
+                else:
+                    assert row["source_origin"] == "optional_external_evidence"
+                delivered.add(ref)
+        return papers.LongSectionDraft(
+            paragraphs=["The saved evidence remains qualified by its original source scope."]
+        ), "fixture-model"
+
+    async def check() -> None:
+        with patch.object(papers, "_provider_structured", new=provider):
+            output, calls, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "chatgpt", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _value: None,
+                structured_fast_path=True,
+            )
+        assert calls == 1 + len(output.sections)
+        assert all(text in output.abstract for text in (alternative_a, alternative_b, adverse))
+        assert all(text in " ".join(output.conclusions) for text in (alternative_a, alternative_b, adverse))
+
+    asyncio.run(check())
+    assert delivered == exact_refs
+
+
 def test_readable_paper_download_names_keep_stable_versions_and_server_headers() -> None:
     """Saved names stay readable and attached to each paper version after edits/deletion."""
     from concurrent.futures import ThreadPoolExecutor

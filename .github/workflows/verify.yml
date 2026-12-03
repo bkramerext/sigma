@@ -144,6 +144,10 @@ jobs:
         if: ${{ always() && matrix.shard == '5' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-mid-session-source-resume {0}
         run: uv run --locked --no-sync python tests/test_mid_session_source_resume.py
+      - name: Mandatory offline scholarly metadata discovery
+        if: ${{ always() && matrix.shard == '5' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-literature-discovery {0}
+        run: uv run --locked --no-sync python tests/test_literature_discovery.py
       - name: Mandatory versioned source permission and archive integrity
         if: ${{ always() && matrix.shard == '3' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-source-version-permissions {0}

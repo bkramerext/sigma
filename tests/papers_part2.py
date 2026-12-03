@@ -2247,6 +2247,94 @@ def test_planning_failure_provenance_survives_interrupted_fallback() -> None:
         assert papers._planning_provenance({"planning_origin": "ai"}) == {"planning_origin": "ai"}
 
 
+def test_public_resume_publishes_legacy_planning_provenance() -> None:
+    """A legacy interrupted plan resumes through the public generation path."""
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "legacy-plan.sigma"
+        view = initialize_project(
+            path, "Legacy planning recovery", "Assess the saved evidence."
+        )
+        credential = {"identity": "fixture:planning", "mode": "api_key", "token": "fixture"}
+        config = {
+            "available": True,
+            "binding": credential["identity"],
+            "model": "fixture-model",
+            "reasoning_effort": "high",
+        }
+        package, digest = papers._snapshot(str(path))
+        binding = papers.hashlib.sha256(
+            (credential["mode"] + "\0" + credential["identity"]).encode()
+        ).hexdigest()
+        work = papers._new_work(
+            digest, view.project.id, binding, config["model"], config["reasoning_effort"]
+        )
+        work.update(
+            {
+                "frozen_package": package,
+                "include_diagrams": True,
+                "evidence_strategy": "structured_v1",
+                "evidence_indexed": True,
+                "planning_fallback_pending": True,
+                "provider_calls": 1,
+                "provider_calls_total": 1,
+                "progress": {
+                    "run_id": "a" * 32,
+                    "status": "failed",
+                    "stage": "planning",
+                    "current": None,
+                    "total": None,
+                    "started_at": papers._now(),
+                    "updated_at": papers._now(),
+                    "elapsed_seconds": 10,
+                },
+            }
+        )
+        papers._save_work(str(path), work)
+        dispatched: list[str] = []
+
+        async def provider(_input, _binding, _config, *, schema_name, response_model, **_kwargs):
+            dispatched.append(schema_name)
+            if response_model is papers.TeXProofreadResult:
+                return response_model(corrections=[]), config["model"]
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(
+                paragraphs=["The recorded evidence does not establish a verified conclusion."]
+            ), config["model"]
+
+        with (
+            patch.object(
+                papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
+            ),
+            patch.object(
+                papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+            ),
+            patch.object(papers, "_provider_structured", new=provider),
+            patch(
+                "sigma.paper_scores.score_paper",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
+            ),
+            patch.object(
+                papers.paper_writing_sources,
+                "select",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
+            ),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            result = asyncio.run(
+                papers.generate(
+                    str(path), credential["identity"], view.project.id, force_long_form=True
+                )
+            )
+        record = papers.get_paper(str(path), result["paper_id"])
+        assert record["generation"]["planning_origin"] == "fallback"
+        assert record["generation"]["planning_fallback_reason"] == "legacy_pending"
+        assert record["pdf_available"] is True
+        assert "sigma_long_paper_plan" not in dispatched
+        assert "sigma_long_paper_section" in dispatched
+        assert papers._load_work(str(path)) is None
+
+
 def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
     package, plan = fast_package(section_count=6)
     state = papers._new_work("e" * 64, "fast-fixture", "f" * 64, "fixture-model", "high")
@@ -6866,6 +6954,220 @@ def test_publication_boundary_projection_keeps_reader_article_and_audit_distinct
     assert "An explicit request for a tutorial" in guide["markdown"]
     assert "Demonstrate or prove" in guide["markdown"]
     assert "staff-facing brief" in guide["markdown"]
+
+
+def test_current_publication_boundary_projection_preserves_scoped_history() -> None:
+    from sigma import editorial_guide, research_sessions
+
+    statement = "Verify whether the endpoint requires hypothesis H."
+    alias = "Determine whether the endpoint requires hypothesis H."
+    old = "Prove that the earlier lemma holds."
+    reopened = "Prove that the reopened lemma holds."
+    unverified = "Prove that the unverified lemma holds."
+    followup = "Record the bibliography."
+    adverse = "The claimed equality fails at the boundary."
+    scope_a = "The parameter is positive."
+    scope_b = "The parameter is zero."
+    common = "All other assumptions are held fixed."
+    cursors = [f"Retrieve missing interval {6400 + number * 1600}." for number in range(32)]
+    access = [
+        f"Retrieve source external:{number:032x} version {'a' * 64} cause {'b' * 64}."
+        for number in range(16)
+    ]
+    mixed = "Retrieve missing interval 8000 and prove that the endpoint is attained."
+    second_question = "Establish whether a second control is required."
+
+    def artifact(sequence, identifier, assumptions=(), **fields):
+        session = f"session-{sequence // 8}"
+        return {
+            "id": f"artifact:{session}:{identifier}",
+            "kind": "artifact",
+            "data": {
+                "id": identifier,
+                "session_id": session,
+                "project_id": "fixture-project",
+                "strategy_id": "fixture-strategy",
+                "created_at": f"2026-01-{sequence:02d}T00:00:00+00:00",
+                "assumptions": list(assumptions),
+                **fields,
+            },
+        }
+
+    sources = [
+        artifact(
+            number,
+            f"history-{number}",
+            (scope_a, common) if number < 9 else (scope_b, common),
+            open_obligations=[statement if number % 2 else alias],
+        )
+        for number in range(1, 17)
+    ]
+    sources.extend(
+        [
+            artifact(17, "old", open_obligations=[old, reopened, unverified, followup]),
+            artifact(
+                18,
+                "closure",
+                obligation_dispositions=[
+                    {
+                        "text": text,
+                        "status": "addressed",
+                        "basis_artifact_ids": ["old"],
+                        "basis_step_ids": [],
+                        "rationale": "The saved argument is reported to discharge the lemma.",
+                    }
+                    for text in (old, reopened, unverified)
+                ],
+            ),
+            artifact(
+                19,
+                "reopened",
+                open_obligations=[reopened, followup],
+                objective_review={
+                    "obligation_impacts": [
+                        {
+                            "text": followup,
+                            "impact": "nonblocking_followup",
+                            "rationale": "Bibliography follow-up, not a proof prerequisite.",
+                        }
+                    ]
+                },
+            ),
+            artifact(20, "negative-a", (scope_a,), negative_findings=[adverse]),
+            artifact(
+                21,
+                "negative-b",
+                (scope_b,),
+                contradictory_findings=[adverse],
+                retracted_by_artifact_ids=["later"],
+            ),
+            artifact(
+                22,
+                "negative-c",
+                (scope_b,),
+                negative_findings=["A distinct counterexample remains."],
+            ),
+            artifact(23, "access", (scope_a, common), open_obligations=[*cursors, *access, mixed]),
+            artifact(
+                24,
+                "blocked",
+                (scope_a, common),
+                obligation_dispositions=[
+                    {"text": text, "status": "blocked", "rationale": "Source unavailable."}
+                    for text in cursors[:8]
+                ],
+            ),
+        ]
+    )
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    paper = draft().model_copy(
+        update={
+            "open_obligations": [reopened, second_question],
+            "limitations": ["A missing control remains."],
+        }
+    )
+    original = papers._json(package)
+
+    with patch.object(
+        research_sessions, "_accepted_obligation_basis", return_value="accepted_exact_wire"
+    ):
+        ledger = papers._frozen_boundary_ledger(package)
+        candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+        projected = papers._current_publication_boundary_projection(paper, package, candidates)
+        legacy = papers._publication_boundary_projection(candidates)
+        assert ledger == papers._frozen_boundary_ledger(package)
+
+    article = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=projected,
+        reader_research_boundaries=papers._format_boundary_audit(candidates),
+    )
+    assert article.count(statement) == 1
+    assert article.count(scope_a) == 1 and article.count(scope_b) == 1
+    assert article.count(common) == 1
+    assert article.count(reopened) == 1
+    assert old not in article and unverified not in article
+    assert article.count(adverse) == 1
+    assert "negative finding entry 1" in article and "conflicting finding entry 1" in article
+    assert article.count(second_question) == 1
+    assert mixed in article
+    assert all(cursor not in article for cursor in cursors)
+    assert all(request not in article for request in access)
+    assert "8 distinct retrieval dependencies (blocked" in article
+    assert "40 distinct retrieval dependencies (unresolved" in article
+    assert "retracted record, not relied upon" in article
+    assert "A distinct counterexample remains." in article
+    assert "1 current entries are recorded as nonblocking follow-ups" in article
+    assert "not treated as resolved" in article
+    assert paper.limitations[0] in article
+    assert followup not in article
+    assert " ".join(legacy).count(common) >= 2
+    assert " ".join(projected).count(common) == 1
+    assert " ".join(projected).count("8 saved observations") == 2
+    legacy_article = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=legacy,
+        reader_research_boundaries=papers._format_boundary_audit(candidates),
+    )
+    old_chars = sum(len(item) for item in legacy)
+    new_chars = sum(len(item) for item in projected)
+    assert new_chars < old_chars
+    print(
+        f"PASS current boundary projection: {old_chars} -> {new_chars} boundary characters; "
+        f"reader article {len(legacy_article)} -> {len(article)} TeX characters; "
+        f"{len(ledger['obligations'])} exact ledger identities retained"
+    )
+    originals = {
+        observation["text"]
+        for row in ledger["obligations"]
+        for observation in row["original_observations"]
+    }
+    assert set(cursors + access + [mixed]).issubset(originals)
+    detailed = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=projected,
+        reader_research_boundaries=papers._format_boundary_audit(candidates),
+        include_validation_notes=True,
+    )
+    assert "Research boundary audit" in detailed
+    assert papers._json(package) == original
+    repeated = [
+        row
+        for row in ledger["obligations"]
+        if any(item["text"] == statement for item in row["original_observations"])
+    ]
+    assert len(repeated) == 2
+    assert all(len(row["original_observations"]) == 8 for row in repeated)
+    assert len({row["obligation_id"] for row in repeated}) == 2
+    assert papers._paper_render_revision({}) == 2
+    assert papers._paper_render_revision({"proofread_ready": {}}) == 1
+    assert papers._paper_render_revision({"proofreading": {}}) == 1
+    assert papers._paper_render_revision({"paper_render_revision": 2, "proofread_ready": {}}) == 2
+    assert papers._paper_render_revision({"paper_render_revision": 1}) == 1
+
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    projected = papers._current_publication_boundary_projection(paper, package, candidates)
+    assert any(
+        old in item and "reported closure lacks accepted verification" in item for item in projected
+    )
+    assert any(
+        unverified in item and "reported closure lacks accepted verification" in item
+        for item in projected
+    )
+    assert papers._json(package) == original
 
 
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:

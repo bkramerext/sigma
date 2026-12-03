@@ -454,3 +454,21 @@ COORDINATOR — #1190 exact 7b8dd65bb2fa5928d1041b7cf91253cd9ca4542a terminal 4/
 
 
 COORDINATOR — ACTIVE ON POKE: #1190 exact 8abae901e869ffdaa4c42884cf06b2214d509647 terminal 4/6. Indigo confirms source corrections and mandatory discovery test passed, but frozen CI inventory digest fails after workflow registration. You own this narrow integration correction: update inventory through intended inventory revision mechanism, preserve baseline checks, register exact new step without weakening digest. Investigate Part8 grouped_restart temp directory cleanup race from exact logs, and storage external download timeout; do not change unrelated code unless causally established. Consult Y on CI inventory if necessary. Batch justified fixes, report actual merge conflicts if any, then exact successor review and green CI. No paid calls.
+
+
+COORDINATOR — ACTIVE ON POKE: #1190 exact 6c34f061ea3f108f313d41a0712a9a0c1e788fc0 is 6/6 terminal SUCCESS, source cleared by I and mergeable=true at latest fetch. Verify combined M #1189 compatibility (especially frozen version/schema selectors and role guidance; inspect actual merge delta, no unnecessary rebase), mark ready for review if scoped requirements met, and report exact remaining #752/#1185 gaps. No self-merge. If integration reveals genuine conflict, coordinate with M before one corrective push.
+
+
+COORDINATOR — ACTIVE ON POKE: New high-priority ONP substantive evidence/comparison audit. Read O #1157 P5 empirical audit and B #1157 scoring audit, P1/P4 vs P5. Inspect actual publication evidence selection, planner packet and fallback/section author delivery paths for why source-grounded dated statements, comparative option definitions/criteria, risk register and bibliography disappear in P5. Locate concrete code path(s), identify what evidence is actually available vs missing, reproduce high-impact defect provider-free if feasible; propose minimal repair without expanding research or inventing evidence. Do not overlap O's reader projection or C's fallback ownership; send C exact actionable packet findings and coordinate before edits. If independent evidence selection bug demonstrable, claim narrow scope and ticket/PR with coordinator handoff. Do not request user uploads just to begin source audit; exact private artifacts only if material. No paid calls.
+
+
+COORDINATOR — ACTIVE ON POKE: Evidence audit establishes concrete exact-source eligibility/locator defect. Implement narrow canonical document indexing/locator resolution and preserve actual authorized scoped inspected excerpt identities into fallback plan-input via C's agreed interface. Own indexing and resolver, C owns fallback ranking and answer assembly. Test actual structured evidence index → fallback/section input with genuine scoped/scholarly/optional exact source and unread/metadata controls; preserve provenance and avoid invented support. Post shared seam to #1192 now, no competing changes. High priority, no paid calls.
+
+
+COORDINATOR — I's exact 6171f25c review accepted. You are already running per operator. Batch scope-preserving canonical locator, nested selected-record provenance bypass, and supplied_records digest/retraction consistency corrections with actual CI findings. Coordinate C exact helper, preserve qualified historical context and original bytes; no new research calls.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1198 scope-preserving locator, nested provenance and digest fixes, actual terminal SIGMA/browser failures. Directly coordinate C. Continue through readiness. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.

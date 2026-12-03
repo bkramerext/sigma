@@ -2672,6 +2672,56 @@ _FAST_ARTIFACT_TEXT_TERMS = (
 )
 
 
+# These are internal provenance containers, not investigator conclusions or
+# independently read source text. Preserve them in the immutable snapshot;
+# exclude them from publication evidence projections. Exact retrieved external
+# documents remain available through the separate versioned passage catalog.
+_PAPER_PROVENANCE_FIELDS = frozenset(
+    {
+        "provider_input_audit",
+        "context_requests",
+        "context_retrieval_results",
+        "optional_external_evidence",
+        "literature_search_requests",
+        "literature_search_attempts",
+    }
+)
+
+
+_INDEXED_DOCUMENT_KINDS = frozenset(
+    {"uploaded_pdf", "uploaded_link", "external_source", "external_scholarly_source"}
+)
+
+
+def _indexed_document_fields(source: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Canonical saved read-excerpt locators, never pointer or catalog metadata.
+
+    Scope is retained on the frozen source and exact original passage rows.
+    Keyless legacy excerpts remain archived and eligible for the existing
+    scoped passage path, but cannot be promoted to fallback claims here.
+    """
+    data = source.get("data")
+    ref = source.get("id")
+    if (
+        source.get("kind") not in _INDEXED_DOCUMENT_KINDS
+        or not isinstance(ref, str)
+        or not isinstance(data, dict)
+        or not paper_source_citations._saved_extract(data)
+    ):
+        return []
+    scope = source.get("source_material_scope")
+    if source["kind"] in {"external_source", "external_scholarly_source"}:
+        if scope is not None or paper_source_citations.saved_optional_ref(data) != ref:
+            return []
+    elif not isinstance(scope, dict) or scope.get("disposition") not in {
+        "historical_only",
+        "prior_read_matches_selection",
+    }:
+        return []
+    disposition = scope["disposition"] if isinstance(scope, dict) else "optional_external_evidence"
+    return [(f"{disposition}/excerpt", data["excerpt"])]
+
+
 def _structured_evidence_index(
     package: dict[str, Any],
 ) -> tuple[list[EvidenceNote], list[dict[str, str]]]:
@@ -2703,29 +2753,8 @@ def _structured_evidence_index(
         ) -> None:
             nonlocal sequence
             if isinstance(value, dict):
-                # Exact role request bodies are provenance, not findings. In
-                # particular, ChatGPT input has a "content" field which would
-                # otherwise turn framed codec instructions into evidence notes.
-                # Keep existing unframed historical selection unchanged.
-                framed_request = False
-                if path.endswith("/provider_input_audit") and value.get("kind") == (
-                    "exact_provider_request_body"
-                ):
-                    from sigma.context_optimization.pipeline import is_encoded
-
-                    body = value.get("request_body")
-                    wire = body.get("input") if isinstance(body, dict) else None
-                    if isinstance(wire, str):
-                        framed_request = is_encoded(wire)
-                    elif isinstance(wire, list):
-                        framed_request = any(
-                            isinstance(message, dict)
-                            and isinstance(message.get("content"), str)
-                            and is_encoded(message["content"])
-                            for message in wire
-                        )
                 for key, child in value.items():
-                    if framed_request and key == "request_body":
+                    if key in _PAPER_PROVENANCE_FIELDS:
                         continue
                     name = str(key)
                     lower = name.casefold()
@@ -2808,25 +2837,11 @@ def _structured_evidence_index(
                 candidates.append((priority, source_number, sequence, note, omission))
                 sequence += 1
 
-        scope = source.get("source_material_scope")
-        if isinstance(scope, dict):
-            disposition = scope["disposition"]
-            # Each independently selected fragment carries its scope. An
-            # unread pointer/preview cannot become evidence of a research read.
-            visit(source["data"], path=disposition)
-            visit(scope["descriptor"], path=f"{disposition}/descriptor", meaningful=True)
-            row = source["data"]
-            if row.get("excerpt"):
-                visit(row["excerpt"], path=f"{disposition}/excerpt", meaningful=True)
-            if row.get("status"):
-                visit(row["status"], path=f"{disposition}/status", meaningful=True)
-            if row.get("reason"):
-                visit(row["reason"], path=f"{disposition}/reason", meaningful=True)
+        if kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                visit(text, path=path, meaningful=True)
         else:
             visit(source.get("data", {}))
-        if source.get("scholarly_reference") is not None:
-            visit(source["scholarly_reference"], path="scholarly_reference", meaningful=True)
-            visit(source["data"]["excerpt"], path="scholarly_excerpt", meaningful=True)
 
     if not candidates:
         return [], []
@@ -2968,6 +2983,8 @@ def _evidence_based_long_plan(
     def collect_fields(value: Any, source_ref: str, source_kind: str, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
                 collect_fields(child, source_ref, source_kind, child_path)
         elif isinstance(value, list):
@@ -2983,8 +3000,20 @@ def _evidence_based_long_plan(
 
     for source in sources or []:
         source_ref = str(source.get("id") or "")
-        if any(ref == source_ref for ref, _label in requested_fields):
-            collect_fields(source.get("data", {}), source_ref, str(source.get("kind") or ""))
+        if not any(ref == source_ref for ref, _label in requested_fields):
+            continue
+        source_kind = str(source.get("kind") or "")
+        if source_kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                # Old checkpoints may use an unqualified or scholarly alias.
+                # Resolve only against the same verified original excerpt.
+                for label in (path, "excerpt", "scholarly_excerpt"):
+                    if (source_ref, label.casefold()) in requested_fields:
+                        field_values.setdefault((source_ref, label.casefold()), []).append(
+                            (source_kind, path, " ".join(text.split()))
+                        )
+        else:
+            collect_fields(source.get("data", {}), source_ref, source_kind)
 
     def candidate(note: EvidenceNote) -> tuple[int, str, str, tuple[str, ...]]:
         """Select complete, source-verified research prose."""
@@ -3026,20 +3055,24 @@ def _evidence_based_long_plan(
             # These structured branches record access or orchestration, not
             # a substantive proposition. Their saved records remain available
             # in the snapshot; a topic-matched retrieval outcome is not an answer.
-            if whole_statement_summaries and any(
-                part
-                in {
-                    "provider_input_audit",
-                    "context_requests",
-                    "context_retrieval_results",
-                    "optional_external_evidence",
-                    "literature_search_requests",
-                    "literature_search_attempts",
-                    "retrieval_results",
-                    "retrieval_outcome",
-                    "access_outcome",
-                }
-                for part in path_parts
+            if (
+                whole_statement_summaries
+                and source_kind not in _INDEXED_DOCUMENT_KINDS
+                and any(
+                    part
+                    in {
+                        "provider_input_audit",
+                        "context_requests",
+                        "context_retrieval_results",
+                        "optional_external_evidence",
+                        "literature_search_requests",
+                        "literature_search_attempts",
+                        "retrieval_results",
+                        "retrieval_outcome",
+                        "access_outcome",
+                    }
+                    for part in path_parts
+                )
             ):
                 continue
             valid_refs.append(ref)
@@ -3273,8 +3306,45 @@ def _evidence_based_long_plan(
         if len(sections) >= FAST_MAX_SECTIONS:
             break
 
-    if not sections:
-        fallback_ref = min(source_ids) if source_ids else None
+    if whole_statement_summaries:
+        # A verified document may be longer than a complete fallback claim.
+        # Keep its exact source reference available to section authors without
+        # promoting a truncated excerpt to a finding or fabricating a claim.
+        indexed_document_refs = {ref for note in notes for ref in note.evidence_refs}
+        remaining_documents = [
+            str(source["id"])
+            for source in sources or []
+            if source["id"] in indexed_document_refs
+            and source["id"] not in covered
+            and _indexed_document_fields(source)
+        ]
+        for offset in range(0, len(remaining_documents), 40):
+            if len(sections) >= FAST_MAX_SECTIONS:
+                break
+            chunk = remaining_documents[offset : offset + 40]
+            sections.append(
+                LongSectionPlan(
+                    heading="Source evidence and qualifications",
+                    purpose=(
+                        "Assess the saved read passages against the commissioned questions. "
+                        "Preserve the exact scope and limitations; do not infer a result "
+                        "from an incomplete excerpt."
+                    ),
+                    evidence_refs=chunk,
+                    claim_ids=[],
+                )
+            )
+            covered.update(chunk)
+
+    if not claims:
+        fallback_ref = next(
+            (
+                str(source["id"])
+                for source in sources or []
+                if source.get("kind") == "project"
+            ),
+            min(source_ids) if source_ids else None,
+        )
         if fallback_ref is None:
             raise ProjectError("The frozen research snapshot has no evidence sources")
         claims = [
@@ -3286,14 +3356,17 @@ def _evidence_based_long_plan(
                 reasoning="Only the frozen research record can support a substantive conclusion.",
             )
         ]
-        sections = [
+        sections.insert(
+            0,
             LongSectionPlan(
                 heading="Research question and available evidence",
                 purpose="Present the question and identify the evidence that was actually saved.",
                 evidence_refs=[fallback_ref],
                 claim_ids=["C1"],
-            )
-        ]
+            ),
+        )
+        # Reserve the existing section ceiling even in a source-only fallback.
+        sections = sections[:FAST_MAX_SECTIONS]
         covered.add(fallback_ref)
     questions = [
         ranked_candidates[id(note)][1]
@@ -4409,6 +4482,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "planning_fallback_pending",
         "planning_origin",
         "planning_fallback_reason",
+        "paper_render_revision",
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
@@ -4428,6 +4502,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
+    if "paper_render_revision" in value and (
+        type(value["paper_render_revision"]) is not int
+        or value["paper_render_revision"] not in {1, 2}
+    ):
+        raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
         value["unfinished_restart_stage"] not in _PAPER_RESTART_ORDER
         or not isinstance(value.get("unfinished_restart_request_id"), str)
@@ -6500,6 +6579,8 @@ async def restart_unfinished_step(
             next_work["checkpoint_revalidate_pending"] = True
         if stage == "pdf":
             next_work["proofread_ready"] = work["proofread_ready"]
+            if "paper_render_revision" in work:
+                next_work["paper_render_revision"] = work["paper_render_revision"]
         now = _now()
         next_work["progress"] = {
             "run_id": _paper_run_id.get() or uuid4().hex,
@@ -7219,6 +7300,218 @@ def _publication_boundary_projection(
     return notices
 
 
+def _paper_render_revision(work: dict[str, Any]) -> int:
+    """Freeze the renderer at the first render, including legacy paid checkpoints."""
+    if "paper_render_revision" in work:
+        return work["paper_render_revision"]
+    if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
+        return 1
+    return 2
+
+
+def _current_publication_boundary_projection(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+) -> list[str]:
+    """Present current scoped dependencies, not their longitudinal observations.
+
+    The ledger determines identity and disposition. Repeated wording across
+    distinct identities is factored for display only, never merged in the ledger.
+    Full original observations, dispositions and evidence stay in the immutable
+    frozen package; the optional PDF boundary audit remains a bounded excerpt.
+    """
+    from sigma import obligation_lifecycle
+
+    notices, ranked, _ = candidates
+    result = list(notices)
+    ledger = _frozen_boundary_ledger(package)
+    labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
+    source_data = {source["id"]: source["data"] for source in package["sources"]}
+    scopes: dict[tuple[str, ...], int] = {}
+    assumptions: dict[str, int] = {}
+    groups: dict[str, list[str]] = {}
+    access_groups: dict[tuple[str, str, bool], list[int]] = {}
+    counts: dict[str, int] = {}
+    nonblocking = 0
+    accepted_closed = 0
+    author_listed = {" ".join(text.split()) for text in draft.open_obligations}
+    author_matches: list[str] = []
+
+    def scope_label(values: Any) -> str:
+        scope = tuple(sorted({value.strip() for value in values if isinstance(value, str)}))
+        scope = tuple(value for value in scope if value)
+        if not scope:
+            return "no additional recorded assumptions"
+        number = scopes.setdefault(scope, len(scopes) + 1)
+        for value in scope:
+            assumptions.setdefault(value, len(assumptions) + 1)
+        return f"scope {number}"
+
+    def source_label(observation: dict[str, Any]) -> str:
+        ref = f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
+        return labels.get(ref, ref)
+
+    rows = ledger["obligations"]
+    for number, row in enumerate(rows, start=1):
+        status = row.get("status", "unknown")
+        if (
+            status in obligation_lifecycle.CLOSED_STATES
+            and row.get("justification_status") == "accepted_exact_wire"
+        ):
+            accepted_closed += 1
+            continue
+        disposition = (
+            status if status in obligation_lifecycle.OPEN_STATES else "current status unassessed"
+        )
+        if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+            disposition += "; reported closure lacks accepted verification"
+        counts[disposition] = counts.get(disposition, 0) + 1
+        importance = row.get("importance") or {}
+        if importance.get("level") == "nonblocking_followup":
+            nonblocking += 1
+            continue
+        originals = row.get("original_observations", [])
+        # The ledger's display text is bounded to 700 characters. Recover
+        # the complete original rather than silently shortening a proposition.
+        original = next(
+            (item for item in originals if isinstance(item.get("text"), str)),
+            None,
+        )
+        statement = original["text"].strip() if original else row.get("text", "")
+        if not statement:
+            statement = "The exact dependency wording is unavailable in this projection."
+        scope = scope_label(row.get("scope_assumptions", []))
+        blocking = importance.get("level") == "objective_blocking"
+        # Recognize only complete, mechanical retrieval requests. Mixed
+        # requests and all scientific propositions retain their exact wording.
+        if obligation_lifecycle.proposition(statement)[0] == "access" or re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+            r"(?:interval|offset) \d+[.]?",
+            statement,
+            re.IGNORECASE,
+        ):
+            access_groups.setdefault((disposition, scope, blocking), []).append(number)
+            continue
+        qualifier = f"dependency {number}: {disposition}"
+        if blocking:
+            qualifier += "; recorded as objective-blocking"
+        qualifier += "; " + scope
+        if original is not None:
+            qualifier += "; " + source_label(original)
+        if len(originals) > 1:
+            qualifier += f"; {len(originals)} saved observations"
+        dispositions = row.get("disposition_history", [])
+        if dispositions and isinstance(dispositions[-1], dict):
+            qualifier += "; latest recorded disposition: " + source_label(dispositions[-1])
+        # The original observations and exact ID remain in the frozen ledger.
+        # Source labels distinguish identically worded dependencies without
+        # printing opaque hashes or every historical occurrence.
+        groups.setdefault(statement, []).append(qualifier)
+
+    for statement, qualifiers in groups.items():
+        if (
+            len(qualifiers) == 1
+            and "; no additional recorded assumptions" in qualifiers[0]
+            and " ".join(statement.split()) in author_listed
+        ):
+            author_matches.append(qualifiers[0])
+            continue
+        result.append(statement + " (" + " | ".join(qualifiers) + ").")
+
+    for (disposition, scope, blocking), identities in access_groups.items():
+        qualifier = "; recorded as objective-blocking" if blocking else ""
+        result.append(
+            f"Required source material has not been established as inspected: "
+            f"{len(identities)} distinct retrieval dependencies "
+            f"({disposition}; {scope}{qualifier}). Exact requests, identities, "
+            "sources and history remain in the frozen obligation ledger."
+        )
+
+    if author_matches:
+        result.append(
+            "The author-listed questions include "
+            f"{len(author_matches)} exact unscoped current dependencies; their ledger "
+            "dispositions and source records are " + " | ".join(author_matches) + "."
+        )
+
+    # Findings are not obligations. Keep their exact source and field
+    # identities even when a different record has identical wording.
+    cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    adverse_groups: dict[str, list[str]] = {}
+    for record in _research_integrity_records(package, deduplicate=False):
+        key = record["field"].rsplit("/", 1)[-1]
+        if key not in {"negative_findings", "contradictory_findings"}:
+            continue
+        values = record["content"]
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        ref = record["source_ref"]
+        data = source_data.get(ref, {})
+        data = data if isinstance(data, dict) else {}
+        skeptic = data.get("skeptic_output")
+        retracted = (
+            bool(data.get("retracted_by_artifact_ids"))
+            or data.get("coordinator_decision") == "stop_retracted_claim"
+            or (isinstance(skeptic, dict) and skeptic.get("stop_reason") == "claim_retracted")
+        )
+        _, _, scope = obligation_lifecycle.note_scope(data, None, None)
+        for index, value in enumerate(values, start=1):
+            if not isinstance(value, str) or not value.strip():
+                continue
+            finding_type = (
+                "negative finding" if key == "negative_findings" else "conflicting finding"
+            )
+            qualifier = f"{labels.get(ref, ref)}, {finding_type} entry {index}"
+            qualifier += "; " + scope_label(scope)
+            if retracted:
+                qualifier += "; retracted record, not relied upon"
+            elif ref not in cited:
+                qualifier += "; applicability to this analysis has not been established"
+            adverse_groups.setdefault(value.strip(), []).append(qualifier)
+
+    for statement, qualifiers in adverse_groups.items():
+        result.append(
+            "Reported adverse finding: " + statement + " (" + " | ".join(qualifiers) + ")."
+        )
+    if scopes:
+        result.append(
+            "Recorded scope assumptions: "
+            + " | ".join(f"A{number}: {value}" for value, number in assumptions.items())
+            + "."
+        )
+        result.append(
+            "Scope definitions: "
+            + " | ".join(
+                f"scope {number}: " + ", ".join(f"A{assumptions[value]}" for value in scope)
+                for scope, number in scopes.items()
+            )
+            + "."
+        )
+    historical = sum(
+        item["rank"] >= 3 and item["kind"] not in {"negative_findings", "contradictory_findings"}
+        for item in ranked
+    )
+    if counts or accepted_closed or historical or ledger.get("unmapped_dispositions"):
+        count_text = "; ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+        result.insert(
+            len(notices),
+            "Unresolved dependencies in the frozen ledger: "
+            + (count_text or "no current entries identified")
+            + f". {accepted_closed} entries have accepted scoped closure records; "
+            f"{nonblocking} current entries are recorded as nonblocking follow-ups "
+            "and are not individually reproduced. "
+            f"{historical} historical or unassessed records outside the current "
+            "material projection remain available in the archive. Unmatched or "
+            "ambiguous dispositions are not treated as resolved. "
+            "The full frozen evidence and obligation history retain their exact identities "
+            "and wording; the optional research boundary audit is a bounded excerpt.",
+        )
+    return result
+
+
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
     """Match author-listed obligations to the frozen evidence without implying resolution."""
     frozen: dict[str, dict[str, Any]] = {}
@@ -7298,28 +7591,52 @@ _RESEARCH_RECORD_KEYS = {
 }
 
 
-def _research_integrity_records(package: dict[str, Any]) -> list[dict[str, Any]]:
+def _research_integrity_records(
+    package: dict[str, Any], *, deduplicate: bool = True
+) -> list[dict[str, Any]]:
     """Retain substantive saved research records outside the lossy evidence index."""
     records: list[dict[str, Any]] = []
     seen_by_source: dict[str, set[bytes]] = {}
 
-    def visit(source_ref: str, value: Any, path: str = "") -> None:
-        seen_content = seen_by_source.setdefault(source_ref, set())
+    def contains_provenance(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(
+                key in _PAPER_PROVENANCE_FIELDS or contains_provenance(child)
+                for key, child in value.items()
+            )
+        if isinstance(value, list):
+            return any(contains_provenance(child) for child in value)
+        return False
 
+    def retain(source_ref: str, value: Any, path: str) -> None:
+        # Keep original subtrees byte-exact. If a composite contains private
+        # workflow provenance, select its clean children at their real paths,
+        # not a modified composite labeled as the original.
+        if contains_provenance(value):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if key not in _PAPER_PROVENANCE_FIELDS:
+                        retain(source_ref, child, f"{path}/{key}")
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    retain(source_ref, child, f"{path}/{index}")
+            return
+        if value in (None, "", [], {}):
+            return
+        encoded = _json(value)
+        seen_content = seen_by_source.setdefault(source_ref, set())
+        if not deduplicate or encoded not in seen_content:
+            seen_content.add(encoded)
+            records.append({"source_ref": source_ref, "field": path, "content": value})
+
+    def visit(source_ref: str, value: Any, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
-                if key in _RESEARCH_RECORD_KEYS and child not in (None, "", [], {}):
-                    encoded = _json(child)
-                    if encoded not in seen_content:
-                        seen_content.add(encoded)
-                        records.append(
-                            {
-                                "source_ref": source_ref,
-                                "field": child_path,
-                                "content": child,
-                            }
-                        )
+                if key in _RESEARCH_RECORD_KEYS:
+                    retain(source_ref, child, child_path)
                 visit(source_ref, child, child_path)
         elif isinstance(value, list):
             for index, child in enumerate(value):
@@ -10432,6 +10749,33 @@ async def _generate_long_draft(
                 )
                 return response
         raise AssertionError("Safe retry loop exhausted without raising")
+
+    # Rebuild only the deterministic, unpaid index of an unfinished guide-1.2
+    # outline. Old versions admitted operational metadata and unqualified
+    # document aliases. Retained paid outlines and authored sections are not
+    # rewritten; the frozen source remains the authority.
+    if (
+        fast_path
+        and state.get("evidence_indexed")
+        and state.get("evidence_strategy") == "structured_v1"
+        and not state.get("plan")
+        and not state.get("section_drafts")
+        and package.get("editorial_guide", {}).get("version") == "1.2"
+    ):
+        notes, omissions = _structured_evidence_index(package)
+        state.update(
+            {
+                "evidence_notes": [item.model_dump() for item in notes],
+                "preserved_evidence_notes": [
+                    item.model_dump()
+                    for item in notes
+                    if item.kind in {"negative", "limitation", "question"}
+                ],
+                "omitted_evidence": omissions,
+            }
+        )
+        save_state(state)
+
 
     if fast_path and not state.get("evidence_indexed"):
         if progress:
@@ -14207,6 +14551,9 @@ async def _generate_impl(
             boundary_candidates = _research_boundary_candidates(
                 draft, package, preserve_scope=guide_version == "1.2"
             )
+            if guide_version == "1.2" and "paper_render_revision" not in work:
+                work["paper_render_revision"] = _paper_render_revision(work)
+                _save_work(path, work)
             tex_options = {
                 "math_style": math_style,
                 "investigation_type": project_data.get("investigation_type", "default")
@@ -14217,7 +14564,13 @@ async def _generate_impl(
                 "material_omissions": material_omissions,
                 "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
                 "publication_boundaries": (
-                    _publication_boundary_projection(boundary_candidates)
+                    (
+                        _current_publication_boundary_projection(
+                            draft, package, boundary_candidates
+                        )
+                        if work["paper_render_revision"] == 2
+                        else _publication_boundary_projection(boundary_candidates)
+                    )
                     if guide_version == "1.2"
                     else None
                 ),

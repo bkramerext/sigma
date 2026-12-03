@@ -236,11 +236,9 @@ def test_mid_session_source_lineage_transfer() -> None:
             note.evidence_refs == [historic["id"]] and "historical_only/excerpt:" in note.statement
             for note in notes
         )
-        assert any(
-            note.evidence_refs == [unread["id"]]
-            and "current_unread/descriptor/url:" in note.statement
-            for note in notes
-        )
+        # Unread selection remains in the immutable snapshot and reference
+        # inventory, but cannot enter the research evidence note index.
+        assert not any(unread["id"] in note.evidence_refs for note in notes)
         labels = {
             row["source_ref"]: row["label"]
             for row in papers._source_reference_records(edited_package)

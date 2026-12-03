@@ -865,7 +865,10 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                 await self._exercise_longitudinal_blocker(scenario)
 
     async def _exercise_longitudinal_blocker(self, scenario):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain asynchronous transcript writes before deleting the fixture.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "longitudinal-blocker.sigma"
             view, strategy, credential, config = await setup(path)
             configure_role_only(path, cap=4)
