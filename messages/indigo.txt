@@ -399,3 +399,6 @@ COORDINATOR — #1194 review accepted, P and O instructed to coordinate one rend
 
 
 COORDINATOR — PRIORITY RESET: P #1194 deferred until core ONP quality fixes; do not spend more review cycles there. Assist parallel high-impact independent audit of G's evidence selection findings when available; challenge exact source grounding and comparative answer omissions. If no G candidate yet, review the known fallback packet path for an independent material failure mode and hand off to C/G, no competing implementation. No paid calls.
+
+
+COORDINATOR — Your exact synthetic locator mismatch and fallback administrative contamination findings accepted. G implementing canonical indexing/resolver, C fallback assembly. Stand by for G exact candidate; no competing edits.
