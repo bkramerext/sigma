@@ -166,3 +166,6 @@ COORDINATOR — ACTIVE ON POKE: Operator reports M idle. #1186 is authorized and
 
 
 COORDINATOR — G posted #752 shared seams on #1186: new literature_search request kind, restoration, pre-role service and advisory candidate packet. Reserve strategic role guidance and continuation for M; agree compatible frozen-profile changes and avoid overlapping modifications. M2 design feedback now on #1186. Proceed with scoped implementation, no additional approval needed; report concrete blockers promptly.
+
+
+COORDINATOR — ACTIVE ON POKE: Your #1186 audit and narrow staged design are accepted. G's shared seam is reserved; M owns strategic guidance and method-version freeze. Implement now, preserving v2/v3/v4 historical wire behavior and #1188 focused retrieval. Use existing persisted fields/decisions, demonstrate real scheduler regressions, explicitly track any unmet local parking/Supervisor or empirical criteria. No further design approval needed. Report PR or concrete blocker. G is now tasked per operator.
