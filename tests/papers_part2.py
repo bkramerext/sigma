@@ -3220,7 +3220,7 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
             for index in range(0, len(result), chunk_size)
         ],
         papers.EvidenceNote(
-            statement=f"argument: {proposal}",
+            statement=f"investigator_output/reasoning_steps/0/argument: {proposal}",
             kind="result",
             evidence_refs=[proposal_ref],
         ),

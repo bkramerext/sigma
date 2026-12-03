@@ -3210,16 +3210,14 @@ def _evidence_based_long_plan(
             "results, identifies remaining gaps, and does not claim experiments "
             "or proof steps absent from the frozen record."
         )
-        result_budget = 1600 - len(" ".join((opening, result_prefix, tail))) - 1
+        result_budget = 1600 - len(f"{opening} {result_prefix} {tail}") - 1
         reported_result = complete_excerpt("result", result_budget)
         result_text = (
             result_prefix + reported_result
             if reported_result
             else "The indexed saved evidence does not establish an independently verified resolution of the question."
         )
-        negative_budget = (
-            1600 - len(" ".join((opening, result_text, failure_prefix, tail))) - 1
-        )
+        negative_budget = 1600 - len(f"{opening} {result_text} {failure_prefix} {tail}") - 1
         recorded_failure = complete_excerpt("negative", negative_budget)
     abstract_parts = [opening]
     if reported_result:
@@ -3255,9 +3253,7 @@ def _evidence_based_long_plan(
         # Unlike prefix matching, exact identity cannot associate a shorter
         # statement with a longer and differently qualified proposition.
         abstract_claim_ids = [
-            claim.id
-            for claim in claims
-            if claim.statement in (reported_result, recorded_failure)
+            claim.id for claim in claims if claim.statement in (reported_result, recorded_failure)
         ]
     elif not abstract_claim_ids:
         abstract_claim_ids = [claim.id for claim in claims[:2]]
