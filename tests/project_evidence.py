@@ -1894,7 +1894,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 identifier = supplied(context, second, second_selector, payloads[second])
                 output["reasoning_steps"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_steps"][0]["claimed_inspected_passage_ids"] = [identifier]
-                output["reasoning_steps"][0]["claim"] = (
+                output["reasoning_steps"][0]["argument"] = (
                     "Adult cohort evidence does not establish pediatric efficacy."
                 )
                 output["context_requests"] = [
@@ -2056,13 +2056,12 @@ async def _production_authorized_acquisition(path: Path) -> None:
         row.get("target") == first_selector and row.get("query") == focus for row in outcomes
     )
     assert any(
-        row.get("target") == refocused_selector and row.get("query") == refocus
-        for row in outcomes
+        row.get("target") == refocused_selector and row.get("query") == refocus for row in outcomes
     )
     request_ids = {row["request_id"] for row in focused_receipts.values()}
     dependency_keys = {row["dependency_key"] for row in focused_receipts.values()}
     assert len(request_ids) == len(dependency_keys) == len(focused_receipts)
-    assert final["artifacts"][1]["investigator_output"]["reasoning_steps"][0]["claim"] == (
+    assert final["artifacts"][1]["investigator_output"]["reasoning_steps"][0]["argument"] == (
         "Adult cohort evidence does not establish pediatric efficacy."
     )
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
