@@ -1231,7 +1231,113 @@ with sync_playwright() as playwright:
     expect(active_draft.locator(".saved-paper-meta")).to_contain_text("Elapsed")
     expect(active_draft.locator(".paper-timeline-message")).to_have_count(0)
     expect(page.locator(".paper-draft-card .paper-draft-pulse")).to_have_count(0)
+    # A live Planning paper must not advertise a restart at any future
+    # step. The same actual UI handles a stopped/failed run whose last
+    # streamed stage is stale; its durable resume stage takes precedence.
     page.unroute("**/api/projects/papers/progress?*")
+    progress_case = {
+        "status": "active",
+        "stage": "planning",
+        "current": None,
+        "total": None,
+        "started_at": "2026-11-05T01:00:00+00:00",
+        "elapsed_seconds": 90,
+    }
+    reached_case = {"stage": "planning"}
+    checkpoint_reads = []
+
+    def planning_progress(route):
+        route.fulfill(json={"progress": progress_case})
+
+    def planning_checkpoints(route):
+        checkpoint_reads.append(route.request.url)
+        route.fulfill(
+            json={
+                "snapshot_sha256": "a" * 64,
+                "stages": ["started", "review", "evidence", "planning"],
+                "resume_stage": "planning",
+                "reached_stage": reached_case["stage"],
+            }
+        )
+
+    page.route("**/api/projects/papers/progress?*", planning_progress)
+    page.route("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
+
+    def assert_unreached_paper_steps():
+        card = page.locator(".papers-pane .paper-draft-card").first
+        timeline = card.locator(".paper-stage-list")
+        # Wait for the requested progress to hydrate before inspecting the
+        # disclosure. The initial render can be collapsed before active
+        # progress automatically opens the card.
+        expected_status = {
+            "active": "Generating",
+            "interrupted": "Interrupted",
+            "cancelled": "Stopped",
+            "failed": "Failed",
+        }[progress_case["status"]]
+        expect(card.locator(".saved-paper-meta")).to_contain_text(expected_status, timeout=10000)
+        expect(timeline.locator("[data-paper-step='Planning'] strong")).to_have_text("Planning")
+        disclosure = card.locator(".saved-paper-title-toggle")
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
+        expect(timeline).to_be_visible(timeout=10000)
+        for label in ("Write sections", "Validate", "Proofread", "Generate PDF", "Score", "Finish"):
+            future = timeline.locator(f"[data-paper-step='{label}']")
+            expect(future).to_be_visible()
+            expect(future.locator("button, [tabindex], [data-tooltip]")).to_have_count(0)
+            assert future.get_attribute("data-tooltip") is None
+            assert (
+                future.locator("strong").evaluate("node => getComputedStyle(node).cursor")
+                == "default"
+            )
+        before = len(checkpoint_reads)
+        future = timeline.locator("[data-paper-step='Write sections']")
+        future.hover()
+        future.click()
+        expect(page.get_by_role("dialog", name="Confirm unfinished paper restart")).to_have_count(0)
+        # Stopped runs can independently prefetch capabilities; only the
+        # active case has no concurrent checkpoint lookup.
+        if progress_case["status"] == "active":
+            assert len(checkpoint_reads) == before
+        return timeline
+
+    page.reload()
+    timeline = assert_unreached_paper_steps()
+    planning = timeline.get_by_role("button", name="Restart paper at step Planning")
+    expect(planning).to_be_visible()
+    planning.focus()
+    planning.press("Enter")
+    planning_restart = page.get_by_role("dialog", name="Confirm unfinished paper restart")
+    expect(planning_restart.get_by_role("button", name="Confirm", exact=True)).to_be_enabled(
+        timeout=10000
+    )
+    planning_restart.get_by_role("button", name="Cancel").click()
+    expect(planning_restart).to_have_count(0)
+
+    # The API may have advanced or rewound since the last visible poll.
+    # Reject a stale Planning click if the fresh checkpoint lookup says
+    # the new attempt is still extracting evidence. Never Stop or reset it.
+    reached_case["stage"] = "evidence"
+    planning.click()
+    expect(planning_restart).to_contain_text("has not reached the selected step")
+    expect(planning_restart.get_by_role("button", name="Confirm", exact=True)).to_be_disabled()
+    planning_restart.get_by_role("button", name="Cancel").click()
+    reached_case["stage"] = "planning"
+
+    for stopped_status in ("interrupted", "cancelled", "failed"):
+        progress_case.update(
+            status=stopped_status,
+            stage="validation",
+            resume_stage="planning",
+        )
+        page.reload()
+        timeline = assert_unreached_paper_steps()
+        expect(
+            timeline.get_by_role("button", name="Restart paper at step Planning")
+        ).to_be_visible()
+
+    page.unroute("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
+    page.unroute("**/api/projects/papers/progress?*", planning_progress)
     stale_output_at = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
     page.route(
         "**/api/projects/papers/progress?*",
@@ -1909,7 +2015,14 @@ with sync_playwright() as playwright:
         page.reload()
     new_paper = page.get_by_role("button", name="New paper", exact=True)
     expect(new_paper).to_be_enabled(timeout=10000)
-    start_error = "Current Source Material identity cannot be verified."
+    start_error = (
+        "Section 2 could not be written because the saved evidence identity cannot be verified. "
+        "The preceding sections and all completed research remain intact. Before resuming, "
+        "review the selected evidence, verify the original source and resolve any missing "
+        "material. After these checks, resume the saved paper and review your provider usage "
+        "before making another request. Keep this recovery guidance visible in full."
+    )
+    assert len(start_error) > 250
     before_dispatch = len(dispatched)
     new_paper.click()
     page.route(
@@ -1922,8 +2035,37 @@ with sync_playwright() as playwright:
     ):
         page.get_by_role("button", name="Start Paper", exact=True).click()
     notice = page.get_by_role("alert", name="Paper generation feedback")
-    expect(notice).to_contain_text(start_error)
+    expect(notice.locator("p").first).to_have_text(start_error)
     expect(new_paper).to_be_enabled()
+
+    def assert_notice_geometry():
+        geometry = notice.evaluate(
+            """node => {
+              const rect = node.getBoundingClientRect();
+              const parent = node.parentElement;
+              const style = getComputedStyle(node);
+              return {
+                width: rect.width, parentWidth: parent.clientWidth,
+                right: rect.right, viewport: window.innerWidth,
+                scrollWidth: node.scrollWidth, clientWidth: node.clientWidth,
+                scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+                wrap: style.overflowWrap
+              };
+            }"""
+        )
+        assert geometry["width"] >= 0.9 * geometry["parentWidth"], geometry
+        assert geometry["width"] <= geometry["viewport"] + 1, geometry
+        assert geometry["scrollWidth"] <= geometry["clientWidth"] + 1, geometry
+        assert geometry["scrollHeight"] <= geometry["clientHeight"] + 1, geometry
+        assert geometry["wrap"] == "anywhere", geometry
+        expect(notice.get_by_role("button", name="Dismiss paper generation notice")).to_be_visible()
+
+    page.set_viewport_size({"width": 1440, "height": 900})
+    assert_notice_geometry()
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(notice.locator("p").first).to_have_text(start_error)
+    assert_notice_geometry()
+    page.set_viewport_size({"width": 1440, "height": 900})
     # The refresh also performs a successful preflight for the unchanged
     # project. The failure must remain visible and explicitly dismissible.
     expect(notice).to_be_visible()

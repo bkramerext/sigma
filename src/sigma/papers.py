@@ -5860,10 +5860,17 @@ def unfinished_restart_options(path: str, *, allow_active: bool = False) -> dict
     stages = _unfinished_restart_stages(work)
     if not stages:
         raise ProjectError("This Paper has no usable restart checkpoint.")
+    resume_stage = _unfinished_resume_stage(work)
+    reached_stage = (
+        progress.get("stage")
+        if progress.get("status") in {"active", "queued"}
+        else resume_stage or progress.get("stage")
+    )
     return {
         "snapshot_sha256": work["snapshot_sha256"],
         "stages": stages,
-        "resume_stage": _unfinished_resume_stage(work),
+        "resume_stage": resume_stage,
+        "reached_stage": reached_stage,
     }
 
 

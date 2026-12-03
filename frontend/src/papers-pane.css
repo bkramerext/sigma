@@ -853,9 +853,8 @@
   right: 8px !important;
 }
 
-/* All paper warning and error cards follow the compact app-level
-   error toast layout: text near the top, reserved right space for the X.
-   Saved and expanded review notices are separate DOM elements. */
+/* Paper notices belong to their containing card, not to a viewport-sized
+   toast column. Use the available width and wrap complete recovery guidance. */
 .workspace-page .papers-pane .session-notice-exit-inner > .paper-contextual-error,
 .workspace-page .papers-pane .paper-inline-feedback,
 .workspace-page .papers-pane .paper-score-error-card,
@@ -863,11 +862,13 @@
 .workspace-page .papers-pane .paper-preview-review-notice {
   position: relative;
   box-sizing: border-box;
-  inline-size: 33.333vw;
+  inline-size: 100%;
   max-inline-size: 100%;
-  max-block-size: min(44dvh, 360px);
-  overflow-y: auto;
+  min-inline-size: 0;
+  max-block-size: none;
+  overflow: visible;
   padding: 12px 48px 12px 14px;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .workspace-page .papers-pane :is(
@@ -882,26 +883,18 @@
   right: 9px !important;
   left: auto !important;
 }
-@media (max-width: 720px) {
-  .workspace-page .papers-pane .session-notice-exit-inner > .paper-contextual-error,
-  .workspace-page .papers-pane .paper-inline-feedback,
-  .workspace-page .papers-pane .paper-score-error-card,
-  .workspace-page .papers-pane .paper-saved-review-notice,
-  .workspace-page .papers-pane .paper-preview-review-notice {
-    inline-size: min(100%, 420px);
-  }
-}
 
-/* Bad-paper removal uses the SAME toast width and dismiss layout as the
-   dismissible "Needs review" notice, not an unconstrained inline error. */
+/* Removal errors share the card width and reserved dismissal space. */
 .workspace-page .papers-pane .paper-saved-removal-error {
   position: relative;
   box-sizing: border-box;
-  inline-size: 33.333vw;
+  inline-size: 100%;
   max-inline-size: 100%;
-  max-block-size: min(44dvh, 360px);
-  overflow-y: auto;
+  min-inline-size: 0;
+  max-block-size: none;
+  overflow: visible;
   padding: 12px 48px 12px 14px;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .workspace-page .papers-pane .paper-saved-removal-error .sigma-dialog-dismiss.sigma-dialog-dismiss {
@@ -910,6 +903,4 @@
   right: 9px !important;
   left: auto !important;
 }
-@media (max-width: 720px) {
-  .workspace-page .papers-pane .paper-saved-removal-error { inline-size: min(100%, 420px); }
-}
+

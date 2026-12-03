@@ -493,6 +493,57 @@ class SavedPaperRewindTests(TestCase):
             assert persisted is not None
             self.assertEqual(persisted["provider_calls"], 4)
 
+    def test_planning_has_no_future_restart_boundary(self) -> None:
+        run_id = uuid4().hex
+        with papers.paper_run_scope(run_id):
+            _package, work = self._stopped_long_form(run_id)
+            work.pop("plan")
+            work.pop("validated_draft")
+            work["progress"]["stage"] = "planning"
+            papers._save_work(self.path, work)
+            before = papers._load_work(self.path)
+            for status, observed_stage, reached_stage in (
+                ("active", "planning", "planning"),
+                ("queued", "queued", "queued"),
+                ("interrupted", "validation", "planning"),
+                ("cancelled", "sections", "planning"),
+                ("failed", "proofreading", "planning"),
+            ):
+                with (
+                    self.subTest(status=status),
+                    patch.object(
+                        papers,
+                        "progress_status",
+                        return_value={"status": status, "stage": observed_stage},
+                    ),
+                ):
+                    options = papers.unfinished_restart_options(self.path, allow_active=True)
+                    self.assertEqual(options["reached_stage"], reached_stage)
+                    self.assertEqual(
+                        options["stages"], ["started", "review", "evidence", "planning"]
+                    )
+                    for future in ("writing", "validation", "typesetting", "pdf"):
+                        with self.assertRaisesRegex(ProjectError, "verified checkpoint"):
+                            asyncio.run(
+                                papers.restart_unfinished_step(
+                                    self.path,
+                                    self.view.project.id,
+                                    work["snapshot_sha256"],
+                                    future,
+                                )
+                            )
+                    self.assertEqual(papers._load_work(self.path), before)
+            # A legitimate stopped Planning rewind still uses frozen evidence.
+            restored = asyncio.run(
+                papers.restart_unfinished_step(
+                    self.path,
+                    self.view.project.id,
+                    work["snapshot_sha256"],
+                    "planning",
+                )
+            )
+            self.assertEqual(restored["progress"]["resume_stage"], "planning")
+
     def test_resume_target_comes_from_durable_work_not_last_streamed_stage(self) -> None:
         run_id = uuid4().hex
         with papers.paper_run_scope(run_id):
