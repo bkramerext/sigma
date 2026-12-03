@@ -58,6 +58,7 @@ def main_part1() -> None:
     test_pdf_pass_interruption_resumes_next_pass_without_reauthoring()
     test_combined_visual_schema_and_safe_tex_rendering()
     test_fast_long_draft_obeys_combined_diagram_and_table_preference()
+    test_publication_visual_integrity_retains_tables_and_discloses_missing_references()
     test_diagram_compile_fallback_preserves_evidence_tables_and_provider_accounting()
     test_unrelated_compile_failure_does_not_remove_valid_diagrams()
     test_research_details_toggle_preserves_science_and_opt_in_diagnostics()

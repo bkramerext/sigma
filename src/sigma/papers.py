@@ -47,6 +47,7 @@ from sigma import (
     paper_writing_sources,
     project_collaboration,
     publication_reference_compiler,
+    publication_visuals,
     reference_efficiency,
     scholarly_references,
 )
@@ -1345,9 +1346,9 @@ def _subject_methodology(investigation_type: str) -> str:
     return ""
 
 
-VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions without manual Table/Figure numbering; the renderer numbers visuals in publication order. Refer to visuals by distinctive subject rather than guessed numbers. Never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
+VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions without manual Table/Figure numbering; the renderer numbers visuals in publication order. Refer to visuals by the identical distinctive subject used in their captions. In a long-paper outline, assign an evidence-supported requested comparison or risk register to the corresponding section purpose; do not promise a table in the abstract or conclusion before it exists. Never say a table or figure accompanies the text unless the corresponding structured visual is returned. If a requested visual cannot be supported, explain the specific missing input instead. Never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
 
-SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use only the supplied evidence notes, cite exact source IDs, and use only this section's fixed claim IDs. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. Return an empty tables list when evidence does not justify a table."""
+SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use the saved evidence delivered to this section, including its notes, original passages and source-linked claim register; cite exact supplied source IDs and only this section's fixed claim IDs. Materialize an evidence-supported planned comparison or risk register in the structured tables field rather than merely describing an absent table. Use the identical distinctive subject in the caption and prose. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. If evidence does not justify a planned table, return an empty tables list and state the specific limitation in prose without referring to an absent table."""
 
 # Factorial is an ordinary mathematical token, not a TeX control sequence.
 _MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:!|^_\-'\s])")
@@ -4527,7 +4528,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3}
+        or value["paper_render_revision"] not in {1, 2, 3, 4}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7329,7 +7330,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 3
+    return 4
 
 
 def _current_publication_boundary_projection(
@@ -8353,7 +8354,7 @@ def _tex(
     scholarly_bibliography: list[dict[str, Any]] | None = None,
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
-    paper_render_revision: int = 3,
+    paper_render_revision: int = 4,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -8372,6 +8373,7 @@ def _tex(
             pass
     esc = _latex
     wrap_identifiers = paper_render_revision >= 3
+    visual_catalog: publication_visuals.ReferenceCatalog | None = None
 
     def prose(text: str, *, display_long_math: bool = False) -> str:
         return _latex_prose(
@@ -8422,10 +8424,18 @@ def _tex(
             + ".\n"
         )
 
-    def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
+    def article_paragraph(
+        text: str,
+        claim_ids: list[str] | None = None,
+        *,
+        check_visual_refs: bool = False,
+        section_index: int | None = None,
+    ) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
         # The source-linked register after the article retains their mapping.
         readable = re.sub(r"\s*[\[(](?:C\d+(?:,\s*C\d+)*)[\])]", "", text)
+        if check_visual_refs and visual_catalog is not None:
+            readable = visual_catalog.project(readable, section_index)
         rendered: list[str] = []
         for chunk in _publication_paragraphs(readable):
             chunk = readable_source_text(chunk)
@@ -8457,6 +8467,16 @@ def _tex(
             else:
                 rendered.append(esc("Unresolved scholarly citation: " + dependency["name"] + "."))
         return "\n\n".join(rendered)
+
+    def reader_paragraph(
+        text: str, claim_ids: list[str] | None = None, *, section_index: int | None = None
+    ) -> str:
+        return article_paragraph(
+            text, claim_ids, check_visual_refs=True, section_index=section_index
+        )
+
+    def reader_text(text: str) -> str:
+        return prose_text(visual_catalog.project(text) if visual_catalog is not None else text)
 
     def render_table(table: PaperTable) -> list[str]:
         columns_count = len(table.headers)
@@ -9013,6 +9033,41 @@ def _tex(
         score, target = max(matches, default=(0, -1))
         diagram_assignments.setdefault(target if score else None, []).append(diagram)
 
+    figure_blocks: dict[int | None, list[list[str]]] = {}
+    if paper_render_revision >= 4:
+        visuals: list[publication_visuals.Visual] = []
+        figure_number = 0
+        table_number = 0
+        for target in [None, *range(len(draft.sections))]:
+            for figure in diagram_assignments.get(target, []):
+                block = render_figure(figure)
+                figure_blocks.setdefault(target, []).append(block)
+                numbered = any(line.startswith(r"\begin{figure}") for line in block)
+                if numbered:
+                    figure_number += 1
+                visuals.append(
+                    publication_visuals.Visual(
+                        "map" if isinstance(figure, PaperMap) else "diagram",
+                        _visual_caption(figure.caption, "Figure")[1],
+                        target,
+                        figure_number if numbered else None,
+                    )
+                )
+            if target is not None:
+                for table in draft.sections[target].tables:
+                    table_number += 1
+                    visuals.append(
+                        publication_visuals.Visual(
+                            "table", _visual_caption(table.caption, "Table")[1], target, table_number
+                        )
+                    )
+        visual_catalog = publication_visuals.ReferenceCatalog(visuals)
+
+    def assigned_figure_blocks(target: int | None) -> list[list[str]]:
+        if paper_render_revision >= 4:
+            return figure_blocks.get(target, [])
+        return [render_figure(figure) for figure in diagram_assignments.get(target, [])]
+
     if math_style:
         investigation_type = "mathematical"
     opening_heading, methods_heading, _findings_heading, _style_note = _paper_style(
@@ -9065,13 +9120,13 @@ def _tex(
     if layout is None or layout.academic_abstract:
         parts += [
             r"\begin{abstract}",
-            article_paragraph(draft.abstract, draft.abstract_claim_ids),
+            reader_paragraph(draft.abstract, draft.abstract_claim_ids),
             article_sources(draft.abstract_claim_ids),
             r"\end{abstract}",
         ]
     else:
         narrative_heading(layout.summary_heading, unnumbered=True)
-        parts.append(article_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
+        parts.append(reader_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
         parts.append(article_sources(draft.abstract_claim_ids))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
@@ -9083,35 +9138,35 @@ def _tex(
                     r"\begin{minipage}{0.90\linewidth}\small\sffamily"
                 ),
                 r"{\large\bfseries\color{blue}In brief}\par\smallskip",
-                r"\textbf{The question.} " + prose_text(guide.question) + r"\par\smallskip",
-                r"\textbf{The answer.} " + prose_text(guide.answer) + r"\par\smallskip",
-                r"\textbf{The route.} " + prose_text(guide.route) + r"\par\smallskip",
-                r"\textbf{The limit.} " + prose_text(guide.boundary),
+                r"\textbf{The question.} " + reader_text(guide.question) + r"\par\smallskip",
+                r"\textbf{The answer.} " + reader_text(guide.answer) + r"\par\smallskip",
+                r"\textbf{The route.} " + reader_text(guide.route) + r"\par\smallskip",
+                r"\textbf{The limit.} " + reader_text(guide.boundary),
                 r"\end{minipage}}\endgroup\par\medskip",
             ]
         )
     if layout is None:
         parts.append(r"\section{" + esc(readable_source_text(opening_heading)) + "}")
         parts += [
-            article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+            reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
         parts.append(article_sources(draft.problem_framing_claim_ids))
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
-        parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
+        parts += [reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
         parts.append(article_sources(draft.methods_claim_ids))
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
             parts += [
-                article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+                reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
             parts.append(article_sources(draft.problem_framing_claim_ids))
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
-                article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
+                reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
             parts.append(article_sources(draft.methods_claim_ids))
     if material_omissions:
@@ -9132,8 +9187,8 @@ def _tex(
             parts.append(r"\FloatBarrier")
 
     visual_start = len(parts)
-    for diagram in diagram_assignments.get(None, []):
-        parts.extend(render_figure(diagram))
+    for block in assigned_figure_blocks(None):
+        parts.extend(block)
     finish_section_visuals(visual_start)
 
     table_number = 0
@@ -9154,7 +9209,9 @@ def _tex(
         )
         for paragraph_number, paragraph in enumerate(section.paragraphs, start=1):
             paragraph = _local_table_references(paragraph, aliases)
-            parts.append(article_paragraph(paragraph, section.claim_ids) + "\n")
+            parts.append(
+                reader_paragraph(paragraph, section.claim_ids, section_index=section_index) + "\n"
+            )
             for example in section.examples:
                 if min(example.after_paragraph, len(section.paragraphs)) != paragraph_number:
                     continue
@@ -9168,21 +9225,22 @@ def _tex(
                         r"{\sffamily\bfseries\color{blue}Example: "
                         + prose_text(example.title)
                         + r"}\par\smallskip",
-                        article_paragraph(
+                        reader_paragraph(
                             example.text,
                             [
                                 claim_id
                                 for claim_id in example.claim_ids
                                 if claim_id in section.claim_ids
                             ],
+                            section_index=section_index,
                         ),
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
                 )
         parts.append(article_sources(section.claim_ids))
         visual_start = len(parts)
-        for diagram in diagram_assignments.get(section_index, []):
-            parts.extend(render_figure(diagram))
+        for block in assigned_figure_blocks(section_index):
+            parts.extend(block)
         for table in section.tables:
             parts.extend(render_table(table))
         finish_section_visuals(visual_start)
@@ -9237,19 +9295,19 @@ def _tex(
         )
         parts += (
             [r"\begin{itemize}"]
-            + [r"\item " + prose_text(item) for item in draft.limitations]
+            + [r"\item " + reader_text(item) for item in draft.limitations]
             + [r"\end{itemize}"]
         )
         if draft.open_obligations:
             parts.append(r"\section{Open obligations}")
             parts += (
                 [r"\begin{itemize}"]
-                + [r"\item " + prose_text(item) for item in draft.open_obligations]
+                + [r"\item " + reader_text(item) for item in draft.open_obligations]
                 + [r"\end{itemize}"]
             )
         parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
         parts += [
-            article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions
+            reader_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions
         ]
     else:
         # Suppress only exact repetitions already present in the narrative.
@@ -9285,7 +9343,7 @@ def _tex(
         if draft.conclusions:
             narrative_heading(layout.conclusion_heading if layout is not None else "Conclusion")
             parts += [
-                article_paragraph(item, draft.conclusion_claim_ids) + "\n"
+                reader_paragraph(item, draft.conclusion_claim_ids) + "\n"
                 for item in draft.conclusions
             ]
     if draft.conclusions:
@@ -11457,11 +11515,22 @@ or document markup."""
         section: LongSectionPlan, draft: LongSectionDraft
     ) -> LongSectionDraft:
         """Drop optional unsound tables without sacrificing paid section prose."""
-        allowed_refs = set(section.evidence_refs)
         allowed_claims = set(section.claim_ids)
         retained: list[PaperTable] = []
         for table in draft.tables:
-            if set(table.evidence_refs) - allowed_refs or set(table.claim_ids) - allowed_claims:
+            # The writer receives both its direct section references and the
+            # source links in its fixed claim register. Do not discard a valid
+            # table using the latter, but never authorize another section's claim.
+            allowed_refs = set(section.evidence_refs) | {
+                ref
+                for claim in long_plan.claims
+                if claim.id in table.claim_ids and claim.id in allowed_claims
+                for ref in claim.evidence_refs
+            }
+            if (
+                set(table.evidence_refs) - (allowed_refs & source_ids)
+                or set(table.claim_ids) - allowed_claims
+            ):
                 _record_paper_generation_issue(
                     state,
                     f"A table in {section.heading} had invalid source or claim links and was omitted.",
@@ -11891,20 +11960,20 @@ or document markup."""
             if isinstance(result, BaseException):
                 raise result
         # Reconstruct in outline order, never in provider completion order.
-        long_sections = [
-            PaperSection(
-                heading=section.heading,
-                paragraphs=LongSectionDraft.model_validate(saved_sections[str(number)]).paragraphs,
-                claim_ids=section.claim_ids,
-                tables=(
-                    LongSectionDraft.model_validate(saved_sections[str(number)]).tables
-                    if include_diagrams
-                    else []
-                ),
-                examples=LongSectionDraft.model_validate(saved_sections[str(number)]).examples,
+        long_sections = []
+        for number, section in enumerate(long_plan.sections, start=1):
+            section_draft = sanitize_section_tables(
+                section, LongSectionDraft.model_validate(saved_sections[str(number)])
             )
-            for number, section in enumerate(long_plan.sections, start=1)
-        ]
+            long_sections.append(
+                PaperSection(
+                    heading=section.heading,
+                    paragraphs=section_draft.paragraphs,
+                    claim_ids=section.claim_ids,
+                    tables=section_draft.tables if include_diagrams else [],
+                    examples=section_draft.examples,
+                )
+            )
     else:
         # Historical extraction/checkpoint behavior remains serial for saved
         # paid runs; its event count semantics are unchanged.
@@ -14969,6 +15038,17 @@ async def _generate_impl(
                                 tex, removed_diagram_count + removed_map_count
                             )
                             draft = draft.model_copy(update={"diagrams": [], "maps": []})
+                            if work["paper_render_revision"] >= 4:
+                                # Preserve the accepted corrected TeX. Its
+                                # original figure links no longer have targets.
+                                tex = tex.replace(
+                                    r"\maketitle",
+                                    r"\maketitle" + "\n"
+                                    + r"\noindent\textbf{Illustration notice:} "
+                                    + "The figures were removed during PDF compilation. "
+                                    + r"Figure references describe unavailable illustrations.\par",
+                                    1,
+                                )
                             warnings.append(
                                 "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
@@ -15267,6 +15347,12 @@ async def _generate_impl(
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
         record["generation"]["map_count"] = len(draft.maps)
+        record["generation"]["table_count"] = sum(len(section.tables) for section in draft.sections)
+        record["generation"]["paper_render_revision"] = work["paper_render_revision"]
+        if work["paper_render_revision"] >= 4:
+            record["publication_requirement_reconciliation"] = publication_audit.reconcile(
+                str(paper_project_source.get("paper_requirements", "")), draft.model_dump()
+            )
         record["generation"]["diagram_fallback"] = diagram_fallback
         record["generation"]["proofreading"]["unresolved_diagnostics"] = list(
             dict.fromkeys(

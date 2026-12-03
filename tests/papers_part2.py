@@ -1570,6 +1570,123 @@ def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
         assert len(calls) == 3
 
 
+def test_publication_visual_integrity_retains_tables_and_discloses_missing_references() -> None:
+    """Valid claim-linked tables survive authoring/resume; missing ones are not invented."""
+    package, plan = fast_package()
+    project_ref = "project:fast-fixture"
+    session_ref = "session:onp-fixture"
+    plan = plan.model_copy(
+        update={
+            "sections": [
+                section.model_copy(update={"evidence_refs": [project_ref]})
+                for section in plan.sections
+            ],
+            "abstract": plan.abstract + " The accompanying comparison table presents the alternatives.",
+            "conclusions": ["The coverage table identifies the remaining verification gaps."],
+        }
+    )
+    comparison = papers.PaperTable(
+        caption="Comparison table for the recorded candidate.",
+        headers=["Candidate", "Recorded status"],
+        rows=[["Proposed construction", "Unverified"], ["Base case", "Recorded"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    risk = papers.PaperTable(
+        caption="Risk register for the verification obligations.",
+        headers=["Risk", "Boundary"],
+        rows=[["Missing proof check", "Unresolved"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    rejected = comparison.model_copy(
+        update={"caption": "Coverage table with invalid links.", "evidence_refs": ["unknown"]}
+    )
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    calls: list[str] = []
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        calls.append(schema_name)
+        if schema_name == "sigma_long_paper_plan":
+            return plan, "fixture-model"
+        assert input_value["section_plan"]["evidence_refs"] == [project_ref]
+        assert session_ref in input_value["shared_claim_register"][0]["evidence_refs"]
+        assert session_ref in {
+            row["source_ref"] for row in input_value["original_research_excerpts"]
+        }
+        if input_value["section_number"] == 1:
+            return papers.LongSectionDraft(
+                paragraphs=[
+                    "The comparison table shows the recorded alternatives.",
+                    "The coverage table identifies the gaps.",
+                    "According to Smith, Table 9 of the original study lists prior results.",
+                ],
+                tables=[comparison, rejected],
+            ), "fixture-model"
+        return papers.LongSectionDraft(
+            paragraphs=["The risk register table lists unresolved checks."],
+            tables=[risk],
+        ), "fixture-model"
+
+    async def generate():
+        with patch.object(papers, "_provider_structured", new=provider):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+
+    output, _, _ = asyncio.run(generate())
+    assert [section.tables for section in output.sections] == [[comparison], [risk]]
+    assert len(calls) == 3
+    assert any("invalid source or claim links" in issue for issue in state["generation_issues"])
+    # Old saved sections can contain a table which was not checked against
+    # the fixed local claim register. Resume must apply the same projection.
+    state["section_drafts"]["1"]["tables"].append(rejected.model_dump())
+    resumed, _, _ = asyncio.run(generate())
+    assert len(calls) == 3
+    assert resumed.sections == output.sections
+    frozen = resumed.model_dump()
+    repaired = papers.PaperDraft.model_validate(
+        papers._repair_paper_references(resumed, {project_ref, session_ref})
+    )
+    warnings = papers._validate(repaired, package)
+    tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=4)
+    assert "The comparison table (Table 1) shows" in tex
+    assert "The risk register table (Table 2) lists" in tex
+    assert "no matching table is included in this paper" in tex
+    assert "Table 9 of the original study" in tex
+    assert r"\caption{Comparison table for the recorded candidate.}" in tex
+    assert r"\caption{Risk register for the verification obligations.}" in tex
+    assert "Missing proof check" in tex and "Proposed construction" in tex
+    assert "Coverage table with invalid links" not in tex
+    assert resumed.model_dump() == frozen
+    for revision in (1, 2, 3):
+        legacy = papers._tex(repaired, [], "a" * 64, paper_render_revision=revision)
+        assert "The comparison table shows" in legacy
+        assert "no matching table is included in this paper" not in legacy
+    disabled = papers._tex(
+        papers._without_optional_visuals(repaired), [], "a" * 64, paper_render_revision=4
+    )
+    assert r"\begin{tabular}" not in disabled and r"\begin{longtable}" not in disabled
+    assert "The comparison table (no matching table is included in this paper)" in disabled
+
+    if shutil.which("tectonic"):
+        pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=[])
+        document = pypdfium2.PdfDocument(pdf)
+        extracted = " ".join(
+            " ".join(document[index].get_textpage().get_text_range().split())
+            for index in range(len(document))
+        )
+        assert "Table 1:" in extracted and "Table 2:" in extracted
+        assert "Missing proof check" in extracted
+        assert "no matching table is included in this paper" in extracted
+        document.close()
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -7231,7 +7348,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 3
+    assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
