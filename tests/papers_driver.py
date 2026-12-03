@@ -131,6 +131,7 @@ def main_part1() -> None:
     test_oversized_section_stream_blocks_publication_without_retry()
     test_paper_transient_error_classification_excludes_permanent_rejections()
     test_section_terminal_incomplete_reason_is_safe_and_not_replayed()
+    test_section_wire_table_contract_and_safe_validation_diagnostics()
     test_failed_planning_checkpoint_continues_without_repeating_paid_plan()
     test_paper_failure_reason_survives_reopen()
     test_paper_progress_counts_keep_generation_resumable()

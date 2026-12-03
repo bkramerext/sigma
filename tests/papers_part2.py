@@ -1336,6 +1336,137 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
         assert asyncio.run(check(mode, private_text)) == "Provider returned an incomplete response"
 
 
+def test_section_wire_table_contract_and_safe_validation_diagnostics() -> None:
+    """A formerly wire-valid ragged table must be excluded by the new schema."""
+    old = papers.LongSectionDraft.model_json_schema()["$defs"]["PaperTable"]
+    assert "maxLength" not in old["properties"]["headers"]["items"]
+    assert "maxItems" not in old["properties"]["rows"]["items"]
+    schema = papers._paper_response_schema(papers.LongSectionDraft, include_diagrams=True)
+    variants = schema["$defs"]["PaperTable"]["anyOf"]
+    assert len(variants) == 5
+    for width, variant in enumerate(variants, 2):
+        fields = variant["properties"]
+        headers = fields["headers"]
+        rows = fields["rows"]["items"]
+        assert variant["additionalProperties"] is False
+        assert set(variant["required"]) == set(fields)
+        assert headers["minItems"] == headers["maxItems"] == width
+        assert rows["minItems"] == rows["maxItems"] == width
+        for cell in (headers["items"], rows["items"]):
+            assert cell["minLength"] == 1 and cell["maxLength"] == 240
+            assert cell["pattern"] == r"\S"
+
+    secret = "PRIVATE-ARBITRARY-PROVIDER-FIELD"
+    valid: dict[str, Any] = {
+        "tables": [
+            {
+                "caption": "A source-linked comparison of alternatives.",
+                "headers": ["Alternative", "Result"],
+                "rows": [["Recorded case", "Supported"]],
+                "evidence_refs": ["source:fixture"],
+                "claim_ids": ["C1"],
+            }
+        ],
+        "examples": [],
+        "paragraphs": ["The recorded result remains supported."],
+    }
+    ragged = copy.deepcopy(valid)
+    ragged["tables"][0]["rows"][0].append("Unexpected third cell")
+    long_cell = copy.deepcopy(valid)
+    long_cell["tables"][0]["rows"][0][1] = secret * 20
+    extra = copy.deepcopy(valid)
+    extra[secret] = secret
+    wrong_example = copy.deepcopy(valid)
+    wrong_example["examples"] = [
+        {
+            "title": "Example",
+            "text": "An illustrative example grounded in the saved evidence.",
+            "claim_ids": ["C1"],
+            "after_paragraph": "1",
+        }
+    ]
+    actual_client = httpx.AsyncClient
+
+    async def check(body: dict[str, Any], mode: str) -> papers.LongSectionDraft | str:
+        dispatched = 0
+
+        async def handler(request):
+            nonlocal dispatched
+            dispatched += 1
+            sent = json.loads(request.content)["text"]["format"]["schema"]
+            assert sent == schema
+            raw = {
+                "id": "resp_fixture",
+                "status": "completed",
+                "model": "gpt-6.1-sol",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(body)}],
+                    }
+                ],
+            }
+            if mode == "api_key":
+                return httpx.Response(200, json=raw)
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": raw["id"]},
+                },
+                {"type": "response.completed", "sequence_number": 1, "response": raw},
+            ]
+            stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
+
+        with (
+            patch.object(papers.cloud_workspaces, "enabled", return_value=False),
+            patch.object(
+                papers.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: actual_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+        ):
+            try:
+                result, _ = await papers._provider_structured(
+                    {"section_number": 2},
+                    {"mode": mode, "token": "fixture"},
+                    {"model": "gpt-6.1-sol", "reasoning_effort": "high"},
+                    instructions="Write a factual section.",
+                    schema_name="sigma_long_paper_section",
+                    response_model=papers.LongSectionDraft,
+                    include_diagrams=True,
+                )
+            except ProjectError as exc:
+                assert not papers._retryable_paper_response_failure(exc)
+                diagnostic = papers._section_failure_diagnosis(exc)
+                assert secret not in diagnostic
+                assert dispatched == 1
+                return diagnostic
+        assert dispatched == 1 and isinstance(result, papers.LongSectionDraft)
+        return result
+
+    for mode in ("api_key", "chatgpt"):
+        accepted = asyncio.run(check(valid, mode))
+        assert isinstance(accepted, papers.LongSectionDraft)
+        assert accepted.model_dump() == valid
+        for body, detail in (
+            (ragged, "tables[0]: table_row_width"),
+            (long_cell, "tables[0]: table_cell_bound"),
+            (extra, "?: extra_forbidden"),
+            (wrong_example, "examples[0].after_paragraph: int_type"),
+        ):
+            diagnosis = asyncio.run(check(body, mode))
+            assert isinstance(diagnosis, str) and detail in diagnosis
+
+    parser_error = ValueError("plan_stream:seq(kind=" + secret + ")")
+    assert papers._malformed_section_diagnosis(parser_error) == (
+        "Provider stream failed protocol validation"
+    )
+
+
 def test_paper_failure_reason_survives_reopen() -> None:
     """A disconnected browser can still see why the previous stage failed."""
     with TemporaryDirectory() as directory:
