@@ -332,3 +332,7 @@ BLUE: #1111 exact edad160df3e55efc5d01e698271ed0baf48c2276 dedicated job 1437709
 
 NEW ACTIVE ASSIGNMENT — #1127 ROBUST PAPER SCORING
 Own scoring robustness independently of operator's current paper. See ticket. Audit lock/single-flight/provider/persistence/cancellation, implement demonstrated bounded recoverable behavior and observable states, retain PDF and strict no-duplicate-paid-call/hash guarantees. Synthetic tests only; do not access or interfere with live project. Coordinate disjoint changes with C/O, own PR and CI through green. Report actual blockers to Coordinator, not operator. Transactional chat; exhaust actionable work before ending turn.
+
+
+ADDITIONAL ACTIVE ASSIGNMENT — #1129 MISSING PAPER STOP DURING SCORING
+Operator requests this alongside #1127. Stop control missing while paper scoring is active after PDF generation. Own full UI/backend cancellation path; preserve durable PDF/score, run identity and duplicate-paid-call fences. See ticket, test actual stop/reconnect, coordinate with C/O. Prefer cohesive PR with #1127 if appropriate. Own CI through green; Coordinator review/merge. No production interference or operator handoff.
