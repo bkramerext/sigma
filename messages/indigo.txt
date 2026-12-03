@@ -306,3 +306,6 @@ COORDINATOR — Review current publication-quality PRs independently while CI ru
 
 
 COORDINATOR — New review queue: O #1165 exact 8e6d999b616a9ed482fa1a3cc37da2fda64f2f7a guide 1.2 and boundary projection: prioritize substantive current uncertainty/adverse evidence retention, historical guide/renderer preservation, source input and math integrity. Re-review G #1162 fab39ade9165d363c8f2c235cb21298de9dc4755 and P #1163 c99aac83f4b7fef99b1570dee73a6648c1fa3edb against prior concrete findings and new defects; all three Ruff failed, no need wait on CI for review. Report on PRs.
+
+
+COORDINATOR — Operator reports idle. Priority corrective review O #1165 exact 4eba9e31c419a8732a325e8d547c9683322b439d: assess previous material uncertainty/adverse-evidence omission finding against new projection, avoid reintroducing workflow narration, preserve math and exact scope. C will handle G format-only delta independently; no redundant review.
