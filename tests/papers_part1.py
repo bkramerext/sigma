@@ -380,9 +380,26 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
         }
     )
     delivered: set[str] = set()
+    preview, _ = papers._fast_planner_preview(notes)
+    assert any(
+        row["evidence_refs"] == [scoped["id"]]
+        and row["statement"].startswith("historical_only/excerpt: ")
+        for row in preview
+    )
 
     async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
         assert schema_name == "sigma_long_paper_section"
+        if scoped["id"] in input_value["section_plan"]["evidence_refs"]:
+            assert any(
+                row["evidence_refs"] == [scoped["id"]]
+                and row["statement"].startswith("historical_only/excerpt: ")
+                for row in input_value["evidence_notes"]
+            )
+            assert any(
+                scoped["id"] in claim["evidence_refs"]
+                and "historical_only/excerpt" in claim["reasoning"]
+                for claim in input_value["shared_claim_register"]
+            )
         for row in input_value["original_research_excerpts"]:
             ref = row["source_ref"]
             assert ref not in denied_refs
