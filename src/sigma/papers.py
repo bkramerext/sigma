@@ -7721,6 +7721,8 @@ def _reader_synthesis_boundary_projection(
                 identity = ""
                 if record.get("dependencies"):
                     identity = "; ledger entries " + ", ".join(map(str, record["dependencies"]))
+                else:
+                    identity = trace(record["refs"])
                 details.append(
                     f"{disposition}: {record['count']} record(s), "
                     + scope_reference(scope)
@@ -9854,7 +9856,9 @@ def _tex(
             # Revision 7 already presents exact authored questions with their
             # scoped dispositions and ledger references.
             if reader_synthesis and paper_render_revision >= 7 and any(
-                boundary.startswith(f"Material dependency: {item} (")
+                boundary.startswith(
+                    (f"Material dependency: {item} (", f"Reported adverse finding: {item} (")
+                )
                 for boundary in publication_boundaries or []
             ):
                 continue

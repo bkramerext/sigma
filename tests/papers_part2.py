@@ -5408,7 +5408,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 6
+        assert saved["generation"]["paper_render_revision"] == 7
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -7745,10 +7745,16 @@ def test_reader_materiality_production_shape() -> None:
         conditions = [
             condition,
             "A request for an observation does not establish that the observation was made.",
-            "The saved observations cannot by themselves establish causal independence.",
-            "The comparison is conditional on the recorded measurement and source authority.",
-            "The comparison does not generalize beyond the stated control conditions.",
-            "Earlier source-access restrictions are historical unless current evidence establishes them.",
+            f"Cohort {index}: saved observations cannot alone establish causal independence.",
+            f"Cohort {index}: comparison depends on the recorded measurement and source authority.",
+            f"Cohort {index}: comparison does not generalize beyond stated controls.",
+            f"Cohort {index}: earlier source-access restrictions are historical unless confirmed.",
+            f"Cohort {index}: unmeasured outcomes cannot establish a directional effect.",
+            *(
+                [f"Cohort {index}: no independent verification of the sampling frame is recorded."]
+                if index < 12
+                else []
+            ),
         ]
         sources.append(
             {
@@ -7798,7 +7804,7 @@ def test_reader_materiality_production_shape() -> None:
         "editorial_guide": editorial_guide.frozen_snapshot(),
     }
     original = papers._json(package)
-    base = draft()
+    base = draft(sources[3]["id"])
     paper = base.model_copy(
         update={
             "open_obligations": selected,
@@ -7813,6 +7819,10 @@ def test_reader_materiality_production_shape() -> None:
     )
     ledger = papers._frozen_boundary_ledger(package)
     assert len(ledger["obligations"]) == 299
+    exact_assumptions = {
+        condition for row in ledger["obligations"] for condition in row["scope_assumptions"]
+    }
+    assert len(exact_assumptions) == 205
     candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
     revisions = (3, 6, 7)
     projections = {
@@ -7841,7 +7851,26 @@ def test_reader_materiality_production_shape() -> None:
     )
     assert "blocked, objective-blocking" in dependency
     assert "unresolved, objective-blocking" in dependency
-    assert "scope 1" in dependency and "scope 2" in dependency
+    scope_definitions = {
+        entry.split(": ", 1)[0].lower(): entry.split(": ", 1)[1]
+        for entry in projections[7]
+        if entry.startswith("Scope ")
+    }
+    consent_ids = {
+        condition: next(
+            entry.split(": ", 1)[0]
+            for entry in projections[7]
+            if entry.endswith(": " + condition)
+        )
+        for condition in ("Consent is present.", "Consent is absent.")
+    }
+    for assumption in consent_ids.values():
+        matching = [
+            scope
+            for scope, references in scope_definitions.items()
+            if assumption in references.rstrip(".").split(", ") and scope + ";" in dependency
+        ]
+        assert len(matching) == 1
     assert (
         papers._publication_boundaries_for_render(paper, package, candidates, 7, math_style=True)
         == projections[3]
@@ -7861,6 +7890,8 @@ def test_reader_materiality_production_shape() -> None:
     }
     assert articles[7].count(themes[0]) == 1
     assert articles[7].count(base.abstract) == 1
+    assert articles[7].count(contrary) == 1
+    assert "1 distinct cited-source caveats" in new
     assert "Research boundary audit" in papers._tex(
         paper,
         [],
@@ -7876,6 +7907,16 @@ def test_reader_materiality_production_shape() -> None:
         assert len(articles[7]) < len(articles[rev])
     assert papers._json(package) == original
     assert papers._frozen_boundary_ledger(package) == ledger
+    if shutil.which("tectonic"):
+        pages = {}
+        for rev in revisions:
+            document = pypdfium2.PdfDocument(papers._compile_pdf(articles[rev], timeout_seconds=90))
+            try:
+                pages[rev] = len(document)
+            finally:
+                document.close()
+        assert pages[7] < pages[3] and pages[7] < pages[6]
+        print(f"PASS production-shape compiled pages: {pages}")
     for rev in revisions:
         boundary = "\n".join(projections[rev])
         print(
