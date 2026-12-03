@@ -10590,9 +10590,7 @@ _ESCAPED_MATH_SPAN = re.compile(r"\\\$([^\n]*?)\\\$")
 _ESCAPED_DISPLAY_MATH_SPAN = re.compile(
     r"\\textbackslash\{\}\[[\s\S]{1,4000}?\\textbackslash\{\}\]"
 )
-_ESCAPED_PAREN_MATH_SPAN = re.compile(
-    r"\\textbackslash\{\}\([^\n]{1,4000}?\\textbackslash\{\}\)"
-)
+_ESCAPED_PAREN_MATH_SPAN = re.compile(r"\\textbackslash\{\}\([^\n]{1,4000}?\\textbackslash\{\}\)")
 # Only renderer-escaped code groups, never arbitrary active TeX environments.
 _TEX_LITERAL_CODE_SPAN = re.compile(r"\\texttt\{(?:\\[A-Za-z]+\{\}|\\[^A-Za-z]|[^{}\\])*\}")
 _LATEX_ESCAPE_INVERSE = (
@@ -10744,7 +10742,8 @@ def _publication_layout_warnings(diagnostics: list[str]) -> list[str]:
 
 _PDF_PRINTED_MATH = re.compile(
     r"\\(?:[\[\]()]|(?:frac|dfrac|tfrac|sqrt|sum|prod|begin|end|operatorname)\s*[{_])"
-    r"|\$[^$\r\n]{0,120}[A-Za-z0-9]\s*[=^_!]\s*[A-Za-z0-9{][^$\r\n]{0,120}\$"
+    r"|\$[^$\r\n]{0,120}[A-Za-z0-9]\s*[=^_]\s*[A-Za-z0-9{][^$\r\n]{0,120}\$"
+    r"|\$[^$\r\n]{0,120}[A-Za-z0-9)]!\s*\$"
 )
 
 

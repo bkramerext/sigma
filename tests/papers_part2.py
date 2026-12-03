@@ -5352,7 +5352,6 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     print("PASS real overprint negative control: overlapping glyph boxes require layout review")
 
 
-
 def test_factorial_math_and_literal_code_rendering() -> None:
     """Synthetic scientific math regression; no private manuscript or provider call."""
     inline = r"$n!=\prod_{j=1}^{n}j$"
@@ -5375,6 +5374,14 @@ def test_factorial_math_and_literal_code_rendering() -> None:
     code = chr(96) + literal + chr(96)
     rendered_code = r"\texttt{" + papers._latex(literal) + "}"
     assert papers._latex_prose(inline) == inline
+    for opening, closing, expected in (
+        ("$", "$", inline),
+        ("$", "$", r"\[n!=\prod_{j=1}^{n}j\]"),
+        (r"\(", r"\)", inline),
+        (r"\[", r"\]", r"\[n!=\prod_{j=1}^{n}j\]"),
+    ):
+        doubled = opening + r"n!=\\prod_{j=1}^{n}j" + closing
+        assert papers._latex_table_cell(doubled) == expected
     assert papers._latex_prose(cases) == cases
     assert papers._latex_prose(nested) == nested
     rendered_long = papers._latex_prose(long_math)
@@ -5428,6 +5435,11 @@ def test_factorial_math_and_literal_code_rendering() -> None:
         "escaped into printable text" in item for item in papers._tex_static_diagnostics(tex)
     )
     if not shutil.which("tectonic"):
+        import os
+
+        assert os.environ.get("SIGMA_REQUIRE_REAL_PAPER_PDF") != "1", (
+            "Rendered math acceptance requires installed Tectonic"
+        )
         return
     diagnostics: list[str] = []
     pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
@@ -5457,6 +5469,9 @@ def test_factorial_math_and_literal_code_rendering() -> None:
         r"\clearpage\noindent "
         + papers._latex(cases)
         + "\n"
+        + r"\clearpage\noindent "
+        + papers._latex("$n!$")
+        + "\n"
         + r"\clearpage\noindent\hspace*{.95\textwidth}"
         + r"\makebox[0pt][l]{$"
         + "+".join([r"x^{123}"] * 30)
@@ -5466,7 +5481,7 @@ def test_factorial_math_and_literal_code_rendering() -> None:
     )
     bad_pdf = papers._compile_pdf(damaged, timeout_seconds=90)
     _, bad_warnings = papers._pdf_text_bounds_diagnostics(bad_pdf)
-    assert any("unrendered mathematical TeX" in item for item in bad_warnings), bad_warnings
+    assert sum("unrendered mathematical TeX" in item for item in bad_warnings) >= 2, bad_warnings
     assert any("horizontal page bounds" in item for item in bad_warnings), bad_warnings
     print("PASS real PDF factorial math, literal code, escaped-math and clipping controls")
 

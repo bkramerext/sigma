@@ -280,3 +280,6 @@ jobs:
           tectonic --version
           uv run --locked --no-sync python tests/paper_collaboration_acceptance.py
           echo "- Two-creator real TeX-to-PDF acceptance: $((SECONDS-started))s" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify rendered mathematical typesetting
+        run: |
+          uv run --locked --no-sync python -c 'import sys; sys.path.insert(0, "tests"); from papers_part2 import test_factorial_math_and_literal_code_rendering; test_factorial_math_and_literal_code_rendering()'
