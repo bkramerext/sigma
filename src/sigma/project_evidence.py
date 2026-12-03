@@ -167,7 +167,7 @@ def add_evidence(path: str, filename: str, pdf: bytes) -> dict:
     principal = cloud_auth.current_principal()
     if principal is not None and principal.role == "guest":
         raise ProjectError("Guests cannot add evidence.")
-    with project_write_lock(path):
+    with project_write_lock(path, allow_project_edit=True):
         rows = _file_rows(path)
         duplicate = next((row for row in rows if row.get("sha256") == sha), None)
         if duplicate is not None:
@@ -331,9 +331,9 @@ def set_enabled(path: str, identifier: str, enabled: bool) -> dict:
                 ),
             )
 
-        _update_project(path, update)
+        _update_project(path, update, _allow_project_edit=True)
         return selected
-    with project_write_lock(path):
+    with project_write_lock(path, allow_project_edit=True):
         rows = _file_rows(path)
         current = next((row for row in rows if row["id"] == identifier), None)
         if current is None:

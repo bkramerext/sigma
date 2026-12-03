@@ -93,16 +93,18 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
   const linkInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
   const cancelled = useRef(false);
+  const reloadSequence = useRef(0);
   const currentPath = useRef(path);
   currentPath.current = path;
 
   async function reload() {
+    const sequence = ++reloadSequence.current;
     const response = await fetch('/api/projects/evidence?' + new URLSearchParams({ path }), {
       headers: { 'X-Sigma-Error-Handled': 'true' },
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not load Source Material.');
-    if (currentPath.current === path) {
+    if (currentPath.current === path && sequence === reloadSequence.current) {
       const latest = result.files as EvidenceRow[];
       if (editingId) {
         const current = latest.find(row => row.id === editingId);
@@ -207,6 +209,11 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not attach file.');
+      if (currentPath.current !== path) return;
+      ++reloadSequence.current;
+      setRows(current => current.some(row => row.id === result.id)
+        ? current.map(row => row.id === result.id ? { ...row, ...result } : row)
+        : [...current, { ...result, can_remove: true }]);
       if (adding || editingId) cancelLink();
       await reload();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -223,6 +230,9 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not change Source Material state.');
+      if (currentPath.current !== path) return;
+      ++reloadSequence.current;
+      setRows(current => current.map(row => row.id === entry.id ? { ...row, ...result } : row));
       await reload();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
