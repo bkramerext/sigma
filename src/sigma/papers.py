@@ -2869,6 +2869,7 @@ def _evidence_based_long_plan(
     sources: list[dict[str, Any]] | None = None,
     *,
     editorial_layout: bool = False,
+    whole_statement_summaries: bool = False,
 ) -> LongPaperPlan:
     """Build a conservative, source-linked outline if paid planning fails.
 
@@ -3180,6 +3181,20 @@ def _evidence_based_long_plan(
     # A failed paid planning call must not turn the paper into a generic status
     # report. Build a *specific but qualified* abstract from the saved index;
     # never infer a proof, experiment, or resolution from a result-shaped note.
+    def complete_claim(kind: str, max_chars: int) -> PaperClaim | None:
+        # A sentence boundary is not necessarily a claim boundary: the
+        # following sentence may carry the indispensable hypothesis.
+        return next(
+            (
+                claim
+                for claim in claims
+                if claim_kinds.get(claim.id) == kind
+                and len(claim.statement) <= max_chars
+                and claim.statement.endswith((".", "?", "!"))
+            ),
+            None,
+        )
+
     def complete_excerpt(kind: str) -> str | None:
         eligible: list[tuple[int, str, str, tuple[str, ...]]] = []
         for note in notes:
@@ -3202,8 +3217,38 @@ def _evidence_based_long_plan(
         opening = f"This paper investigates {title.rstrip('.')}."
     else:
         opening = f"The investigation asks: {first_question}"
-    reported_result = complete_excerpt("result")
-    recorded_failure = complete_excerpt("negative")
+    emitted_abstract_claim_ids: list[str] = []
+    if whole_statement_summaries:
+        # Account for the actual opening, attribution and closing disclosure
+        # before selecting complete findings; use the schema's available space.
+        result_prefix = (
+            "The frozen record includes a source-linked finding that is not independently "
+            "verified here: "
+        )
+        failure_prefix = "A consequential recorded limitation or unsuccessful approach is: "
+        tail = (
+            "The analysis distinguishes recorded arguments from demonstrated "
+            "results, identifies remaining gaps, and does not claim experiments "
+            "or proof steps absent from the frozen record."
+        )
+        result_budget = 1600 - len(f"{opening} {result_prefix} {tail}") - 1
+        chosen_result = complete_claim("result", result_budget)
+        reported_result = chosen_result.statement if chosen_result else None
+        if chosen_result:
+            emitted_abstract_claim_ids.append(chosen_result.id)
+        result_text = (
+            result_prefix + reported_result
+            if reported_result
+            else "The indexed saved evidence does not establish an independently verified resolution of the question."
+        )
+        negative_budget = 1600 - len(f"{opening} {result_text} {failure_prefix} {tail}") - 1
+        chosen_failure = complete_claim("negative", negative_budget)
+        recorded_failure = chosen_failure.statement if chosen_failure else None
+        if chosen_failure:
+            emitted_abstract_claim_ids.append(chosen_failure.id)
+    else:
+        reported_result = complete_excerpt("result")
+        recorded_failure = complete_excerpt("negative")
     abstract_parts = [opening]
     if reported_result:
         abstract_parts.append(
@@ -3234,7 +3279,9 @@ def _evidence_based_long_plan(
         if (reported_result and claim.statement.startswith(reported_result))
         or (recorded_failure and claim.statement.startswith(recorded_failure))
     ]
-    if not abstract_claim_ids:
+    if whole_statement_summaries:
+        abstract_claim_ids = emitted_abstract_claim_ids
+    elif not abstract_claim_ids:
         abstract_claim_ids = [claim.id for claim in claims[:2]]
     conclusion_claims = [
         next((claim for claim in claims if claim_kinds.get(claim.id) == kind), None)
@@ -3247,6 +3294,12 @@ def _evidence_based_long_plan(
     # Keep complete research propositions in the claim register, but never
     # paste a multi-paragraph research field into the final conclusion.
     def conclusion_sentence(statement: str, limit: int = 320) -> str | None:
+        if whole_statement_summaries:
+            # Permit a complete, moderately longer proposition; a long
+            # argument belongs in its assigned body section, not a fragment
+            # in the conclusion. Keep the exact claim and scope together.
+            complete = statement.strip()
+            return complete if 35 <= len(complete) <= max(limit, 800) else None
         sentence = re.split(r"(?<=[.!?])\s+(?=[A-Z])", statement.strip(), maxsplit=1)[0]
         return sentence if 35 <= len(sentence) <= limit else None
 
@@ -3267,6 +3320,7 @@ def _evidence_based_long_plan(
             "experimental or formal result."
         )
     ]
+    emitted_conclusion_claim_ids: list[str] = []
     if result_claim is not None:
         summary = conclusion_sentence(result_claim.statement)
         if summary:
@@ -3274,6 +3328,7 @@ def _evidence_based_long_plan(
                 f"One conditional recorded result is: {summary} "
                 "Its assumptions and verification limits remain material."
             )
+            emitted_conclusion_claim_ids.append(result_claim.id)
     other_results = [
         claim
         for claim in claims
@@ -3302,6 +3357,12 @@ def _evidence_based_long_plan(
             normalized = " ".join(summary.casefold().split())
             if normalized in seen_summaries:
                 continue
+            if (
+                whole_statement_summaries
+                and result_claim is not None
+                and normalized == " ".join(result_claim.statement.casefold().split())
+            ):
+                continue
             seen_summaries.add(normalized)
             selected.append(by_id[claim_id])
             if len(selected) >= 2:
@@ -3312,6 +3373,7 @@ def _evidence_based_long_plan(
                 + " ".join(conclusion_sentence(claim.statement) or "" for claim in selected)
                 + " Their compatibility has not been independently established."
             )
+            emitted_conclusion_claim_ids.extend(claim.id for claim in selected)
         for claim in selected:
             if claim not in conclusion_claims:
                 conclusion_claims.append(claim)
@@ -3322,11 +3384,25 @@ def _evidence_based_long_plan(
                 f"This interpretation must also account for the recorded "
                 f"counterevidence: {counterexample}"
             )
+            emitted_conclusion_claim_ids.append(negative_claim.id)
     if limitation_claim is not None:
         conclusions.append(
             f"The principal remaining evidence boundary is: {limitation_claim.statement}"
         )
-    if questions:
+        emitted_conclusion_claim_ids.append(limitation_claim.id)
+    if whole_statement_summaries:
+        question_claim = next(
+            (
+                claim
+                for claim in claims
+                if claim_kinds.get(claim.id) == "question" and conclusion_sentence(claim.statement)
+            ),
+            None,
+        )
+        if question_claim is not None:
+            conclusions.append("The next unresolved research task is: " + question_claim.statement)
+            emitted_conclusion_claim_ids.append(question_claim.id)
+    elif questions:
         next_question = next(
             (summary for value in questions if (summary := conclusion_sentence(value))),
             None,
@@ -3343,7 +3419,7 @@ def _evidence_based_long_plan(
         abstract=abstract,
         abstract_claim_ids=abstract_claim_ids,
         problem_framing=[f"The investigation asks: {question}"],
-        problem_framing_claim_ids=[claims[0].id],
+        problem_framing_claim_ids=[] if whole_statement_summaries else [claims[0].id],
         methods=(
             []
             if editorial_layout
@@ -3365,7 +3441,11 @@ def _evidence_based_long_plan(
         ],
         open_obligations=questions[:16],
         conclusions=conclusions,
-        conclusion_claim_ids=[claim.id for claim in conclusion_claims],
+        conclusion_claim_ids=(
+            emitted_conclusion_claim_ids
+            if whole_statement_summaries
+            else [claim.id for claim in conclusion_claims]
+        ),
         validation_warnings=warnings,
         diagrams=[],
         publication_layout=(
@@ -10553,6 +10633,9 @@ Return the complete plan JSON matching the schema."""
                 source_ids,
                 package["sources"],
                 editorial_layout="editorial_guide" in package,
+                whole_statement_summaries=(
+                    package.get("editorial_guide", {}).get("version") == "1.2"
+                ),
             )
         else:
             try:
@@ -10592,6 +10675,9 @@ Return the complete plan JSON matching the schema."""
                     source_ids,
                     package["sources"],
                     editorial_layout="editorial_guide" in package,
+                    whole_statement_summaries=(
+                        package.get("editorial_guide", {}).get("version") == "1.2"
+                    ),
                 )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")

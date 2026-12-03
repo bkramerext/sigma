@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import patch
 
 import httpx
@@ -3207,16 +3207,20 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
         "when the replica has neither authoritative information nor an earlier grant. "
         + "Additional source detail supports the same conditional result. "
         * 5
-    )
+    ).strip()
     proposal = "Use matched campus cohorts and report clustered uncertainty at the end."
+    chunk_size = papers.FAST_NOTE_TEXT_LENGTH - len("claim_or_question") - 3
     notes = [
+        *[
+            papers.EvidenceNote(
+                statement=f"claim_or_question: {result[index : index + chunk_size]}",
+                kind="result",
+                evidence_refs=[result_ref],
+            )
+            for index in range(0, len(result), chunk_size)
+        ],
         papers.EvidenceNote(
-            statement=f"claim_or_question: {result}",
-            kind="result",
-            evidence_refs=[result_ref],
-        ),
-        papers.EvidenceNote(
-            statement=f"argument: {proposal}",
+            statement=f"investigator_output/reasoning_steps/0/argument: {proposal}",
             kind="result",
             evidence_refs=[proposal_ref],
         ),
@@ -3258,6 +3262,89 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     assert plan.abstract_claim_ids == [
         next(claim.id for claim in plan.claims if claim.statement == result)
     ]
+
+    current = papers._evidence_based_long_plan(
+        {
+            "title": "A partition and policy analysis",
+            "problem": "When can remote access remain safe?",
+        },
+        notes,
+        {result_ref, proposal_ref},
+        sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    assert result in current.abstract
+    assert current.problem_framing_claim_ids == []
+    assert result in " ".join(current.conclusions)
+    assert "when the replica has neither authoritative information nor an earlier grant" in (
+        " ".join(current.conclusions)
+    )
+    claim = next(claim for claim in current.claims if claim.statement == result)
+    assert current.abstract_claim_ids == [claim.id]
+    assert claim.id in current.conclusion_claim_ids
+    assert any(claim.id in section.claim_ids for section in current.sections)
+    assert proposal not in " ".join(current.conclusions)
+    assert len(current.abstract) <= 1600
+
+    # Distinct source identities may carry identical wording. The selected
+    # proposition, not its string or a substring, determines the summary link.
+    common = "Determine whether the boundary remains stable under the test conditions."
+    longer = common + " This question applies to the separate calibration cohort only."
+    omitted = "Can the short calibration test be repeated?"
+    entries: list[tuple[str, Literal["result", "question"], str]] = [
+        ("result-one", "result", common),
+        ("result-two", "result", common),
+        ("question-short", "question", omitted),
+        ("question-long", "question", longer),
+    ]
+    for index in range(5):
+        statement = (
+            f"Determine whether assumption {index} holds under the stated conditions "
+            "before extending the argument beyond the original domain."
+        )
+        entries.append((f"question-{index}", "question", statement))
+    identity_notes = [
+        papers.EvidenceNote(
+            statement=f"finding: {statement}",
+            kind=kind,
+            evidence_refs=[f"artifact:{name}"],
+        )
+        for name, kind, statement in entries
+    ]
+    identity_sources = [
+        {"id": f"artifact:{name}", "kind": "artifact", "data": {"finding": statement}}
+        for name, _kind, statement in entries
+    ]
+    identity_plan = papers._evidence_based_long_plan(
+        {"title": "Exact summary identity", "problem": "Which assumptions hold?"},
+        identity_notes,
+        {source["id"] for source in identity_sources},
+        identity_sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    identical = [claim for claim in identity_plan.claims if claim.statement == common]
+    assert len(identical) == 2
+    assert identity_plan.abstract_claim_ids == [identical[0].id]
+    assert identical[0].id in identity_plan.conclusion_claim_ids
+    assert identical[1].id not in identity_plan.conclusion_claim_ids
+    assert not any(claim.statement == omitted for claim in identity_plan.claims)
+    assert omitted not in " ".join(identity_plan.conclusions)
+    body_question_ids = {
+        claim.id
+        for claim in identity_plan.claims
+        if claim.evidence_refs[0].startswith("artifact:question-")
+    }
+    selected_question_ids = body_question_ids.intersection(identity_plan.conclusion_claim_ids)
+    assert len(selected_question_ids) == 1
+    selected_question = next(
+        claim for claim in identity_plan.claims if claim.id in selected_question_ids
+    )
+    assert (
+        "The next unresolved research task is: " + selected_question.statement
+        in identity_plan.conclusions
+    )
 
 
 def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() -> None:
