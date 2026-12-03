@@ -249,3 +249,6 @@ COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.
 
 
 COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: C requested cross-check of browser t47_conclusion.py:260 Research Problem heading absent in group3 artifact 15770154900, and G browser failure. Inspect exact failing jobs and identify common causal fixture/UI defect vs intermittent setup; if concrete independent CI fix, own separate narrow PR and coordinate affected workers. No weakening assertions or speculative changes. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
+
+
+COORDINATOR — PAPER 7 STABILIZATION — Y: CI reliability. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Handle concrete shared CI/infrastructure blockers only; implementation owners fix their own failures. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. 
