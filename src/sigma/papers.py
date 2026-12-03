@@ -7597,15 +7597,11 @@ def _frozen_research_diagnostics(package: dict[str, Any]) -> list[dict[str, str]
 
 def _visual_caption(caption: str, kind: str) -> tuple[str | None, str]:
     """Separate an author-supplied local label from the actual caption."""
-    match = re.match(
-        rf"^\s*{kind}\s+([1-9]\d*)[.:]\s+(\S.*)$", caption, flags=re.DOTALL
-    )
+    match = re.match(rf"^\s*{kind}\s+([1-9]\d*)[.:]\s+(\S.*)$", caption, flags=re.DOTALL)
     return (match[1], match[2]) if match else (None, caption)
 
 
-def _local_table_references(
-    paragraph: str, aliases: Mapping[str, str]
-) -> str:
+def _local_table_references(paragraph: str, aliases: Mapping[str, str]) -> str:
     """Resolve an explicitly section-local table reference, not external numbers.
 
     A bare numeral can name a source's table or a different visual. Leave it
@@ -7613,8 +7609,24 @@ def _local_table_references(
     """
     if not aliases:
         return paragraph
+    # A quotation, code span or mathematical literal may contain a source's
+    # own local reference. Do not project numbering into those fields.
+    if re.search(r"[\x60\"“”‘$]|(?<!\w)['’]|\\[\[\]()]", paragraph):
+        return paragraph
 
     def replace(match: re.Match[str]) -> str:
+        # Attribution can be indirect and need not use quotation marks.
+        # Scope this check to the clause rather than unrelated citations
+        # elsewhere in the paragraph.
+        before = re.split(r"[.!?;\n]", paragraph[: match.start()])[-1]
+        after = re.split(r"[.!?;\n]", paragraph[match.end() :], maxsplit=1)[0]
+        if re.search(
+            r"\b(?:according to|attributed to|wrote|writes|reported|reports|"
+            r"stated|states|described|cited|quoted|reproduced|from)\b",
+            before,
+            re.IGNORECASE,
+        ) or re.search(r"\b(?:according to|of|from|in)\s+(?:[A-Z]|\[)", after):
+            return match[0]
         number = aliases.get(match[1])
         return f"Table {number}{match[2]}" if number is not None else match[0]
 

@@ -5199,10 +5199,23 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     )
     for caption in ("Table 1 of Smith (2020).", "Equation 1. A relation.", "Table 1.2: Data."):
         assert papers._visual_caption(caption, "Table") == (None, caption)
-    assert papers._local_table_references(
-        "Table 1 below compares results; Table 1 of Smith (2020) reports a baseline.",
-        {"1": "3"},
-    ) == "Table 3 below compares results; Table 1 of Smith (2020) reports a baseline."
+    assert (
+        papers._local_table_references(
+            "Table 1 below compares results; Table 1 of Smith (2020) reports a baseline.",
+            {"1": "3"},
+        )
+        == "Table 3 below compares results; Table 1 of Smith (2020) reports a baseline."
+    )
+    for protected in (
+        "Smith wrote “Table 1 below records the findings.”",
+        'Smith wrote "Table 1 below records the findings."',
+        "Smith wrote 'Table 1 below records the findings.'",
+        "The literal string is `Table 1 below`.",
+        "Smith reported that Table 1 below records the findings.",
+        "According to Smith, Table 1 below records the findings.",
+        "Table 1 below records the findings of Smith (2020).",
+    ):
+        assert papers._local_table_references(protected, {"1": "3"}) == protected
     assert papers._local_table_references("Table 1 reports a baseline.", {"1": "3"}) == (
         "Table 1 reports a baseline."
     )
