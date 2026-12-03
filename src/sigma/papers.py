@@ -44,6 +44,7 @@ from sigma import (
     project_collaboration,
     publication_reference_compiler,
     reference_efficiency,
+    scholarly_references,
 )
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.paper_stream_guard import JSONWhitespaceGuard, JSONWhitespaceStall
@@ -2048,6 +2049,7 @@ def _snapshot(path: str) -> tuple[dict[str, Any], str]:
             )
     # Preserve current selection separately from historical source versions.
     sources.extend(_paper_source_material(path, data.get("research_sessions", [])))
+    scholarly_references.freeze_sources(path, sources, data.get("research_sessions", []))
     from sigma import research_ethos
 
     package = {
@@ -2273,6 +2275,8 @@ def _evidence_batches(package: dict[str, Any]) -> list[dict[str, Any]]:
         scope = source.get("source_material_scope")
         if isinstance(scope, dict):
             fields["source_material_scope"] = scope
+        if source.get("scholarly_reference") is not None:
+            fields["scholarly_reference"] = source["scholarly_reference"]
         flatten(source["id"], "", fields)
         if isinstance(scope, dict):
             for row in rows[first:]:

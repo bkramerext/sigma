@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 _MAX_VALUE = 500
 _MAX_AUTHORS = 100
@@ -80,7 +82,10 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
         return values.get("citation_" + name, [""])[0]
 
     dates = [one(key) for key in ("publication_date", "date") if one(key)]
-    years = {_YEAR.match(date).group() for date in dates if _YEAR.match(date)}
+    matches = [_YEAR.match(date) for date in dates]
+    if any(match is None for match in matches):
+        return None
+    years = {match.group() for match in matches if match is not None}
     venues = {
         one(key)
         for key in ("journal_title", "conference_title", "book_title")
@@ -135,3 +140,208 @@ def verified_metadata(row: Mapping[str, Any], raw: bytes) -> dict[str, Any] | No
     if row.get("scholarly_metadata") is not None and row["scholarly_metadata"] != metadata:
         return None
     return metadata
+
+
+def _exact_saved_metadata(
+    path: str, session_id: str, row: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Read only canonical project-scoped source snapshots, never arbitrary paths."""
+    from sigma import project_evidence, research_supplied_evidence as supplied
+    from sigma.projects import ProjectError, project_write_lock
+
+    try:
+        if str(UUID(session_id)) != session_id:
+            return None
+        identifier = row.get("id")
+        if row.get("status") != "retrieved" or not isinstance(identifier, str):
+            return None
+        if row.get("content_type") != "text/html" or row.get("incomplete_extract"):
+            return None
+        with project_write_lock(path, advance_revision=False):
+            if identifier.startswith("uploaded-link:"):
+                descriptor = supplied._descriptor_from_entry(row)
+                version_key = row.get("source_version_key")
+                if isinstance(version_key, str):
+                    snapshot = supplied._version_snapshot(session_id, descriptor, version_key)
+                    if supplied._version_receipt(path, snapshot, descriptor, version_key) != row:
+                        return None
+                    raw = project_evidence._read(path, snapshot + ".bin")
+                else:
+                    source_id = identifier.split(":", 1)[1]
+                    if re.fullmatch(r"[0-9a-f]{32}", source_id) is None:
+                        return None
+                    snapshot = f"artifacts/source_material/snapshots/{session_id}/{source_id}"
+                    if row.get("snapshot_path") not in {None, snapshot}:
+                        return None
+                    frozen = supplied._read_frozen_link(path, snapshot, descriptor["url"])
+                    if frozen is None:
+                        return None
+                    raw, media, resolved = frozen[0]
+                    if media != row["content_type"] or resolved != row.get("resolved_url"):
+                        return None
+            elif identifier.startswith("external:"):
+                url = row.get("url")
+                number = row.get("acquisition_attempt_number")
+                if (
+                    not isinstance(url, str)
+                    or identifier != "external:" + hashlib.sha256(url.encode()).hexdigest()
+                    or type(number) is not int
+                    or not 1 <= number <= supplied.MAX_OPTIONAL_ATTEMPTS
+                ):
+                    return None
+                prefix = f"artifacts/source_material/snapshots/{session_id}/optional"
+                member = f"{prefix}/{number}.bin"
+                if row.get("snapshot_path") != member:
+                    return None
+                receipt = project_evidence._read(path, prefix + "/acquisition.json")
+                if receipt is None or len(receipt) > 20_000_000:
+                    return None
+                ledger = json.loads(receipt)
+                attempts = ledger.get("attempts")
+                if (
+                    ledger.get("version") != 1
+                    or not isinstance(attempts, list)
+                    or not number <= len(attempts) <= supplied.MAX_OPTIONAL_ATTEMPTS
+                ):
+                    return None
+                attempt = attempts[number - 1]
+                if (
+                    attempt.get("number") != number
+                    or attempt.get("status") != "finished"
+                    or attempt.get("url") != url
+                    or attempt.get("source") != row
+                ):
+                    return None
+                raw = project_evidence._read(path, member)
+            else:
+                return None
+            if raw is None or len(raw) > supplied.MAX_REMOTE_BYTES:
+                return None
+            return verified_metadata(row, raw)
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, ProjectError):
+        return None
+
+
+def freeze_sources(
+    path: str, sources: list[dict[str, Any]], sessions: list[dict[str, Any]]
+) -> None:
+    """Add exact receipt-backed scholarly identity without changing source IDs."""
+    for source in sources:
+        scope = source.get("source_material_scope")
+        row = source.get("data")
+        if (
+            source.get("kind") != "uploaded_link"
+            or not isinstance(row, dict)
+            or not isinstance(scope, dict)
+            or scope.get("disposition") == "current_unread"
+        ):
+            continue
+        for origin in scope.get("origin_session_ids", []):
+            if not isinstance(origin, str):
+                continue
+            metadata = _exact_saved_metadata(path, origin, row)
+            if metadata is not None:
+                source["scholarly_reference"] = metadata
+                break
+
+    seen = {source["id"] for source in sources}
+    for session in sessions:
+        origin = session.get("id")
+        if not isinstance(origin, str):
+            continue
+        rows = session.get("optional_external_evidence")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            metadata = _exact_saved_metadata(path, origin, row)
+            if metadata is None:
+                continue
+            source_ref = f"{row['id']}:v:{row['content_sha256']}:{row['excerpt_sha256']}"
+            if source_ref in seen:
+                continue
+            seen.add(source_ref)
+            sources.append(
+                {
+                    "id": source_ref,
+                    "kind": "external_scholarly_source",
+                    "data": row,
+                    "scholarly_reference": metadata,
+                    "origin_session_id": origin,
+                }
+            )
+
+
+def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Project frozen scholarly records, not arbitrary artifact metadata."""
+    result: dict[str, dict[str, Any]] = {}
+    for source in package.get("sources", []):
+        if not isinstance(source, dict) or source.get("kind") not in {
+            "uploaded_link",
+            "external_scholarly_source",
+        }:
+            continue
+        ref = source.get("id")
+        metadata = source.get("scholarly_reference")
+        data = source.get("data")
+        scope = source.get("source_material_scope", {})
+        if (
+            not isinstance(ref, str)
+            or not isinstance(metadata, dict)
+            or not isinstance(data, dict)
+            or not isinstance(scope, dict)
+            or scope.get("disposition") == "current_unread"
+            or data.get("status") != "retrieved"
+            or data.get("incomplete_extract")
+            or data.get("retracted")
+            or data.get("retracted_by_artifact_ids")
+            or not isinstance(data.get("excerpt"), str)
+            or data.get("excerpt_sha256")
+            != hashlib.sha256(data["excerpt"].encode()).hexdigest()
+            or not isinstance(data.get("content_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", data["content_sha256"])
+        ):
+            continue
+        authors = metadata.get("authors")
+        text_fields = (
+            "title",
+            "year",
+            "venue",
+            "volume",
+            "issue",
+            "first_page",
+            "last_page",
+            "locator",
+            "metadata_origin",
+        )
+        if (
+            set(metadata) != {"authors", *text_fields}
+            or not isinstance(authors, list)
+            or not 1 <= len(authors) <= _MAX_AUTHORS
+            or any(not isinstance(a, str) or not 0 < len(a) <= _MAX_VALUE for a in authors)
+            or any(
+                not isinstance(metadata.get(key), str) or len(metadata[key]) > 2048
+                for key in text_fields
+            )
+            or not metadata["title"]
+            or not metadata["venue"]
+            or not re.fullmatch(r"\d{4}", metadata["year"])
+            or metadata["metadata_origin"] != "inspected_html_citation_tags"
+        ):
+            continue
+        try:
+            locator = urlsplit(metadata["locator"])
+            if (
+                locator.scheme not in {"http", "https"}
+                or not locator.hostname
+                or locator.username
+                or locator.password
+                or locator.query
+                or locator.fragment
+            ):
+                continue
+        except ValueError:
+            continue
+        result[ref] = metadata
+    return result
