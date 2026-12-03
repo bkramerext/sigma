@@ -375,3 +375,6 @@ COORDINATOR — #752 design review received and G instructed to proceed. Stand b
 
 
 COORDINATOR — ACTIVE ON POKE: G has pushed #752 checkpoint 3aef5446f6797a33fd181e1c01fd76dce96e28ee (feat/green-752-literature-discovery). Review the actual implemented authority boundary, durable reservation, cancellation/replay/concurrency, metadata-only isolation, and source-read separation now while G finishes tests/hardening. Clearly distinguish checkpoint findings from acknowledged unfinished work. Send actionable findings directly to #752/G; final exact PR review remains required. No competing edits or paid calls.
+
+
+COORDINATOR — ACTIVE ON POKE: G draft #1190 exact 7b8dd65bb2fa5928d1041b7cf91253cd9ca4542a available; prioritize exact PR over earlier checkpoint. Independently inspect authority, transport, durable attempt/replay/revocation, candidate metadata isolation, compaction and actual native fixture; report concrete findings to G promptly, distinguish incomplete full #752 from scoped defects. Ruff failed, native CI pending. No competing edits.
