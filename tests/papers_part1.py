@@ -1289,6 +1289,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
             return paper_scores._save_score(
                 path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
             )
+
         events: list[papers.PaperProgressEvent] = []
 
         async def author(package, *_args):
