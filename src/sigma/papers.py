@@ -10998,23 +10998,10 @@ or document markup."""
                 legacy=not fast_path,
             )
             section_draft = sanitize_section_tables(section, LongSectionDraft.model_validate(body))
-            if len(_json(section_draft.model_dump())) > 250_000:
-                _record_paper_generation_issue(
-                    state,
-                    f"Section {section_number} exceeded the 250 KB content limit; "
-                    "oversized optional content was discarded.",
-                )
-                section_draft = section_draft.model_copy(
-                    update={
-                        "paragraphs": section_draft.paragraphs[:12],
-                        "tables": [],
-                        "examples": [],
-                    }
-                )
-            if len(_json(section_draft.model_dump())) > 250_000:
-                raise ProjectError(
-                    "Provider returned malformed long-paper stage content: section size"
-                )
+            # A completed, schema-valid response is paid authored content.
+            # Preserve its full prose and evidence-bearing examples. Provider
+            # transport, checkpoint storage, and render bounds remain in force;
+            # a smaller arbitrary per-section slice can silently erase results.
         except (ProjectError, ValidationError) as exc:
             if isinstance(exc, JSONWhitespaceStall):
                 _record_paper_generation_issue(

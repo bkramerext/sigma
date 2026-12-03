@@ -1169,6 +1169,81 @@ def test_oversized_section_stream_blocks_publication_without_retry() -> None:
     )
 
 
+def oversized_valid_section() -> papers.LongSectionDraft:
+    paragraphs = [f"Step {index}: " + "A candidate argument. " * 330 for index in range(40)]
+    paragraphs.append("Decisive qualification: the convexity obligation remains unproved.")
+    example = papers.PaperExample(
+        title="Boundary example",
+        text="The recorded candidate does not establish the missing convexity obligation.",
+        claim_ids=["C1"],
+        after_paragraph=len(paragraphs),
+    )
+    section = papers.LongSectionDraft(paragraphs=paragraphs, examples=[example])
+    assert 250_000 < len(papers._json(section.model_dump())) < papers.MAX_RESPONSE_BYTES
+    return section
+
+
+def test_completed_large_section_preserves_content_and_resume() -> None:
+    package, plan = fast_package()
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    large = oversized_valid_section()
+    ordinary = papers.LongSectionDraft(paragraphs=["Ordinary section stays unchanged."])
+    table = papers.PaperTable(
+        caption="Source-linked boundary",
+        headers=["Claim", "Status"],
+        rows=[["Convexity", "Unproved"]],
+        evidence_refs=plan.sections[0].evidence_refs[:1],
+        claim_ids=["C1"],
+    )
+    large = large.model_copy(update={"tables": [table]})
+    attempts: list[str] = []
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        attempts.append(schema_name)
+        if schema_name == "sigma_long_paper_plan":
+            return plan, "fixture-model"
+        return (large if input_value["section_number"] == 1 else ordinary), "fixture-model"
+
+    async def generate(checkpoint: dict[str, Any]) -> papers.PaperDraft:
+        result, _, _ = await papers._generate_long_draft(
+            package,
+            {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+            {"model": "fixture-model", "reasoning_effort": "high"},
+            checkpoint,
+            lambda _value: None,
+            structured_fast_path=True,
+            include_diagrams=True,
+        )
+        return result
+
+    with patch.object(papers, "_provider_structured", new=provider):
+        result = asyncio.run(generate(state))
+    assert result.sections[0].paragraphs == large.paragraphs
+    assert result.sections[0].examples == large.examples
+    assert result.sections[0].tables == [table]
+    assert result.sections[1].paragraphs == ordinary.paragraphs
+    assert state["section_drafts"]["1"] == large.model_dump()
+    assert state["section_drafts"]["2"] == ordinary.model_dump()
+    assert len(attempts) == 3
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("Completed large section must never be replayed")
+
+    # Round-trip the persisted JSON representation before exercising real resume.
+    reloaded = json.loads(papers._json(state))
+    with patch.object(papers, "_provider_structured", new=forbidden):
+        resumed = asyncio.run(generate(reloaded))
+    assert resumed == result
+    assert reloaded["section_drafts"] == state["section_drafts"]
+    try:
+        papers._tex_chunks("x" * (papers.MAX_PROOFREAD_TEX_BYTES + 1))
+    except ProjectError as exc:
+        assert "bounded proofreading size" in str(exc)
+        assert "draft is preserved" in str(exc)
+    else:
+        raise AssertionError("Actual proofreading size bound must remain enforced")
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -3371,9 +3446,7 @@ def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() ->
         original["frozen_package"] = package
         original["provider_calls"] = 2
         original["provider_calls_total"] = 2
-        original["section_drafts"] = {
-            "1": papers.LongSectionDraft(paragraphs=["Saved section."]).model_dump()
-        }
+        original["section_drafts"] = {"1": oversized_valid_section().model_dump()}
         original["section_dispatches"] = {"2": [2]}
         papers._save_work(str(path), original)
         binding = "chatgpt:replacement"
