@@ -282,3 +282,6 @@ COORDINATOR — FINAL #1135 exact combined 10b53558f6fe5fb61a74e48160ac3549fc7ec
 
 
 COORDINATOR — FINAL #1134 00456ecd7ef679dd62d86c5d5a9d76ed4ed1e56a published, Ruff/dual compiler green. Verify only corrective browser race and O integration delta against cleared df0b3672; report exact clearance or blocker. G sole format-only correction pending; review narrow successor when published. No new scope.
+
+
+COORDINATOR — FINAL MERGE GATE #1134 exact 3f9dcebaf978e04605e1d51910d89faf8b78dcf6: all nine workflows green, core checkout 89f55b2 explicitly merges exact head into G merge 7df8f213. Review final two-file delta 00456ecd→3f9dceba, mock-only exact POST cancel exception and actual synchronous decoded progress polling/terminal Stop assertions, no authorization weakening or fake success. Verify combined G scholarly + B paper hunks preserved. Post exact clearance or concrete blocker immediately on PR. Last remaining PR; no new scope or edits.
