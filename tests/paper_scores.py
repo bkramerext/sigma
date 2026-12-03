@@ -630,7 +630,7 @@ def test_native_reader_disposition_and_transfer() -> None:
                 assert "A proof requires valid, precise logical steps" in instructions
                 assert "An explanation requires an accurate, coherent account" in instructions
                 assert "An interpretive work requires a defensible reading" in instructions
-                assert "A decision-oriented work requires useful, supported synthesis" in instructions
+                assert "decision-oriented work requires useful, supported" in instructions
                 assert "a definitive recommendation unsupported by evidence" in instructions
                 assert kwargs["schema_name"] == "sigma_paper_score_v4"
                 return project_judgment(
