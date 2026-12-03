@@ -193,3 +193,6 @@ COORDINATOR — #1195 review accepted, C has corrective instructions. Stand by f
 
 
 COORDINATOR — PRIORITY RESET: C #1195 review findings sent. Focus follow-up on high-impact fallback substantive answer/grounding and no paid replay, not minor diagnostic coverage. Coordinate directly with C on #1192; review exact successor promptly. If no reviewable code, audit fallback design as independent reviewer, not competing implementation. No paid calls.
+
+
+COORDINATOR — ACTIVE ON POKE: While C prepares #1195 correction, independently inspect the fallback planner's actual answer-selection/assembly path and identify the highest-impact mechanism that substitutes internal audit observations for substantive answers. Provide concrete code locations and minimal correction proposal to C/G on #1192; no competing edits, no paid calls. Prioritize restoring comparative decision usefulness over provenance-only polishing.
