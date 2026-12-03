@@ -4103,7 +4103,10 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_attributable_peer_result_reopens_parked_pair(self):
         """A later accepted peer result, not a guessed ID or another summary, reopens."""
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain independent transcript writes even on cancellation or assertion failure.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "peer-followup.sigma"
             view, first, credential, config = await setup(path)
             peer = create_strategy(

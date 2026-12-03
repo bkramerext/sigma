@@ -315,7 +315,25 @@ def test_supervisor_actual_access_and_intervention() -> None:
             assert "strongest substantively useful finding" in delivered
             assert "separate gap in the overall objective" in delivered
             assert "next discriminating analysis or evidence request" in delivered
-            assert "unchanged open items remain open in the ledger" in delivered
+            assert "unchanged open items remain open in the ledger" not in delivered
+            lean_prompt = research_sessions._role_instructions(
+                role,
+                {
+                    "agent_role_policy_version": version,
+                    "obligation_closure_contract": True,
+                    "research_instruction_profile": research_sessions.LEAN_INSTRUCTION_PROFILE,
+                    "current_peer_access": {},
+                },
+            )
+            assert "strongest substantively useful finding" in lean_prompt
+            assert "unchanged open items remain open in the ledger" in lean_prompt
+            if role == "investigator":
+                assert "identify every unresolved proof obligation" in delivered
+                assert "identify newly discovered or materially changed" in lean_prompt
+            else:
+                assert "Preserve all unresolved obligations and objections" in delivered
+                assert "Retain material objections" in lean_prompt
+                assert "closure_argument=true" in lean_prompt
             if role == "skeptic":
                 assert "which inference a consequential objection threatens" in delivered
                 assert "do not infer closure from silence" in delivered

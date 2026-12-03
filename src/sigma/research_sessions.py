@@ -4891,9 +4891,14 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "Distinguish an objection to this finding from a separate gap in the overall "
             "objective. Prioritize the next discriminating analysis or evidence request by "
             "its expected effect on the research question, not the number of open ledger "
-            "items. Record new or materially changed obligations under the existing contract; "
-            "unchanged open items remain open in the ledger. "
+            "items. "
             if independent_policy
+            else ""
+        )
+        + (
+            "Record new or materially changed obligations under the existing contract; "
+            "unchanged open items remain open in the ledger. "
+            if independent_policy and lean
             else ""
         )
         + (
