@@ -55,11 +55,7 @@ _OVERLAP = 600
 
 
 def _terms(text: str) -> set[str]:
-    return {
-        word
-        for word in _WORDS.findall(text.casefold())
-        if word not in _STOP
-    }
+    return {word for word in _WORDS.findall(text.casefold()) if word not in _STOP}
 
 
 @dataclass(frozen=True)
@@ -185,7 +181,7 @@ class PassageIndex:
         used = 2
         selected: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
 
-        def take(passage: _Passage, budget: int) -> bool:
+        def take(passage: _Passage, budget: int, *, contiguous: bool = False) -> bool:
             nonlocal used
             key = (passage.record["source_ref"], passage.record["field"])
             if any(start <= passage.start and passage.end <= end for start, end in selected[key]):
@@ -232,6 +228,11 @@ class PassageIndex:
                 for start, end in selected[key]
             ):
                 return False
+            if contiguous and not any(
+                candidate["start_offset"] <= end and candidate["end_offset"] >= start
+                for start, end in selected[key]
+            ):
+                return False
             result.append(candidate)
             selected[key].append((candidate["start_offset"], candidate["end_offset"]))
             used += size + separator
@@ -247,7 +248,22 @@ class PassageIndex:
             if passage.adverse and ref not in adverse_refs:
                 adverse.append(passage)
                 adverse_refs.add(ref)
-        priority = first + adverse
+        constructive_refs = {
+            row.record["source_ref"]
+            for row in first
+            if _SUBSTANTIVE.search(str(row.record["field"])) and not row.adverse
+        }
+        constructive: list[_Passage] = []
+        for passage in rest:
+            ref = passage.record["source_ref"]
+            if (
+                ref not in constructive_refs
+                and _SUBSTANTIVE.search(str(passage.record["field"]))
+                and not passage.adverse
+            ):
+                constructive.append(passage)
+                constructive_refs.add(ref)
+        priority = first + adverse + constructive
         for index, passage in enumerate(priority):
             take(passage, (byte_limit - used) // (len(priority) - index))
         # Extend a selected substantive passage through neighboring windows
@@ -279,7 +295,7 @@ class PassageIndex:
                     passage.start <= end and passage.end >= start
                     for start, end in selected[key]
                 ):
-                    take(passage, byte_limit - used)
+                    take(passage, byte_limit - used, contiguous=True)
         for passage in rest:
             take(passage, byte_limit - used)
         # A small first-pass share is not a reason to lose available evidence.
