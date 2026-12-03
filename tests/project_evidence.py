@@ -1468,7 +1468,7 @@ def _check_focused_landing_acquisition() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "focused-landing.sigma"
         view = initialize_project(path, "Focused landing evidence", "Wildlife census")
-        record = {
+        record: dict = {
             "id": session_id,
             "project_id": view.project.id,
             "project_path": str(path.resolve()),
@@ -1498,9 +1498,7 @@ def _check_focused_landing_acquisition() -> None:
         with (
             patch.object(research_sessions, "_read", return_value=record),
             patch.object(research_sessions, "_save"),
-            patch.dict(
-                os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}
-            ),
+            patch.dict(os.environ, {"SIGMA_OPTIONAL_EVIDENCE_AUTHORITY": json.dumps(policy)}),
         ):
             port = research_supplied_evidence.EvidenceIOPort(
                 read=research_sessions._read,
@@ -1528,18 +1526,17 @@ def _check_focused_landing_acquisition() -> None:
         receipt = record["optional_external_evidence_requests"][0]
         assert receipt["target"] == selector and receipt["query"] == focus
         assert receipt["status"] == "available"
-        source = next(
-            row for row in record["optional_external_evidence"] if row["url"] == wanted
-        )
+        source = next(row for row in record["optional_external_evidence"] if row["url"] == wanted)
         assert source["acquisition_parent_url"] == base
         lookup = research_source_quality.lookup_saved_passages(record, query=selector)
         assert lookup["status"] == "available"
         assert len(lookup["passages"]) == 1
         row = lookup["passages"][0]
         assert row["text"].encode() == passage
-        assert research_source_quality.passage_permissions(
+        permissions = research_source_quality.passage_permissions(
             {"retrieved_source_passages": [row]}, record=record
-        ) == {row["id"]}
+        )
+        assert permissions == {row["id"]}
         ledger = project_evidence._read(
             str(path), f"artifacts/source_material/snapshots/{session_id}/optional/acquisition.json"
         )
@@ -2062,12 +2059,9 @@ async def _production_authorized_acquisition(path: Path) -> None:
         row.get("target") == refocused_selector and row.get("query") == refocus
         for row in outcomes
     )
-    assert len({row["request_id"] for row in focused_receipts.values()}) == len(
-        focused_receipts
-    )
-    assert len({row["dependency_key"] for row in focused_receipts.values()}) == len(
-        focused_receipts
-    )
+    request_ids = {row["request_id"] for row in focused_receipts.values()}
+    dependency_keys = {row["dependency_key"] for row in focused_receipts.values()}
+    assert len(request_ids) == len(dependency_keys) == len(focused_receipts)
     assert final["artifacts"][1]["investigator_output"]["reasoning_steps"][0]["claim"] == (
         "Adult cohort evidence does not establish pediatric efficacy."
     )
