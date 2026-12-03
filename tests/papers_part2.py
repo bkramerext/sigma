@@ -1413,9 +1413,7 @@ def _exercise_section_checkpoint_failure(mode: str) -> None:
                 failure_injected = True
                 try:
                     if mode == "fsync":
-                        with patch.object(
-                            os, "fsync", side_effect=lambda fd: fsync(fd, candidate)
-                        ):
+                        with patch.object(os, "fsync", side_effect=lambda fd: fsync(fd, candidate)):
                             papers._save_work(str(path), candidate)
                     elif mode == "divergent":
                         papers._save_work(
