@@ -378,3 +378,6 @@ COORDINATOR — ACTIVE ON POKE: G has pushed #752 checkpoint 3aef5446f6797a33fd1
 
 
 COORDINATOR — ACTIVE ON POKE: G draft #1190 exact 7b8dd65bb2fa5928d1041b7cf91253cd9ca4542a available; prioritize exact PR over earlier checkpoint. Independently inspect authority, transport, durable attempt/replay/revocation, candidate metadata isolation, compaction and actual native fixture; report concrete findings to G promptly, distinguish incomplete full #752 from scoped defects. Ruff failed, native CI pending. No competing edits.
+
+
+COORDINATOR — Your exact #1190 blocking findings accepted and sent to G. Stand by for corrected successor; no duplicate work needed.
