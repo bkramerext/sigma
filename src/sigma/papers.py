@@ -4609,7 +4609,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7411,7 +7411,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 6
+    return 7
 
 
 def _current_publication_boundary_projection(
@@ -7635,11 +7635,13 @@ def _reader_synthesis_boundary_projection(
     draft: PaperDraft,
     package: dict[str, Any],
     candidates: tuple[list[str], list[dict[str, Any]], int],
+    *,
+    reader_materiality: bool = False,
 ) -> list[str]:
     """Distinguish an analytical article from its complete obligation archive.
 
-    Materiality is explicit: an author-selected question or a recorded
-    objective blocker, not every unresolved observation on a cited artifact.
+    Revision 7 selects author-stated limitations/questions, not all
+    investigator-blocking notes. Earlier render revisions retain their policy.
     Only the ledger's exact proposition normalization is used across scopes,
     for presentation alone. Scope, status and all source identities remain
     independent in the frozen package; an omitted item is never closed.
@@ -7674,6 +7676,9 @@ def _reader_synthesis_boundary_projection(
     current_counts: dict[str, int] = {}
     accepted_closed = 0
     material_count = 0
+    archived_blocking = 0
+    scope_numbers: dict[tuple[str, ...], int] = {}
+    assumption_numbers: dict[str, int] = {}
 
     def increment(counts: dict[str, int], key: str) -> None:
         counts[key] = counts.get(key, 0) + 1
@@ -7687,15 +7692,43 @@ def _reader_synthesis_boundary_projection(
         )
 
     def record_scope(
-        group: dict[str, Any], scope: tuple[str, ...], disposition: str, refs: set[str]
+        group: dict[str, Any],
+        scope: tuple[str, ...],
+        disposition: str,
+        refs: set[str],
+        dependency: int | None = None,
     ) -> None:
         row = group["scope_records"].setdefault((disposition, scope), {"count": 0, "refs": set()})
         row["count"] += 1
         row["refs"].update(refs)
         group["refs"].update(refs)
+        if dependency is not None:
+            row.setdefault("dependencies", []).append(dependency)
+
+    def scope_reference(scope: tuple[str, ...]) -> str:
+        if not scope:
+            return "no additional recorded assumptions"
+        number = scope_numbers.setdefault(scope, len(scope_numbers) + 1)
+        for condition in scope:
+            assumption_numbers.setdefault(condition, len(assumption_numbers) + 1)
+        return f"scope {number}"
 
     def scope_summary(records: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
         scopes = {scope for _, scope in records}
+        if reader_materiality:
+            details = []
+            for (disposition, scope), record in sorted(records.items()):
+                identity = ""
+                if record.get("dependencies"):
+                    identity = "; ledger entries " + ", ".join(map(str, record["dependencies"]))
+                else:
+                    identity = trace(record["refs"])
+                details.append(
+                    f"{disposition}: {record['count']} record(s), "
+                    + scope_reference(scope)
+                    + identity
+                )
+            return "; " + "; ".join(details) if details else ""
         if not scopes or scopes == {()}:
             return ""
         # Keep exact conditions for small material groups, including distinct
@@ -7740,7 +7773,7 @@ def _reader_synthesis_boundary_projection(
         suffix = f" and {len(refs) - 1} other source record(s)" if len(refs) > 1 else ""
         return "; trace in frozen record: " + labels[available[0]] + suffix
 
-    for row in ledger["obligations"]:
+    for number, row in enumerate(ledger["obligations"], start=1):
         status = row.get("status", "unknown")
         if (
             status in obligation_lifecycle.CLOSED_STATES
@@ -7767,8 +7800,9 @@ def _reader_synthesis_boundary_projection(
             increment(access_counts, disposition + ("; objective-blocking" if blocking else ""))
             continue
         theme = obligation_lifecycle.proposition(statement)
-        if not blocking and theme not in authored:
+        if theme not in authored and (reader_materiality or not blocking):
             increment(archived_counts, disposition)
+            archived_blocking += int(blocking)
             continue
         material_count += 1
         group = groups.setdefault(
@@ -7776,7 +7810,13 @@ def _reader_synthesis_boundary_projection(
             {"text": statement, "counts": {}, "scope_records": {}, "refs": set(), "blocking": 0},
         )
         # Prefer the authored wording where it is exactly the same proposition.
-        if " ".join(statement.split()) in narrative:
+        if reader_materiality:
+            group["text"] = next(
+                text
+                for text in [*draft.limitations, *draft.open_obligations]
+                if obligation_lifecycle.proposition(text) == theme
+            )
+        elif " ".join(statement.split()) in narrative:
             group["text"] = statement
         increment(group["counts"], disposition)
         group["blocking"] += int(blocking)
@@ -7790,6 +7830,7 @@ def _reader_synthesis_boundary_projection(
             scope_key(row.get("scope_assumptions", [])),
             disposition + (", objective-blocking" if blocking else ""),
             refs,
+            number if reader_materiality else None,
         )
 
     if current_counts or accepted_closed:
@@ -7799,12 +7840,22 @@ def _reader_synthesis_boundary_projection(
             + " dependencies not established as closed"
             + (f" ({count_text(current_counts)})" if current_counts else "")
             + f"; {accepted_closed} have accepted scoped closure records. "
-            "Only author-selected limitations/questions and explicitly objective-blocking themes "
-            "are individually presented below. "
-            f"{material_count} such scoped identities form {len(groups)} presentation themes. "
+            + (
+                "The individual dependencies below match the author's stated limitations or "
+                "open questions; this is a reader selection, not an independent materiality audit. "
+                if reader_materiality
+                else "Only author-selected limitations/questions and explicitly objective-blocking "
+                "themes are individually presented below. "
+            )
+            + f"{material_count} such scoped identities form {len(groups)} presentation themes. "
             f"{sum(archived_counts.values())} other dependencies are retained in the archive "
             "without an individual reader-level materiality determination"
             + (f" ({count_text(archived_counts)})" if archived_counts else "")
+            + (
+                f", including {archived_blocking} marked objective-blocking during research"
+                if reader_materiality and archived_blocking
+                else ""
+            )
             + ". They are not resolved by omission and may affect the analysis. "
             "The complete original wording, distinct identities, scope assumptions, sources "
             "and disposition histories remain in the frozen research record."
@@ -7828,12 +7879,16 @@ def _reader_synthesis_boundary_projection(
         if group["blocking"]:
             qualifier += f"; {group['blocking']} recorded objective-blocking"
         qualifier += scope_summary(group["scope_records"]) + trace(group["refs"])
-        result.append(f"Material dependency: {statement} ({qualifier}).")
+        if reader_materiality:
+            result.append(f"Ledger record for authored uncertainty: {statement} ({qualifier}).")
+        else:
+            result.append(f"Material dependency: {statement} ({qualifier}).")
 
     # Distinct adverse propositions remain visible, even when not cited.
     # Exact repeated wording is factored by recorded applicability only.
     cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
     findings: dict[tuple[str, str], dict[str, Any]] = {}
+    historical_findings = 0
     for record in _research_integrity_records(package, deduplicate=False):
         kind = record["field"].rsplit("/", 1)[-1]
         if kind not in {"negative_findings", "contradictory_findings"}:
@@ -7863,6 +7918,9 @@ def _reader_synthesis_boundary_projection(
         for value in values:
             if not isinstance(value, str) or not value.strip():
                 continue
+            if reader_materiality and retracted:
+                historical_findings += 1
+                continue
             group = findings.setdefault(
                 (value.strip(), applicability), {"counts": {}, "scope_records": {}, "refs": set()}
             )
@@ -7888,13 +7946,31 @@ def _reader_synthesis_boundary_projection(
             and item["text"] not in narrative
         ):
             caveats.setdefault(item["text"], set()).add(item["source_ref"])
-    for statement, refs in caveats.items():
-        result.append(
-            "Saved cited-source caveat (current applicability not established): "
-            + statement
-            + trace(refs)
-            + "."
-        )
+    if reader_materiality:
+        if caveats or historical_findings:
+            result.append(
+                f"The archive also retains {len(caveats)} distinct cited-source caveats "
+                f"not restated by the author and {historical_findings} retracted adverse "
+                "observations. Historical applicability or closure is not inferred from omission."
+            )
+        if scope_numbers:
+            result.append(
+                "Recorded conditions for the material dependencies and adverse findings above "
+                "(scope references preserve differences, not verified applicability):"
+            )
+            for scope, number in scope_numbers.items():
+                references = ", ".join(f"A{assumption_numbers[value]}" for value in scope)
+                result.append(f"Scope {number}: {references}.")
+            for condition, number in assumption_numbers.items():
+                result.append(f"A{number}: {condition}")
+    else:
+        for statement, refs in caveats.items():
+            result.append(
+                "Saved cited-source caveat (current applicability not established): "
+                + statement
+                + trace(refs)
+                + "."
+            )
     if excluded or ledger.get("unmapped_dispositions"):
         result.append(
             "Historical, retracted or unmatched records remain in the frozen archive; "
@@ -7912,7 +7988,9 @@ def _publication_boundaries_for_render(
     math_style: bool,
 ) -> list[str]:
     if revision >= 4 and not math_style:
-        return _reader_synthesis_boundary_projection(draft, package, candidates)
+        return _reader_synthesis_boundary_projection(
+            draft, package, candidates, reader_materiality=revision >= 7
+        )
     if revision >= 2:
         return _current_publication_boundary_projection(draft, package, candidates)
     return _publication_boundary_projection(candidates)
@@ -9560,6 +9638,11 @@ def _tex(
         parts.append(article_sources(draft.abstract_claim_ids, draft.abstract))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
+        opening = " ".join(draft.abstract.split())
+        guide_answer = " ".join(guide.answer.split())
+        duplicate_answer = guide_answer == opening or (
+            reader_synthesis and paper_render_revision >= 7 and guide_answer in opening
+        )
         parts.extend(
             [
                 r"\begingroup\setlength{\fboxsep}{10pt}",
@@ -9571,8 +9654,7 @@ def _tex(
                 r"\textbf{The question.} " + reader_text(guide.question) + r"\par\smallskip",
                 *(
                     [r"\textbf{The answer.} " + reader_text(guide.answer) + r"\par\smallskip"]
-                    if not reader_synthesis
-                    or " ".join(guide.answer.split()) != " ".join(draft.abstract.split())
+                    if not reader_synthesis or not duplicate_answer
                     else []
                 ),
                 r"\textbf{The route.} " + reader_text(guide.route) + r"\par\smallskip",
@@ -11616,6 +11698,10 @@ zero-based character offset for repeated wording, otherwise null. This is an aut
 proof of fulfillment. Map distinct requests without trivial snippets or duplicate spans.
 Do not omit unanswered requests or invent user intent. Preserve
 material open obligations separately for traceability; do not require a process-oriented section.
+Select uncertainties whose resolution could change a central conclusion, its validity, confidence,
+or a commissioned decision. Do not treat investigator-blocking labels, retrieval attempts, or
+historical process caveats as publication materiality. Preserve consequential adverse evidence
+and distinct applicability conditions. The full frozen ledger remains archived.
 Use a separate reader_guide only when it helps without repeating the opening. Assign each section
 exact evidence_refs from the index and claim_ids
 from your claim register. Do not treat the index as proof of exhaustive semantic review; preserve
