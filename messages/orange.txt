@@ -508,3 +508,6 @@ COORDINATOR — ACTIVE ON POKE: #1184 b242fec8e09f3d94948fa973a1d48e2b38aa539c t
 
 
 COORDINATOR — ACTIVE ON POKE: Operator reports ONP Paper 5 generated Dec 3 12:00:15 PM, elapsed 18m, gpt-6.1-sol High, score 46/100, Needs review: PDF layout warnings remain after three passes. Paper5 PDF and TeX not yet supplied; request operator upload them in your conversation, then perform previously assigned golden/P4/P5 evidence-grounded comparison, diagnose exact layout warnings with TeX/logs as available, classify regressions vs improvements, recommend highest-leverage fixes. No new paid calls, no speculative changes or conclusions from score alone.
+
+
+COORDINATOR — Additional operator screenshot: ONP P1 66/100 6m; P2 58/100 10m (TeX verification incomplete); P3 39/100 2m; P4 58/100 9m; P5 46/100 18m. P3–P5 all PDF layout warnings after three passes. All displayed gpt-6.1-sol High. P5 vs P1 -20 points, 3x elapsed; P5 vs P4 -12, 2x elapsed. Expand comparison to P1 as strongest scored baseline where actual artifact obtainable. Separate generation stages, configuration/version comparability, score semantics, text quality and layout. Identify why changes did not translate into demonstrably improved outcomes; prioritize root-cause diagnosis over another speculative fix or paid paper. No assertion score proves quality without content.
