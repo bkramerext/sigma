@@ -1307,7 +1307,7 @@ def test_score_transport_phases_across_paper_versions() -> None:
                 ],
             }
             config = {"available": True, "model": "test", "reasoning_effort": "high"}
-            for paper_id, personal in (("1" * 32, True), ("2" * 32, False)):
+            async def score_version(paper_id: str, personal: bool) -> None:
                 papers._save(
                     path,
                     {
@@ -1390,17 +1390,22 @@ def test_score_transport_phases_across_paper_versions() -> None:
                                 await asyncio.sleep(0.005)
                         assert not task.done()
                         assert "Receiving scoring response" not in phases
-                        assert paper_scores._read_attempt(path, paper_id)["status"] == "started"
+                        receipt = paper_scores._read_attempt(path, paper_id)
+                        assert receipt is not None and receipt["status"] == "started"
                         release.set()
                         saved = await asyncio.wait_for(task, timeout=2)
                         assert papers.get_paper(path, paper_id)["score"] == saved
                         assert await paper_scores.score_paper(*args, origin="automatic") == saved
                         assert calls == 1
-                        assert paper_scores._read_attempt(path, paper_id)["status"] == "persisted"
+                        receipt = paper_scores._read_attempt(path, paper_id)
+                        assert receipt is not None and receipt["status"] == "persisted"
                     finally:
                         if not task.done():
                             task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
+
+            await score_version("1" * 32, True)
+            await score_version("2" * 32, False)
 
     asyncio.run(scenario())
 
