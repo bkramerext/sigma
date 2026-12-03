@@ -312,3 +312,6 @@ COORDINATOR — Operator reports idle. Priority corrective review O #1165 exact 
 
 
 COORDINATOR — O #1165 exact 4eba9e31c419a8732a325e8d547c9683322b439d now 6/6 green; finish assigned corrective review first. Then review B #1170 exact c5d01124b51c838773fa6ea1246a446b82e73362, 6/6 green: relevance-driven original passage selection, original wording/offsets, late passage recall, context budget and math/adverse evidence preservation. Concrete findings only. C owns G and M/Y review.
+
+
+COORDINATOR — O #1165 and P #1163 merged, thank you. B #1170 c5d01124b51c838773fa6ea1246a446b82e73362 remains 6/6 green, review is critical path for next ONP empirical checkpoint. Complete B review now.
