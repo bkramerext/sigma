@@ -2974,6 +2974,7 @@ def _with_contextual_geography(
     plan: LongPaperPlan,
     project_data: Mapping[str, Any],
     notes: list[EvidenceNote],
+    sources: list[dict[str, Any]],
     *,
     include_diagrams: bool,
 ) -> LongPaperPlan:
@@ -2988,6 +2989,28 @@ def _with_contextual_geography(
     if not regions:
         return plan
     claims = {claim.id: claim for claim in plan.claims}
+    sources_by_ref = {source["id"]: source for source in sources}
+
+    def eligible(note: EvidenceNote, ref: str) -> bool:
+        source = sources_by_ref.get(ref)
+        if source is None:
+            return False
+        kind = source.get("kind")
+        label, _, fragment = note.statement.partition(": ")
+        if kind in _INDEXED_DOCUMENT_KINDS:
+            return any(
+                label == path and fragment in " ".join(text.split())
+                for path, text in _indexed_document_fields(source)
+            )
+        return (
+            kind in {"session", "artifact", "agentic_run", "agentic_step"}
+            and note.kind in {"result", "negative", "limitation"}
+            and not any(
+                part in {"title", "name", "description", "goal", "status", "metadata"}
+                for part in label.casefold().split("/")
+            )
+        )
+
     for region in regions:
         for section in plan.sections:
             for claim_id in section.claim_ids:
@@ -3004,7 +3027,7 @@ def _with_contextual_geography(
                     for ref in note.evidence_refs
                     if ref in claim.evidence_refs
                     and ref in section.evidence_refs
-                    and not ref.startswith("project:")
+                    and eligible(note, ref)
                 }
                 if not refs or not geographic_figures.available(region):
                     continue
@@ -11376,7 +11399,7 @@ Return the complete plan JSON matching the schema."""
                 )
         if package.get("editorial_guide", {}).get("version") == "1.2":
             long_plan = _with_contextual_geography(
-                long_plan, project_data, notes, include_diagrams=include_diagrams
+                long_plan, project_data, notes, package["sources"], include_diagrams=include_diagrams
             )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")

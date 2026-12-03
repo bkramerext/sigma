@@ -6002,21 +6002,56 @@ def _check_optional_geographic_figures() -> None:
             evidence_refs=[ref],
         )
     ]
-    selected = papers._with_contextual_geography(plan, project, notes, include_diagrams=True)
+    sources = package["sources"]
+    selected = papers._with_contextual_geography(
+        plan, project, notes, sources, include_diagrams=True
+    )
     assert len(selected.maps) == 1
     assert selected.maps[0].region == "Amazon basin"
     assert selected.maps[0].evidence_refs == [ref]
     assert selected.maps[0].claim_ids == [claim.id]
     assert selected.maps[0].placement_after_section == plan.sections[0].heading
-    assert not papers._with_contextual_geography(plan, project, notes, include_diagrams=False).maps
-    assert not papers._with_contextual_geography(plan, project, [], include_diagrams=True).maps
     assert not papers._with_contextual_geography(
-        plan, {"problem": "Analyze an algebraic proof."}, notes, include_diagrams=True
+        plan, project, notes, sources, include_diagrams=False
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, project, [], sources, include_diagrams=True
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, {"problem": "Analyze an algebraic proof."}, notes, sources, include_diagrams=True
     ).maps
     assert (
-        papers._with_contextual_geography(selected, project, notes, include_diagrams=True)
+        papers._with_contextual_geography(
+            selected, project, notes, sources, include_diagrams=True
+        )
         == selected
     )
+    strategy = {"id": ref, "kind": "strategy", "data": {"title": claim.statement}}
+    title_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "title: " + claim.statement}
+    )
+    assert not papers._with_contextual_geography(
+        plan, project, [title_note], [strategy], include_diagrams=True
+    ).maps
+    excerpt = claim.statement
+    digest = papers.hashlib.sha256(excerpt.encode()).hexdigest()
+    document_source = {
+        "id": ref,
+        "kind": "uploaded_pdf",
+        "data": {
+            "status": "retrieved",
+            "excerpt": excerpt,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+        },
+        "source_material_scope": {"disposition": "historical_only"},
+    }
+    document_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "historical_only/excerpt: " + excerpt}
+    )
+    assert papers._with_contextual_geography(
+        plan, project, [document_note], [document_source], include_diagrams=True
+    ).maps
 
     # Exercise new and recovered outlines, not only direct map construction.
     package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
@@ -6058,6 +6093,19 @@ def _check_optional_geographic_figures() -> None:
         assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
         assert len(result.maps) == int(enabled)
         assert state["planning_origin"] == ("fallback" if recover else "ai")
+        before = len(dispatched)
+        with patch.object(papers, "_provider_structured", new=provider):
+            resumed, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert resumed.maps == result.maps
+        assert len(dispatched) == before
         return result
 
     generated = asyncio.run(generate(recover=True, enabled=True))
@@ -6066,6 +6114,7 @@ def _check_optional_geographic_figures() -> None:
     repaired_generated = papers._repair_paper_references(
         generated, {source["id"] for source in package["sources"]}
     )
+    assert isinstance(repaired_generated, papers.PaperDraft)
     assert repaired_generated.maps == generated.maps
     generated_tex = papers._tex(repaired_generated, [], "fixture", defer_geographic_maps=True)
     assert r"\SigmaGeographicMap{Amazon basin}" in generated_tex
