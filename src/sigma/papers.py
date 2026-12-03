@@ -9111,7 +9111,9 @@ def _tex(
             article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
-        parts.append(article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing)))
+        parts.append(
+            article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing))
+        )
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
         parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
         parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
@@ -9122,7 +9124,9 @@ def _tex(
                 article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
-            parts.append(article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing)))
+            parts.append(
+                article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing))
+            )
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
