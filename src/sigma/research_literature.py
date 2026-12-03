@@ -142,7 +142,7 @@ def _fetch_metadata(query: str, allowed: Callable[[], bool]) -> bytes:
     request = (
         f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
         f"Accept: application/json\r\nAccept-Encoding: identity\r\nUser-Agent: {_USER_AGENT}\r\n"
-        "Connection: close\r\n"
+        "Connection: close\r\n\r\n"
     ).encode("ascii")
 
     def timeout(connection: socket.socket) -> None:

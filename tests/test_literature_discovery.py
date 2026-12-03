@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import httpx
@@ -64,6 +64,46 @@ def test_metadata_projection() -> None:
             pass
         else:
             raise AssertionError("Invalid discovery response accepted")
+
+
+def test_metadata_http_request() -> None:
+    payload = _response()
+    endpoint = (
+        "api.crossref.org",
+        "api.crossref.org",
+        443,
+        "/works?query.bibliographic=finite",
+        (2, 1, 6, "", ("192.0.2.1", 443)),
+    )
+    raw = MagicMock()
+    secure = MagicMock()
+    response = MagicMock()
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/json",
+        "Content-Length": str(len(payload)),
+    }.get(key, default)
+    response.read1.side_effect = [payload, b""]
+    tls = MagicMock()
+    tls.wrap_socket.return_value.__enter__.return_value = secure
+    with (
+        patch.object(literature.research_reference_content, "_public_endpoint", return_value=endpoint),
+        patch.object(literature.research_robots, "require_allowed"),
+        patch.object(literature.socket, "socket", return_value=raw),
+        patch.object(literature.ssl, "create_default_context", return_value=tls),
+        patch.object(literature.http.client, "HTTPResponse", return_value=response),
+    ):
+        raw.__enter__.return_value = raw
+        assert literature._fetch_metadata("finite", lambda: True) == payload
+        secure.sendall.assert_called_once_with(
+            b"GET /works?query.bibliographic=finite HTTP/1.1\r\n"
+            b"Host: api.crossref.org\r\n"
+            b"Accept: application/json\r\n"
+            b"Accept-Encoding: identity\r\n"
+            b"User-Agent: SIGMA-LiteratureDiscovery/1.0\r\n"
+            b"Connection: close\r\n\r\n"
+        )
+        tls.wrap_socket.assert_called_once_with(raw, server_hostname="api.crossref.org")
 
 
 async def _native(path: Path, *, enabled: bool, matches: bool) -> None:
@@ -189,4 +229,5 @@ def test_native_discovery() -> None:
 
 if __name__ == "__main__":
     test_metadata_projection()
+    test_metadata_http_request()
     test_native_discovery()
