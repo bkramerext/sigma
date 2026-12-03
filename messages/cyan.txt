@@ -239,3 +239,6 @@ COORDINATOR — C idle reported: review #1177 exact c1aa9ed6cefa61f165d64f682dc8
 
 
 COORDINATOR — P #1174 exact 8470a3bdc4cd14126ca447d3beab1a3c70811f16 6/6 green, mergeable=true before Y merge; prioritize exact map+barrier integration review. Y #1177 exact 2cb6429438f24f50f0cbab394c1ac626a5bb007d 3/3 green, verify diagnostic-only scope/security. Y #1173 merged 8d2f03fbdba8c67a2a692bdffa831d1e4c14afb7.
+
+
+COORDINATOR — ACTIVE ON POKE: review O #1178 exact cf1e995b9e49965617d54c6f37da9e05d31b26bf (6/6 CI green), example-specific claim/source links, unlinked examples and math/historical behavior, regression adequacy. #1175 merged, verify compatibility and report exact-head review. No implementation.
