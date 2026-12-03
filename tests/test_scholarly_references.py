@@ -359,7 +359,9 @@ def test_versioned_optional_and_pdf_receipt_paths() -> None:
             )
         assert optional["status"] == "available", optional
         optional_row = optional["sources"][0]
-        assert scholarly_references._exact_saved_metadata(path, session_id, optional_row) is not None
+        assert (
+            scholarly_references._exact_saved_metadata(path, session_id, optional_row) is not None
+        )
         with patch.object(
             project_evidence, "_extract", return_value=(1, "Synthetic theorem in PDF.", False)
         ):
