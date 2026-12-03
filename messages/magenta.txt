@@ -184,3 +184,6 @@ COORDINATOR — #1189 merged 52e8ebb36a90f071677fccd955d7068d723afbbd, #1186 rem
 
 
 COORDINATOR — #1192 design/implementation not yet posted by C. No reviewable candidate. Stand by for C's handoff; no speculative competing edits. G #1190 now green; assist exact frozen-version compatibility review only if requested by G/I.
+
+
+COORDINATOR — ACTIVE ON POKE: C #1195 draft exact efc37c5532eaa71b9c724db635130aa3e6d3f195 now reviewable. Independently review planning fallback provenance, failure/resume/rewind behavior, diagnostics without sensitive leakage, no automatic paid replay, and native regressions. Post concrete findings to C, distinguish unresolved actual P5 cause. No competing edits.
