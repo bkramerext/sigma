@@ -345,3 +345,133 @@ def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             continue
         result[ref] = metadata
     return result
+
+
+# A named theorem dependency is different from an internal proof/claim ID.
+# Exact quoted text is a traceable basis, not a semantic verification of applicability.
+INSTRUCTIONS = (
+    "Identify every externally invoked named theorem, published result or scholarly "
+    "authority in scholarly_dependencies on its relevant claim. Give the theorem/result "
+    "name, an exact scholarly source_ref also present in evidence_refs, and a contiguous "
+    "verbatim supporting quotation from that source's saved excerpt. Only sources carrying "
+    "scholarly_reference or entries in scholarly_source_catalog are eligible. If the source "
+    "or quotation is missing, use null source_ref and an empty quotation. Never fabricate "
+    "author/title/year/DOI, infer citation support from internal artifacts, or emit raw "
+    "bibliographic citations. The renderer supplies linked citations. Elementary "
+    "self-contained derivations need no external dependency. A linked quotation does "
+    "not establish applicability or independently verify a theorem."
+)
+
+# Conservative legacy guard for externally attributed mathematical results. This is
+# advisory only; arbitrary theorem names cannot be identified exhaustively by regex.
+_NAMED_RESULT = re.compile(
+    r"\b(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+(?:[–—-][A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+)+"
+    r"(?:\s+theorem)?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+[’']s\s+"
+    r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality|conjecture))\b"
+)
+
+
+def named_results(text: str) -> list[str]:
+    return list(dict.fromkeys(match.group() for match in _NAMED_RESULT.finditer(text)))
+
+
+def normalized_name(text: str) -> str:
+    return " ".join(
+        text.casefold().replace("’", "'").replace("–", "-").replace("—", "-").split()
+    )
+
+
+def prompt_catalog(
+    package: Mapping[str, Any], *, allowed_refs: set[str] | None = None,
+    max_bytes: int = 24_000,
+) -> list[dict[str, Any]]:
+    """Deliver bounded exact source excerpts and their metadata to an author."""
+    references = catalog(package)
+    result: list[dict[str, Any]] = []
+    used = 2
+    for source in package.get("sources", []):
+        ref = source["id"]
+        if ref not in references or (allowed_refs is not None and ref not in allowed_refs):
+            continue
+        excerpt = source["data"]["excerpt"]
+        entry = {
+            "source_ref": ref,
+            "scholarly_reference": references[ref],
+            "excerpt": excerpt[:6000],
+            "excerpt_truncated": len(excerpt) > 6000,
+        }
+        size = len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode())
+        if used + size + 1 <= max_bytes:
+            result.append(entry)
+            used += size + 1
+    return result
+
+
+def resolve(
+    claims: list[dict[str, Any]], package: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve only explicit claim/source/quotation links to exact saved excerpts.
+
+    Return a dependency audit and deduplicated bibliography. Conflicting metadata
+    for the same locator is not silently resolved. No model-supplied metadata
+    participates in bibliography construction.
+    """
+    references = catalog(package)
+    sources = {source["id"]: source["data"] for source in package.get("sources", [])}
+    identities: dict[str, set[str]] = {}
+    for metadata in references.values():
+        locator = metadata["locator"]
+        identity = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        identities.setdefault(locator, set()).add(identity)
+
+    audit: list[dict[str, Any]] = []
+    bibliography: dict[str, dict[str, Any]] = {}
+    for claim in claims:
+        declared = claim.get("scholarly_dependencies", [])
+        for dependency in declared:
+            name = dependency["name"]
+            ref = dependency["source_ref"]
+            quotation = dependency["quotation"]
+            metadata = references.get(ref)
+            record = {
+                "claim_id": claim["id"],
+                "name": name,
+                "source_ref": ref,
+                "quotation": quotation,
+                "status": "unresolved",
+                "reason": "missing_or_unverified_scholarly_source",
+                "citation_key": None,
+            }
+            if metadata is not None:
+                if ref not in claim["evidence_refs"]:
+                    record["reason"] = "source_not_linked_to_claim"
+                elif len(identities[metadata["locator"]]) != 1:
+                    record["reason"] = "conflicting_bibliographic_metadata"
+                elif len(quotation.strip()) < 20 or quotation not in sources[ref]["excerpt"]:
+                    record["reason"] = "missing_or_nonmatching_exact_quotation"
+                else:
+                    identity = next(iter(identities[metadata["locator"]]))
+                    key = "sigma-ref-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+                    record.update(
+                        status="source_linked",
+                        reason="exact_saved_quotation_not_independent_verification",
+                        citation_key=key,
+                    )
+                    bibliography[key] = {"key": key, **metadata}
+            audit.append(record)
+        declared_names = [normalized_name(dep["name"]) for dep in declared]
+        for name in named_results(claim["statement"] + " " + claim["reasoning"]):
+            normalized = normalized_name(name)
+            if not any(normalized in other or other in normalized for other in declared_names):
+                audit.append(
+                    {
+                        "claim_id": claim["id"],
+                        "name": name,
+                        "source_ref": None,
+                        "quotation": "",
+                        "status": "unresolved",
+                        "reason": "named_result_without_declared_source_dependency",
+                        "citation_key": None,
+                    }
+                )
+    return audit, list(bibliography.values())
