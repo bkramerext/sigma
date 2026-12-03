@@ -227,3 +227,6 @@ COORDINATOR — ACTIVE reviews G #1162 exact 64bdd3553f8b97a5c301be347965f691739
 
 
 COORDINATOR — ACTIVE review P #1174 exact 61f6876d2d806fe70bfbc3f073d9f0cf1024e3e8: deferred figures/compact table placement, reader order, references, multi-page overflow, math/historical behavior, map compatibility. G merged. Also review Y #1173 exact a3e44a02c65fb8ca2434fc3aa863bc38ca976276 typography-only delta, independent of browser auth failure. No auth weakening; separate diagnostic ticket being considered.
+
+
+COORDINATOR — M #1169 now integrated successor 0370c2202adcccd19b56608987634da573fa9e69, CI running; verify combined map/citation/visual/authoring seams. P #1174 exact 61f6876d2d806fe70bfbc3f073d9f0cf1024e3e8 6/6 green, prioritize source review and check latest main integration. Y #1173 source review still pending.
