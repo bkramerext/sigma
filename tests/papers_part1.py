@@ -2125,10 +2125,10 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         def fail_compile_visual_and_fallback(_tex, **_kwargs):
             nonlocal compile_calls
             compile_calls += 1
-            if compile_calls in {2, 3, 4}:
-                # The proofread source, original authored TeX, and bounded
-                # text-only fallback all fail: this is a genuine compiler
-                # outage, so the checkpoint must remain resumable.
+            if compile_calls in {2, 3, 4, 5}:
+                # The proofread source, original authored TeX, table-free
+                # fallback, and final text-only fallback all fail: the
+                # checkpoint must remain resumable.
                 raise RuntimeError("fixture compiler unavailable for an unrelated reason")
             return b"%PDF-fixture"
 
@@ -2213,7 +2213,7 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
 
         saved = papers.get_paper(str(path), result["paper_id"])
         assert provider_calls == 1
-        assert compile_calls == 6
+        assert compile_calls == 7
         assert saved["generation"]["provider_calls_attempted"] == 3
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
         assert saved["generation"]["provider_calls_lifetime_total"] == 3
