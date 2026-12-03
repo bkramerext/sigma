@@ -433,3 +433,6 @@ COORDINATOR — Quality acceptance worksheet accepted as manual assessment, not 
 
 
 COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: build practical provider-free Paper6 readiness comparison from actual P1/P4/P5 evidence and current native test results. Identify remaining high-impact gaps in evidence-grounded comparative answer, communicate directly to C/G/O; prepare one consolidated acceptance worksheet with metrics and exact phase/config data needed. No paid calls or new product gate. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
