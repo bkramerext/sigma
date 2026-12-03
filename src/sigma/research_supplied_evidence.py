@@ -1624,11 +1624,14 @@ async def service_optional_role_evidence(
         if (
             request.get("kind") != "external_evidence"
             or not isinstance(target, str)
-            or not target.startswith(("https://", "http://"))
             or not isinstance(request_id, str)
             or not re.fullmatch(r"[0-9a-f]{64}", request_id)
         ):
             continue
+        focused = research_source_quality.focused_source_target(target)
+        if focused is None and not target.startswith(("https://", "http://")):
+            continue
+        url, acquisition_query = focused if focused is not None else (target, question)
         async with state_lock:
             current = port.read(path, session_id)
             if not request_is_current(current, request):
@@ -1678,9 +1681,9 @@ async def service_optional_role_evidence(
                 acquire_external_evidence,
                 path,
                 session_id,
-                target,
+                url,
                 port=port,
-                query=question,
+                query=acquisition_query,
                 approved_urls=approved,
                 attempt_limit=attempt_limit,
                 transport=transport,
@@ -1727,6 +1730,7 @@ async def service_optional_role_evidence(
                 "dependency_key": key,
                 "acquisition_condition": condition,
                 "acquisition_decision": decision,
+                **({"target": target, "query": acquisition_query} if focused is not None else {}),
                 "retryable": (
                     prior.retryable
                     if prior is not None and decision.startswith("suppress_")

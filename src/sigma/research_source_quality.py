@@ -532,6 +532,23 @@ def _extract_request(
     return result
 
 
+def focused_source_target(target: str) -> tuple[str, str] | None:
+    """Decode a bounded source selector, never a grant of network authority."""
+    if not target.startswith("source-query:") or len(target) > 256:
+        return None
+    url, separator, focus = target.removeprefix("source-query:").partition(" | ")
+    if (
+        not separator
+        or not url.startswith("https://")
+        or any(character.isspace() for character in url)
+        or not focus.strip()
+        or " | " in focus
+        or any(ord(character) < 32 for character in target)
+    ):
+        return None
+    return url, focus.strip()
+
+
 def lookup_saved_passages(
     record: Mapping[str, Any], *, query: str, limit: int = 4, byte_limit: int = 12000
 ) -> dict[str, Any]:
@@ -541,14 +558,27 @@ def lookup_saved_passages(
         return _extract_request(rows, query, limit, byte_limit)
     # An explicit URL request names a frozen source, not lexical search terms
     # taken from its domain. Follow only previously recorded parent provenance.
-    url_target = query.startswith(("https://", "http://"))
+    focused = focused_source_target(query)
+    if query.startswith("source-query:") and focused is None:
+        return {
+            "status": "missing",
+            "passages": [],
+            "omitted_count": 0,
+            "unusable_source_count": unusable,
+        }
+    url_target = query.startswith(("https://", "http://")) or focused is not None
     if url_target:
+        url = focused[0] if focused is not None else query
         rows = [
             row
             for row in rows
-            if query in (row.get("url"), row.get("resolved_url"), row.get("acquisition_parent_url"))
+            if url in (row.get("url"), row.get("resolved_url"), row.get("acquisition_parent_url"))
         ]
-        query = str(record.get("current_question") or record.get("problem") or "")
+        query = (
+            focused[1]
+            if focused is not None
+            else str(record.get("current_question") or record.get("problem") or "")
+        )
     if not rows:
         return {
             "status": "inaccessible" if unusable else "missing",
@@ -559,7 +589,7 @@ def lookup_saved_passages(
     candidates: dict[str, dict[str, Any]] = {}
     conflicts: set[str] = set()
     for row in rows:
-        for passage in query_passages(row, query, fallback_first=url_target):
+        for passage in query_passages(row, query, fallback_first=url_target and focused is None):
             identifier = passage["id"]
             if identifier in candidates and candidates[identifier] != passage:
                 conflicts.add(identifier)
