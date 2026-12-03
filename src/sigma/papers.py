@@ -15281,6 +15281,7 @@ async def _generate_impl(
                         and _diagram_compile_failure_is_identified(pass_diagnostics, compile_error)
                     )
                     recovered_authored_tex = False
+                    retain_figures = False
                     if pass_number == 1 and not diagnosed_diagram_error:
                         # The proofreader may change TeX without emitting a
                         # correction record (including review-note insertion).
@@ -15416,8 +15417,8 @@ async def _generate_impl(
                                 )
                                 warning = (
                                     "Needs review: Optional tables prevented PDF compilation; "
-                                    "the table-free rendering retained the authored analysis "
-                                    "and remaining illustrations."
+                                    "attempting a table-free rendering with remaining "
+                                    "illustrations and the authored analysis."
                                 )
                             else:
                                 draft = _without_optional_visuals(draft)
@@ -15465,12 +15466,49 @@ async def _generate_impl(
                                 diagnostics=pass_diagnostics,
                             )
                         except RuntimeError as fallback_error:
-                            hint = _paper_pdf_compiler_hint(pass_diagnostics, fallback_error)
-                            detail = f" ({hint})" if hint else ""
-                            raise ProjectError(
-                                "The safe visual fallback could not compile"
-                                f"{detail}; the authored TeX remains available."
-                            ) from fallback_error
+                            if not retain_figures:
+                                hint = _paper_pdf_compiler_hint(pass_diagnostics, fallback_error)
+                                detail = f" ({hint})" if hint else ""
+                                raise ProjectError(
+                                    "The safe visual fallback could not compile"
+                                    f"{detail}; the authored TeX remains available."
+                                ) from fallback_error
+                            # The table-free attempt also failed. One bounded
+                            # final local attempt removes the remaining visuals
+                            # and reprojects their references against the actual draft.
+                            draft = _without_optional_visuals(draft)
+                            warning = (
+                                "Needs review: The table-free rendering also failed to compile. "
+                                "The final text-only attempt omits the remaining illustrations."
+                            )
+                            warnings.append(warning)
+                            _record_paper_generation_issue(work, warning)
+                            tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+                            tex, restored = _restore_escaped_math_in_tex(tex)
+                            tex, _ = _visible_invalid_tex_controls(tex)
+                            work["static_math_restorations"] = (
+                                int(work.get("static_math_restorations", 0)) + restored
+                            )
+                            record["generation"]["proofreading"]["review_reason"] = (
+                                "The PDF used an unproofread text-only fallback rendering."
+                            )
+                            pass_diagnostics = []
+                            try:
+                                pdf = await asyncio.to_thread(
+                                    _compile_pdf,
+                                    tex,
+                                    max_source_bytes=50_000_000,
+                                    timeout_seconds=300,
+                                    max_pdf_bytes=80_000_000,
+                                    diagnostics=pass_diagnostics,
+                                )
+                            except RuntimeError as final_error:
+                                hint = _paper_pdf_compiler_hint(pass_diagnostics, final_error)
+                                detail = f" ({hint})" if hint else ""
+                                raise ProjectError(
+                                    "The safe text-only fallback could not compile"
+                                    f"{detail}; the authored TeX remains available."
+                                ) from final_error
                 compile_diagnostics = list(pass_diagnostics)
                 await report(
                     "pdf_check",

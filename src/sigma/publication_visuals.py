@@ -19,7 +19,7 @@ _WORD = (
 _REFERENCE = re.compile(
     r"\b(?:(?P<number_kind>table|figure|fig\.|diagram|map)\s+(?P<number>[1-9]\d*)"
     rf"|(?:the|this)\s+(?:(?P<subject>{_WORD}(?:[ \t]+{_WORD}){{0,2}})\s+)?"
-    r"(?P<kind>table|figure|diagram|map|risk register)(?!\s+\d))\b",
+    r"(?P<kind>table|figure|diagram|map|risk register(?!\s+table\b))(?!\s+\d))\b",
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
@@ -103,7 +103,8 @@ class ReferenceCatalog:
             # a definite presentation verb; external source attributions stay untouched.
             local_complement = bool(
                 re.match(
-                    r"\s+of (?:the|these|this|our)\s+[^.!?;\n]{1,100}\b"
+                    r"\s+of (?:the|these|this|our)\s+(?!(?:original|published|external|"
+                    r"source|cited|prior)\b)[^.!?;\n]{1,100}\b"
                     r"(?:shows?|lists?|distinguishes?|identifies?|presents?|records?|compares?)\b",
                     after,
                     re.IGNORECASE,

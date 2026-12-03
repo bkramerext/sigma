@@ -5295,8 +5295,8 @@ def test_table_cross_section_claim_is_omitted_without_losing_authored_prose() ->
     assert papers._validate(repaired, {"sources": [{"id": "project:pid", "data": {}}]})
 
 
-def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
-    """Broken optional table typesetting must not discard paid scientific prose."""
+def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
+    """Broken optional visual typesetting must not discard paid scientific prose."""
     with TemporaryDirectory() as directory:
         path = Path(directory) / "table-render-recovery.sigma"
         view = initialize_project(
@@ -5324,8 +5324,19 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
                 evidence_refs=[source],
                 claim_ids=["C1"],
             )
+            diagram = papers.PaperDiagram(
+                caption="Review flow diagram for the saved result.",
+                nodes=[
+                    papers.DiagramNode(id="candidate", label="Candidate"),
+                    papers.DiagramNode(id="review", label="Review"),
+                ],
+                edges=[papers.DiagramEdge(source="candidate", target="review")],
+                evidence_refs=[source],
+                claim_ids=["C1"],
+            )
             return paper.model_copy(
                 update={
+                    "diagrams": [diagram] if figure_mode != "none" else [],
                     "sections": [
                         paper.sections[0].model_copy(
                             update={
@@ -5333,6 +5344,11 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
                                 "paragraphs": [
                                     *paper.sections[0].paragraphs,
                                     "The candidate-discriminator table shows the saved result.",
+                                    *(
+                                        ["The review flow diagram illustrates the saved result."]
+                                        if figure_mode != "none"
+                                        else []
+                                    ),
                                 ],
                             }
                         ),
@@ -5346,7 +5362,23 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             compile_attempts += 1
             if r"\begin{tabular}" in tex or r"\begin{longtable}" in tex:
                 raise RuntimeError("Fixture table alignment failure")
+            if figure_mode == "fails" and r"\begin{tikzpicture}" in tex:
+                raise RuntimeError("Fixture TikZ figure failure")
             return b"%PDF-fixture"
+
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            from sigma import paper_scores
+
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture scoring."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            return paper_scores._save_score(
+                path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
+            )
 
         with (
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
@@ -5355,6 +5387,11 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             ),
             patch.object(papers, "_provider", new=author),
             patch.object(papers, "_compile_pdf", new=compile_tex),
+            (
+                nullcontext()
+                if figure_mode == "none"
+                else patch("sigma.paper_scores.score_paper", new=persist_score)
+            ),
             mock_pdf_inspection(),
         ):
             result = asyncio.run(
@@ -5371,8 +5408,33 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
         assert saved["generation"]["table_count"] == 0
         assert saved["generation"]["paper_render_revision"] == 5
         assert saved["generation"]["publication_status"] == "needs_review"
-        assert any("text-only rendering" in issue for issue in saved["generation"]["sigma_issues"])
+        if figure_mode == "survives":
+            assert saved["generation"]["diagram_count"] == 1
+            assert r"\begin{figure}" in saved["tex_source"]
+            assert "The review flow diagram (Figure 1)" in saved["tex_source"]
+            assert any(
+                "table-free rendering" in issue for issue in saved["generation"]["sigma_issues"]
+            )
+        else:
+            assert saved["generation"]["diagram_count"] == 0
+            assert not saved["draft"]["diagrams"]
+            assert r"\begin{figure}" not in saved["tex_source"]
+            if figure_mode == "fails":
+                assert "no matching diagram is included in this paper" in saved["tex_source"]
+                assert any(
+                    "table-free rendering also failed" in issue
+                    for issue in saved["generation"]["sigma_issues"]
+                )
+            else:
+                assert any(
+                    "text-only rendering" in issue for issue in saved["generation"]["sigma_issues"]
+                )
         assert papers._load_work(str(path)) is None
+
+
+def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
+    for figure_mode in ("none", "survives", "fails"):
+        _assert_optional_visual_tex_failure(figure_mode)
 
 
 def test_persistent_invalid_paper_validation_still_blocks_publication() -> None:
