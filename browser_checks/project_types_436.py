@@ -1231,6 +1231,48 @@ with sync_playwright() as playwright:
     expect(active_draft.locator(".saved-paper-meta")).to_contain_text("Elapsed")
     expect(active_draft.locator(".paper-timeline-message")).to_have_count(0)
     expect(page.locator(".paper-draft-card .paper-draft-pulse")).to_have_count(0)
+
+    def assert_paper_heartbeat(stage, queued=False, reduced=False):
+        # Inspect actual CSSAnimation objects, including the ::before effect
+        # on the stage. Equal durations alone do not prove equal phase.
+        page.wait_for_function(
+            """({stage, queued, reduced}) => {
+                const card = document.querySelector('.papers-pane .paper-draft-card');
+                const title = card?.querySelector('.paper-title-activity');
+                const step = card?.querySelector('[data-paper-step="' + stage + '"]');
+                if (!title || !step || !step.classList.contains(queued ? 'is-queued' : 'is-active')
+                    || !step.getClientRects().length) return false;
+                const titleStyle = getComputedStyle(title);
+                const stepStyle = getComputedStyle(step, '::before');
+                const color = queued ? 'rgb(227, 183, 77)' : 'rgb(85, 189, 112)';
+                if (titleStyle.backgroundColor !== color || stepStyle.backgroundColor !== color
+                    || titleStyle.borderColor !== stepStyle.borderColor
+                    || titleStyle.transform !== stepStyle.transform
+                    || titleStyle.boxShadow !== stepStyle.boxShadow) return false;
+                const beats = node => node.getAnimations({subtree: true})
+                    .filter(a => a.animationName === 'research-running-heartbeat');
+                const titleBeats = beats(title);
+                const stepBeats = beats(step);
+                if (reduced) return titleBeats.length === 0 && stepBeats.length === 0;
+                return titleBeats.length === 1 && stepBeats.length === 1
+                    && titleBeats[0].startTime === 0 && stepBeats[0].startTime === 0
+                    && titleBeats[0].currentTime === stepBeats[0].currentTime;
+            }""",
+            arg={"stage": stage, "queued": queued, "reduced": reduced},
+            timeout=10000,
+        )
+
+    assert_paper_heartbeat("Write sections")
+    active_disclosure = active_draft.locator(".saved-paper-title-toggle")
+    active_disclosure.click()
+    expect(active_draft.locator(".paper-stage-list")).to_be_hidden()
+    active_disclosure.click()
+    expect(active_draft.locator(".paper-stage-list")).to_be_visible()
+    assert_paper_heartbeat("Write sections")
+    page.emulate_media(reduced_motion="reduce")
+    assert_paper_heartbeat("Write sections", reduced=True)
+    page.emulate_media(reduced_motion="no-preference")
+    assert_paper_heartbeat("Write sections")
     # A live Planning paper must not advertise a restart at any future
     # step. The same actual UI handles a stopped/failed run whose last
     # streamed stage is stale; its durable resume stage takes precedence.
@@ -1301,8 +1343,24 @@ with sync_playwright() as playwright:
             assert len(checkpoint_reads) == before
         return timeline
 
+    # Reconnect while queued; then let the real progress poll replace Starting
+    # with Planning in the same card without a reload.
+    progress_case.update(status="queued", stage="queued")
     page.reload()
+    queued_card = page.locator(".papers-pane .paper-draft-card").first
+    expect(queued_card.locator(".saved-paper-meta")).to_contain_text("Queued", timeout=10000)
+    queued_disclosure = queued_card.locator(".saved-paper-title-toggle")
+    if queued_disclosure.get_attribute("aria-expanded") == "false":
+        queued_disclosure.click()
+    assert_paper_heartbeat("Starting", queued=True)
+    page.emulate_media(reduced_motion="reduce")
+    assert_paper_heartbeat("Starting", queued=True, reduced=True)
+    page.emulate_media(reduced_motion="no-preference")
+    assert_paper_heartbeat("Starting", queued=True)
+    progress_case.update(status="active", stage="planning")
     timeline = assert_unreached_paper_steps()
+    assert_paper_heartbeat("Planning")
+    expect(timeline.locator("[data-paper-step='Starting'].is-past")).to_be_visible()
     planning = timeline.get_by_role("button", name="Restart paper at step Planning")
     expect(planning).to_be_visible()
     planning.focus()
@@ -1381,6 +1439,7 @@ with sync_playwright() as playwright:
     step = page.locator(".paper-stage-list [data-paper-step='Write sections']")
     expect(step.locator("strong")).to_have_text("Wrote sections (3)", timeout=10000)
     expect(step.locator(".paper-activity-line")).to_have_count(0)
+    assert_paper_heartbeat("Validate")
 
     # The Papers list has individual session-style cards, not one shared
     # border with internal separators. The grid gap applies equally to all

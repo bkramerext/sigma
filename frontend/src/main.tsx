@@ -10427,7 +10427,9 @@ function App() {
         '.research-running-indicator, .session-running i, .paper-stage-list li.is-active, .paper-stage-list li.is-queued'
       );
       for (const node of Array.from(nodes)) {
-        for (const animation of node.getAnimations()) {
+        // Stage dots are ::before animations, not animations on the li itself.
+        // Include pseudo-elements for these nodes; ordinary indicators need only themselves.
+        for (const animation of node.getAnimations({ subtree: node.matches('.paper-stage-list li') })) {
           if ('animationName' in animation &&
             animation.animationName === 'research-running-heartbeat' &&
             animation.startTime !== 0) {
@@ -10441,9 +10443,13 @@ function App() {
     };
     const observer = new MutationObserver(schedule);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    // CSS can recreate a heartbeat without a DOM mutation (e.g. a motion preference change).
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    motion.addEventListener('change', schedule);
     schedule();
     return () => {
       observer.disconnect();
+      motion.removeEventListener('change', schedule);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, []);
