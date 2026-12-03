@@ -1156,7 +1156,8 @@ def exercise(ui: str, workspaces: Path) -> None:
         dialog = score_page.get_by_role("dialog", name="Paper Score")
         expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
         status = dialog.get_by_role("region", name="Assessment status")
-        expect(status).to_contain_text("Reader assessment: unverified")
+        expect(status).to_contain_text("Editorial assessment: unverified")
+        expect(status).not_to_contain_text("Reader assessment:")
         expect(status).to_contain_text("does not qualify for a quality star")
         rows = dialog.locator(".paper-score-categories > details")
         expect(rows).to_have_count(6)
@@ -1180,6 +1181,44 @@ def exercise(ui: str, workspaces: Path) -> None:
             })"""
         )
         assert all(style == styles[0] for style in styles)
+        # One strong full-width boundary; row dividers and disclosure
+        # alignment survive the narrower score-dialog body padding.
+        original_viewport = score_page.viewport_size
+        assert original_viewport is not None
+        for width in (1000, 390):
+            score_page.set_viewport_size({"width": width, "height": 900})
+            boundary = findings.evaluate(
+                """element => {
+                    const body = element.parentElement;
+                    const header = body.previousElementSibling;
+                    const categories = element.previousElementSibling;
+                    const rows = [...categories.children].map(row => getComputedStyle(row));
+                    const style = getComputedStyle(element);
+                    const headerStyle = getComputedStyle(header);
+                    const box = element.getBoundingClientRect();
+                    const bodyBox = body.getBoundingClientRect();
+                    const firstHeading = categories.querySelector('summary')
+                        .getBoundingClientRect();
+                    const findingsHeading = element.querySelector('summary')
+                        .getBoundingClientRect();
+                    return {
+                        rowBorders: rows.map(row => row.borderBottomWidth),
+                        top: style.borderTopWidth,
+                        bottom: style.borderBottomWidth,
+                        solid: style.borderTopStyle === 'solid',
+                        headerColor: style.borderTopColor === headerStyle.borderBottomColor,
+                        left: box.left - bodyBox.left - body.clientLeft,
+                        right: bodyBox.left + body.clientLeft + body.clientWidth - box.right,
+                        aligned: Math.abs(firstHeading.left - findingsHeading.left) < 1,
+                    };
+                }"""
+            )
+            assert boundary["rowBorders"] == ["1px"] * 5 + ["0px"], boundary
+            assert boundary["top"] == "2px" and boundary["bottom"] == "0px", boundary
+            assert boundary["solid"] and boundary["headerColor"], boundary
+            assert abs(boundary["left"]) < 1 and abs(boundary["right"]) < 1, boundary
+            assert boundary["aligned"], boundary
+        score_page.set_viewport_size(original_viewport)
         first = summaries.first
         first.focus()
         first.press("Enter")
