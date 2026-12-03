@@ -1655,6 +1655,7 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
     )
     warnings = papers._validate(repaired, package)
     tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=4)
+    assert "The accompanying comparison table (Table 1) presents" in tex
     assert "The comparison table (Table 1) shows" in tex
     assert "The risk register table (Table 2) lists" in tex
     assert "no matching table is included in this paper" in tex
@@ -1664,6 +1665,24 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
     assert "Missing proof check" in tex and "Proposed construction" in tex
     assert "Coverage table with invalid links" not in tex
     assert resumed.model_dump() == frozen
+    # Only definite local references are candidates; attribution and literals
+    # must not be edited, and a topic match cannot manufacture a figure.
+    from sigma import publication_visuals
+
+    catalog = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("diagram", "Review flow diagram", 0, None),
+        ]
+    )
+    protected = 'According to Smith, Table 9 of his study is cited. "Table 8 shows data."'
+    assert catalog.project(protected, 0) == protected
+    assert catalog.project("The review flow diagram illustrates the checks.", 0) == (
+        "The review flow diagram (presented as an unnumbered relationship list) "
+        "illustrates the checks."
+    )
+    assert "no matching figure" in catalog.project("Figure 7 below illustrates the checks.", 0)
+    assert "no matching table" in catalog.project("The coverage table identifies the gap.", 0)
     for revision in (1, 2, 3):
         legacy = papers._tex(repaired, [], "a" * 64, paper_render_revision=revision)
         assert "The comparison table shows" in legacy
@@ -5292,7 +5311,15 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             return paper.model_copy(
                 update={
                     "sections": [
-                        paper.sections[0].model_copy(update={"tables": [table]}),
+                        paper.sections[0].model_copy(
+                            update={
+                                "tables": [table],
+                                "paragraphs": [
+                                    *paper.sections[0].paragraphs,
+                                    "The candidate-discriminator table shows the saved result.",
+                                ],
+                            }
+                        ),
                         paper.sections[1],
                     ]
                 }
@@ -5324,6 +5351,9 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
         assert saved["pdf_available"] is True
         assert all(not section["tables"] for section in saved["draft"]["sections"])
         assert r"\begin{tabular}" not in saved["tex_source"]
+        assert "no matching table is included in this paper" in saved["tex_source"]
+        assert saved["generation"]["table_count"] == 0
+        assert saved["generation"]["paper_render_revision"] == 4
         assert saved["generation"]["publication_status"] == "needs_review"
         assert any("text-only rendering" in issue for issue in saved["generation"]["sigma_issues"])
         assert papers._load_work(str(path)) is None

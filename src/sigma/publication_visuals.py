@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 # Do not reinterpret mathematical literals, quoted source text or code.
 _LITERAL = re.compile(
-    r'\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"|(?<!\\)\$\$.*?(?<!\\)\$\$|'
+    r'\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"|‘[^’]*’|(?<!\w)'
+    r"'[^'\n]*'|(?<!\\)\$\$.*?(?<!\\)\$\$|"
     r"(?<!\\)\$.*?(?<!\\)\$|\\\[.*?\\\]|\\\(.*?\\\)",
     re.DOTALL,
 )
@@ -74,9 +75,7 @@ class ReferenceCatalog:
 
         def replace(match: re.Match[str]) -> str:
             original = match[0]
-            if any(
-                literal.start() <= match.start() < literal.end() for literal in literals
-            ):
+            if any(literal.start() <= match.start() < literal.end() for literal in literals):
                 return original
             before = re.split(r"[.!?;\n]", text[: match.start()])[-1]
             after = text[match.end() :]
@@ -89,12 +88,17 @@ class ReferenceCatalog:
             subject = _normalized(match["subject"] or "")
             if set(subject.split()) & {"source", "external", "published", "original", "quoted"}:
                 return original
+            # An accompanying/preceding *named* table still has a subject.
+            words = subject.split()
+            local_modifier = bool(words and words[0] in _GENERIC)
+            if local_modifier:
+                subject = " ".join(words[1:])
             raw_kind = (match["number_kind"] or match["kind"]).casefold()
             kind = "figure" if raw_kind == "fig." else raw_kind
             number = match["number"]
             if (
                 number is None
-                and subject not in _GENERIC - {""}
+                and not local_modifier
                 and not _LOCAL_BEFORE.search(before)
                 and not _LOCAL_AFTER.match(after)
             ):
@@ -109,9 +113,7 @@ class ReferenceCatalog:
             ]
             if number is not None:
                 candidates = [item for item in candidates if item.number == int(number)]
-                if section is not None and re.match(
-                    r"\s+in this section\b", after, re.IGNORECASE
-                ):
+                if section is not None and re.match(r"\s+in this section\b", after, re.IGNORECASE):
                     candidates = [item for item in candidates if item.section == section]
             elif subject in _GENERIC:
                 local = [item for item in candidates if item.section == section]
@@ -132,7 +134,7 @@ class ReferenceCatalog:
             candidate = candidates[0]
             if candidate.number is None:
                 return f"{original} (presented as an unnumbered relationship list)"
-            if number is None:
+            if number is None or kind in {"diagram", "map"}:
                 return f"{original} ({candidate.label})"
             return original
 

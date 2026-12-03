@@ -15043,7 +15043,8 @@ async def _generate_impl(
                                 # original figure links no longer have targets.
                                 tex = tex.replace(
                                     r"\maketitle",
-                                    r"\maketitle" + "\n"
+                                    r"\maketitle"
+                                    + "\n"
                                     + r"\noindent\textbf{Illustration notice:} "
                                     + "The figures were removed during PDF compilation. "
                                     + r"Figure references describe unavailable illustrations.\par",
@@ -15076,14 +15077,32 @@ async def _generate_impl(
                             }
                         elif any(section.tables for section in draft.sections):
                             # Optional tables can break TeX even when the prose and
-                            # evidence are sound. Rerender the exact saved draft
-                            # without visuals; never repeat a paid authoring call.
-                            draft = _without_optional_visuals(draft)
-                            warning = (
-                                "Needs review: Optional paper tables or diagrams prevented "
-                                "PDF compilation; the text-only rendering preserved the "
-                                "authored analysis."
+                            # evidence are sound. Rerender without the tables; keep
+                            # independent valid illustrations on the current renderer.
+                            retain_figures = work["paper_render_revision"] >= 4 and bool(
+                                draft.diagrams or draft.maps
                             )
+                            if retain_figures:
+                                draft = draft.model_copy(
+                                    update={
+                                        "sections": [
+                                            section.model_copy(update={"tables": []})
+                                            for section in draft.sections
+                                        ]
+                                    }
+                                )
+                                warning = (
+                                    "Needs review: Optional tables prevented PDF compilation; "
+                                    "the table-free rendering retained the authored analysis "
+                                    "and remaining illustrations."
+                                )
+                            else:
+                                draft = _without_optional_visuals(draft)
+                                warning = (
+                                    "Needs review: Optional paper tables or diagrams prevented "
+                                    "PDF compilation; the text-only rendering preserved the "
+                                    "authored analysis."
+                                )
                             warnings.append(warning)
                             _record_paper_generation_issue(work, warning)
                             tex = _tex(draft, warnings, snapshot_hash, **tex_options)
@@ -15099,7 +15118,9 @@ async def _generate_impl(
                                 "incomplete"
                             )
                             record["generation"]["proofreading"]["review_reason"] = (
-                                "The PDF used an unproofread text-only fallback rendering."
+                                "The PDF used an unproofread table-free fallback rendering."
+                                if retain_figures
+                                else "The PDF used an unproofread text-only fallback rendering."
                             )
                         else:
                             # The compiler's raw output stays in logs. Only
