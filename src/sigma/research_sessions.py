@@ -4926,7 +4926,8 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + ("" if lean else RESEARCH_SHARED_VALIDATION_GUIDANCE)
         + (
             RESEARCH_EVIDENCE_ACTION_GUIDANCE
-            if not lean and context.get("research_method_version") in {"phase2-i2-v3", "phase2-i2-v4"}
+            if not lean
+            and context.get("research_method_version") in {"phase2-i2-v3", "phase2-i2-v4"}
             else ""
         )
         + (
@@ -9541,7 +9542,9 @@ async def start_session(
                 record["session_number"] = reservation["number"]
             # Freeze the instruction version once, before the first call.
             # Historical sessions without this field retain the v2 behavior.
-            record["research_method_version"] = RESEARCH_METHOD_VERSION
+            record["research_method_version"] = (
+                RESEARCH_METHOD_VERSION if paired_scheduler else "phase2-i2-v3"
+            )
             # New paired sessions freeze the independent-role policy. Legacy
             # request bodies retain their original instructions on Resume.
             if paired_scheduler:

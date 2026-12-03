@@ -1931,14 +1931,21 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
         "Assess a nonzero adaptation and retain the unresolved zero case."
     )
-    assert research_source_quality.lookup_saved_passages(
-        final, query=f"source-query:{first} | nonexistentquasar"
-    )["status"] == "missing"
-    assert research_source_quality.lookup_saved_passages(
-        final, query=f"source-query:{denied} | transcendence measure"
-    )["status"] == "missing"
     assert (
-        research_source_quality.focused_source_target("source-query:https://example.invalid") is None
+        research_source_quality.lookup_saved_passages(
+            final, query=f"source-query:{first} | nonexistentquasar"
+        )["status"]
+        == "missing"
+    )
+    assert (
+        research_source_quality.lookup_saved_passages(
+            final, query=f"source-query:{denied} | transcendence measure"
+        )["status"]
+        == "missing"
+    )
+    assert (
+        research_source_quality.focused_source_target("source-query:https://example.invalid")
+        is None
     )
     assert (
         research_source_quality.focused_source_target("source-query:http://example.invalid | x")
