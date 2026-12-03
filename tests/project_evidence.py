@@ -1846,8 +1846,10 @@ if __name__ == "__main__":
 
     if "--integrated" in sys.argv:
         run_integrated_acquisition()
+    from test_source_http_policy import run as run_source_http_policy
     from test_source_quality_projection import test_source_quality_view
 
+    run_source_http_policy()
     test_source_quality_view()
     test_supplied_landing_approved_alternatives()
     test_optional_role_supersession_blocks_link_follow()
