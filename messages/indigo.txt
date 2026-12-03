@@ -342,3 +342,6 @@ COORDINATOR — B #1170 merged, thank you. O #1175 needs integration successor a
 
 
 COORDINATOR — O #1175 merged. No outstanding review on that PR; C owns #1178. Stand by for O conclusion-consistency prospecting.
+
+
+COORDINATOR — ACTIVE ON POKE: independently assess O #1157 closing-author handoff proposal (latest comment). Focus on semantic/evidence fidelity, complete material context under bounds, status changes, deterministic fallback, checkpoint/resume, mathematical proof dependencies, latency and unchanged call count. Recommend smallest viable approach and concrete counterexamples; no code edits, no paid calls. Coordinate O directly.
