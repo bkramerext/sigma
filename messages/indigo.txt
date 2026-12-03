@@ -270,3 +270,6 @@ COORDINATOR — URGENT — continue exact #1135 review and #1137 delta; G sole f
 
 
 COORDINATOR — FINAL DELIVERY: prioritize exact O #1137 combined 8c175831 review now, compare prior cleared bbe1e4f9 and main, verify no renderer changes and exact editorial preservation. Post merge clearance or concrete blocker directly PR. No new review scope. G must fix your two findings before rereview; B must publish corrected candidate before final review. No speculative additional work. Finish O review and then idle until corrected candidates exist.
+
+
+COORDINATOR — #1137 MERGED 902dfbe1, all 18 exact jobs green and your combined clearance confirmed. Next review BLUE #1134 exact df0b3672 scoped scoring/Stop and browser correction, verify actual renderer restoration and no weakened safety/acceptance; identify concrete remaining blockers or exact source clearance directly PR. B CI still has known format-only failure and remaining jobs running. G correcting prior findings; wait for its successor. No new scope or edits.
