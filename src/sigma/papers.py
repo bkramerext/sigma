@@ -4239,7 +4239,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "explicit_restart_pending",
         "planning_fallback_pending",
         "planning_origin",
-        "publication_boundary_revision",
+        "paper_render_revision",
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
@@ -4259,9 +4259,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
-    if "publication_boundary_revision" in value and (
-        type(value["publication_boundary_revision"]) is not int
-        or value["publication_boundary_revision"] not in {1, 2}
+    if "paper_render_revision" in value and (
+        type(value["paper_render_revision"]) is not int
+        or value["paper_render_revision"] not in {1, 2}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -6330,8 +6330,8 @@ async def restart_unfinished_step(
             next_work["checkpoint_revalidate_pending"] = True
         if stage == "pdf":
             next_work["proofread_ready"] = work["proofread_ready"]
-            if "publication_boundary_revision" in work:
-                next_work["publication_boundary_revision"] = work["publication_boundary_revision"]
+            if "paper_render_revision" in work:
+                next_work["paper_render_revision"] = work["paper_render_revision"]
         now = _now()
         next_work["progress"] = {
             "run_id": _paper_run_id.get() or uuid4().hex,
@@ -7051,10 +7051,10 @@ def _publication_boundary_projection(
     return notices
 
 
-def _publication_boundary_revision(work: dict[str, Any]) -> int:
+def _paper_render_revision(work: dict[str, Any]) -> int:
     """Freeze the renderer at the first render, including legacy paid checkpoints."""
-    if "publication_boundary_revision" in work:
-        return work["publication_boundary_revision"]
+    if "paper_render_revision" in work:
+        return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
     return 2
@@ -7082,6 +7082,7 @@ def _current_publication_boundary_projection(
     scopes: dict[tuple[str, ...], int] = {}
     assumptions: dict[str, int] = {}
     groups: dict[str, list[str]] = {}
+    access_groups: dict[tuple[str, str, bool], list[int]] = {}
     counts: dict[str, int] = {}
     nonblocking = 0
     accepted_closed = 0
@@ -7131,10 +7132,25 @@ def _current_publication_boundary_projection(
         statement = original["text"].strip() if original else row.get("text", "")
         if not statement:
             statement = "The exact dependency wording is unavailable in this projection."
+        scope = scope_label(row.get("scope_assumptions", []))
+        blocking = importance.get("level") == "objective_blocking"
+        # Recognize only complete, mechanical retrieval requests. Mixed
+        # requests and all scientific propositions retain their exact wording.
+        if (
+            obligation_lifecycle.proposition(statement)[0] == "access"
+            or re.fullmatch(
+                r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+                r"(?:interval|offset) \d+[.]?",
+                statement,
+                re.IGNORECASE,
+            )
+        ):
+            access_groups.setdefault((disposition, scope, blocking), []).append(number)
+            continue
         qualifier = f"dependency {number}: {disposition}"
-        if importance.get("level") == "objective_blocking":
+        if blocking:
             qualifier += "; recorded as objective-blocking"
-        qualifier += "; " + scope_label(row.get("scope_assumptions", []))
+        qualifier += "; " + scope
         if original is not None:
             qualifier += "; " + source_label(original)
         if len(originals) > 1:
@@ -7150,7 +7166,6 @@ def _current_publication_boundary_projection(
     for statement, qualifiers in groups.items():
         if (
             len(qualifiers) == 1
-            and len(author_listed) == 1
             and "; no additional recorded assumptions" in qualifiers[0]
             and " ".join(statement.split()) in author_listed
         ):
@@ -7158,13 +7173,20 @@ def _current_publication_boundary_projection(
             continue
         result.append(statement + " (" + " | ".join(qualifiers) + ").")
 
+    for (disposition, scope, blocking), identities in access_groups.items():
+        qualifier = "; recorded as objective-blocking" if blocking else ""
+        result.append(
+            f"Required source material has not been established as inspected: "
+            f"{len(identities)} distinct retrieval dependencies "
+            f"({disposition}; {scope}{qualifier}). Exact requests, identities, "
+            "sources and history remain in the frozen obligation ledger."
+        )
+
     if author_matches:
         result.append(
             "The author-listed questions include "
             f"{len(author_matches)} exact unscoped current dependencies; their ledger "
-            "dispositions and source records are "
-            + " | ".join(author_matches)
-            + "."
+            "dispositions and source records are " + " | ".join(author_matches) + "."
         )
 
     # Findings are not obligations. Keep their exact source and field
@@ -7193,7 +7215,8 @@ def _current_publication_boundary_projection(
         for index, value in enumerate(values, start=1):
             if not isinstance(value, str) or not value.strip():
                 continue
-            qualifier = f"{labels.get(ref, ref)}, {record['field']} entry {index}"
+            finding_type = "negative finding" if key == "negative_findings" else "conflicting finding"
+            qualifier = f"{labels.get(ref, ref)}, {finding_type} entry {index}"
             qualifier += "; " + scope_label(scope)
             if retracted:
                 qualifier += "; retracted record, not relied upon"
@@ -7220,8 +7243,7 @@ def _current_publication_boundary_projection(
             + "."
         )
     historical = sum(
-        item["rank"] >= 3
-        and item["kind"] not in {"negative_findings", "contradictory_findings"}
+        item["rank"] >= 3 and item["kind"] not in {"negative_findings", "contradictory_findings"}
         for item in ranked
     )
     if counts or accepted_closed or historical or ledger.get("unmapped_dispositions"):
@@ -7232,8 +7254,10 @@ def _current_publication_boundary_projection(
             + (count_text or "no current entries identified")
             + f". {accepted_closed} entries have accepted scoped closure records; "
             f"{nonblocking} current entries are recorded as nonblocking follow-ups "
-            "and are not individually reproduced. Historical observations and "
-            "unmatched or ambiguous dispositions are not treated as resolved. "
+            "and are not individually reproduced. "
+            f"{historical} historical or unassessed records outside the current "
+            "material projection remain available in the archive. Unmatched or "
+            "ambiguous dispositions are not treated as resolved. "
             "The full frozen evidence and obligation history retain their exact identities "
             "and wording; the optional research boundary audit is a bounded excerpt.",
         )
@@ -14198,8 +14222,8 @@ async def _generate_impl(
             boundary_candidates = _research_boundary_candidates(
                 draft, package, preserve_scope=guide_version == "1.2"
             )
-            if guide_version == "1.2" and "publication_boundary_revision" not in work:
-                work["publication_boundary_revision"] = _publication_boundary_revision(work)
+            if guide_version == "1.2" and "paper_render_revision" not in work:
+                work["paper_render_revision"] = _paper_render_revision(work)
                 _save_work(path, work)
             tex_options = {
                 "math_style": math_style,
@@ -14212,8 +14236,10 @@ async def _generate_impl(
                 "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
                 "publication_boundaries": (
                     (
-                        _current_publication_boundary_projection(draft, package, boundary_candidates)
-                        if work["publication_boundary_revision"] == 2
+                        _current_publication_boundary_projection(
+                            draft, package, boundary_candidates
+                        )
+                        if work["paper_render_revision"] == 2
                         else _publication_boundary_projection(boundary_candidates)
                     )
                     if guide_version == "1.2"
