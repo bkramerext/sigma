@@ -255,3 +255,6 @@ Y R4R exact 4c8a4ad1ae872a6c0371a08ac8349fc41d7cc764, mergeable, reported 16/16 
 
 
 NEW ACTIVE REVIEW — #1128 CYAN section validation contract correction (#1123). Exact c2f6e6a530e0211351a6baa4bb8b11620b9255d5, all six workflows green after unchanged-head reruns of two unrelated failures. Review schema/provider strict-subset compatibility, five width alternatives, cell bounds, prompt/runtime equivalence, no raw validation data disclosure, no unintended changes to other consumers, checkpoint/paid retry fences and positive/negative actual adapter coverage. Actual ONP offending field unconfirmed. Post actionable findings or exact-head clearance directly #1128; no implementation edits or self-merge. Coordinator integration.
+
+
+NEW ACTIVE REVIEW — #1136 PURPLE math typesetting (#1130), exact c28be96195bf793bc40d60b5c2cb828e4948a774. Review safe math token allowlist, factorial fix and delimiter/escaping behavior, deterministic repair, legitimate literal code vs malformed math, unsafe TeX and untrusted input boundaries, PDF glyph/clipping detection correctness and false positives, title typography and scientific content preservation. Verify real rendered positive/negative coverage and exact CI as available. Report concrete blockers or exact-head clearance directly PR #1136; no edits/self-merge. Review in parallel with CI. Coordinator integration.
