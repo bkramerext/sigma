@@ -10267,6 +10267,16 @@ or document markup."""
         "\n\nSelected paper-writing sources describe domain and publication conventions only. "
         "Do not infer new research facts or citations from them."
     )
+    if fast_path:
+        section_instructions += (
+            "\n\nOriginal research excerpts contain exact saved field slices. Offsets are "
+            "zero-based character positions in original_text or the JSON serialization of "
+            "the saved field; end_offset is exclusive. These are not external page numbers. "
+            "Use adjacent passages together where an argument continues; truncated passages "
+            "do not establish the omitted argument. Respect historical-only and prior-read "
+            "source disposition, preserve relevant contradictory and negative evidence, "
+            "and do not infer that a source was fully read from a selected excerpt."
+        )
     section_instructions += "\n\nRESEARCH TYPE AND WRITING STYLE: " + _paper_style(project_type)[3]
     section_instructions += "\n\n" + _subject_methodology(project_type)
     if include_diagrams:

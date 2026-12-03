@@ -123,7 +123,12 @@ class PassageIndex:
         return passages
 
     def select(
-        self, source_refs: set[str], purpose: str, byte_limit: int, *, require_relevance: bool = False
+        self,
+        source_refs: set[str],
+        purpose: str,
+        byte_limit: int,
+        *,
+        require_relevance: bool = False,
     ) -> list[dict[str, Any]]:
         if byte_limit < 2:
             return []
