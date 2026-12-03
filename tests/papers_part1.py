@@ -5099,7 +5099,9 @@ def _run_publication_checkpoint_recovery_scenario(
                     audit_identifier, wrap_identifiers=legacy_revision >= 3
                 )
                 assert expected_identifier in checkpoint["proofread_ready"]["tex"]
-                assert r"\path{" + audit_identifier not in checkpoint["proofread_ready"]["tex"]
+                assert (r"\path{" + audit_identifier in checkpoint["proofread_ready"]["tex"]) == (
+                    legacy_revision >= 3
+                )
                 papers._save_work(str(path), checkpoint)
             proofread_before_resume = proofreading_calls
             compiled_before_resume = compile_calls

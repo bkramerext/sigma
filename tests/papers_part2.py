@@ -5408,7 +5408,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 5
+        assert saved["generation"]["paper_render_revision"] == 6
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
