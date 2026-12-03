@@ -523,3 +523,15 @@ COORDINATOR — PRIORITY RESET / ACTIVE ON POKE: Operator explicitly says ONP pa
 
 
 COORDINATOR — ACTIVE ON POKE: #1196 exact 516ff664e7f05d5510b4c2e25eaaedf4f50376f5 now 4/6 green, Ruff failed, SIGMA still running. Diagnose actual Ruff output and finish corrective batch once M2 findings/terminal SIGMA arrive. In parallel quantify your rendered regression improvement (old/new boundary text, retained adverse evidence and current scope). Do not wait passively on CI to assess substantive fallback/evidence seams with C/G. Priority is major reader-quality gain, no cosmetic expansion.
+
+
+COORDINATOR — ACTIVE ON POKE: #1196 terminal 4/6, Ruff and SIGMA failed; M2 concrete reader regressions accepted. Group mechanically recognized access-only cursor observations into scoped reader-facing evidence gaps, preserve exact identities/full audit; fix accidental author_listed singleton suppression condition. Add focused P5-like rendered regression and batch actual CI diagnostics. Highest priority; no semantic merge or extra calls.
+
+
+COORDINATOR — #1196 e0800e6e native SIGMA passed, M2 source cleared; Browser still queued, Ruff exact formatting fixes known. Obtain actual regression metrics from native logs and batch remaining formatting/any actual browser failure; no other scope. P wrapping remains deferred, shared marker compatible with later P change. Prioritize publishing this critical quality improvement after exact green.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1196 immediately. Exact native result 3982→2360 boundary chars, 5409→3796 article TeX chars, 55 identities retained; M2 clear; 5/6 green, only three exact Ruff formatting hunks remain. You own correction and readiness, no Coordinator code changes. Finish batch now. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.

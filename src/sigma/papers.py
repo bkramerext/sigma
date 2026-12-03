@@ -4268,6 +4268,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "explicit_restart_pending",
         "planning_fallback_pending",
         "planning_origin",
+        "paper_render_revision",
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
@@ -4287,6 +4288,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
+    if "paper_render_revision" in value and (
+        type(value["paper_render_revision"]) is not int
+        or value["paper_render_revision"] not in {1, 2}
+    ):
+        raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
         value["unfinished_restart_stage"] not in _PAPER_RESTART_ORDER
         or not isinstance(value.get("unfinished_restart_request_id"), str)
@@ -6353,6 +6359,8 @@ async def restart_unfinished_step(
             next_work["checkpoint_revalidate_pending"] = True
         if stage == "pdf":
             next_work["proofread_ready"] = work["proofread_ready"]
+            if "paper_render_revision" in work:
+                next_work["paper_render_revision"] = work["paper_render_revision"]
         now = _now()
         next_work["progress"] = {
             "run_id": _paper_run_id.get() or uuid4().hex,
@@ -7072,6 +7080,218 @@ def _publication_boundary_projection(
     return notices
 
 
+def _paper_render_revision(work: dict[str, Any]) -> int:
+    """Freeze the renderer at the first render, including legacy paid checkpoints."""
+    if "paper_render_revision" in work:
+        return work["paper_render_revision"]
+    if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
+        return 1
+    return 2
+
+
+def _current_publication_boundary_projection(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+) -> list[str]:
+    """Present current scoped dependencies, not their longitudinal observations.
+
+    The ledger determines identity and disposition. Repeated wording across
+    distinct identities is factored for display only, never merged in the ledger.
+    Full original observations, dispositions and evidence stay in the immutable
+    frozen package; the optional PDF boundary audit remains a bounded excerpt.
+    """
+    from sigma import obligation_lifecycle
+
+    notices, ranked, _ = candidates
+    result = list(notices)
+    ledger = _frozen_boundary_ledger(package)
+    labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
+    source_data = {source["id"]: source["data"] for source in package["sources"]}
+    scopes: dict[tuple[str, ...], int] = {}
+    assumptions: dict[str, int] = {}
+    groups: dict[str, list[str]] = {}
+    access_groups: dict[tuple[str, str, bool], list[int]] = {}
+    counts: dict[str, int] = {}
+    nonblocking = 0
+    accepted_closed = 0
+    author_listed = {" ".join(text.split()) for text in draft.open_obligations}
+    author_matches: list[str] = []
+
+    def scope_label(values: Any) -> str:
+        scope = tuple(sorted({value.strip() for value in values if isinstance(value, str)}))
+        scope = tuple(value for value in scope if value)
+        if not scope:
+            return "no additional recorded assumptions"
+        number = scopes.setdefault(scope, len(scopes) + 1)
+        for value in scope:
+            assumptions.setdefault(value, len(assumptions) + 1)
+        return f"scope {number}"
+
+    def source_label(observation: dict[str, Any]) -> str:
+        ref = f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
+        return labels.get(ref, ref)
+
+    rows = ledger["obligations"]
+    for number, row in enumerate(rows, start=1):
+        status = row.get("status", "unknown")
+        if (
+            status in obligation_lifecycle.CLOSED_STATES
+            and row.get("justification_status") == "accepted_exact_wire"
+        ):
+            accepted_closed += 1
+            continue
+        disposition = (
+            status if status in obligation_lifecycle.OPEN_STATES else "current status unassessed"
+        )
+        if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+            disposition += "; reported closure lacks accepted verification"
+        counts[disposition] = counts.get(disposition, 0) + 1
+        importance = row.get("importance") or {}
+        if importance.get("level") == "nonblocking_followup":
+            nonblocking += 1
+            continue
+        originals = row.get("original_observations", [])
+        # The ledger's display text is bounded to 700 characters. Recover
+        # the complete original rather than silently shortening a proposition.
+        original = next(
+            (item for item in originals if isinstance(item.get("text"), str)),
+            None,
+        )
+        statement = original["text"].strip() if original else row.get("text", "")
+        if not statement:
+            statement = "The exact dependency wording is unavailable in this projection."
+        scope = scope_label(row.get("scope_assumptions", []))
+        blocking = importance.get("level") == "objective_blocking"
+        # Recognize only complete, mechanical retrieval requests. Mixed
+        # requests and all scientific propositions retain their exact wording.
+        if obligation_lifecycle.proposition(statement)[0] == "access" or re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+            r"(?:interval|offset) \d+[.]?",
+            statement,
+            re.IGNORECASE,
+        ):
+            access_groups.setdefault((disposition, scope, blocking), []).append(number)
+            continue
+        qualifier = f"dependency {number}: {disposition}"
+        if blocking:
+            qualifier += "; recorded as objective-blocking"
+        qualifier += "; " + scope
+        if original is not None:
+            qualifier += "; " + source_label(original)
+        if len(originals) > 1:
+            qualifier += f"; {len(originals)} saved observations"
+        dispositions = row.get("disposition_history", [])
+        if dispositions and isinstance(dispositions[-1], dict):
+            qualifier += "; latest recorded disposition: " + source_label(dispositions[-1])
+        # The original observations and exact ID remain in the frozen ledger.
+        # Source labels distinguish identically worded dependencies without
+        # printing opaque hashes or every historical occurrence.
+        groups.setdefault(statement, []).append(qualifier)
+
+    for statement, qualifiers in groups.items():
+        if (
+            len(qualifiers) == 1
+            and "; no additional recorded assumptions" in qualifiers[0]
+            and " ".join(statement.split()) in author_listed
+        ):
+            author_matches.append(qualifiers[0])
+            continue
+        result.append(statement + " (" + " | ".join(qualifiers) + ").")
+
+    for (disposition, scope, blocking), identities in access_groups.items():
+        qualifier = "; recorded as objective-blocking" if blocking else ""
+        result.append(
+            f"Required source material has not been established as inspected: "
+            f"{len(identities)} distinct retrieval dependencies "
+            f"({disposition}; {scope}{qualifier}). Exact requests, identities, "
+            "sources and history remain in the frozen obligation ledger."
+        )
+
+    if author_matches:
+        result.append(
+            "The author-listed questions include "
+            f"{len(author_matches)} exact unscoped current dependencies; their ledger "
+            "dispositions and source records are " + " | ".join(author_matches) + "."
+        )
+
+    # Findings are not obligations. Keep their exact source and field
+    # identities even when a different record has identical wording.
+    cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    adverse_groups: dict[str, list[str]] = {}
+    for record in _research_integrity_records(package, deduplicate=False):
+        key = record["field"].rsplit("/", 1)[-1]
+        if key not in {"negative_findings", "contradictory_findings"}:
+            continue
+        values = record["content"]
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        ref = record["source_ref"]
+        data = source_data.get(ref, {})
+        data = data if isinstance(data, dict) else {}
+        skeptic = data.get("skeptic_output")
+        retracted = (
+            bool(data.get("retracted_by_artifact_ids"))
+            or data.get("coordinator_decision") == "stop_retracted_claim"
+            or (isinstance(skeptic, dict) and skeptic.get("stop_reason") == "claim_retracted")
+        )
+        _, _, scope = obligation_lifecycle.note_scope(data, None, None)
+        for index, value in enumerate(values, start=1):
+            if not isinstance(value, str) or not value.strip():
+                continue
+            finding_type = (
+                "negative finding" if key == "negative_findings" else "conflicting finding"
+            )
+            qualifier = f"{labels.get(ref, ref)}, {finding_type} entry {index}"
+            qualifier += "; " + scope_label(scope)
+            if retracted:
+                qualifier += "; retracted record, not relied upon"
+            elif ref not in cited:
+                qualifier += "; applicability to this analysis has not been established"
+            adverse_groups.setdefault(value.strip(), []).append(qualifier)
+
+    for statement, qualifiers in adverse_groups.items():
+        result.append(
+            "Reported adverse finding: " + statement + " (" + " | ".join(qualifiers) + ")."
+        )
+    if scopes:
+        result.append(
+            "Recorded scope assumptions: "
+            + " | ".join(f"A{number}: {value}" for value, number in assumptions.items())
+            + "."
+        )
+        result.append(
+            "Scope definitions: "
+            + " | ".join(
+                f"scope {number}: " + ", ".join(f"A{assumptions[value]}" for value in scope)
+                for scope, number in scopes.items()
+            )
+            + "."
+        )
+    historical = sum(
+        item["rank"] >= 3 and item["kind"] not in {"negative_findings", "contradictory_findings"}
+        for item in ranked
+    )
+    if counts or accepted_closed or historical or ledger.get("unmapped_dispositions"):
+        count_text = "; ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+        result.insert(
+            len(notices),
+            "Unresolved dependencies in the frozen ledger: "
+            + (count_text or "no current entries identified")
+            + f". {accepted_closed} entries have accepted scoped closure records; "
+            f"{nonblocking} current entries are recorded as nonblocking follow-ups "
+            "and are not individually reproduced. "
+            f"{historical} historical or unassessed records outside the current "
+            "material projection remain available in the archive. Unmatched or "
+            "ambiguous dispositions are not treated as resolved. "
+            "The full frozen evidence and obligation history retain their exact identities "
+            "and wording; the optional research boundary audit is a bounded excerpt.",
+        )
+    return result
+
+
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
     """Match author-listed obligations to the frozen evidence without implying resolution."""
     frozen: dict[str, dict[str, Any]] = {}
@@ -7151,7 +7371,9 @@ _RESEARCH_RECORD_KEYS = {
 }
 
 
-def _research_integrity_records(package: dict[str, Any]) -> list[dict[str, Any]]:
+def _research_integrity_records(
+    package: dict[str, Any], *, deduplicate: bool = True
+) -> list[dict[str, Any]]:
     """Retain substantive saved research records outside the lossy evidence index."""
     records: list[dict[str, Any]] = []
     seen_by_source: dict[str, set[bytes]] = {}
@@ -7183,7 +7405,7 @@ def _research_integrity_records(package: dict[str, Any]) -> list[dict[str, Any]]
             return
         encoded = _json(value)
         seen_content = seen_by_source.setdefault(source_ref, set())
-        if encoded not in seen_content:
+        if not deduplicate or encoded not in seen_content:
             seen_content.add(encoded)
             records.append({"source_ref": source_ref, "field": path, "content": value})
 
@@ -14050,6 +14272,9 @@ async def _generate_impl(
             boundary_candidates = _research_boundary_candidates(
                 draft, package, preserve_scope=guide_version == "1.2"
             )
+            if guide_version == "1.2" and "paper_render_revision" not in work:
+                work["paper_render_revision"] = _paper_render_revision(work)
+                _save_work(path, work)
             tex_options = {
                 "math_style": math_style,
                 "investigation_type": project_data.get("investigation_type", "default")
@@ -14060,7 +14285,13 @@ async def _generate_impl(
                 "material_omissions": material_omissions,
                 "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
                 "publication_boundaries": (
-                    _publication_boundary_projection(boundary_candidates)
+                    (
+                        _current_publication_boundary_projection(
+                            draft, package, boundary_candidates
+                        )
+                        if work["paper_render_revision"] == 2
+                        else _publication_boundary_projection(boundary_candidates)
+                    )
                     if guide_version == "1.2"
                     else None
                 ),
