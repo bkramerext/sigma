@@ -6008,18 +6008,81 @@ def _check_optional_geographic_figures() -> None:
     assert selected.maps[0].evidence_refs == [ref]
     assert selected.maps[0].claim_ids == [claim.id]
     assert selected.maps[0].placement_after_section == plan.sections[0].heading
-    assert not papers._with_contextual_geography(
-        plan, project, notes, include_diagrams=False
-    ).maps
-    assert not papers._with_contextual_geography(
-        plan, project, [], include_diagrams=True
-    ).maps
+    assert not papers._with_contextual_geography(plan, project, notes, include_diagrams=False).maps
+    assert not papers._with_contextual_geography(plan, project, [], include_diagrams=True).maps
     assert not papers._with_contextual_geography(
         plan, {"problem": "Analyze an algebraic proof."}, notes, include_diagrams=True
     ).maps
-    assert papers._with_contextual_geography(
-        selected, project, notes, include_diagrams=True
-    ) == selected
+    assert (
+        papers._with_contextual_geography(selected, project, notes, include_diagrams=True)
+        == selected
+    )
+
+    # Exercise new and recovered outlines, not only direct map construction.
+    package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
+    package["sources"][0]["data"].update(project)
+    package["sources"][1]["data"] = {"results": {"rainfall": claim.statement}}
+    plan = plan.model_copy(
+        update={
+            "claims": [claim],
+            "sections": [
+                section.model_copy(update={"evidence_refs": [ref]}) for section in plan.sections
+            ],
+        }
+    )
+
+    async def generate(*, recover: bool, enabled: bool) -> papers.PaperDraft:
+        state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+        if recover:
+            state["planning_fallback_pending"] = True
+        dispatched: list[str] = []
+
+        async def provider(_input, _binding, _config, *, schema_name, **_kwargs):
+            dispatched.append(schema_name)
+            if schema_name == "sigma_long_paper_plan":
+                assert not recover
+                return plan, "fixture-model"
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(paragraphs=[claim.statement]), "fixture-model"
+
+        with patch.object(papers, "_provider_structured", new=provider):
+            result, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
+        assert len(result.maps) == int(enabled)
+        assert state["planning_origin"] == ("fallback" if recover else "ai")
+        return result
+
+    generated = asyncio.run(generate(recover=True, enabled=True))
+    assert asyncio.run(generate(recover=False, enabled=True)).maps
+    assert not asyncio.run(generate(recover=True, enabled=False)).maps
+    repaired_generated = papers._repair_paper_references(
+        generated, {source["id"] for source in package["sources"]}
+    )
+    assert repaired_generated.maps == generated.maps
+    generated_tex = papers._tex(repaired_generated, [], "fixture", defer_geographic_maps=True)
+    assert r"\SigmaGeographicMap{Amazon basin}" in generated_tex
+    expanded = geographic_figures.expand_placeholders(generated_tex)
+    assert r"\SigmaGeographicMap" not in expanded
+    assert "Made with Natural Earth" in expanded
+    if shutil.which("tectonic"):
+        generated_pdf = papers._compile_pdf(expanded, timeout_seconds=90)
+        document = pypdfium2.PdfDocument(generated_pdf)
+        try:
+            content = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            assert "Amazon basin" in content and "Natural Earth" in content
+        finally:
+            document.close()
+
     map_spec = papers.PaperMap(
         region="Amazon basin",
         caption="Generalized geographic context for the discussion of the Amazon basin.",
