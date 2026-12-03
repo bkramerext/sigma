@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from sigma import paper_acceptance, paper_scores, papers
 from sigma.projects import ProjectError, initialize_project
 
@@ -1282,7 +1284,135 @@ def test_scoring_cancel_retry_and_bounded_waits() -> None:
     asyncio.run(scenario())
 
 
+def test_score_transport_phases_across_paper_versions() -> None:
+    """Real score and structured transport paths, with provider-free replies."""
+
+    async def scenario() -> None:
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "score-phases.sigma")
+            view = initialize_project(Path(path), "Repeated scoring", "Compare two methods.")
+            reply = {
+                "status": "completed",
+                "model": "test",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": project_judgment().model_dump_json(),
+                            }
+                        ],
+                    }
+                ],
+            }
+            config = {"available": True, "model": "test", "reasoning_effort": "high"}
+
+            async def score_version(paper_id: str, personal: bool) -> None:
+                papers._save(
+                    path,
+                    {
+                        "schema_version": 1,
+                        "paper_id": paper_id,
+                        "project_id": view.project.id,
+                        "created_at": "2026-11-01T00:00:00+00:00",
+                        "snapshot_sha256": "c" * 64,
+                        "draft": {"title": "Transport phase fixture"},
+                        "generation": {},
+                        "validation_warnings": [],
+                    },
+                    b"%PDF-fixture",
+                )
+                auth = {
+                    "identity": "test-binding",
+                    "mode": "chatgpt" if personal else "api_key",
+                    "token": "" if personal else "fixture-token",
+                    "transport": "personal_worker" if personal else "direct",
+                }
+                entered = asyncio.Event()
+                release = asyncio.Event()
+                phases: list[str] = []
+                calls = 0
+
+                async def private_response(*args: Any, **kwargs: Any):
+                    nonlocal calls
+                    if not personal:
+                        return None
+                    calls += 1
+                    entered.set()
+                    await release.wait()
+                    return reply
+
+                async def direct_response(request: httpx.Request) -> httpx.Response:
+                    nonlocal calls
+                    assert not personal, "Personal scoring must not fall back to direct HTTP"
+                    assert request.method == "POST"
+                    calls += 1
+                    entered.set()
+                    await release.wait()
+                    return httpx.Response(200, json=reply)
+
+                client = httpx.AsyncClient
+
+                def mock_client(**kwargs: Any) -> httpx.AsyncClient:
+                    return client(transport=httpx.MockTransport(direct_response), **kwargs)
+
+                async def phase(detail: str) -> None:
+                    phases.append(detail)
+
+                expected = (
+                    "Waiting for Personal scoring worker"
+                    if personal
+                    else "Waiting for scoring response headers"
+                )
+                with (
+                    patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
+                    patch(
+                        "sigma.proposals.configuration",
+                        new=AsyncMock(return_value=config),
+                    ),
+                    patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                    patch(
+                        "sigma.model_dispatch.private_response_if_selected",
+                        new=private_response,
+                    ),
+                    patch("sigma.cloud_workspaces.enabled", return_value=False),
+                    patch.object(papers.httpx, "AsyncClient", new=mock_client),
+                    patch.object(paper_scores, "_SCORE_POLL_SECONDS", 0.005),
+                ):
+                    args = (path, paper_id, "test-binding", view.project.id)
+                    task = asyncio.create_task(
+                        paper_scores.score_paper(*args, origin="automatic", on_phase=phase)
+                    )
+                    try:
+                        await asyncio.wait_for(entered.wait(), timeout=2)
+                        async with asyncio.timeout(2):
+                            while expected not in phases:
+                                await asyncio.sleep(0.005)
+                        assert not task.done()
+                        assert "Receiving scoring response" not in phases
+                        receipt = paper_scores._read_attempt(path, paper_id)
+                        assert receipt is not None and receipt["status"] == "started"
+                        release.set()
+                        saved = await asyncio.wait_for(task, timeout=2)
+                        assert papers.get_paper(path, paper_id)["score"] == saved
+                        assert await paper_scores.score_paper(*args, origin="automatic") == saved
+                        assert calls == 1
+                        receipt = paper_scores._read_attempt(path, paper_id)
+                        assert receipt is not None and receipt["status"] == "persisted"
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+
+            await score_version("1" * 32, True)
+            await score_version("2" * 32, False)
+
+    asyncio.run(scenario())
+
+
 def main() -> None:
+    test_score_transport_phases_across_paper_versions()
     test_scoring_cancel_retry_and_bounded_waits()
     test_combined_writer_archive_and_reader_score()
     test_retained_scientific_samples_after_budget_trim()

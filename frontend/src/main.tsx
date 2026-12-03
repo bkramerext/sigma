@@ -5878,26 +5878,26 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <span><strong>{paperReviewLabel(selected.generation)}.</strong> {selected.generation.proofreading?.review_reason ?? 'Inspect the archived TeX and PDF diagnostics.'}</span>
           <DialogDismissButton label={`Dismiss Paper ${paper.paper_version} review notice`} onClick={() => setDismissedPaperReviewIds(current => new Set(current).add(paper.paper_id))}/>
         </div>}
-        <p className="settings-hint">Abstract claim links: {selected.draft.abstract_claim_ids.join(', ') || 'None'}</p>
+        <p className="settings-hint">Abstract claim links: {selected.draft.abstract_claim_ids ? selected.draft.abstract_claim_ids.join(', ') || 'None' : 'Not recorded'}</p>
         <section aria-label="Paper writing source material used"><h4>Paper writing source material used</h4>
           {selected.generation.writing_sources?.length ? <ul>{selected.generation.writing_sources.map(source => <li key={source.sha256}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a> <span className="settings-hint">({source.tier} · {source.branch})</span></li>)}</ul> : <p className="settings-hint">No external writing guidance recorded for this version.</p>}
           <p className="settings-hint">Writing methodology only, not evidence for research claims. Selection: {selected.generation.writing_source_selection || 'not recorded'}.</p>
         </section>
-        <h4>Problem framing</h4>{selected.draft.problem_framing.map((text, index) => <p key={`framing-${index}`}>{text}</p>)}
-        <p className="settings-hint">Claim links: {selected.draft.problem_framing_claim_ids.join(', ') || 'None'}</p>
-        <h4>Methods and evidence</h4>{selected.draft.methods.map((text, index) => <p key={`method-${index}`}>{text}</p>)}
-        <p className="settings-hint">Claim links: {selected.draft.methods_claim_ids.join(', ') || 'None'}</p>
-        <p><strong>Snapshot.</strong> SHA-256 {selected.snapshot_sha256} · {selected.snapshot.sources.length} stable evidence sources</p>
+        <h4>Problem framing</h4>{(selected.draft.problem_framing ?? []).map((text, index) => <p key={`framing-${index}`}>{text}</p>)}
+        <p className="settings-hint">Claim links: {selected.draft.problem_framing_claim_ids ? selected.draft.problem_framing_claim_ids.join(', ') || 'None' : 'Not recorded'}</p>
+        <h4>Methods and evidence</h4>{(selected.draft.methods ?? []).map((text, index) => <p key={`method-${index}`}>{text}</p>)}
+        <p className="settings-hint">Claim links: {selected.draft.methods_claim_ids ? selected.draft.methods_claim_ids.join(', ') || 'None' : 'Not recorded'}</p>
+        <p><strong>Snapshot.</strong> SHA-256 {selected.snapshot_sha256} · {selected.snapshot?.sources ? `${selected.snapshot.sources.length} stable evidence sources` : 'Evidence inventory not recorded'}</p>
          <p><strong>Generated.</strong> {selected.generation.model} ({selected.generation.mode}) · {dateLabel(selected.created_at)}{typeof selected.generation.generation_elapsed_seconds === 'number' && Number.isFinite(selected.generation.generation_elapsed_seconds) ? ` · Total elapsed: ${Math.floor(selected.generation.generation_elapsed_seconds / 60)}m ${String(Math.floor(selected.generation.generation_elapsed_seconds % 60)).padStart(2, '0')}s` : ''}{selected.generation.long_form ? ` · ${selected.generation.evidence_batch_count} evidence batches · ${selected.generation.provider_calls_attempted} calls this run · ${selected.generation.provider_calls_prior_runs} prior-run calls · ${selected.generation.provider_calls_lifetime_total} lifetime calls` : ''}</p>
         {!!selected.generation.omitted_evidence?.length && <details><summary>Evidence fields omitted from the generated index ({selected.generation.evidence_fields_omitted})</summary>{selected.generation.omitted_evidence.map(item => <p className="ai-paper-warning" key={item.field_ref}><code>{item.source_ref}{item.field}</code>: {item.reason}</p>)}</details>}
         {!!selected.generation.reduction_source_refs_omitted?.length && <details><summary>Sources omitted during index reduction ({selected.generation.reduction_source_refs_omitted.length})</summary>{selected.generation.reduction_source_refs_omitted.map(source => <p className="ai-paper-warning" key={source}><code>{source}</code></p>)}<p className="settings-hint">The complete original source records remain in the archived snapshot.</p></details>}
         {!!selected.generation.evidence_conflicts?.length && <details><summary>Potential conflicts and gaps identified by the evidence index ({selected.generation.evidence_conflict_note_count})</summary>{selected.generation.evidence_conflicts.map((conflict, index) => <p className="ai-paper-warning" key={`conflict-${index}`}>{conflict.statement} <strong>Sources:</strong> {conflict.evidence_refs.map(source => <code key={source}>{source} </code>)}</p>)}</details>}
-        {selected.validation_warnings.map((warning, index) => <p className="ai-paper-warning" key={`system-${index}`}>Evidence validation: {warning}</p>)}
+        {(selected.validation_warnings ?? []).map((warning, index) => <p className="ai-paper-warning" key={`system-${index}`}>Evidence validation: {warning}</p>)}
         {(selected.author_review_warnings ?? []).map((warning, index) => <p className="ai-paper-warning" key={`author-${index}`}>Author self-review (not independent): {warning}</p>)}
-        {selected.draft.sections.map(section => <section key={section.heading}><h4>{section.heading}</h4>{section.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}<p className="settings-hint">Claim links: {section.claim_ids.join(', ') || 'None'}</p></section>)}
-        <h4>Claim register</h4>{selected.draft.claims.map(claim => <section key={claim.id}><p><strong>{claim.id} · {claim.status}:</strong> {claim.statement}</p><p>{claim.reasoning}</p><p className="settings-hint">Evidence: {claim.evidence_refs.join(', ') || 'No source reference'}</p></section>)}
-        <h4>Limitations</h4><ul>{selected.draft.limitations.map((item, index) => <li key={index}>{item}</li>)}</ul>
-        {selected.draft.open_obligations.length > 0 && <><h4>Open obligations</h4><ul>{selected.draft.open_obligations.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
+        {(selected.draft.sections ?? []).map(section => <section key={section.heading}><h4>{section.heading}</h4>{(section.paragraphs ?? []).map((paragraph, index) => <p key={index}>{paragraph}</p>)}<p className="settings-hint">Claim links: {section.claim_ids ? section.claim_ids.join(', ') || 'None' : 'Not recorded'}</p></section>)}
+        <h4>Claim register</h4>{(selected.draft.claims ?? []).map(claim => <section key={claim.id}><p><strong>{claim.id} · {claim.status}:</strong> {claim.statement}</p><p>{claim.reasoning}</p><p className="settings-hint">Evidence: {claim.evidence_refs ? claim.evidence_refs.join(', ') || 'No source reference' : 'Not recorded'}</p></section>)}
+        <h4>Limitations</h4><ul>{(selected.draft.limitations ?? []).map((item, index) => <li key={index}>{item}</li>)}</ul>
+        {(selected.draft.open_obligations?.length ?? 0) > 0 && <><h4>Open obligations</h4><ul>{(selected.draft.open_obligations ?? []).map((item, index) => <li key={index}>{item}</li>)}</ul></>}
         {!!selected.obligation_reconciliation?.length && <><h4>Frozen obligation reconciliation</h4><p className="settings-hint">Unlisted evidence obligations are not presumed resolved. References point to the research evidence source and field.</p><ul>{selected.obligation_reconciliation.map((item, index) => <li key={index}><strong>{item.status}.</strong> {item.text}<br/><span className="settings-hint">{item.source_refs.join(', ') || 'No exact frozen-record match'}</span></li>)}</ul></>}
         {!!selected.publication_requirement_reconciliation?.length && <section aria-label="Paper Requirements review">
           <h4>Paper Requirements review</h4>
@@ -5910,8 +5910,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <h4>Editorial repetition review</h4>
           <ul>{selected.editorial_overlap_warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
         </section>}
-        <h4>Conclusions</h4>{selected.draft.conclusions.map((item, index) => <p key={`conclusion-${index}`}>{item}</p>)}
-        <p className="settings-hint">Conclusion claim links: {selected.draft.conclusion_claim_ids.join(', ') || 'None'}</p>
+        <h4>Conclusions</h4>{(selected.draft.conclusions ?? []).map((item, index) => <p key={`conclusion-${index}`}>{item}</p>)}
+        <p className="settings-hint">Conclusion claim links: {selected.draft.conclusion_claim_ids ? selected.draft.conclusion_claim_ids.join(', ') || 'None' : 'Not recorded'}</p>
         {!selected.pdf_available && <p role="status">The paper record exists, but its compiled PDF is unavailable. Regenerate to create a new version with a PDF.</p>}
         </>}
         </>}

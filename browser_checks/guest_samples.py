@@ -349,6 +349,10 @@ def exercise(ui_url: str, root: Path, public_pdf: bytes) -> None:
             "href", "/api/cloud-auth/login"
         )
         expect(paper_row.locator(".paper-unified-timeline")).to_be_visible()
+        preview = paper_row.locator(".ai-paper-preview")
+        expect(preview).to_contain_text("An offline test paper with a verified score.")
+        expect(preview).to_contain_text("Abstract claim links: Not recorded")
+        expect(preview).to_contain_text("Evidence inventory not recorded")
         # The header can rerender as a sample loads; native click still tests
         # navigation without flaky Playwright stability polling.
         page.get_by_role("link", name="Go back to home page").evaluate("element => element.click()")
