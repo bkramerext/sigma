@@ -7604,16 +7604,53 @@ def _reader_synthesis_boundary_projection(
             sorted({value.strip() for value in values if isinstance(value, str) and value.strip()})
         )
 
-    def scope_summary(scopes: set[tuple[str, ...]]) -> str:
+    def record_scope(
+        group: dict[str, Any], scope: tuple[str, ...], disposition: str, refs: set[str]
+    ) -> None:
+        row = group["scope_records"].setdefault(
+            (disposition, scope), {"count": 0, "refs": set()}
+        )
+        row["count"] += 1
+        row["refs"].update(refs)
+        group["refs"].update(refs)
+
+    def scope_summary(records: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
+        scopes = {scope for _, scope in records}
         if not scopes or scopes == {()}:
             return ""
-        shared = set.intersection(*(set(scope) for scope in scopes))
-        summary = f"; {len(scopes)} distinct recorded scope(s)"
-        if shared:
-            summary += "; shared conditions: " + "; ".join(sorted(shared))
-        if len(scopes) > 1:
-            summary += "; other conditions differ"
-        return summary + "; no applicability outside recorded conditions is established"
+        # Keep exact conditions for small material groups, including distinct
+        # dispositions. For larger groups disclose all counts and only
+        # conditions demonstrably shared within the same disposition; do not
+        # choose an arbitrary subset and imply it represents the other scopes.
+        by_disposition: dict[str, list[tuple[tuple[str, ...], dict[str, Any]]]] = {}
+        for (disposition, scope), record in records.items():
+            by_disposition.setdefault(disposition, []).append((scope, record))
+        details = [f"{len(scopes)} distinct recorded scope(s)"]
+        for disposition, rows in sorted(by_disposition.items()):
+            if len(rows) <= 4:
+                for scope, record in sorted(rows, key=lambda item: item[0]):
+                    conditions = "; ".join(scope) or "no additional recorded assumptions"
+                    details.append(
+                        f"{disposition}, {record['count']} record(s), conditions: "
+                        + conditions
+                        + trace(record["refs"])
+                    )
+                continue
+            shared = set.intersection(*(set(scope) for scope, _ in rows))
+            refs = {ref for _, record in rows for ref in record["refs"]}
+            count = sum(record["count"] for _, record in rows)
+            synopsis = f"{disposition}: {count} record(s) across {len(rows)} scopes"
+            if shared:
+                synopsis += "; shared conditions: " + "; ".join(sorted(shared))
+            synopsis += (
+                f"; {len(rows)} exact scope sets not individually reproduced; "
+                "conditions must not be treated as interchangeable"
+                + trace(refs)
+            )
+            details.append(synopsis)
+        return (
+            "; " + "; ".join(details) + "; no applicability outside recorded conditions is established"
+        )
 
     def trace(refs: set[str]) -> str:
         available = sorted(ref for ref in refs if ref in labels)
@@ -7654,18 +7691,25 @@ def _reader_synthesis_boundary_projection(
             continue
         material_count += 1
         group = groups.setdefault(
-            theme, {"text": statement, "counts": {}, "scopes": set(), "refs": set(), "blocking": 0}
+            theme,
+            {"text": statement, "counts": {}, "scope_records": {}, "refs": set(), "blocking": 0},
         )
         # Prefer the authored wording where it is exactly the same proposition.
         if " ".join(statement.split()) in narrative:
             group["text"] = statement
         increment(group["counts"], disposition)
-        group["scopes"].add(scope_key(row.get("scope_assumptions", [])))
         group["blocking"] += int(blocking)
-        for observation in originals:
-            group["refs"].add(
-                f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
-            )
+        refs = {
+            f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
+            for observation in [*originals, *row.get("disposition_history", [])]
+            if isinstance(observation, dict)
+        }
+        record_scope(
+            group,
+            scope_key(row.get("scope_assumptions", [])),
+            disposition + (", objective-blocking" if blocking else ""),
+            refs,
+        )
 
     if current_counts or accepted_closed:
         result.append(
@@ -7702,7 +7746,7 @@ def _reader_synthesis_boundary_projection(
         qualifier = count_text(group["counts"])
         if group["blocking"]:
             qualifier += f"; {group['blocking']} recorded objective-blocking"
-        qualifier += scope_summary(group["scopes"]) + trace(group["refs"])
+        qualifier += scope_summary(group["scope_records"]) + trace(group["refs"])
         result.append(f"Material dependency: {statement} ({qualifier}).")
 
     # Distinct adverse propositions remain visible, even when not cited.
@@ -7739,19 +7783,18 @@ def _reader_synthesis_boundary_projection(
             if not isinstance(value, str) or not value.strip():
                 continue
             group = findings.setdefault(
-                (value.strip(), applicability), {"counts": {}, "scopes": set(), "refs": set()}
+                (value.strip(), applicability), {"counts": {}, "scope_records": {}, "refs": set()}
             )
-            increment(
-                group["counts"],
-                "negative finding" if kind == "negative_findings" else "conflicting finding",
+            finding_type = (
+                "negative finding" if kind == "negative_findings" else "conflicting finding"
             )
-            group["scopes"].add(scope_key(scope))
-            group["refs"].add(ref)
+            increment(group["counts"], finding_type)
+            record_scope(group, scope_key(scope), finding_type, {ref})
     for (statement, applicability), group in findings.items():
         result.append(
             f"Reported adverse finding: {statement} ({applicability}; "
             + count_text(group["counts"])
-            + scope_summary(group["scopes"])
+            + scope_summary(group["scope_records"])
             + trace(group["refs"])
             + ")."
         )

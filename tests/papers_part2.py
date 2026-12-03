@@ -7291,7 +7291,9 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
             notes[0] = author_question
         elif index == 18:
             notes[0] = access
-        fields = {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        fields: dict[str, Any] = (
+            {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        )
         if index == 19:
             fields["negative_findings"] = [adverse]
         if index == 20:
@@ -7366,6 +7368,8 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
     assert "not resolved by omission" in after
     assert after.count(theme) + after.count(alias) == 1
     assert "16 distinct recorded scope(s)" in after
+    assert "16 exact scope sets not individually reproduced" in after
+    assert "conditions must not be treated as interchangeable" in after
     assert distinct in after and author_question in after and author_caveat in after
     assert adverse in after and conflicting in after
     assert "retracted record, not relied upon" in after
@@ -7393,6 +7397,79 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
         include_validation_notes=True,
     )
     assert "Research boundary audit" in explicit
+
+    # Small groups must preserve disjoint applicability conditions and their
+    # distinct recorded dispositions, not just the intersection or a count.
+    small_sources = copy.deepcopy(sources[:2])
+    for index, condition in enumerate(("Consent is present.", "Consent is absent.")):
+        data = small_sources[index]["data"]
+        data["assumptions"] = [condition]
+        data["open_obligations"] = [theme if index == 0 else alias]
+        data["negative_findings"] = [adverse]
+        if index == 1:
+            data["obligation_dispositions"] = [
+                {"text": alias, "status": "blocked", "rationale": "Evidence unavailable."}
+            ]
+    small_package = {**package, "sources": small_sources}
+    small_original = papers._json(small_package)
+    small_ledger = papers._frozen_boundary_ledger(small_package)
+    assert len(small_ledger["obligations"]) == 2
+    assert {row["status"] for row in small_ledger["obligations"]} == {"unresolved", "blocked"}
+    small_candidates = papers._research_boundary_candidates(
+        paper, small_package, preserve_scope=True
+    )
+    small = papers._publication_boundaries_for_render(
+        paper, small_package, small_candidates, 4, math_style=False
+    )
+    guide = papers.PaperReaderGuide(
+        question="What is established by the available comparison?",
+        answer=base.abstract,
+        route="Read the comparison and then consider its limitations.",
+        boundary="No applicability outside the recorded conditions is established.",
+    )
+    guided = paper.model_copy(update={"reader_guide": guide})
+    small_tex = papers._tex(
+        guided,
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    dependency = next(item for item in small if item.startswith("Material dependency:"))
+    assert "blocked, objective-blocking, 1 record(s), conditions: Consent is absent." in dependency
+    assert "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    adverse_text = next(item for item in small if item.startswith("Reported adverse finding:"))
+    for condition in ("Consent is present.", "Consent is absent."):
+        assert "negative finding, 1 record(s), conditions: " + condition in adverse_text
+        assert condition in small_tex
+    assert "2 distinct recorded scope(s)" in small_tex
+    assert "not individually reproduced" not in dependency
+    assert small_tex.count(base.abstract) == 1
+    assert r"\textbf{The answer.}" not in small_tex
+    distinct_answer = "The evidence does not establish a result for either consent condition."
+    distinct_guide = guide.model_copy(update={"answer": distinct_answer})
+    distinct_tex = papers._tex(
+        guided.model_copy(update={"reader_guide": distinct_guide}),
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    assert distinct_answer in distinct_tex
+    assert r"\textbf{The answer.}" in distinct_tex
+    assert papers._json(small_package) == small_original
+    assert papers._frozen_boundary_ledger(small_package) == small_ledger
+    if shutil.which("tectonic"):
+        before_pdf = pypdfium2.PdfDocument(papers._compile_pdf(before, timeout_seconds=90))
+        after_pdf = pypdfium2.PdfDocument(papers._compile_pdf(after, timeout_seconds=90))
+        try:
+            assert len(after_pdf) < len(before_pdf)
+            print(f"PASS reader synthesis compiled pages: {len(before_pdf)} -> {len(after_pdf)}")
+        finally:
+            before_pdf.close()
+            after_pdf.close()
     print(
         f"PASS reader synthesis: {old_chars} -> {new_chars} boundary characters; "
         f"{len(before)} -> {len(after)} article characters; "
