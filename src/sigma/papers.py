@@ -6669,7 +6669,7 @@ def _frozen_boundary_ledger(package: dict[str, Any]) -> dict[str, Any]:
 
 
 def _research_boundary_candidates(
-    draft: PaperDraft | None, package: dict[str, Any]
+    draft: PaperDraft | None, package: dict[str, Any], *, preserve_scope: bool = False
 ) -> tuple[list[str], list[dict[str, Any]], int]:
     """Select material boundaries without reviving resolved historical notes.
 
@@ -6760,7 +6760,7 @@ def _research_boundary_candidates(
             if not isinstance(text, str):
                 continue
             normalized = " ".join(text.split())
-            if not normalized or normalized in seen:
+            if not normalized or (normalized in seen and not preserve_scope):
                 continue
             rows = (
                 matches.get((artifact_id, normalized), []) if isinstance(artifact_id, str) else []
@@ -6809,6 +6809,10 @@ def _research_boundary_candidates(
                 sentence = (
                     f"{label} previously recorded (current status not established): {normalized}"
                 )
+            if normalized in seen and all(
+                " ".join(value.split()) in seen for value in scope if isinstance(value, str)
+            ):
+                continue
             ranked.append(
                 {
                     "rank": rank,
@@ -6890,28 +6894,49 @@ def _publication_boundary_projection(
     """Keep adverse evidence and material uncertainty without transcribing the audit."""
     completion_notices, ranked, _ = candidates
     notices = list(completion_notices)
-    findings = []
+    grouped: dict[tuple[str, tuple[str, ...]], list[str]] = {}
     for item in ranked:
-        if item["kind"] not in {"negative_findings", "contradictory_findings"}:
+        current = item["rank"] <= 1
+        adverse = item["kind"] in {"negative_findings", "contradictory_findings"}
+        if not current and not adverse:
             continue
-        if not item["cited"]:
-            continue
-        # Retain exact adverse observations linked to the author's claims, with
-        # source attribution in the audit. Never promote them to verified facts.
-        finding = (
-            "The cited research also reports the following negative or conflicting "
-            "finding within its recorded conditions: " + item["text"]
+        text = item["text"]
+        scope = tuple(
+            dict.fromkeys(
+                " ".join(value.split())
+                for value in item.get("scope_assumptions", [])
+                if isinstance(value, str) and value.strip()
+            )
         )
-        if finding not in findings:
-            findings.append(finding)
-    if any(
-        item["rank"] <= 1 or item["kind"] == "contradictory_findings" for item in ranked
-    ):
-        notices.append(
-            "Some unresolved dependencies or conflicting evidence in the underlying "
-            "research have not been independently reconciled with this account."
-        )
-    return [*notices, *findings]
+        # A bare retrieval cursor is not itself a substantive finding. Keep
+        # the evidence gap and its scope, not the internal cursor. Do not
+        # strip mixed descriptions that also identify a substantive issue.
+        if current and re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?missing (?:interval|offset) \d+[.]?",
+            text,
+            re.IGNORECASE,
+        ):
+            text = "A required source passage has not been examined."
+        if current:
+            heading = "Unresolved dependencies"
+        elif item["cited"]:
+            heading = "Adverse findings reported by the cited research"
+        else:
+            heading = (
+                "Other reported adverse findings whose applicability to this "
+                "analysis has not been established"
+            )
+        entries = grouped.setdefault((heading, scope), [])
+        if text not in entries:
+            entries.append(text)
+    for (heading, scope), entries in grouped.items():
+        # Preserve distinct scoped observations, but repeat shared assumptions
+        # only once. These are recorded questions/findings, not new validation.
+        prefix = heading
+        if scope:
+            prefix += " (under these assumptions: " + "; ".join(scope) + ")"
+        notices.append(prefix + ": " + " ".join(entries))
+    return notices
 
 
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -13481,8 +13506,10 @@ async def _generate_impl(
                 if long_form
                 else None
             )
-            boundary_candidates = _research_boundary_candidates(draft, package)
             guide_version = package.get("editorial_guide", {}).get("version")
+            boundary_candidates = _research_boundary_candidates(
+                draft, package, preserve_scope=guide_version == "1.2"
+            )
             tex_options = {
                 "math_style": math_style,
                 "investigation_type": project_data.get("investigation_type", "default")
