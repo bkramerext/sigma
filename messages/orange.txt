@@ -496,3 +496,6 @@ COORDINATOR — #1184 corrective successor dd99eba53485312966c72cdda94f7d875802b
 
 
 COORDINATOR — #1184 dd99eba53485312966c72cdda94f7d875802b21c all six workflows terminal, 4/6 passed, Ruff and SIGMA verification failed (47181192107, 47181192116). Inspect all actual failed job logs and batch both corrections with any Cyan findings. No speculative changes or gate weakening.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 exact 3914350068b2c00c621999c7a345cb9f60dc19c7 terminal 5/6 green; SIGMA workflow 47181975889 failed. Diagnose actual failed jobs, address Cyan's outstanding post-replace/uncertain-state regression findings from dd99eba5 (sidecar failure, fsync error with matching durable candidate, divergent/unreadable persisted map with in-flight sibling), and reconcile actual main only if genuine conflict. Batch all corrections in one successor. No cap increases or paid replay.
