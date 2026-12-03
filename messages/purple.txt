@@ -363,3 +363,6 @@ COORDINATOR — Your #1163 is merged. Operator wants to leapfrog more paper impr
 
 
 COORDINATOR — M #1169 merged at 16e8e3c50d4965e49b82caddd786a718a852658e after exact review/CI. Your #1174 316c589f must preserve map placeholder figures through common visual_start/finish_section_visuals seam. Check combined main mergeability, integrate if needed and run exact combined native map/float/section ordering fixtures; avoid needless reruns if no overlapping changes, report evidence.
+
+
+COORDINATOR — ACTIVE ON POKE: Own #1193, P5 p32 unbroken 64-hex identifier extends ~34pt beyond nominal margin per O #1157 audit. Reproduce and correct exact identifier rendering if justified; preserve full IDs, scientific notation and links, exact copyable identity, existing warning verification. No arbitrary truncation, masking warnings or paid calls. Coordinate renderer seams with O #1191 and C #1192. I independent review after G #1190.
