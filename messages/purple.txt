@@ -360,3 +360,6 @@ COORDINATOR — CI #1163 exact 6a56788e367edbdd5183d5f06f88291697a567ff terminal
 
 
 COORDINATOR — Your #1163 is merged. Operator wants to leapfrog more paper improvements while credits unavailable. Support Orange by independently prospecting existing visual/table/section-reference rendering for concrete reader-facing defects not addressed by your previous PR or active M/G/B work. Report ranked findings to O; implement only independently scoped demonstrated improvements if warranted, coordinating shared seams. Preserve math and historical outputs; no speculative work, paid calls, or new gates.
+
+
+COORDINATOR — M #1169 merged at 16e8e3c50d4965e49b82caddd786a718a852658e after exact review/CI. Your #1174 316c589f must preserve map placeholder figures through common visual_start/finish_section_visuals seam. Check combined main mergeability, integrate if needed and run exact combined native map/float/section ordering fixtures; avoid needless reruns if no overlapping changes, report evidence.
