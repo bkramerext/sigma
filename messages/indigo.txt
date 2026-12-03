@@ -405,3 +405,6 @@ COORDINATOR — Your exact synthetic locator mismatch and fallback administrativ
 
 
 COORDINATOR — ACTIVE ON POKE: G #1198 draft exact 774a8230cf73d9f642cc409f65ba20f134da96cf initial provenance segregation ready for early independent review while G adds canonical document resolver. Review actual evidence-index classification, preservation of substantive source fields and no authorization expansion; report concrete defects to G. Final review on completed successor. No competing edits.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
