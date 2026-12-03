@@ -436,3 +436,6 @@ COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.
 
 
 COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: build practical provider-free Paper6 readiness comparison from actual P1/P4/P5 evidence and current native test results. Identify remaining high-impact gaps in evidence-grounded comparative answer, communicate directly to C/G/O; prepare one consolidated acceptance worksheet with metrics and exact phase/config data needed. No paid calls or new product gate. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
+
+
+COORDINATOR — PAPER 7 STABILIZATION — B: Publication quality assessment. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Complete the acceptance worksheet and evidence diagnosis; only implement a fix if actual scoring defect demonstrated. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. 
