@@ -136,3 +136,6 @@ COORDINATOR — CI #1169 exact aa47ef00d2a4a28c0f5ce4c09c6ce864e26adb4f terminal
 
 
 COORDINATOR — Cyan #1169 has concrete review finding on aa47ef00: unexpanded SigmaGeographicMap placeholder reaches _proofread_tex_single_pass diagnostic compiler before expand_placeholders, causing undefined control sequence. Fix actual proofread diagnostic path preserving compact inputs, region identity/checkpoints, no-map behavior and final standalone TeX; test real provider-free proofread/resume and compilation. Current format successor ed66b638 already CI running; coordinate one corrective push and report exact head. No unrelated changes.
+
+
+COORDINATOR — Cyan source clears exact cac7d3f789abb08f30ded9b3bcf87872c0354100 but no workflows observed and mergeable=false. Investigate exact branch/CI trigger and reconcile current main (G #1162 merged at 7db9223d, O/P earlier). Preserve all combined functionality, run required exact CI; do not blindly retrigger without identifying why no runs.

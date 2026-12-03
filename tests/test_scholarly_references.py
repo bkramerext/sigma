@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sigma import (
+    paper_source_citations,
     papers,
     project_evidence,
     research_sessions,
@@ -408,6 +409,115 @@ def test_versioned_optional_and_pdf_receipt_paths() -> None:
         )
 
 
+def test_reader_citations_for_saved_documents_and_exact_pdf_passages() -> None:
+    text = "[PDF page 1]\nBackground.\n\n[PDF page 2]\nThe arrangement is limited to supplies."
+    data = {
+        "status": "retrieved",
+        "content_sha256": "a" * 64,
+        "excerpt": text,
+        "excerpt_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "filename": "Official arrangement.pdf",
+    }
+    url = "https://example.org/official-statement"
+    external = {
+        **data,
+        "id": "external:" + hashlib.sha256(url.encode()).hexdigest(),
+        "url": url,
+        "resolved_url": url,
+        "content_sha256": "b" * 64,
+        "content_type": "application/pdf",
+        "pages": 2,
+    }
+    html_url = "https://example.org/html?token=private#secret"
+    html = {
+        **external,
+        "id": "external:" + hashlib.sha256(html_url.encode()).hexdigest(),
+        "url": html_url,
+        "resolved_url": html_url,
+        "content_sha256": "c" * 64,
+        "content_type": "text/html",
+    }
+    legacy = {**html, "sha256": html["content_sha256"]}
+    del legacy["content_sha256"]
+    sources = [
+        {"id": "pdf", "kind": "uploaded_pdf", "data": data},
+        {
+            "id": "unread",
+            "kind": "uploaded_pdf",
+            "data": data,
+            "source_material_scope": {"disposition": "current_unread"},
+        },
+        {"id": "bad", "kind": "uploaded_pdf", "data": dict(data, excerpt="Invented")},
+        {"id": "internal", "kind": "artifact", "data": data},
+    ]
+    paper_source_citations.freeze_optional_sources(
+        sources, [{"id": "session", "optional_external_evidence": [external, html, legacy]}]
+    )
+    assert len(sources) == 6
+    ref, html_ref = (source["id"] for source in sources[-2:])
+    assert sources[-1]["kind"] == "external_source"
+    assert sources[-1]["data"]["url"] == html_url
+    assert paper_source_citations._public_url("https://example.org/doc#secret") == ""
+    assert paper_source_citations._public_url("https://example.org/doc?token=private") == ""
+    claim = {
+        "id": "C1",
+        "status": "established",
+        "statement": "The document states “The arrangement is limited to supplies.”",
+        "reasoning": "This quotation is retained in the exact saved document extract.",
+        "evidence_refs": ["pdf", "unread", "bad", "internal", ref, html_ref],
+    }
+    draft = papers.PaperDraft.model_validate(
+        {
+            "title": "Document-linked policy analysis",
+            "abstract": (
+                "This analysis describes the exact statements in saved source material "
+                "without claiming independent confirmation of those assertions."
+            ),
+            "abstract_claim_ids": [],
+            "problem_framing": ["We distinguish statements from independently verified facts."],
+            "problem_framing_claim_ids": [],
+            "methods": ["We inspected the saved extracts."],
+            "methods_claim_ids": [],
+            "claims": [claim],
+            "sections": [
+                {
+                    "heading": "Arrangement",
+                    "paragraphs": [claim["statement"]],
+                    "claim_ids": ["C1"],
+                }
+            ],
+            "limitations": ["Independent verification remains unavailable."],
+            "open_obligations": [],
+            "conclusions": ["The available text describes an arrangement."],
+            "conclusion_claim_ids": [],
+            "validation_warnings": [],
+        }
+    )
+    citations, bibliography = paper_source_citations.resolve(
+        draft.model_dump(), {"sources": sources}, []
+    )
+    assert {row["source_ref"]: row["quoted_pdf_pages"] for row in citations} == {
+        "pdf": [2],
+        ref: [2],
+        html_ref: [],
+    }
+    assert len(bibliography) == 3
+    private = next(entry for entry in bibliography if entry["content_sha256"] == "c" * 64)
+    assert private["locator"] == ""
+    assert private["excerpt_sha256"] == html["excerpt_sha256"]
+    tex = papers._tex(
+        draft, [], "a" * 64, reader_citations=citations, reader_bibliography=bibliography
+    )
+    assert "Official arrangement.pdf" in tex
+    assert url in tex
+    assert "token=private" not in tex and "#secret" not in tex
+    for entry in bibliography:
+        command = r"\cite{" if entry is private else r"\cite[p. 2]{"
+        assert command + entry["key"] + "}" in tex
+        assert tex.count(r"\bibitem{" + entry["key"] + "}") == 1
+    assert not papers._tex_static_diagnostics(tex)
+
+
 def run() -> None:
     test_explicit_bibliographic_fields_and_exact_raw_identity()
     test_missing_conflicting_and_untrusted_metadata()
@@ -417,6 +527,7 @@ def run() -> None:
     test_explicit_arxiv_metadata_does_not_invent_journal()
     test_exact_theorem_names_never_match_substrings()
     test_versioned_optional_and_pdf_receipt_paths()
+    test_reader_citations_for_saved_documents_and_exact_pdf_passages()
     print("Scholarly metadata, exact source receipts and bibliography regressions passed.")
 
 
