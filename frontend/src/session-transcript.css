@@ -87,25 +87,29 @@
   min-width: 0;
   margin: 0;
 }
-/* Reserve the former active role column (116px + 6px gap + 12px dot)
-   for every role so the Markdown/Copy group does not jump with activity.
-   Like the Session title's status slot, keep the dot close to the actual
-   title with 4px clearance, not at the end of the reserved column. */
+/* Keep a stable role column for both active and inactive rows. A minimum
+   alone lets the running row grow with its additional status link.
+   Start with the existing 116px role column (140px in Brainstorm), add
+   the 4px status clearance, 12px status link, 8px trailing clearance and
+   6px existing row spacing as text-width allowance. At narrow widths
+   the role text can still wrap without displacing or overlapping controls. */
 .session-log-page .session-transcript-role-track {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   gap: 4px;
-  min-width: min(134px, 100%);
+  width: min(146px, 100%);
+  min-width: 0;
   max-width: 100%;
   padding-inline-end: 8px;
 }
 .session-log-page .session-transcript-turn.is-brainstorm-turn .session-transcript-role-track {
-  min-width: min(158px, 100%);
+  width: min(170px, 100%);
 }
 .session-log-page .session-transcript-entry.chat-history-other .session-transcript-role-track {
-  min-width: 0;
+  flex: 0 1 auto;
+  width: auto;
   padding-inline-end: 0;
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button {
