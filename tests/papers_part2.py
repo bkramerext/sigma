@@ -572,6 +572,7 @@ def test_transient_paper_failures_preserve_authored_sections_and_block_publicati
             except ProjectError as exc:
                 assert "Paper section 1" in str(exc)
                 assert "did not finish" in str(exc)
+                assert "Provider request interrupted or incomplete" in str(exc)
             else:
                 raise AssertionError("Failed section must block publication")
 
@@ -588,6 +589,10 @@ def test_transient_paper_failures_preserve_authored_sections_and_block_publicati
         for paragraph in value["paragraphs"]
     )
     assert retry_details == []
+    assert any(
+        "Provider request interrupted or incomplete" in issue
+        for issue in state["generation_issues"]
+    )
     calls_before = state["provider_calls"]
 
     async def no_repeat(*_args, **_kwargs):
@@ -1150,6 +1155,7 @@ def test_oversized_section_stream_blocks_publication_without_retry() -> None:
             except ProjectError as exc:
                 assert "Paper section 3" in str(exc)
                 assert "did not finish" in str(exc)
+                assert "Provider output exceeded the response-size bound" in str(exc)
             else:
                 raise AssertionError("Oversized failed section must not be published")
 
@@ -1251,6 +1257,16 @@ def test_paper_transient_error_classification_excludes_permanent_rejections() ->
             streamed=True,
         )
     )
+    for code in ("insufficient_quota", "billing_hard_limit_reached"):
+        assert not papers._retryable_paper_response_failure(
+            ChatGPTProviderRejection(
+                "Provider billing rejection",
+                state="limited",
+                code=code,
+                http_status=429,
+                streamed=False,
+            )
+        )
     assert papers._retryable_paper_response_failure(
         ChatGPTProviderRejection(
             "Provider rate limit",
@@ -1260,6 +1276,64 @@ def test_paper_transient_error_classification_excludes_permanent_rejections() ->
             streamed=False,
         )
     )
+
+
+def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
+    """The real adapter must distinguish output exhaustion from account allowance."""
+    private_text = "untrusted private source or provider text"
+    real_client = httpx.AsyncClient
+
+    async def check(mode: str, reason: str) -> str:
+        raw = {
+            "id": "resp_fixture",
+            "status": "incomplete",
+            "model": "gpt-6.1-sol",
+            "incomplete_details": {"reason": reason},
+            "output": [],
+        }
+
+        async def handler(_request):
+            if mode == "api_key":
+                return httpx.Response(200, json=raw)
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": raw["id"]},
+                },
+                {"type": "response.incomplete", "sequence_number": 1, "response": raw},
+            ]
+            stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
+
+        with (
+            patch.object(papers.cloud_workspaces, "enabled", return_value=False),
+            patch.object(
+                papers.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: real_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+        ):
+            try:
+                await papers._provider_structured(
+                    {"section_number": 2},
+                    {"mode": mode, "token": "fixture"},
+                    {"model": "gpt-6.1-sol", "reasoning_effort": "high"},
+                    instructions="Write a bounded factual section.",
+                    schema_name="sigma_long_paper_section",
+                    response_model=papers.LongSectionDraft,
+                )
+            except papers.PaperStageResponseFailure as exc:
+                assert not papers._retryable_paper_response_failure(exc)
+                return papers._section_failure_diagnosis(exc)
+        raise AssertionError("Incomplete output must not become authored prose")
+
+    for mode in ("api_key", "chatgpt"):
+        diagnosis = asyncio.run(check(mode, "max_output_tokens"))
+        assert diagnosis == "Provider output-token limit reached"
+        assert asyncio.run(check(mode, private_text)) == "Provider returned an incomplete response"
 
 
 def test_paper_failure_reason_survives_reopen() -> None:

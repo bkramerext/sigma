@@ -34,6 +34,8 @@ _EXPECTED_FAULT_LOGS = {
         "paper.exception": 5,
         "paper.score_failed": 22,
         "paper.section_failed": 6,
+        # Four deliberately failed section responses in the existing paper fixtures.
+        "paper.section_response_failed": 4,
         "paper.validation_recovered": 1,
         "Detached paper generation failed: IndexError": 1,
         "Unexpected paper-generation failure type=IndexError": 1,
