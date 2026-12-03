@@ -40,6 +40,43 @@ def assert_link_appearance(locator, *, color):
     assert style["color"] == color, style
 
 
+def assert_inference_cancel_spacing(page):
+    # Exercise the actual stylesheet with the Current Understanding header's
+    # existing DOM structure, without initiating a provider request.
+    page.evaluate(
+        """() => {
+            const fixture = document.createElement('div');
+            fixture.id = 'inference-spacing-fixture';
+            fixture.className = 'workspace-page';
+            fixture.innerHTML = '<details class="outcome-subsection current-understanding"><summary><span class="strategy-suggestion-progress" role="status"><span class="generating-hourglass" aria-hidden="true">⌛</span>Inferring…<button type="button" class="text-view-link">Cancel</button></span></summary></details>';
+            document.body.append(fixture);
+        }"""
+    )
+    progress = page.locator("#inference-spacing-fixture .strategy-suggestion-progress")
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        layout = progress.evaluate(
+            """element => {
+                const text = document.createRange();
+                text.selectNode(element.childNodes[1]);
+                const status = text.getBoundingClientRect();
+                const icon = element.firstElementChild.getBoundingClientRect();
+                const cancel = element.lastElementChild.getBoundingClientRect();
+                return {
+                    iconGap: status.left - icon.right,
+                    cancelGap: cancel.left - status.right,
+                    decoration: getComputedStyle(element.lastElementChild).textDecorationLine,
+                    margin: getComputedStyle(element.lastElementChild).marginInlineStart
+                };
+            }"""
+        )
+        assert layout["margin"] == "5px", layout
+        assert layout["cancelGap"] >= 7, layout
+        assert layout["cancelGap"] > layout["iconGap"], layout
+        assert "underline" in layout["decoration"], layout
+    page.locator("#inference-spacing-fixture").evaluate("element => element.remove()")
+
+
 def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -132,6 +169,7 @@ def main():
         expect(retry).to_be_visible()
         assert attempts == ["POST", "POST"], attempts
 
+        assert_inference_cancel_spacing(page)
         assert not page_errors, page_errors
         browser.close()
     print("PASS About legal buttons and Home invitation retry have transparent link styling")
