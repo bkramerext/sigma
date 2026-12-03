@@ -262,8 +262,9 @@
   margin: 0; width: auto; flex: 0 0 auto;
 }
 .project-settings-dialog.paper-score-dialog .paper-score-body {
+  --paper-score-inline-padding: 24px;
   flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: 16px 24px 24px;
+  padding: 16px var(--paper-score-inline-padding) 24px;
 }
 .paper-score-categories { display: grid; }
 .paper-score-category { padding: 0; border-bottom: 1px solid rgba(255,255,255,.13); }
@@ -277,7 +278,17 @@
 .paper-score-category-heading > .disclosure-chevron { align-self: flex-start; margin-top: calc((1lh - 13px) / 2); }
 .paper-score-status { padding: 4px 0 8px; border-bottom: 1px solid rgba(255,255,255,.13); }
 .paper-score-status > p, .paper-score-summary > p { margin: 8px 0; }
-.paper-score-findings { margin-top: 12px; border-top: 1px solid rgba(255,255,255,.13); }
+/* A single full-width boundary separates the weighted rubric from the
+   unweighted assessment. Reuse the dialog header's solid border color. */
+.paper-score-categories:has(+ .paper-score-findings) > .paper-score-category:last-child {
+  border-bottom: 0;
+}
+.paper-score-findings {
+  margin: 0 calc(-1 * var(--paper-score-inline-padding));
+  padding-inline: var(--paper-score-inline-padding);
+  border-top: 2px solid #35404a;
+  border-bottom: 0;
+}
 .paper-score-question > summary > span { min-width: 0; overflow-wrap: anywhere; }
 .paper-score-category-heading:hover .paper-score-category-label { color: var(--sigma-copper-foreground); }
 .paper-score-category-label { flex: 1 1 auto; min-width: 0; font-size: 15px; line-height: 1.45; font-weight: 650; }
@@ -291,7 +302,10 @@
   .project-settings-dialog.paper-score-dialog .paper-score-header { gap: 8px; padding-inline: 16px; }
   .project-settings-dialog.paper-score-dialog .paper-score-header h2 { font-size: 21px; }
   .project-settings-dialog.paper-score-dialog .paper-score-header .settings-actions { width: auto; justify-content: flex-start; }
-  .project-settings-dialog.paper-score-dialog .paper-score-body { padding: 12px 16px 20px; }
+  .project-settings-dialog.paper-score-dialog .paper-score-body {
+    --paper-score-inline-padding: 16px;
+    padding: 12px var(--paper-score-inline-padding) 20px;
+  }
   .paper-score-category-heading { gap: 6px; }
 }
 .ai-paper-options .ai-paper-details { min-width: 0; }

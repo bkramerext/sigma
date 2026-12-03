@@ -3099,7 +3099,7 @@ function PaperScoreDialog({ score, error, onClose }: { score: PaperScore; error:
         {score.editorial_assessment && <p>Weighted category score: {score.weighted_total}/100{score.total !== score.weighted_total && ' · Capped for material failure'}</p>}
       </section>
       {score.editorial_assessment && <section className="paper-score-status" aria-label="Assessment status">
-        <p><strong>Reader assessment:</strong> {score.editorial_assessment.disposition.replaceAll('_', ' ')} · Coverage: {score.editorial_assessment.coverage_status.replaceAll('_', ' ')} · Research: {score.editorial_assessment.research_completeness}</p>
+        <p><strong>Editorial assessment:</strong> {score.editorial_assessment.disposition.replaceAll('_', ' ')} · Coverage: {score.editorial_assessment.coverage_status.replaceAll('_', ' ')} · Research: {score.editorial_assessment.research_completeness}</p>
         {score.editorial_assessment.coverage_status === 'unverified' && <p className="settings-hint">Editorial coverage is unverified; this score does not qualify for a quality star.</p>}
       </section>}
       <p className="settings-hint">SIGMA’s research and paper-authoring capabilities are experimental; these provisional scores acknowledge known quality limitations and do not constitute independent scientific verification or human review.</p>

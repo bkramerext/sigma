@@ -467,10 +467,13 @@ def main():
                     header.click()
                     expect(header).to_have_attribute("aria-expanded", "true")
                     expect(outcome.locator("details[open]")).to_have_count(0)
-                    for group in (obligations_group, source_group):
+                    for group, region in (
+                        (obligations_group, "Obligations"),
+                        (source_group, "Source quality"),
+                    ):
                         expect(group).to_have_count(1)
                         expect(group).not_to_have_attribute("open", "")
-                        open_disclosure(group)
+                        open_disclosure(group, ready=group.get_by_role("region", name=region))
                         child = group.locator("details").first
                         if child.count():
                             open_disclosure(child)
