@@ -339,9 +339,9 @@ class CloudAuthTests(CloudAuthFixture):
             "nontrivialzeeros@gmail.com",
         )
         self.assertFalse(
-            self.client.get(
-                "/api/cloud-auth/status", headers={"X-Sigma-Window": unpinned}
-            ).json()["authenticated"]
+            self.client.get("/api/cloud-auth/status", headers={"X-Sigma-Window": unpinned}).json()[
+                "authenticated"
+            ]
         )
         third = "c" * 32
         adopted = self.client.post(
