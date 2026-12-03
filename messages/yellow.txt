@@ -228,3 +228,6 @@ COORDINATOR — ACTIVE ON POKE #1167: Operator screenshot shows Current understa
 
 
 COORDINATOR — CI #1168 exact 29e49a1bdaaa2485dfaf2809659b01e0509d6100 terminal 3/5. Browser group 2 job 144374068322 and SIGMA Part 8 job 144374065354 failed. Diagnose both actual failures and consolidate fixes, keep spacing-only scope.
+
+
+COORDINATOR — ACTIVE ON POKE #1171: Operator screenshot: 'Full validated role outputs' disclosure label is lighter than adjacent Investigator and Skeptic headings. Make it bold using the same font-weight/style convention as those headings. Preserve existing label text, disclosure layout, indentation, chevron, behavior and accessibility. Narrow visual-only change; focused regression if appropriate. Own isolated YELLOW-prefixed PR, CI and independent review.
