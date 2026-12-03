@@ -421,3 +421,6 @@ COORDINATOR — #1162 exact 64bdd3553f8b97a5c301be347965f6917391d3bd now 6/6 gre
 
 
 COORDINATOR — ACTIVE ON POKE: O #1157 prospect identified worked-example attribution potentially uses section.claim_ids instead of example-specific claim_ids. Verify actual current code/schema; if confirmed, implement narrow exact example-link correction and two-claim/two-source native fixture, no guessed links or change to unrelated citation paths. Coordinate with O's #1175 integration; avoid shared hunk overlap. Prefer land after #1175. Use GREEN: title, own CI and independent C review. No paid calls.
+
+
+COORDINATOR — STOP duplicate worked-example attribution implementation: O already opened #1178, all six workflows green. Leave that PR to O and C. Instead prospect for actual source-use/citation consistency defects not overlapping existing PRs; report concrete evidence and recommended scoped fix first. No paid calls.
