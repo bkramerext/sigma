@@ -31,6 +31,7 @@ from uuid import UUID
 from sigma import (
     project_evidence,
     research_reference_content,
+    research_robots,
     research_source_quality,
     scholarly_metadata,
 )
@@ -65,6 +66,7 @@ MAX_REMOTE_BYTES = 12 * 1024 * 1024
 MAX_LINK_SECONDS = 10
 MAX_EXTRACT = project_evidence.MAX_EXTRACT_CHARS
 _RETRY_DELAYS_SECONDS = (0.25, 0.75)
+_USER_AGENT = "SIGMA-SuppliedEvidence/1.0"
 _TRANSIENT_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 _BINARY_PDF_MEDIA_TYPES = {"application/octet-stream", "binary/octet-stream", "application/x-pdf"}
 _SUPPORTED_MEDIA_TYPES = {"application/pdf", "text/plain", "text/html"} | _BINARY_PDF_MEDIA_TYPES
@@ -84,29 +86,47 @@ def _fetch_url_once(
             raise ValueError("external_authority_revoked")
         if approved_urls is not None and not _approved_external_url(current, approved_urls):
             raise ValueError("unapproved_external_destination")
-        host, host_header, _, path, address_info = research_reference_content._public_endpoint(
-            current, allow_http=True
-        )
+        endpoint = research_reference_content._public_endpoint(current, allow_http=True)
+        host, host_header, _, path, address_info = endpoint
         family, socktype, proto, _, address = address_info
+        use_tls = urlsplit(current).scheme == "https"
+        research_robots.require_allowed(
+            endpoint,
+            use_tls=use_tls,
+            deadline=deadline,
+            user_agent=_USER_AGENT,
+            authority_check=authority_check,
+        )
         request = (
             f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
             "Accept: application/pdf, application/octet-stream, text/html, text/plain\r\n"
-            "Accept-Encoding: identity\r\nUser-Agent: SIGMA-SuppliedEvidence/1.0\r\n"
+            f"Accept-Encoding: identity\r\nUser-Agent: {_USER_AGENT}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
         if authority_check is not None and not authority_check():
             raise ValueError("external_authority_revoked")
         with socket.socket(family, socktype, proto) as raw:
-            raw.settimeout(max(0.1, deadline - time.monotonic()))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("evidence_fetch_deadline")
+            raw.settimeout(remaining)
             raw.connect(address)
-            raw.settimeout(max(0.1, deadline - time.monotonic()))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("evidence_fetch_deadline")
+            raw.settimeout(remaining)
             connection = (
                 ssl.create_default_context().wrap_socket(raw, server_hostname=host)
-                if urlsplit(current).scheme == "https"
+                if use_tls
                 else raw
             )
             with connection as secure:
-                secure.settimeout(max(0.1, deadline - time.monotonic()))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("evidence_fetch_deadline")
+                secure.settimeout(remaining)
+                if authority_check is not None and not authority_check():
+                    raise ValueError("external_authority_revoked")
                 secure.sendall(request)
                 response = http.client.HTTPResponse(secure)
                 response.begin()
