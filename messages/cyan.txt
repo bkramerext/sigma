@@ -251,3 +251,6 @@ COORDINATOR — ACTIVE ON POKE: GREEN #1180 exact 53766f249018aa70c1f3a017b25152
 
 
 COORDINATOR — ACTIVE ON POKE: independently review O #1184 exact 651e2e9c751b236caaf0001bf15a1082e1702280, CI active. Verify no silent truncation of valid section content, durable atomic save and failure/concurrency/resume behavior, real downstream proofread chunk/aggregate limits, retained table/claim scope and test adequacy against Indigo's #1183 comment. Report exact-head findings or clearance directly on PR; no implementation.
+
+
+COORDINATOR — #1184 review findings accepted and O assigned correction. Stand by for exact successor, then verify both findings against native failure-path evidence and integrated #1181. No competing implementation.
