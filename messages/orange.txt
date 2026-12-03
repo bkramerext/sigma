@@ -369,3 +369,7 @@ Operator reports narrow error notice with text ending 'provid...' despite ample 
 
 
 COORDINATOR — #1126 CI: exact 250ed2f all checks green except Part3 recurring overlap smoke timeout (job 143914588627, 23.8s). Inspect logs and relationship to your change; no gate relaxation, no scope expansion. If unrelated and transient, rerun failed CI job on exact candidate; verify actual final state. Cyan's #1125 is green and may merge first; reconcile against main if needed. Own CI through green; no operator handoff.
+
+
+NEW ACTIVE ASSIGNMENT — #1132 PQ empirical regression — editorial coherence, claim status and theorem numbering
+Prior merged assignments superseded. Operator authorizes exactly three PQ implementation owners: P typesetting, G bibliography, O editorial. Your exclusive scope is in #1132; read full ticket. Own implementation, focused regressions, pinned Ruff checks where executable, consolidated CI corrections and independent review follow-through. Avoid other owners' seams and active Blue/Cyan work; coordinate actual overlap only. No private manuscript upload, live calls or deployment. Report blockers to Coordinator, not operator; no status-only turns with feasible work remaining. Coordinator integration and same-research comparison after all three merge.

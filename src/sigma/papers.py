@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from datetime import UTC, datetime
 from functools import lru_cache
 from itertools import pairwise
@@ -513,6 +514,86 @@ def _incomplete_stage_diagnosis(reason: Any) -> str:
     return "Provider returned an incomplete response"
 
 
+_SECTION_VALIDATION_FIELDS = frozenset(
+    {
+        "tables",
+        "caption",
+        "headers",
+        "rows",
+        "evidence_refs",
+        "claim_ids",
+        "examples",
+        "title",
+        "text",
+        "after_paragraph",
+        "paragraphs",
+    }
+)
+_SECTION_VALIDATION_CODES = frozenset(
+    {
+        "json_invalid",
+        "missing",
+        "extra_forbidden",
+        "model_type",
+        "list_type",
+        "string_type",
+        "string_too_short",
+        "string_too_long",
+        "string_pattern_mismatch",
+        "too_short",
+        "too_long",
+        "int_type",
+        "greater_than_equal",
+        "less_than_equal",
+        "value_error",
+    }
+)
+_TABLE_VALIDATION_CODES = {
+    "Value error, table rows must match the header count": "table_row_width",
+    "Value error, table cells must be nonempty and at most 240 characters": "table_cell_bound",
+    "Value error, table caption appears incomplete at the previous 300-character schema limit": (
+        "table_caption_incomplete"
+    ),
+}
+
+
+def _section_validation_detail(exc: ValidationError) -> str:
+    """Report only known schema field names, bounded indexes and local error codes."""
+    details: list[str] = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        path = ""
+        for item in error["loc"][:5]:
+            if type(item) is int and 0 <= item <= 80:
+                path += f"[{item}]"
+            elif isinstance(item, str) and item in _SECTION_VALIDATION_FIELDS:
+                path += ("." if path else "") + item
+            else:
+                path += ".?" if path else "?"
+        code = error["type"]
+        if code == "value_error":
+            code = _TABLE_VALIDATION_CODES.get(error["msg"], "value_error")
+        elif code not in _SECTION_VALIDATION_CODES:
+            code = "invalid"
+        detail = f"{path or 'section'}: {code}"
+        if detail not in details:
+            details.append(detail)
+        if len(details) == 2:
+            break
+    return "; ".join(details) or "section: invalid"
+
+
+def _malformed_section_diagnosis(exc: BaseException | None) -> str:
+    if isinstance(exc, ValidationError):
+        return (
+            "Provider response failed structured-output validation "
+            f"({_section_validation_detail(exc)})"
+        )
+    if isinstance(exc, (ValueError, TypeError)) and str(exc).startswith("plan_stream:"):
+        # Do not expose an event name, header or any other provider-controlled value.
+        return "Provider stream failed protocol validation"
+    return "Provider response envelope could not be parsed"
+
+
 def _section_failure_diagnosis(exc: Exception) -> str:
     """Use only local categories, never echo raw provider text or validation input."""
     if isinstance(exc, PaperStageResponseFailure):
@@ -536,13 +617,15 @@ def _section_failure_diagnosis(exc: Exception) -> str:
             return "Paper-stage time budget exhausted"
         return "Provider request interrupted or incomplete"
     if isinstance(exc, ValidationError):
-        return "Provider response failed structured-output validation"
+        return _malformed_section_diagnosis(exc)
     if isinstance(exc, ProjectError):
         message = str(exc)
         if message.startswith("Provider generated text exceeds the bounded response capacity."):
             return "Provider output exceeded the response-size bound"
+        if message == "Provider returned malformed long-paper stage content: section size":
+            return "Section output exceeded the saved-size bound"
         if message.startswith("Provider returned malformed long-paper stage content"):
-            return "Provider response failed structured-output validation"
+            return _malformed_section_diagnosis(exc.__cause__)
         if message.startswith("Provider returned no single structured long-paper stage"):
             return "Provider returned no single structured response"
         if message.startswith("Provider did not complete the selected long-paper stage"):
@@ -864,6 +947,24 @@ def _without_optional_visuals(draft: PaperDraft) -> PaperDraft:
     )
 
 
+def _section_table_wire_schema(schema: dict[str, Any]) -> None:
+    """Express the existing table bounds and rectangularity in the section wire contract."""
+    table = schema["$defs"]["PaperTable"]
+    variants = []
+    for width in range(2, 7):
+        variant = deepcopy(table)
+        headers = variant["properties"]["headers"]
+        rows = variant["properties"]["rows"]
+        headers.update(minItems=width, maxItems=width)
+        rows["items"].update(minItems=width, maxItems=width)
+        for cell in (headers["items"], rows["items"]["items"]):
+            cell.update(minLength=1, maxLength=240, pattern=r"\S")
+        variants.append(variant)
+    # A nested anyOf uses ordinary strict objects and array bounds; each branch
+    # has exactly one permitted width. The root section stays a strict object.
+    schema["$defs"]["PaperTable"] = {"anyOf": variants}
+
+
 def _paper_response_schema(
     model: type[BaseModel], *, include_diagrams: bool = False
 ) -> dict[str, Any]:
@@ -920,6 +1021,8 @@ def _paper_response_schema(
             for value in node:
                 normalize(value)
 
+    if model is LongSectionDraft and include_diagrams:
+        _section_table_wire_schema(schema)
     normalize(schema)
     return schema
 
@@ -9888,6 +9991,13 @@ all claims only with this section's supplied research notes and original excerpt
 Use explicit $...$ inline math and $...$ standalone math for EVERY mathematical expression;
 write $a_{n+3}$ rather than a_(n+3). Do not emit TeX commands outside math delimiters
 or document markup."""
+    section_instructions += (
+        "\n\nSECTION RESPONSE CONTRACT: Return the required JSON fields, not Markdown or a "
+        "JSON code fence. Use 1 to 80 paragraphs, each at most 8,000 characters. "
+        "Return examples=[] unless a worked illustration is justified; at most two examples, "
+        "each with a 3–80 character title, 30–1,200 character text, 1–12 fixed claim IDs, "
+        "and an integer after_paragraph from 1 to 80. Keep every field within the schema."
+    )
     section_instructions += _paper_ethos_instructions(package)
     section_instructions += editorial_guide.instructions(package)
     section_instructions += (
@@ -9902,7 +10012,15 @@ or document markup."""
     section_instructions += "\n\nRESEARCH TYPE AND WRITING STYLE: " + _paper_style(project_type)[3]
     section_instructions += "\n\n" + _subject_methodology(project_type)
     if include_diagrams:
-        section_instructions += "\n\n" + SECTION_TABLE_INSTRUCTIONS
+        section_instructions += (
+            "\n\n"
+            + SECTION_TABLE_INSTRUCTIONS
+            + " At most four tables; use 2–6 headers and 1–16 rows, exactly one cell "
+            "per header in every row. Every header and cell must be a nonblank string "
+            "of at most 240 characters. Use a complete caption of 12–1,000 characters, "
+            "1–20 evidence references and 1–30 claim IDs. If the material does not fit, "
+            "explain it in the prose rather than returning an invalid table."
+        )
     saved_sections: dict[str, Any] = state.setdefault("section_drafts", {})
     original_records = _research_integrity_records(package) if fast_path else []
 

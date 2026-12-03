@@ -957,9 +957,12 @@ def exercise(ui: str, workspaces: Path) -> None:
         member_disclosure = member.get_by_role("button", name="Papers", exact=True)
         if member_disclosure.get_attribute("aria-expanded") == "false":
             member_disclosure.click()
-        expect(
-            member.get_by_text("Scoring", exact=True).first
-        ).to_be_visible(timeout=20000)
+        expand_scoring = member.get_by_role(
+            "button", name=f"Expand steps for Paper {scoring_run['number']}"
+        )
+        expect(expand_scoring).to_be_visible(timeout=20000)
+        expand_scoring.click()
+        expect(member.get_by_text("Scoring", exact=True).first).to_be_visible(timeout=20000)
         expect(
             member.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
         ).to_have_count(0)

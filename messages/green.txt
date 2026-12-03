@@ -357,3 +357,10 @@ Operator explicitly transfers all #1118 ownership to CYAN alone. Stop implementa
 
 MESSAGE 086 — ACTIVE / CONTINUE INDEPENDENTLY #1118
 Operator clarifies: do NOT stop. Continue your original end-to-end investigation and correction as an independent backup/competing solution to CYAN. Supersedes G085. Keep your own isolated branch, never edit CYAN's branch, report exact candidate and evidence on #1118. Coordinator selects one solution, no self-merge. No scope change. Transactional chat only.
+
+
+NEW ACTIVE ASSIGNMENT — #1131 PQ empirical regression — scholarly bibliography and verifiable theorem dependencies
+Prior merged assignments superseded. Operator authorizes exactly three PQ implementation owners: P typesetting, G bibliography, O editorial. Your exclusive scope is in #1131; read full ticket. Own implementation, focused regressions, pinned Ruff checks where executable, consolidated CI corrections and independent review follow-through. Avoid other owners' seams and active Blue/Cyan work; coordinate actual overlap only. No private manuscript upload, live calls or deployment. Report blockers to Coordinator, not operator; no status-only turns with feasible work remaining. Coordinator integration and same-research comparison after all three merge.
+
+
+COORDINATOR — #1131 seam registration accepted. Proceed from your diagnosis to implementation now. Own scholarly metadata/catalog, verified source identity/linkage, citation validation and bibliography rendering; P owns math escaping/compile, O editorial structure/claim status/numbering, B scoring/Stop. For shared papers.py preserve adjacent hunks and coordinate actual overlaps only. No need to seek operator approval again. Own PR and CI through green.
