@@ -3714,6 +3714,11 @@ def main() -> None:
                         ),
                         patch.object(research_sessions, "execution_capabilities", return_value=[]),
                         patch.object(research_sessions, "_portfolio_role_call", new=role_boundary),
+                        # The independent observational review is not a role retry.
+                        # Isolate its dispatch, retaining the native role scheduler.
+                        patch.object(
+                            research_sessions, "_portfolio_supervisor_call", new=AsyncMock()
+                        ) as supervisor_dispatch,
                         patch.object(chat, "respond", new=AsyncMock()) as supervisor,
                         patch(
                             "sigma.research_sessions.httpx.AsyncClient",
@@ -3729,9 +3734,8 @@ def main() -> None:
                             str(uuid4()),
                             live_view.project.id,
                             sponsor["identity"],
-                            # Legacy role-only admission excludes Supervisor calls.
-                            # Explicit None steering still runs observational reviews.
                             session_limits,
+                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
                         )
                         for _ in range(500):
                             final = research_sessions.get_session(live_view.path, started["id"])
@@ -3757,7 +3761,10 @@ def main() -> None:
                             ],
                         )
                         assert not checkpoints
-                        assert final["status"] == "ended", final["message"]
+                        assert final["status"] == "ended", (
+                            final["message"],
+                            [(step["role"], step.get("failure_kind")) for step in final["steps"]],
+                        )
                         accepted, skeptic_step = final["steps"]
                         assert accepted["status"] == "completed"
                         assert skeptic_step["status"] == "completed"
@@ -3765,7 +3772,7 @@ def main() -> None:
                         assert skeptic_step["output"]["ignored_obligation_review_count"] == 1
                         assert skeptic_step["output"]["obligation_reviews"] == []
                         assert not skeptic_step.get("automatic_retry_of")
-                        assert final["supervisor_ceiling_calls"] == 0
+                        assert final["supervisor_ceiling_calls"] == 1
                         assert final["supervisor_reviews"] == []
                         assert final["calls_used"] == 2, final["calls_used"]
                         assert final["call_limit"] == started["call_limit"]
@@ -3799,6 +3806,7 @@ def main() -> None:
                             research_sessions.get_session(live_view.path, started["id"])
                             await asyncio.sleep(0)
                         assert len(seen) == 2
+                        supervisor_dispatch.assert_awaited()
                         supervisor.assert_not_awaited()
 
                 asyncio.run(run_sponsored_obligation_recovery())
