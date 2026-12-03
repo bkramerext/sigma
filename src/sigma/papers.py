@@ -2606,6 +2606,56 @@ _FAST_ARTIFACT_TEXT_TERMS = (
 )
 
 
+# These are internal provenance containers, not investigator conclusions or
+# independently read source text. Preserve them in the immutable snapshot;
+# exclude them from publication evidence projections. Exact retrieved external
+# documents remain available through the separate versioned passage catalog.
+_PAPER_PROVENANCE_FIELDS = frozenset(
+    {
+        "provider_input_audit",
+        "context_requests",
+        "context_retrieval_results",
+        "optional_external_evidence",
+        "literature_search_requests",
+        "literature_search_attempts",
+    }
+)
+
+
+_INDEXED_DOCUMENT_KINDS = frozenset(
+    {"uploaded_pdf", "uploaded_link", "external_source", "external_scholarly_source"}
+)
+
+
+def _indexed_document_fields(source: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Canonical saved read-excerpt locators, never pointer or catalog metadata.
+
+    Scope is retained on the frozen source and exact original passage rows.
+    Keyless legacy excerpts remain archived and eligible for the existing
+    scoped passage path, but cannot be promoted to fallback claims here.
+    """
+    data = source.get("data")
+    ref = source.get("id")
+    if (
+        source.get("kind") not in _INDEXED_DOCUMENT_KINDS
+        or not isinstance(ref, str)
+        or not isinstance(data, dict)
+        or not paper_source_citations._saved_extract(data)
+    ):
+        return []
+    scope = source.get("source_material_scope")
+    if source["kind"] in {"external_source", "external_scholarly_source"}:
+        if scope is not None or paper_source_citations.saved_optional_ref(data) != ref:
+            return []
+    elif not isinstance(scope, dict) or scope.get("disposition") not in {
+        "historical_only",
+        "prior_read_matches_selection",
+    }:
+        return []
+    disposition = scope["disposition"] if isinstance(scope, dict) else "optional_external_evidence"
+    return [(f"{disposition}/excerpt", data["excerpt"])]
+
+
 def _structured_evidence_index(
     package: dict[str, Any],
 ) -> tuple[list[EvidenceNote], list[dict[str, str]]]:
@@ -2637,29 +2687,8 @@ def _structured_evidence_index(
         ) -> None:
             nonlocal sequence
             if isinstance(value, dict):
-                # Exact role request bodies are provenance, not findings. In
-                # particular, ChatGPT input has a "content" field which would
-                # otherwise turn framed codec instructions into evidence notes.
-                # Keep existing unframed historical selection unchanged.
-                framed_request = False
-                if path.endswith("/provider_input_audit") and value.get("kind") == (
-                    "exact_provider_request_body"
-                ):
-                    from sigma.context_optimization.pipeline import is_encoded
-
-                    body = value.get("request_body")
-                    wire = body.get("input") if isinstance(body, dict) else None
-                    if isinstance(wire, str):
-                        framed_request = is_encoded(wire)
-                    elif isinstance(wire, list):
-                        framed_request = any(
-                            isinstance(message, dict)
-                            and isinstance(message.get("content"), str)
-                            and is_encoded(message["content"])
-                            for message in wire
-                        )
                 for key, child in value.items():
-                    if framed_request and key == "request_body":
+                    if key in _PAPER_PROVENANCE_FIELDS:
                         continue
                     name = str(key)
                     lower = name.casefold()
@@ -2742,25 +2771,11 @@ def _structured_evidence_index(
                 candidates.append((priority, source_number, sequence, note, omission))
                 sequence += 1
 
-        scope = source.get("source_material_scope")
-        if isinstance(scope, dict):
-            disposition = scope["disposition"]
-            # Each independently selected fragment carries its scope. An
-            # unread pointer/preview cannot become evidence of a research read.
-            visit(source["data"], path=disposition)
-            visit(scope["descriptor"], path=f"{disposition}/descriptor", meaningful=True)
-            row = source["data"]
-            if row.get("excerpt"):
-                visit(row["excerpt"], path=f"{disposition}/excerpt", meaningful=True)
-            if row.get("status"):
-                visit(row["status"], path=f"{disposition}/status", meaningful=True)
-            if row.get("reason"):
-                visit(row["reason"], path=f"{disposition}/reason", meaningful=True)
+        if kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                visit(text, path=path, meaningful=True)
         else:
             visit(source.get("data", {}))
-        if source.get("scholarly_reference") is not None:
-            visit(source["scholarly_reference"], path="scholarly_reference", meaningful=True)
-            visit(source["data"]["excerpt"], path="scholarly_excerpt", meaningful=True)
 
     if not candidates:
         return [], []
@@ -2902,6 +2917,8 @@ def _evidence_based_long_plan(
     def collect_fields(value: Any, source_ref: str, source_kind: str, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
                 collect_fields(child, source_ref, source_kind, child_path)
         elif isinstance(value, list):
@@ -2917,8 +2934,20 @@ def _evidence_based_long_plan(
 
     for source in sources or []:
         source_ref = str(source.get("id") or "")
-        if any(ref == source_ref for ref, _label in requested_fields):
-            collect_fields(source.get("data", {}), source_ref, str(source.get("kind") or ""))
+        if not any(ref == source_ref for ref, _label in requested_fields):
+            continue
+        source_kind = str(source.get("kind") or "")
+        if source_kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                # Old checkpoints may use an unqualified or scholarly alias.
+                # Resolve only against the same verified original excerpt.
+                for label in (path, "excerpt", "scholarly_excerpt"):
+                    if (source_ref, label.casefold()) in requested_fields:
+                        field_values.setdefault((source_ref, label.casefold()), []).append(
+                            (source_kind, path, " ".join(text.split()))
+                        )
+        else:
+            collect_fields(source.get("data", {}), source_ref, source_kind)
 
     def candidate(note: EvidenceNote) -> tuple[int, str, str, tuple[str, ...]]:
         """Select complete, source-verified research prose."""
@@ -7349,23 +7378,45 @@ def _research_integrity_records(
     records: list[dict[str, Any]] = []
     seen_by_source: dict[str, set[bytes]] = {}
 
-    def visit(source_ref: str, value: Any, path: str = "") -> None:
-        seen_content = seen_by_source.setdefault(source_ref, set())
+    def contains_provenance(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(
+                key in _PAPER_PROVENANCE_FIELDS or contains_provenance(child)
+                for key, child in value.items()
+            )
+        if isinstance(value, list):
+            return any(contains_provenance(child) for child in value)
+        return False
 
+    def retain(source_ref: str, value: Any, path: str) -> None:
+        # Keep original subtrees byte-exact. If a composite contains private
+        # workflow provenance, select its clean children at their real paths,
+        # not a modified composite labeled as the original.
+        if contains_provenance(value):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if key not in _PAPER_PROVENANCE_FIELDS:
+                        retain(source_ref, child, f"{path}/{key}")
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    retain(source_ref, child, f"{path}/{index}")
+            return
+        if value in (None, "", [], {}):
+            return
+        encoded = _json(value)
+        seen_content = seen_by_source.setdefault(source_ref, set())
+        if not deduplicate or encoded not in seen_content:
+            seen_content.add(encoded)
+            records.append({"source_ref": source_ref, "field": path, "content": value})
+
+    def visit(source_ref: str, value: Any, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
-                if key in _RESEARCH_RECORD_KEYS and child not in (None, "", [], {}):
-                    encoded = _json(child)
-                    if not deduplicate or encoded not in seen_content:
-                        seen_content.add(encoded)
-                        records.append(
-                            {
-                                "source_ref": source_ref,
-                                "field": child_path,
-                                "content": child,
-                            }
-                        )
+                if key in _RESEARCH_RECORD_KEYS:
+                    retain(source_ref, child, child_path)
                 visit(source_ref, child, child_path)
         elif isinstance(value, list):
             for index, child in enumerate(value):

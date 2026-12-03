@@ -86,6 +86,8 @@ def main_part1() -> None:
     test_long_paper_planning_timeout_is_stage_specific()
     test_paper_section_count_tracks_scientific_complexity()
     test_structured_evidence_short_tail_does_not_crash()
+    test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
+    test_canonical_document_index_reaches_fallback_section_inputs()
     test_readable_paper_download_names_keep_stable_versions_and_server_headers()
     test_unexpected_paper_exception_yields_sanitized_sse_error()
     test_paper_sse_accepts_standard_line_endings_across_byte_chunks()

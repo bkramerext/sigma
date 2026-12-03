@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -323,8 +324,14 @@ def supplied_records(package: dict[str, Any]) -> list[dict[str, Any]]:
         if (
             disposition in {"historical_only", "prior_read_matches_selection"}
             and data.get("status") == "retrieved"
+            and not data.get("retracted")
+            and not data.get("retracted_by_artifact_ids")
             and isinstance(excerpt, str)
             and excerpt.strip()
+            and (
+                "excerpt_sha256" not in data
+                or data["excerpt_sha256"] == hashlib.sha256(excerpt.encode()).hexdigest()
+            )
         ):
             result.append(
                 {
