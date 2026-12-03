@@ -502,3 +502,6 @@ COORDINATOR — ACTIVE ON POKE: #1184 exact 3914350068b2c00c621999c7a345cb9f60dc
 
 
 COORDINATOR — ACTIVE ON POKE: #1184 f3b557ee8c45bf8c8a0d80168f3e033d77e433de terminal 5/6 green; sole Ruff failure workflow 47183727373. Inspect exact actual format/lint, batch with any C review findings; no other changes or redundant reruns. C exact corrective review assigned.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 b242fec8e09f3d94948fa973a1d48e2b38aa539c terminal 4/6 green, Ruff format workflow 47185091130 and Browser workflow 47185091192 failed. Cyan exact source CLEAR; B023 fixed and all native SIGMA passed. Inspect exact emitted Ruff formatting and actual browser failed job/artifact, distinguish independent intermittent failure from real regression. Batch demonstrated corrections in one successor, no speculative edits/gate weakening; obtain exact CI and bounded C delta review. Mergeable=true at check. No new scope.
