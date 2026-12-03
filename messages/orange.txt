@@ -358,3 +358,7 @@ ORANGE: O086 exact 41e2105f handoff received. Operator wants #1111 landed, no sc
 
 MESSAGE 088 — ACTIVE / Y ROUND6 RUFF CORRECTION
 ORANGE: Operator reports #1110 Ruff failed. Exact e47f73d45bcee33ce6f1ed536370e7497b8efedf, job 143765233532, pinned Ruff 0.17.1, lint passed, format-only five files: browser_checks/parallel_pilot.py (3 hunks), tests/ci_parallel_matrix.py (1), tests/ci_serial_cases.py (1), tests/test_browser_parallel_pilot.py (3), tests/test_ci_parallel_matrix.py (1). Take all five formatting-only changes from actual CI log in one detached successor; notify Y immediately of ownership, do not advance Y branch or launch CI, no semantic edits. Y sole integrator, retain running Round6 pilots and batch after terminal results. Report exact SHA and diff. Poke is wake-up only.
+
+
+NEW ACTIVE ASSIGNMENT — #1122 PAPER FUTURE-STAGE RESTART ELIGIBILITY
+Own end-to-end. Operator's live ONP Paper 2 in Planning advertises click-to-restart on Write sections through Finish; future stages must not be restartable or show misleading tooltip. See ticket for full criteria. Trace UI+backend, preserve valid rewind policy, synthetic browser/native regression, own PR and CI corrections through green. Do not touch active ONP, deploy, or request operator testing unless indispensable. Exhaust actionable work each turn; monitor CI as execution permits, report blockers to Coordinator only. Coordinator reviews/merges. No unnecessary operator pokes or handoffs. Transactional chat.
