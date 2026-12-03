@@ -4609,7 +4609,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7411,7 +7411,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 5
+    return 6
 
 
 def _current_publication_boundary_projection(
@@ -8778,13 +8778,33 @@ def _tex(
     displayed_dependencies: set[tuple[str | None, str, str | None]] = set()
     displayed_reader_keys: set[str] = set()
 
-    def article_sources(claim_ids: list[str]) -> str:
+    def article_sources(
+        claim_ids: list[str], narrative: str = "", visual_refs: list[str] | None = None
+    ) -> str:
         # Existing claim links apply to the narrative group, not automatically
         # to each paragraph. Say so rather than inventing paragraph precision.
+        if paper_render_revision >= 6:
+            claim_ids = [
+                claim.id
+                for claim in draft.claims
+                if claim.id in claim_ids
+                and (
+                    visual_refs is not None
+                    or paper_source_citations.discussed(claim.model_dump(), narrative)
+                )
+            ]
         grouped: dict[str, list[list[int]]] = {}
         for row in reader_citations or []:
-            if row["claim_id"] in claim_ids:
-                grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
+            if row["claim_id"] not in claim_ids:
+                continue
+            if paper_render_revision >= 6 and row.get("passage_status") not in {
+                "exact_text",
+                "related_text",
+            }:
+                continue
+            if visual_refs is not None and row["source_ref"] not in visual_refs:
+                continue
+            grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
         if not grouped:
             return ""
         citations = []
@@ -8800,11 +8820,18 @@ def _tex(
                 else ""
             )
             citations.append(r"\cite" + qualifier + "{" + key + "}")
-        return (
-            r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
-            + ", ".join(citations)
-            + ".\n"
+        source_label = (
+            r"\par\smallskip\noindent\textit{Related saved source passages "
+            r"(support not independently verified):} "
+            if paper_render_revision >= 6
+            else r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
         )
+        return source_label + ", ".join(citations) + ".\n"
+
+    def visual_sources(visual: PaperTable | PaperDiagram | PaperMap) -> str:
+        if paper_render_revision < 6:
+            return ""
+        return article_sources(visual.claim_ids, visual_refs=visual.evidence_refs)
 
     def article_paragraph(
         text: str,
@@ -8943,6 +8970,8 @@ def _tex(
                     r"\end{table}",
                 ]
             )
+            if note := visual_sources(table):
+                compact.insert(-1, note)
             return compact
         landscape = columns_count >= 5
         parts = [r"\begin{landscape}", r"\small"] if landscape else []
@@ -8975,6 +9004,8 @@ def _tex(
                 + "}",
             ]
         )
+        if note := visual_sources(table):
+            parts.append(note)
         if landscape:
             parts.append(r"\end{landscape}")
         return parts
@@ -9391,8 +9422,12 @@ def _tex(
 
     def render_figure(figure: PaperDiagram | PaperMap) -> list[str]:
         if isinstance(figure, PaperMap):
-            return render_map_figure(figure, map_geometry[figure.region])
-        return render_diagram(figure)
+            rendered = render_map_figure(figure, map_geometry[figure.region])
+        else:
+            rendered = render_diagram(figure)
+        if note := visual_sources(figure):
+            rendered.insert(-1, note)
+        return rendered
 
     diagram_assignments: dict[int | None, list[PaperDiagram | PaperMap]] = {}
     for diagram in [*draft.diagrams, *valid_map_specs]:
@@ -9516,13 +9551,13 @@ def _tex(
         parts += [
             r"\begin{abstract}",
             reader_paragraph(draft.abstract, draft.abstract_claim_ids),
-            article_sources(draft.abstract_claim_ids),
+            article_sources(draft.abstract_claim_ids, draft.abstract),
             r"\end{abstract}",
         ]
     else:
         narrative_heading(layout.summary_heading, unnumbered=True)
         parts.append(reader_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
-        parts.append(article_sources(draft.abstract_claim_ids))
+        parts.append(article_sources(draft.abstract_claim_ids, draft.abstract))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
         parts.extend(
@@ -9551,10 +9586,12 @@ def _tex(
             reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
-        parts.append(article_sources(draft.problem_framing_claim_ids))
+        parts.append(
+            article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing))
+        )
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
         parts += [reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
-        parts.append(article_sources(draft.methods_claim_ids))
+        parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
@@ -9562,13 +9599,15 @@ def _tex(
                 reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
-            parts.append(article_sources(draft.problem_framing_claim_ids))
+            parts.append(
+                article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing))
+            )
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
                 reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
-            parts.append(article_sources(draft.methods_claim_ids))
+            parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     if material_omissions:
         disclosure = (
             "Some research evidence could not be included in this analysis and may affect "
@@ -9637,7 +9676,12 @@ def _tex(
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
                 )
-        parts.append(article_sources(section.claim_ids))
+        parts.append(
+            article_sources(
+                section.claim_ids,
+                "\n".join(section.paragraphs + [e.text for e in section.examples]),
+            )
+        )
         visual_start = len(parts)
         for block in assigned_figure_blocks(section_index):
             parts.extend(block)
@@ -9751,7 +9795,7 @@ def _tex(
                 reader_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in conclusions
             ]
     if conclusions:
-        parts.append(article_sources(draft.conclusion_claim_ids))
+        parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
         parts.append(r"\section{Additional evidence boundaries}")
         parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
@@ -9777,6 +9821,16 @@ def _tex(
             esc(
                 "One or more external theorem or published-result citations remain unresolved; "
                 "bibliographic compliance has not been established."
+            )
+        )
+    if paper_render_revision >= 6 and any(
+        row.get("passage_status") == "unlocated" for row in reader_citations or []
+    ):
+        parts.append(
+            esc(
+                "Some archived claim-to-document associations have no located related "
+                "passage in the saved extract. These associations remain in the research "
+                "record and are not presented as verified support."
             )
         )
     visible_reader_entries = [
@@ -14947,11 +15001,20 @@ async def _generate_impl(
                 item["source_ref"],
             ):
                 source_reference_map.setdefault(source_id, item["label"])
+        # Freeze the citation and render policy together before recording
+        # any derived publication metadata. Paid legacy TeX stays on its
+        # original revision, including during a PDF-only restart.
+        if "paper_render_revision" not in work:
+            work["paper_render_revision"] = _paper_render_revision(work)
+            _save_work(path, work)
         scholarly_audit, scholarly_bibliography = scholarly_references.resolve_draft(
             draft.model_dump(), package
         )
         reader_citations, reader_bibliography = paper_source_citations.resolve(
-            draft.model_dump(), package, scholarly_audit
+            draft.model_dump(),
+            package,
+            scholarly_audit,
+            passage_aware=work["paper_render_revision"] >= 6,
         )
         record = {
             "schema_version": 1,
@@ -15482,6 +15545,10 @@ async def _generate_impl(
                             tex = _remove_diagram_figures(
                                 tex, removed_diagram_count + removed_map_count
                             )
+                            if work["paper_render_revision"] >= 6:
+                                tex = paper_source_citations.prune_unused_reader_bibliography(
+                                    tex, {entry["key"] for entry in reader_bibliography}
+                                )
                             draft = draft.model_copy(update={"diagrams": [], "maps": []})
                             if work["paper_render_revision"] >= 5:
                                 # Preserve the accepted corrected TeX. Its
