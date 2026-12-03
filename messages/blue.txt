@@ -336,3 +336,7 @@ Own scoring robustness independently of operator's current paper. See ticket. Au
 
 ADDITIONAL ACTIVE ASSIGNMENT — #1129 MISSING PAPER STOP DURING SCORING
 Operator requests this alongside #1127. Stop control missing while paper scoring is active after PDF generation. Own full UI/backend cancellation path; preserve durable PDF/score, run identity and duplicate-paid-call fences. See ticket, test actual stop/reconnect, coordinate with C/O. Prefer cohesive PR with #1127 if appropriate. Own CI through green; Coordinator review/merge. No production interference or operator handoff.
+
+
+ADDITIONAL REQUIREMENT — #1127/#1129 STAGE METADATA
+Operator requires visible metadata below Generate PDF and Scoring step titles, same typography/layout as Planning and Write sections. Report actual PDF repair pass number/limit and activity, including remaining warnings; scoring must distinguish actual lock/admission wait, request/receiving and persistence, with truthful elapsed time where available. Do not attribute PDF repair passes to scoring. Reuse existing stage-detail mechanism, no fabricated progress. Stop control remains mandatory throughout cancellable generation including scoring; completion of the current paper does not waive #1129. Coordinate UI/backend and regression coverage in your existing assignment.
