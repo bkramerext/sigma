@@ -206,3 +206,6 @@ COORDINATOR — ACTIVE ON POKE #1153: Operator Paper Score dialog screenshot: 'R
 
 
 COORDINATOR — URGENT #1154 exact df40557b 5/6 CI passed, browser group 2 job 144328287675 failed. Retrieve actual failure artifact and fix proven cause, preserve layout assertions; own CI through green.
+
+
+COORDINATOR — CI #1154 31d7106c now terminal 5/6: Browser group 1 job 144332502604 failed; investigate actual artifact and fix.
