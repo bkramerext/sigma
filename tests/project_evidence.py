@@ -1925,7 +1925,9 @@ async def _production_authorized_acquisition(path: Path) -> None:
     outcomes = final["optional_external_evidence_requests"]
     assert {row["status"] for row in outcomes} == {"available", "denied", "exhausted"}
     assert len({row["request_id"] for row in outcomes}) == len(outcomes)
-    assert any(row.get("target") == first_selector and row.get("query") == focus for row in outcomes)
+    assert any(
+        row.get("target") == first_selector and row.get("query") == focus for row in outcomes
+    )
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
         "Assess a nonzero adaptation and retain the unresolved zero case."
     )
@@ -1935,8 +1937,13 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert research_source_quality.lookup_saved_passages(
         final, query=f"source-query:{denied} | transcendence measure"
     )["status"] == "missing"
-    assert research_source_quality.focused_source_target("source-query:https://example.invalid") is None
-    assert research_source_quality.focused_source_target("source-query:http://example.invalid | x") is None
+    assert (
+        research_source_quality.focused_source_target("source-query:https://example.invalid") is None
+    )
+    assert (
+        research_source_quality.focused_source_target("source-query:http://example.invalid | x")
+        is None
+    )
     for cycle, role, digest in receipts:
         step = next(row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role)
         assert step["provider_input_audit"]["request_body_sha256"] == digest
