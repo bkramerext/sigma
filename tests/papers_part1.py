@@ -4657,7 +4657,7 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
             "reasoning": "This is a separate claim, not discussed in the manuscript.",
         },
     ]
-    manuscript["abstract"] = statement
+    manuscript["abstract"] = statement + " The authorization remains conditional in this record."
     manuscript["abstract_claim_ids"] = ["C1"]
     manuscript["problem_framing_claim_ids"] = []
     manuscript["methods_claim_ids"] = []
@@ -4675,9 +4675,10 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert not {"wrong-version", "unread", "tampered"} & by_ref.keys()
     for source in (primary, related, historical, unused_source):
         row = by_ref[source["id"]]
-        assert row["passage_text"] == source["data"]["excerpt"][
-            row["passage_start"] : row["passage_end"]
-        ]
+        assert (
+            row["passage_text"]
+            == source["data"]["excerpt"][row["passage_start"] : row["passage_end"]]
+        )
     by_key = {entry["key"]: entry for entry in bibliography}
     primary_key = by_ref[primary["id"]]["citation_key"]
     related_key = by_ref[related["id"]]["citation_key"]

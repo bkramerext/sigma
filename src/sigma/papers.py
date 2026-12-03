@@ -9200,7 +9200,8 @@ def _tex(
                 )
         parts.append(
             article_sources(
-                section.claim_ids, "\n".join(section.paragraphs + [e.text for e in section.examples])
+                section.claim_ids,
+                "\n".join(section.paragraphs + [e.text for e in section.examples]),
             )
         )
         visual_start = len(parts)

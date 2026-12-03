@@ -123,11 +123,79 @@ def _quoted_pages(claim: Mapping[str, Any], excerpt: str) -> list[int]:
 
 
 _COMMON_WORDS = frozenset(
-    "about across after also among and are been before being both can could does each "
-    "from had has have here into its may more most must not only other our over "
-    "record recorded research result results said saved should since source sources "
-    "such than that the their them then there these they this those through under "
-    "upon use used using was were what when where which while will with within would".split()
+    {
+        "about",
+        "across",
+        "after",
+        "also",
+        "among",
+        "and",
+        "are",
+        "been",
+        "before",
+        "being",
+        "both",
+        "can",
+        "could",
+        "does",
+        "each",
+        "from",
+        "had",
+        "has",
+        "have",
+        "here",
+        "into",
+        "its",
+        "may",
+        "more",
+        "most",
+        "must",
+        "not",
+        "only",
+        "other",
+        "our",
+        "over",
+        "record",
+        "recorded",
+        "research",
+        "result",
+        "results",
+        "said",
+        "saved",
+        "should",
+        "since",
+        "source",
+        "sources",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "upon",
+        "use",
+        "used",
+        "using",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "within",
+        "would",
+    }
 )
 
 
@@ -194,9 +262,7 @@ def _passage(claim: Mapping[str, Any], excerpt: str) -> dict[str, Any]:
     return {"passage_status": "unlocated"}
 
 
-def _reader_label(
-    source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str
-) -> str:
+def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str) -> str:
     """Use inspected metadata or visibly identified saved locator/filename."""
     if label == "Saved external document":
         locator = url or _http_url(row.get("resolved_url") or row.get("url"))
