@@ -433,3 +433,6 @@ COORDINATOR — MERGE CHECKPOINT #1161: Blue purpose-aware scoring merged at 541
 
 
 COORDINATOR — CI #1165 exact 8e6d999b616a9ed482fa1a3cc37da2fda64f2f7a Ruff failed (workflow 47138560698); investigate now, collect remaining terminal CI/review findings before consolidated correction. Indigo review requested. Continue independent source-utilization assessment as feasible.
+
+
+COORDINATOR — Indigo #1165 requests concrete preservation of decisive missing hypotheses/current substantive uncertainties and uncited adverse evidence; address review and Ruff together. B #1166 owns relevance-driven original passage selection, coordinate shared seams and preserve distinction between material uncertainty and workflow narration. Prefix PR titles ORANGE: per updated Software Factory.
