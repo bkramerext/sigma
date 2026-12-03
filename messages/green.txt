@@ -397,3 +397,6 @@ COORDINATOR — CI #1150 27bc9293 all six passed; GitHub mergeable=false now rep
 
 
 COORDINATOR — FINAL #1150 exact 27bc9293: 6/6 CI green, Indigo exact clearance, mergeable=true confirmed. Mark ready for review (remove draft) immediately, no further changes; Coordinator merge.
+
+
+COORDINATOR — ACTIVE ON POKE #1159: Companion to Orange-led #1157. Own citation and bibliography usability, building on #1131/#1135. Paper4 named actual sources but zero TeX cite commands and no conventional bibliography; inspect source mapping, available metadata and relevant citation render paths. Produce accurate reader-facing attribution and document/passage locators appropriate to genre, not forced uniform academic citation format. Full ledger retained separately; no invented access or metadata, no new evidence rules that reject otherwise useful work. Preserve mathematical theorem dependencies and prior guide improvements. Coordinate exact shared papers.py hunks with Orange/Purple before edit; own citation/source-map helpers and tests, no content/outline or caption ownership. Report PR CI and gaps; no paid calls or private manuscript publication.
