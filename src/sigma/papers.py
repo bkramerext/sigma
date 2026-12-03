@@ -11360,6 +11360,36 @@ def _remove_diagram_figures(tex: str, expected_count: int) -> str:
     return result
 
 
+def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> bool:
+    """Match the original proofreader input, not the current revised pass."""
+    original, _ = _restore_escaped_math_in_tex(rendered)
+    pass_number = checkpoint.get("pass_number", 1)
+    if type(pass_number) is not int or not 1 <= pass_number <= MAX_PROOFREADER_PASSES:
+        raise ProjectError("Saved proofreading pass is invalid; the draft is preserved.")
+    if pass_number == 1:
+        # Legacy single-pass checkpoints may predate deterministic math restoration.
+        return checkpoint.get("initial_tex") in (rendered, original)
+    history = checkpoint.get("pass_history")
+    saved_hash = checkpoint.get("original_sha256")
+    if (
+        not isinstance(history, list)
+        or len(history) != pass_number - 1
+        or not isinstance(history[0], dict)
+        or not isinstance(saved_hash, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", saved_hash)
+        or history[0].get("original_sha256") != saved_hash
+    ):
+        raise ProjectError("Saved proofreading history is invalid; the draft is preserved.")
+    if hashlib.sha256(original.encode()).hexdigest() != saved_hash:
+        return False
+    revised = checkpoint.get("initial_tex")
+    if not isinstance(revised, str) or _tex_semantic_signature(revised) != _tex_semantic_signature(
+        original
+    ):
+        raise ProjectError("Saved proofreading changed protected content; the draft is preserved.")
+    return True
+
+
 async def _proofread_tex(
     tex: str,
     state: dict[str, Any],
@@ -11643,6 +11673,22 @@ async def _proofread_tex_single_pass(
         save_checkpoint()
         return final_tex, checkpoint
 
+    log = logging.getLogger("sigma.lifecycle")
+    total = len(bounds)
+    await report(
+        "proofreading",
+        None,
+        None,
+        detail=f"Pass {pass_number} of up to {MAX_PROOFREADER_PASSES} · Compiling for diagnostics",
+    )
+    compile_started = monotonic()
+    log.info(
+        "paper.proofread_compile_start project_id=%s pass=%d chunks=%d source_bytes=%d",
+        project_id,
+        pass_number,
+        total,
+        len(initial.encode("utf-8")),
+    )
     compiler_diagnostics: list[str] = []
     try:
         await asyncio.to_thread(
@@ -11658,14 +11704,22 @@ async def _proofread_tex_single_pass(
             compiler_diagnostics.append(
                 "Temporary Tectonic compilation failed without a classifiable diagnostic."
             )
+    finally:
+        log.info(
+            "paper.proofread_compile_exit project_id=%s pass=%d elapsed_s=%.1f",
+            project_id,
+            pass_number,
+            monotonic() - compile_started,
+        )
     checkpoint["diagnostics"] = list(
         dict.fromkeys([*checkpoint.get("diagnostics", []), *compiler_diagnostics])
     )[:100]
     save_checkpoint()
-    total = len(bounds)
     instructions = """You are a mechanical LaTeX proofreader, not a researcher, author, mathematician, or fact checker. Correct only definite TeX syntax, escaping, math delimiter/environment, Unicode rendering, or visual layout defects in the supplied exact chunk. Preserve every word, scientific claim, conclusion, counterexample, limitation, equation meaning, numerical value and unit, citation, label, reference, and source identifier. Never add, remove, reorder, summarize, or reinterpret research content. Diagrams and tables are encouraged when supported by evidence; improve their geometry and readability, never delete them. Return only minimal exact find/replace patches. Each find string must occur exactly once in this chunk. Leave ambiguous notation unchanged. An empty corrections list is correct when no safe repair is justified."""
     for index, (start, end) in enumerate(bounds):
-        if attempts[index] == "complete":
+        # A known rejected response is terminal for this exact chunk too.
+        # Only pending work may be dispatched; uncertain work was fenced above.
+        if attempts[index] != "pending":
             continue
         chunk = initial[start:end]
         await report(
@@ -11686,6 +11740,17 @@ async def _proofread_tex_single_pass(
                 checkpoint["provider_calls_attempted"] += 1
                 state["provider_calls_total"] = int(state.get("provider_calls_total", 0)) + 1
                 save_checkpoint()
+                provider_started = monotonic()
+                log.info(
+                    "paper.proofread_provider_start project_id=%s pass=%d chunk=%d/%d "
+                    "attempt=%d source_bytes=%d",
+                    project_id,
+                    pass_number,
+                    index + 1,
+                    total,
+                    attempt_number,
+                    len(chunk.encode("utf-8")),
+                )
                 try:
                     response, _ = await _provider_structured(
                         proofread_input,
@@ -11729,6 +11794,18 @@ async def _proofread_tex_single_pass(
                 except asyncio.CancelledError:
                     save_checkpoint()
                     raise
+                finally:
+                    log.info(
+                        "paper.proofread_provider_exit project_id=%s pass=%d chunk=%d/%d "
+                        "attempt=%d response_received=%s elapsed_s=%.1f",
+                        project_id,
+                        pass_number,
+                        index + 1,
+                        total,
+                        attempt_number,
+                        response_received,
+                        monotonic() - provider_started,
+                    )
             if response is None:
                 raise ProjectError("The proofreader returned no structured response.")
             proposals = TeXProofreadResult.model_validate(response).corrections
@@ -11782,16 +11859,6 @@ async def _proofread_tex_single_pass(
                     dict.fromkeys([*checkpoint.get("diagnostics", []), message])
                 )[:100]
                 checkpoint["fallback_reason"] = checkpoint.get("fallback_reason") or message
-            await report(
-                "proofreading",
-                index + 1,
-                total,
-                "milestone",
-                detail=(
-                    f"Pass {pass_number} of up to {MAX_PROOFREADER_PASSES} · "
-                    "Applying mechanical corrections"
-                ),
-            )
         except (ProjectError, ValidationError, ValueError, TypeError, OSError) as exc:
             attempts[index] = "rejected"
             corrected[index] = None
@@ -11814,7 +11881,19 @@ async def _proofread_tex_single_pass(
             checkpoint["fallback_reason"] = "AI proofreading stopped safely: " + str(exc)[:300]
             save_checkpoint()
             break
+        # Persist the classified response before the progress callback can pause
+        # or cancel generation. Callback failures are not provider failures.
         save_checkpoint()
+        await report(
+            "proofreading",
+            index + 1,
+            total,
+            "milestone",
+            detail=(
+                f"Pass {pass_number} of up to {MAX_PROOFREADER_PASSES} · "
+                "Applying mechanical corrections"
+            ),
+        )
     final_tex = compose()
     checkpoint["status"] = "fallback" if checkpoint.get("fallback_reason") else "complete"
     checkpoint["final_sha256"] = hashlib.sha256(final_tex.encode()).hexdigest()
@@ -13273,8 +13352,8 @@ async def _generate_impl(
             else:
                 saved_proofreading = work.get("proofreading")
                 if isinstance(saved_proofreading, dict):
-                    if saved_proofreading.get("initial_tex") == tex:
-                        # Continue resumes the exact source frozen before proofreading.
+                    if _proofreading_matches_render(saved_proofreading, tex):
+                        # Resume the active revised pass of this exact original rendering.
                         tex = saved_proofreading["initial_tex"]
                     else:
                         # A user changed an authoring preference or TeX render option.

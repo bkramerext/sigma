@@ -950,6 +950,204 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         assert calls == 3
 
 
+def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
+    """Real generation resume uses the original render identity, not the active pass."""
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "revised-proofreading.sigma"
+        view = initialize_project(
+            path, "Proofreading resume", "Keep the authored conclusion.", research_mode="mathematical"
+        )
+        credential = {"identity": "fixture:proofread", "mode": "api_key", "token": "fixture"}
+        config = {
+            "available": True,
+            "binding": credential["identity"],
+            "model": "fixture-model",
+            "reasoning_effort": "high",
+        }
+        raw_tex = (
+            r"\documentclass{article}" "\n" r"\begin{document}" "\n"
+            r"$\\alpha=3$" "\n" r"\end{document}" "\n"
+        )
+        author_calls = 0
+        received_chunks: list[str] = []
+        events: list[papers.PaperProgressEvent] = []
+
+        async def author(package, *_args):
+            nonlocal author_calls
+            author_calls += 1
+            source = next(item["id"] for item in package["sources"] if item["kind"] == "project")
+            return draft(source), config["model"]
+
+        async def provider(payload, *_args, **_kwargs):
+            chunk = payload["exact_tex_chunk"]
+            received_chunks.append(chunk)
+            corrections = (
+                [
+                    papers.TeXCorrection(
+                        category="math_notation",
+                        find=r"\\alpha",
+                        replace=r"\alpha",
+                        rationale="Repair a double escape.",
+                    )
+                ]
+                if r"\\alpha" in chunk
+                else []
+            )
+            return papers.TeXProofreadResult(corrections=corrections), config["model"]
+
+        async def run(*, interrupt: bool = False):
+            async def collect(event: papers.PaperProgressEvent) -> None:
+                events.append(event)
+                if (
+                    interrupt
+                    and event["stage"] == "proofreading"
+                    and (event["detail"] or "").startswith("Pass 2 of up to 3 · Checking")
+                ):
+                    raise asyncio.CancelledError()
+
+            return await asyncio.wait_for(
+                papers.generate(
+                    str(path), credential["identity"], view.project.id, progress=collect
+                ),
+                timeout=30,
+            )
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
+            patch.object(
+                papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+            ),
+            patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "_tex", return_value=raw_tex),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            patch.object(
+                papers.paper_writing_sources,
+                "select",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
+            ),
+            patch(
+                "sigma.paper_scores.score_paper",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
+            ),
+            mock_pdf_inspection(),
+        ):
+            try:
+                asyncio.run(run(interrupt=True))
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("The second-pass interruption must reach generation")
+            saved = papers._load_work(str(path))
+            assert saved is not None
+            checkpoint = saved["proofreading"]
+            assert checkpoint["pass_number"] == 2
+            assert checkpoint["attempts"] == ["pending"]
+            assert checkpoint["initial_tex"] != raw_tex
+            assert checkpoint["provider_calls_attempted"] == 1
+            assert papers._proofreading_matches_render(checkpoint, raw_tex)
+            assert not papers._proofreading_matches_render(checkpoint, raw_tex.replace("=3", "=4"))
+            assert received_chunks == [raw_tex]
+            resumed = asyncio.run(run())
+            result = papers.get_paper(str(path), resumed["paper_id"])
+            assert author_calls == 1
+            assert received_chunks == [raw_tex, checkpoint["initial_tex"]]
+            assert result["generation"]["proofreading"]["provider_calls_attempted"] == 2
+            assert result["generation"]["proofreading"]["prior_render_provider_calls"] == 0
+            assert r"$\alpha=3$" in result["tex_source"]
+            assert papers._load_work(str(path)) is None
+
+            # The next independent version must acquire/release the same project
+            # gate normally and must not inherit the previous version's cursor.
+            next_version = asyncio.run(run())
+            assert next_version["paper_id"] != resumed["paper_id"]
+            assert author_calls == 2
+            assert received_chunks == [raw_tex, checkpoint["initial_tex"]] * 2
+            assert papers._load_work(str(path)) is None
+            assert any(
+                "Compiling for diagnostics" in (event["detail"] or "")
+                for event in events
+            )
+
+
+def test_proofreading_resume_does_not_replay_rejected_chunk() -> None:
+    """A pause after a known rejected response must not dispatch it a second time."""
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "rejected-proofreading.sigma"
+        view = initialize_project(
+            path, "Rejected patch", "Protect the authored conclusion.", research_mode="mathematical"
+        )
+        state = papers._new_work(
+            "a" * 64, view.project.id, "b" * 64, "fixture", "high", kind="one_shot"
+        )
+        tex = (
+            r"\documentclass{article}" "\n" r"\begin{document}" "\n\n"
+            + "The result is 3. "
+            + "A " * 5_500
+            + "\n\n"
+            + "B " * 5_500
+            + "\n\n" r"\end{document}" "\n"
+        )
+        assert len(papers._tex_chunks(tex)) == 2
+        calls: list[int] = []
+
+        async def provider(payload, *_args, **_kwargs):
+            number = payload["chunk_number"]
+            calls.append(number)
+            corrections = (
+                [
+                    papers.TeXCorrection(
+                        category="spacing",
+                        find="result is 3",
+                        replace="result is 4",
+                        rationale="Unsafe scientific mutation.",
+                    )
+                ]
+                if number == 1
+                else []
+            )
+            return papers.TeXProofreadResult(corrections=corrections), "fixture"
+
+        async def run(*, interrupt: bool = False):
+            async def report(stage, current, total, state="active", *, detail=None):
+                if interrupt and state == "milestone" and current == 1:
+                    raise asyncio.CancelledError()
+
+            with (
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(papers, "_provider_structured", new=provider),
+            ):
+                return await asyncio.wait_for(
+                    papers._proofread_tex(
+                        tex,
+                        state,
+                        binding={"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                        config={"model": "fixture", "reasoning_effort": "high"},
+                        project_id=view.project.id,
+                        project_path_value=str(path),
+                        report=report,
+                    ),
+                    timeout=30,
+                )
+
+        try:
+            asyncio.run(run(interrupt=True))
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Expected safe-boundary interruption")
+        saved = papers._load_work(str(path))
+        assert saved is not None
+        assert saved["proofreading"]["attempts"] == ["rejected", "pending"]
+        assert calls == [1]
+        state = saved
+        resumed, provenance = asyncio.run(run())
+        assert calls == [1, 2]
+        assert provenance["provider_calls_attempted"] == 2
+        assert provenance["status"] == "fallback"
+        assert resumed == tex
+
+
 def test_tex_diagnostics_allow_geometry_fixes_but_protect_visual_data() -> None:
     normal = r"\documentclass{article}\begin{document}Result $x=3$.\end{document}"
     assert papers._tex_static_diagnostics(normal) == []
