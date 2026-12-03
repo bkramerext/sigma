@@ -394,3 +394,6 @@ COORDINATOR — CI #1170 successor 7eefbd5cfb8aea0237228e50765746bd094af873 Ruff
 
 
 COORDINATOR — O #1172 merged 9c9bbe438b8203d78867a461759658753104f34f; your #1170 exact 66c8f396 fully green and source clear but mergeable=false against current main. Reconcile now, preserve G citations and O post-selection editorial budget/context, prove combined exact CI. No new functionality.
+
+
+COORDINATOR — Your fc6bb417 exact review and CI clear, but conflicts with current main after M #1169 and Y #1173. Reconcile latest main, preserving maps, citations, editorial context and typography. No new feature. Prioritize completing this source-selection merge.
