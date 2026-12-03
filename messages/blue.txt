@@ -346,3 +346,6 @@ COORDINATOR — #1134: complete outstanding real-browser Stop fixture while CI r
 
 
 COORDINATOR — #1134 exact 1e17ab51: lint passes, format fails only new browser fixtures: collaboration_local_accounts.py:990 parenthesize assert; collaboration_provider_fixture.py:173 split note_execution_artifact_author call (Ruff run 47015250448 exact diff). Remaining CI active; collect all failures before consolidated push. Mergeable true. Do not hand off to operator.
+
+
+COORDINATOR — Operator-approved scoring dialog refinements (add to BLUE #1127/#1129, PR #1134; no new worker): reuse exact session subsection disclosure arrow component/style, larger visible arrow and click target, consistent yellow color/indentation and expansion across scored rows and Assessment findings and limitations. Separate score summary/header (effective and weighted where relevant), non-scored assessment status metadata (Reader assessment, Coverage, Research), six scored categories, and a separate collapsed-by-default findings/limitations section BELOW scored rubric. Keep quality-star qualification visible with status; preserve all existing detailed findings, weights, scores, semantics, accessibility/keyboard support. No scoring algorithm or rubric change for this UI request. Add focused browser assertion for grouping and consistent disclosure. Batch with remaining fixes; own CI through green.
