@@ -348,3 +348,12 @@ COORDINATOR — #1156 exact 17e1c376 source clear, 6/6 CI green, but Indigo iden
 
 
 COORDINATOR — ACTIVE ON POKE #1160: Companion to Orange-led #1157; #1156 merged. Own mechanical figure/table caption numbering, cross-reference consistency and rendered publication quality. Paper4 author-written Table 1/2 prefixes conflict with automatic numbering; diagnose and fix exact cases without corrupting attributed external references, equations, theorem numbers or authored scientific meaning. Preserve prior math typesetting and real pinned Tectonic regression. Coordinate exact papers.py render hunks with Orange/Green; no changes to narrative, outline or source map. Keep scope meaningful, no new defensive gates or arbitrary restrictions; focused native and real compiler regressions. No paid calls, private manuscript publication or deployment.
+
+
+COORDINATOR — Operator reports idle. #1163 Indigo exact-head review requires preserve quoted/attributed and inline-code text from local table renumbering, add negative controls; Ruff failed. Collect terminal CI findings and correct in one push, keeping positive unquoted local case.
+
+
+COORDINATOR — CI #1163 successor c99aac83f4b7fef99b1570dee73a6648c1fa3edb Ruff failed again (47138640440); identify exact remaining issue, collect other CI/re-review findings and push one correction.
+
+
+COORDINATOR — CI #1163 exact 6a56788e367edbdd5183d5f06f88291697a567ff terminal 5/6, Browser workflow 47138908556 failed. Inspect actual failed job artifact; fix demonstrated cause or same-head rerun only if supported transient. Source review clear, Ruff and native passed. Own CI through green.

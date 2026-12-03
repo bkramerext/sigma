@@ -409,11 +409,15 @@ def _context(record: dict[str, Any], pdf: bytes) -> dict[str, Any]:
     }
 
 
-INSTRUCTIONS = """Score a scientific paper as a provisional, critical research AND editorial reviewer.
+INSTRUCTIONS = """Score a publication as a provisional, critical research AND editorial reviewer.
 Evaluate the compiled PDF page text and geometry observations, not TeX source alone.
-Do not reward polished unsupported science. Examine derivations and claimed results, alternative
-explanations, counterexamples, citations, research limitations and reproducibility. Judge actual
-support; do not infer scientific validity from author confidence or agreement of AI agents.
+Judge intellectual rigor and reader usefulness against the commissioned purpose. For standalone
+documents without a frozen commission, use the evident purpose and audience, and acknowledge
+uncertainty about unstated requirements. Do not reward polished unsupported claims.
+Examine the actual reasoning, assumptions, alternative interpretations or explanations, citations,
+limits and relevant checks; evaluate derivations, counterexamples, experiments and reproducibility
+where appropriate to the subject and purpose, not as universal requirements. Do not infer validity
+from author confidence or agreement of AI agents.
 Evidence inventories and citations are pointers, not proof their underlying content was verified.
 Give conservative credit when PDF excerpts are truncated or external material is unavailable,
 and explicitly mention such limitations. Never claim a human cold read happened; reserve
@@ -422,6 +426,11 @@ Score each of the six categories independently on the same integer 1–100 scale
 weighted points). These category weights apply only when SIGMA computes the overall score:
 tex_correctness 0.10; readability 0.20; sustained_answer 0.15;
 research_rigor 0.30; evidence 0.15; visuals 0.10. Weights sum to 1.00.
+Judge sustained_answer by whether the work fulfills its purpose coherently; research_rigor by
+the quality of its actual reasoning and appropriate domain methods; evidence by support for its
+material claims; visuals by their reader value and accuracy when useful. Neither the presence
+of a conventional journal section nor the absence of an unnecessary experiment or illustration
+is a substitute for evaluating the work itself.
 Do not pre-apply weights to category earned scores. Return integer 1–100 scores,
 concrete explanations identifying weaknesses and strengths, and no invented observations.
 Scores reflect what is substantiated, not the ambition of the topic."""
