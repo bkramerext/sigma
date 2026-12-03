@@ -5102,21 +5102,22 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
             # The reservation receives its PDF artifact before Score begins.
             # It is not yet a finished pipeline: preserve the live Score step
             # rather than jumping straight to a falsely completed "Scored".
-            scoring_live = (
-                live_progress is not None
-                and (
-                    live_progress.get("status") == "queued"
-                    or (
-                        live_progress.get("status") == "running"
-                        and live_progress.get("stage")
-                        in {"pdf_check", "scoring", "score_failed", "finishing"}
-                    )
+            scoring_live = live_progress is not None and (
+                live_progress.get("status") == "queued"
+                or (
+                    live_progress.get("status") == "running"
+                    and live_progress.get("stage")
+                    in {"pdf_check", "scoring", "score_failed", "finishing"}
                 )
             )
             projected_status = (
                 "queued"
-                if scoring_live and live_progress is not None and live_progress.get("status") == "queued"
-                else "active" if scoring_live else "complete"
+                if scoring_live
+                and live_progress is not None
+                and live_progress.get("status") == "queued"
+                else "active"
+                if scoring_live
+                else "complete"
             )
             finished_progress = (
                 {**live_progress, "status": projected_status, "paper_id": published_id}
@@ -5152,7 +5153,10 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                     "preflight_needed": False,
                     "paper_id": published_id,
                     "can_control": scoring_live
-                    and (viewer is None or viewer == (row.get("runner_email") or row["creator_email"])),
+                    and (
+                        viewer is None
+                        or viewer == (row.get("runner_email") or row["creator_email"])
+                    ),
                     "stop_pending": scoring_live and stopping,
                     "can_resume": False,
                     # Do not delete the published PDF out from under its live
@@ -5486,7 +5490,9 @@ def finish_progress(
     elif status == "cancelled":
         published_id = state.get("paper_id") or (work or {}).get("published_paper_id")
         if isinstance(published_id, str) and state.get("stage") in {
-            "scoring", "score_failed", "finishing",
+            "scoring",
+            "score_failed",
+            "finishing",
         }:
             frozen["paper_id"] = published_id
             frozen["detail"] = (
@@ -5504,7 +5510,7 @@ def finish_progress(
                 "available; Resume uses a labeled gap for any interrupted section."
             )
     if work is not None:
-        work["progress"] = frozen
+        work["progress"] = {key: value for key, value in frozen.items() if key != "paper_id"}
         _save_work(path, work)
     else:
         _write_progress_status(path, frozen)
@@ -11521,7 +11527,9 @@ async def _generate_impl(
         if incoming_checkpoint is not None:
             previous_progress = incoming_checkpoint.get("progress")
             if isinstance(previous_progress, dict) and previous_progress.get("stage") in {
-                "scoring", "score_failed", "finishing",
+                "scoring",
+                "score_failed",
+                "finishing",
             }:
                 uncertain_score_id = incoming_checkpoint.get("published_paper_id")
         resume_floor = "scoring" if legacy_scoring_id else None
@@ -11737,11 +11745,16 @@ async def _generate_impl(
                     elapsed,
                 )
                 last_logged_stage = milestone
-            if stage in {"scoring", "score_failed", "finishing", "complete"} and published_progress_id:
+            if (
+                stage in {"scoring", "score_failed", "finishing", "complete"}
+                and published_progress_id
+            ):
                 saved_progress["paper_id"] = published_progress_id
             _active_progress[project_key] = saved_progress
             if work:
-                work["progress"] = saved_progress
+                work["progress"] = {
+                    key: value for key, value in saved_progress.items() if key != "paper_id"
+                }
                 if sidecar_only:
                     try:
                         _write_progress_status(path, saved_progress)
@@ -13036,10 +13049,13 @@ async def _generate_impl(
                 pass_diagnostics: list[str] = []
                 prior_warnings = (
                     f"; {len(layout_warnings)} layout warnings from prior pass"
-                    if pass_number > 1 else ""
+                    if pass_number > 1
+                    else ""
                 )
                 await report(
-                    "compile", pass_number, 3,
+                    "compile",
+                    pass_number,
+                    3,
                     detail=f"Compiling TeX · Pass {pass_number} of 3{prior_warnings}",
                 )
                 _abort_stopping_generation()
@@ -13274,7 +13290,10 @@ async def _generate_impl(
                 )
                 if ready:
                     await report(
-                        "pdf_check", pass_number, 3, "milestone",
+                        "pdf_check",
+                        pass_number,
+                        3,
+                        "milestone",
                         detail=(
                             f"Pass {pass_number} of 3 checked · "
                             f"{len(layout_warnings)} layout warnings remaining"

@@ -1192,7 +1192,11 @@ def test_scoring_cancel_retry_and_bounded_waits() -> None:
                 patch(
                     "sigma.proposals.configuration",
                     new=AsyncMock(
-                        return_value={"available": True, "model": "test", "reasoning_effort": "medium"}
+                        return_value={
+                            "available": True,
+                            "model": "test",
+                            "reasoning_effort": "medium",
+                        }
                     ),
                 ),
                 patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
@@ -1217,9 +1221,7 @@ def test_scoring_cancel_retry_and_bounded_waits() -> None:
                 assert calls == 0
                 assert paper_scores._read_attempt(path, paper_id) is None
 
-                automatic = asyncio.create_task(
-                    paper_scores.score_paper(*args, origin="automatic")
-                )
+                automatic = asyncio.create_task(paper_scores.score_paper(*args, origin="automatic"))
                 await asyncio.wait_for(entered.wait(), timeout=2)
                 automatic.cancel()
                 await asyncio.gather(automatic, return_exceptions=True)

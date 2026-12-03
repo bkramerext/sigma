@@ -649,9 +649,7 @@ def _read_attempt(path: str, paper_id: str) -> dict[str, Any] | None:
     """Read only a tiny attempt fence, not provider content or credentials."""
     file = _attempt_file(path, paper_id)
     try:
-        descriptor = os.open(
-            file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
-        )
+        descriptor = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -798,7 +796,11 @@ async def score_paper(
     sha = record["pdf_sha256"]
     initial_attempt = _read_attempt(path, paper_id)
     key: _ScoreKey = (
-        str(project_path(path).resolve()), expected_project_id, paper_id, sha, RUBRIC_VERSION
+        str(project_path(path).resolve()),
+        expected_project_id,
+        paper_id,
+        sha,
+        RUBRIC_VERSION,
     )
     log = logging.getLogger("sigma.lifecycle")
     async with _lock:
@@ -818,10 +820,7 @@ async def score_paper(
             async def evaluate() -> dict[str, Any]:
                 async with _exclusive_scoring_lease(path, paper_id) as contended:
                     latest = papers.get_paper(path, paper_id, include_tex=False)
-                    if (
-                        latest["pdf_sha256"] != sha
-                        or latest["project_id"] != expected_project_id
-                    ):
+                    if latest["pdf_sha256"] != sha or latest["project_id"] != expected_project_id:
                         raise ProjectError("Paper identity changed while scoring")
                     saved = latest.get("score")
                     if saved is not None and not force:
@@ -883,7 +882,10 @@ async def score_paper(
                     )
                     log.info(
                         "paper.score_prepared paper_id=%s pdf_bytes=%d input_bytes=%d elapsed_ms=%.1f",
-                        paper_id, len(pdf), input_bytes, (monotonic() - started) * 1000,
+                        paper_id,
+                        len(pdf),
+                        input_bytes,
+                        (monotonic() - started) * 1000,
                     )
                     # Record the uncertainty boundary durably BEFORE provider
                     # admission. A process crash or cancellation cannot cause
@@ -899,7 +901,9 @@ async def score_paper(
                     }
                     _write_attempt(path, paper_id, attempt)
                     owner.phase = "Waiting for scoring response"
-                    log.info("paper.score_evaluation_started paper_id=%s origin=%s", paper_id, origin)
+                    log.info(
+                        "paper.score_evaluation_started paper_id=%s origin=%s", paper_id, origin
+                    )
 
                     async def receiving() -> None:
                         owner.phase = "Receiving scoring response"
@@ -925,21 +929,30 @@ async def score_paper(
                     owner.phase = "Saving score"
                     judgment = ProjectPaperJudgment.model_validate(result)
                     persisted = await _persist_score(
-                        path, paper_id, _make_project_score(judgment, sha, payload, instructions),
+                        path,
+                        paper_id,
+                        _make_project_score(judgment, sha, payload, instructions),
                         expected_project_id,
                     )
                     # The score itself is authoritative. Failure to update the
                     # advisory receipt cannot invalidate an already saved score.
                     try:
                         _write_attempt(
-                            path, paper_id,
-                            {**attempt, "status": "persisted", "score_sha256": _score_digest(persisted)},
+                            path,
+                            paper_id,
+                            {
+                                **attempt,
+                                "status": "persisted",
+                                "score_sha256": _score_digest(persisted),
+                            },
                         )
                     except (OSError, ProjectError):
                         log.warning("paper.score_receipt_update_failed paper_id=%s", paper_id)
                     log.info(
                         "paper.score_persisted paper_id=%s origin=%s total=%d",
-                        paper_id, origin, persisted["total"],
+                        paper_id,
+                        origin,
+                        persisted["total"],
                     )
                     return persisted
 

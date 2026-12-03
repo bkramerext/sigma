@@ -935,6 +935,56 @@ def exercise(ui: str, workspaces: Path) -> None:
             data={"path": path, "run_id": active_run["run_id"]},
         )
         assert released_active.status == 200, released_active.text()
+        # A published reservation must remain controllable while the score
+        # is active, including after browser reload and across identities.
+        scoring = owner_context.request.post(
+            ui + "/api/__fixture/collaboration-scoring-start",
+            headers={"Origin": ui},
+            data={"path": path},
+        )
+        assert scoring.status == 200, scoring.text()
+        scoring_run = get_json(scoring)
+        owner.reload()
+        disclosure = owner.get_by_role("button", name="Papers", exact=True)
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
+        stop = owner.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
+        expect(stop).to_be_visible(timeout=20000)
+        expect(
+            owner.locator(".paper-activity-line").filter(has_text="Waiting for scoring response")
+        ).to_be_visible(timeout=20000)
+        member.reload()
+        member_disclosure = member.get_by_role("button", name="Papers", exact=True)
+        if member_disclosure.get_attribute("aria-expanded") == "false":
+            member_disclosure.click()
+        expect(
+            member.get_by_text("Scoring", exact=True).first
+        ).to_be_visible(timeout=20000)
+        expect(
+            member.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
+        ).to_have_count(0)
+        stop.click()
+        owner.wait_for_function(
+            """async ({path, id}) => {
+                const response = await fetch('/api/projects/papers?' +
+                    new URLSearchParams({path}), {cache:'no-store'});
+                if (!response.ok) return false;
+                const data = await response.json();
+                const row = data.runs.find(run => run.run_id === id);
+                return row && !row.can_control && row.status === 'complete' &&
+                    row.progress.detail?.includes('scoring did not finish');
+            }""",
+            arg={"path": path, "id": scoring_run["run_id"]},
+            timeout=20000,
+        )
+        owner.reload()
+        expect(stop).to_have_count(0)
+        response = owner_context.request.get(
+            ui + f"/api/projects/papers/{scoring_run['paper_id']}/pdf",
+            params={"path": path},
+        )
+        assert response.status == 200, response.text()
+        assert response.body() == (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
         for home in homes:
             home.close()
 
