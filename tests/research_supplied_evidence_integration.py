@@ -277,14 +277,14 @@ async def check_previously_blocked_192k_source_resumes() -> None:
 def check_increased_complete_source_limit() -> None:
     """Allow complete literature up to the new ceiling and reject oversized inputs."""
     limit = research_sessions.MAX_SUPPLIED_EVIDENCE_CHARACTERS
-    assert limit == 400_000
+    assert limit == 2_000_000
     source = {"excerpt": "X" * limit}
     assert research_sessions._bounded_supplied_evidence([source]) == [source]
     try:
         research_sessions._bounded_supplied_evidence([{"excerpt": "X" * (limit + 1)}])
     except ValueError as exc:
-        assert "400,001" in str(exc)
-        assert "400,000" in str(exc)
+        assert "2,000,001" in str(exc)
+        assert "2,000,000" in str(exc)
     else:
         raise AssertionError("Oversized input was silently truncated or accepted")
 
@@ -344,7 +344,7 @@ async def check_edited_source_selection_resume(*, remove: bool) -> None:
             assert paused["supplied_evidence_compilation"]["status"] == "blocked"
             assert "Source Material contains" in paused["message"]
             assert "extracted characters" in paused["message"]
-            assert "at most 400,000" in paused["message"]
+            assert "at most 2,000,000" in paused["message"]
             assert paused["calls_used"] == 0
             compiler.assert_not_awaited()
             assert compile_call.call_count == 2
@@ -400,7 +400,7 @@ async def check_edited_source_selection_resume(*, remove: bool) -> None:
         assert resumed["supplied_evidence_compilation"]["total"] == 1
         assert len(resumed["uploaded_project_evidence"]) == 1
         assert resumed["uploaded_project_evidence"][0]["id"] == f"uploaded-pdf:{attachment['id']}"
-        assert "400,001" not in resumed["uploaded_project_evidence"][0]["excerpt"]
+        assert oversized_text != resumed["uploaded_project_evidence"][0]["excerpt"]
         assert resumed["calls_used"] == 0
         if remove:
             assert float(resumed["stopped_duration_seconds"]) > 80 * 60
