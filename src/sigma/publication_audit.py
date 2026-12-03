@@ -166,9 +166,22 @@ def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
             if isinstance(value, str):
                 slots.append((obj, key))
             elif isinstance(value, list):
-                slots.extend((value, index) for index, item in enumerate(value) if isinstance(item, str))
+                slots.extend(
+                    (value, index) for index, item in enumerate(value) if isinstance(item, str)
+                )
 
-    add(paper, ("title", "abstract", "problem_framing", "methods", "limitations", "open_obligations", "conclusions"))
+    add(
+        paper,
+        (
+            "title",
+            "abstract",
+            "problem_framing",
+            "methods",
+            "limitations",
+            "open_obligations",
+            "conclusions",
+        ),
+    )
     guide = paper.get("reader_guide")
     if isinstance(guide, dict):
         add(guide, ("question", "answer", "route", "boundary"))
@@ -182,7 +195,11 @@ def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
             add(example, ("title", "text"))
     for diagram in paper.get("diagrams", []):
         add(diagram, ("caption", "placement_after_section"))
-        for item in [*diagram.get("nodes", []), *diagram.get("edges", []), *diagram.get("boundaries", [])]:
+        for item in [
+            *diagram.get("nodes", []),
+            *diagram.get("edges", []),
+            *diagram.get("boundaries", []),
+        ]:
             add(item, ("label",))
     # Claim notes are reader-facing when explicitly included. The archived
     # claim statement, reasoning and evidence records remain unchanged.
@@ -220,7 +237,9 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
             key = (match[1], match[2])
             ordinal += 1
             if key in mapping:
-                return projected, ["Ambiguous duplicate local result label; check numbering and references."]
+                return projected, [
+                    "Ambiguous duplicate local result label; check numbering and references."
+                ]
             mapping[key] = f"{index}.{ordinal}"
     changes = {key: number for key, number in mapping.items() if key[1] != number}
     if not changes:
@@ -295,7 +314,14 @@ def editorial_warnings(paper: Mapping[str, Any]) -> list[str]:
         elif isinstance(value, list):
             regions.extend((name, item) for item in value if isinstance(item, str))
 
-    for field in ("abstract", "problem_framing", "methods", "limitations", "open_obligations", "conclusions"):
+    for field in (
+        "abstract",
+        "problem_framing",
+        "methods",
+        "limitations",
+        "open_obligations",
+        "conclusions",
+    ):
         add_region(field, paper.get(field))
     guide = paper.get("reader_guide")
     if isinstance(guide, dict):

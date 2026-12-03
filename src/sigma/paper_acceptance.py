@@ -102,6 +102,14 @@ from an author's intent mapping. Mark a materially unanswered or unsupported que
 Independently evaluate reasoning and evidence fidelity, indispensable reasoning, exact assumptions,
 quantifiers, units and scope, uncertainty near the affected findings, domain/audience fit,
 proportionality, organization and continuity, voice and prose, and rendered presentation.
+Specifically assess whether qualifications recur without new substance across the abstract,
+reader guide, introduction, findings, tables, limitations and conclusion; allow necessary
+summary restatements, but identify redundant defenses and internal research-accounting jargon
+that obscures the answer. Inspect local theorem/lemma/proposition numbering and cross-references;
+distinguish attributable external labels from manuscript-local labels. A standard identity or
+complete displayed derivation is not a conjecture merely because independent review is absent;
+an incomplete argument is not proved. Assess actual assumptions, proof steps, and review status
+separately; locate concrete failures with page anchors and do not infer truth or novelty from labels.
 Evaluate publication quality separately from research completeness; a useful conditional or
 partial answer can be high quality, and a polished unsupported result cannot. Do not penalize
 necessary rigorous proof or legitimate technical depth. Do not require a universal journal format,
