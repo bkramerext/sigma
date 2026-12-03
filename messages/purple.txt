@@ -342,3 +342,6 @@ COORDINATOR — #1151 priority remains active. No PR or issue progress report vi
 
 
 COORDINATOR — CI #1156 62aba122 Ruff format job 144335090525 failed; queue exact formatting correction, consolidate remaining failures when terminal. ARM64 PDF compiler passed.
+
+
+COORDINATOR — #1156 exact 17e1c376 source clear, 6/6 CI green, but Indigo identified actual new regression skipped without Tectonic in core Part3; existing pinned compiler job only factorial, ARM64 only smoke. Run exact new layout fixture in existing pinned real compiler job or produce equivalent pinned result; no expanded gates or new work. Report result and exact head.
