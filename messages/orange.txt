@@ -463,3 +463,6 @@ COORDINATOR — MERGE CHECKPOINT: P #1174 merged at 3119c081659005288970dbb16da4
 
 
 COORDINATOR — ACTIVE ON POKE: Operator wants you prospecting for further high-leverage substantive publication improvements now, while #1175 CI runs and usage credits recover. Inspect existing manuscripts/pipeline, identify concrete next defects, prioritize and pursue independent fixes; do not wait for B merge or new paper. Avoid overlapping edits or merges until B #1170 lands. No paid calls.
+
+
+COORDINATOR — MERGE CHECKPOINT: B #1170 merged at 364f75a34c914186e00971b26b92eb7a39c1faf6. Your #1175 bc1888764 exact source-clear and 6/6 green, now mergeable=false. Reconcile current main preserving B original-passage selection, P floats, M maps and G citations; prioritize final integration, fresh CI and delta review. Operator also wants continued prospecting: highest priority plan/final manuscript divergence from your #1157 audit; investigate and propose scoped remedy that preserves author-supported caveats and actual conclusion evidence, no automatic rewriting or mandatory extra calls/gates. G will handle narrow worked-example attribution separately. Do not wait for new paper.
