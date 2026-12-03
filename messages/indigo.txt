@@ -345,3 +345,9 @@ COORDINATOR — O #1175 merged. No outstanding review on that PR; C owns #1178. 
 
 
 COORDINATOR — ACTIVE ON POKE: independently assess O #1157 closing-author handoff proposal (latest comment). Focus on semantic/evidence fidelity, complete material context under bounds, status changes, deterministic fallback, checkpoint/resume, mathematical proof dependencies, latency and unchanged call count. Recommend smallest viable approach and concrete counterexamples; no code edits, no paid calls. Coordinate O directly.
+
+
+COORDINATOR — ACTIVE ON POKE: independently review O #1181 exact 71de7059bbe79716757248a6e0b1dd963c924ee2, now 6/6 workflows green after same-head browser rerun. Check canonical duplicate-proposition alias repair for worked-example links, exact claim scope, unresolved/untrusted references, math and historical behavior, regression adequacy, and compatibility with G #1180 merged ea1e4a3c. Report explicit exact-head clearance or findings on PR. No implementation.
+
+
+COORDINATOR — ACTIVE ON POKE: #1181 still lacks your recorded review and now needs main reconciliation. Review existing exact delta while O integrates, then bounded successor review if changed. Also inspect #1183's proposed preservation approach independently for aggregate bounds/resume pitfalls, report concrete constraints to O; no competing code. Prioritize #1181.

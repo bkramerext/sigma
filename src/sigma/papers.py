@@ -10555,6 +10555,8 @@ Return the complete plan JSON matching the schema."""
     )
     indexed_refs = {ref for note in notes for ref in note.evidence_refs}
     supplied_records = paper_passages.supplied_records(package) if fast_path else []
+    optional_records = paper_passages.optional_records(package) if fast_path else []
+    document_records = supplied_records + optional_records
     if fast_path:
         preview, excluded_from_planner = _fast_planner_preview(notes)
         plan_input = _long_plan_input(project_data, preview, len(source_ids), len(batches))
@@ -10570,16 +10572,17 @@ Return the complete plan JSON matching the schema."""
         plan_input = _long_plan_input(project_data, index, len(source_ids), len(batches))
     plan_input["paper_writing_methodology"] = writing_methodology
     plan_input["domain_guidance_delivery"] = domain_guidance
-    if supplied_records:
+    if document_records:
         purpose = " ".join(
             str(project_data.get(key, ""))
             for key in ("title", "problem", "desired_outcomes", "paper_requirements")
         )
-        source_passages = paper_passages.PassageIndex(supplied_records, _json).select(
-            {row["source_ref"] for row in supplied_records},
+        source_passages = paper_passages.PassageIndex(document_records, _json).select(
+            {row["source_ref"] for row in document_records},
             purpose,
             max(0, min(24_000, 194_000 - len(_json(plan_input)))),
             require_relevance=True,
+            prefer_supplied=bool(optional_records),
         )
         plan_input["original_source_passages"] = source_passages
         indexed_refs.update(row["source_ref"] for row in source_passages)
@@ -10587,7 +10590,9 @@ Return the complete plan JSON matching the schema."""
             "\n\nOriginal source passages are exact slices of saved retrieved text. "
             "Use their exact source_ref to assign relevant sources to sections; offsets "
             "refer to the stated original field, not an external page number. Respect "
-            "historical-only and prior-read scope. A passage is not independent verification."
+            "historical-only and prior-read scope. Optional external evidence is retrieved "
+            "research material, not user-supplied Source Material. A passage is not independent "
+            "verification."
         )
     if package.get("editorial_guide", {}).get("version") == "1.2" and not state.get("plan"):
         boundary_budget = max(0, min(12_000, 212_000 - len(_json(plan_input))))
@@ -10834,7 +10839,7 @@ or document markup."""
             for row in _research_integrity_records(package)
             if row["source_ref"] not in scoped_refs
         ]
-        + supplied_records
+        + document_records
         if fast_path
         else [],
         _json,
@@ -10977,7 +10982,7 @@ or document markup."""
                 + [claim.statement + " " + claim.reasoning for claim in linked_claims]
             )
             section_input["original_research_excerpts"] = passage_index.select(
-                passage_refs, purpose, headroom
+                passage_refs, purpose, headroom, prefer_supplied=bool(optional_records)
             )
         if package.get("editorial_guide", {}).get("version") == "1.2":
             # Allocate editorial context only after all substantive input has

@@ -118,6 +118,7 @@ def main_part1() -> None:
     test_fast_planner_preview_bounds_input_and_preserves_source_coverage()
     test_long_paper_can_retrieve_sources_outside_planner_preview()
     test_long_paper_retrieves_late_supplied_passage_outside_index()
+    test_long_paper_retrieves_exact_optional_document_passages()
     test_research_type_specific_tex_sections_and_authoring_guidance()
     test_military_style_guidance_reaches_all_authoring_paths()
     test_math_and_physics_methodology_reaches_every_authoring_path()

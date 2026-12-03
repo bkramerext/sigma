@@ -62,6 +62,17 @@ def _public_url(value: Any) -> str:
     return url
 
 
+def saved_optional_ref(row: Mapping[str, Any]) -> str | None:
+    """Identify a retrieved optional document from its exact saved extract."""
+    if not _saved_extract(row) or not _digest(row.get("content_sha256")):
+        return None
+    url = _http_url(row.get("url"))
+    identifier = "external:" + hashlib.sha256(url.encode()).hexdigest()
+    if not url or row.get("id") != identifier:
+        return None
+    return f"{identifier}:v:{row['content_sha256']}:{row['excerpt_sha256']}"
+
+
 def freeze_optional_sources(sources: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> None:
     """Project saved non-scholarly optional extracts with their exact version IDs.
 
@@ -75,18 +86,8 @@ def freeze_optional_sources(sources: list[dict[str, Any]], sessions: list[dict[s
         if not isinstance(origin, str) or not isinstance(rows, list):
             continue
         for row in rows:
-            if (
-                not isinstance(row, dict)
-                or not _saved_extract(row)
-                or not _digest(row.get("content_sha256"))
-            ):
-                continue
-            url = _http_url(row.get("url"))
-            identifier = "external:" + hashlib.sha256(url.encode()).hexdigest()
-            if not url or row.get("id") != identifier:
-                continue
-            ref = f"{identifier}:v:{row['content_sha256']}:{row['excerpt_sha256']}"
-            if ref not in seen:
+            ref = saved_optional_ref(row) if isinstance(row, dict) else None
+            if ref is not None and ref not in seen:
                 sources.append(
                     {
                         "id": ref,
@@ -142,6 +143,8 @@ def resolve(
             or source.get("source_material_scope", {}).get("disposition") == "current_unread"
             or not _saved_extract(row)
         ):
+            continue
+        if source["kind"] == "external_source" and saved_optional_ref(row) != ref:
             continue
         digest = row.get("content_sha256") or row["sha256"]
         raw_url = row.get("resolved_url") or row.get("url")
