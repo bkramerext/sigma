@@ -23348,10 +23348,14 @@ def _bounded_supplied_evidence(
 
 def _large_source_corpus(record: dict[str, Any]) -> bool:
     # Keep historical small-source and legacy request representations intact.
-    return record.get("research_context_version") == 3 and sum(
-        len(str(row.get("excerpt") or ""))
-        for row in record.get("uploaded_project_evidence", [])
-    ) > LARGE_SOURCE_CORPUS_CHARACTERS
+    return (
+        record.get("research_context_version") == 3
+        and sum(
+            len(str(row.get("excerpt") or ""))
+            for row in record.get("uploaded_project_evidence", [])
+        )
+        > LARGE_SOURCE_CORPUS_CHARACTERS
+    )
 
 
 def _supplied_evidence_wire_rows(record: dict[str, Any]) -> list[dict]:
