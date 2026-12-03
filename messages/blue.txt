@@ -376,3 +376,6 @@ COORDINATOR — URGENT #1155 exact 1d0d0baa Ruff lint job 144329091048 failed. D
 
 
 COORDINATOR — CI #1155 8d89315a terminal 4/6: Ruff format job 144332304628 and Browser group 4 job 144332309283 failed. Consolidate exact corrections.
+
+
+COORDINATOR — ACTIVE ON POKE #1158: Companion to Orange-led #1157; #1155 merged. Own scoring/reader assessment only. Remove scientific-paper-only framing where inappropriate, honor exact frozen commissioned intent and investigation type, and evaluate usefulness relative to writing purpose without forcing generic academic structure or rewarding unsupported conclusions. Preserve mathematical proof rigor, prior Editorial Guide improvements, scoring weights and historical comparability unless concrete versioned change justified; no score gaming. Coordinate concise shared purpose guidance with Orange, prefer existing fields and evaluator call, no extra model calls. Own paper_scores.py/paper_acceptance.py and focused evaluator tests; coordinate overlap before touching shared files. Native fixtures for proof vs explanatory, interpretive, decision-oriented (high-level nonoperational), incomplete evidence. Report evidence, gaps, PR and CI; no live paid calls/deployment.
