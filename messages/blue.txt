@@ -409,3 +409,6 @@ COORDINATOR — ACTIVE ON POKE: #1187 batch 3 received, 30/64 audited, 5 closed.
 
 
 COORDINATOR — ACTIVE ON POKE: Batch 4 received, 40/64 audited, 8 closed. Continue from #1006 to completion, reconcile new arrivals and provide final disposition/priority summary. Indigo independently cleared first five closures. Keep same evidence-based criteria.
+
+
+COORDINATOR — ACTIVE ON POKE: ONP Paper5 reported Dec 3 12:00:15 PM, elapsed 18m, gpt-6.1-sol High, score 46/100, Needs review: PDF layout warnings remain after three passes. Begin scoring investigation; request expanded score component screenshot/diagnostics from operator, compare P4/P5 same rubric and input coverage, separate genuine quality deficiencies from scoring/coverage artifacts and layout penalties. Coordinate with O, request actual artifacts if needed. No new paid scoring calls or speculative score inflation.
