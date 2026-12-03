@@ -3154,7 +3154,7 @@ function paperModelThinkingLabel(generation: PaperSummary['generation']): string
 }
 
 type PaperProgress = { status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
-type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
+type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; stop_pending?: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
 
 type PaperRecord = PaperSummary & { eli5?: { version?: number; source_sha256: string; markdown: string }; pdf_sha256?: string; draft: { title: string; abstract: string; abstract_claim_ids: string[]; problem_framing: string[]; problem_framing_claim_ids: string[]; methods: string[]; methods_claim_ids: string[]; claims: { id: string; statement: string; status: string; evidence_refs: string[]; reasoning: string }[]; sections: { heading: string; paragraphs: string[]; claim_ids: string[] }[]; limitations: string[]; open_obligations: string[]; conclusions: string[]; conclusion_claim_ids: string[] }; obligation_reconciliation?: { text: string; source_refs: string[]; status: string }[]; publication_requirement_reconciliation?: { text: string; status: 'missing' | 'needs_review'; note: string }[]; editorial_overlap_warnings?: string[]; snapshot: { sources: { id: string; kind: string }[] } };
 
@@ -3244,6 +3244,16 @@ function paperErrorSummary(message: string): string {
 }
 
 function paperActivityLabel(progress: PaperProgress, now: number): string {
+  if (['compile', 'pdf_check', 'scoring'].includes(progress.stage)) {
+    const start = Date.parse(progress.substep_started_at ?? progress.started_at);
+    const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : null;
+    const duration = elapsed === null ? '' : elapsed < 60 ? ` · ${elapsed}s` : ` · ${Math.floor(elapsed / 60)}m`;
+    const pass = progress.current !== null && progress.total !== null && progress.total > 0
+      ? ` · Pass ${progress.current} of ${progress.total}` : '';
+    const fallback = progress.stage === 'scoring' ? 'Scoring in progress'
+      : progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
+    return (progress.detail || fallback) + duration;
+  }
   if (progress.stage === 'planning') {
     const start = Date.parse(progress.substep_started_at ?? progress.last_progress_at ?? progress.started_at);
     const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : 0;
@@ -3288,7 +3298,7 @@ function PaperActivityLine({ progress }: { progress: PaperProgress }) {
     const clock = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(clock);
   }, [progress.status]);
-  if (progress.status !== 'active' || !['planning', 'writing', 'sections', 'proofreading', 'retry'].includes(progress.stage)) return null;
+  if (progress.status !== 'active' || !['planning', 'writing', 'sections', 'proofreading', 'retry', 'compile', 'pdf_check', 'scoring'].includes(progress.stage)) return null;
   return <span className="paper-activity-line">{paperActivityLabel(progress, now)}</span>;
 }
 
@@ -3944,7 +3954,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       const currentReserved = runs.find(run => run.run_id === selectedRunIdRef.current);
       if (currentReserved?.number) setReservedPaperNumber({ runId: currentReserved.run_id, number: currentReserved.number });
       let currentId = selectedRunIdRef.current;
-      const selectable = runs.filter(run => run.can_control && run.status !== 'complete' && !run.paper_id);
+      const selectable = runs.filter(run => run.can_control && run.status !== 'complete');
       const justPublished = publishedFinished || paperPublishedHandoff.current !== null ||
         Boolean(keepId && (list.papers as PaperSummary[]).some(paper => paper.paper_id === keepId));
       if (shouldAutoSelectUnfinishedPaper(currentId, newPaperRequested, selectable.length, justPublished)) {
@@ -4112,7 +4122,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             setPaperProgress(next);
           if (paperCollapseGeneration.current === 0 && !hasPaperStopIntent(runId) && (next?.status === 'active' || next?.status === 'queued')) setDraftPaperExpanded(true);
         } else if (!runId && !newPaperRequested) {
-          const own = runs.filter(run => run.can_control && run.status !== 'complete' && !run.paper_id);
+          const own = runs.filter(run => run.can_control && run.status !== 'complete');
           if (own.length) { selectPaperRun(own[own.length - 1].run_id); void refresh(undefined, true); }
         }
       } catch { /* Preserve the last known state during transient connectivity loss. */ }
@@ -5210,7 +5220,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const planningRetry = continuationAvailable && resumeDetails !== null &&
     !resumeDetails.outline_complete && !resumeDetails.draft_recovery_available &&
     !planningFallback;
-  const stoppingSelectedPaper = optimisticPaperStop !== null && optimisticPaperStop.runId === selectedRunId;
+  const stoppingSelectedPaper = (optimisticPaperStop !== null && optimisticPaperStop.runId === selectedRunId) ||
+    paperRuns.some(run => run.run_id === selectedRunId && run.stop_pending === true);
   // A pending Resume may still carry the checkpoint's interrupted or
   // cancelled status. The user's new Play intent takes precedence: show Stop
   // in the same position immediately, not the old disabled Play control.
@@ -5607,7 +5618,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             <SavedPaperTitle title={draftDisplayTitle} itemLabel="paper in progress" expanded={draftPaperExpanded} controls="paper-draft-content" onToggle={() => setDraftPaperExpanded(value => !value)} copyName="paper text" copied={false} onCopy={() => {}} copyInTitle={false}
               badge={!stoppingSelectedPaper && (paperRestartPending || paperStepRestartBusy || paperStartOptimistic || paperProgress?.status === 'active' || paperProgress?.status === 'queued') ? <span className={`research-running-indicator paper-title-activity${paperRestartPending || (!paperStartOptimistic && paperProgress?.status === 'queued') ? ' paper-queued-indicator' : ''}`} aria-label={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Paper resuming' : 'Paper starting') : paperProgress?.status === 'queued' ? 'Paper queued' : 'Paper generating'} data-tooltip={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Resuming paper' : 'Starting paper') : formatRunAttribution({ kind: 'paper', number: assignedPaperNumber, creator: activeDraftCreator, model: paperProgress?.model || model, thinking: paperProgress?.reasoning_effort || effort, mode: 'hover' })}/> : undefined}
               actions={<>
-                {!generationRunning && canResumeDraft && <span className="paper-remove-anchor paper-play-tooltip" data-tooltip={paperPlayTooltip}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={continuationAvailable ? (assignedPaperNumber !== null ? `Resume Paper ${assignedPaperNumber}` : 'Resume paper') : 'Generate paper'} disabled={paperPlayDisabled} onClick={event => beginPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button>
+                {!generationRunning && !stoppingSelectedPaper && canResumeDraft && <span className="paper-remove-anchor paper-play-tooltip" data-tooltip={paperPlayTooltip}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={continuationAvailable ? (assignedPaperNumber !== null ? `Resume Paper ${assignedPaperNumber}` : 'Resume paper') : 'Generate paper'} disabled={paperPlayDisabled} onClick={event => beginPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button>
                   {confirmPlayRestartDraft && <div className="paper-remove-actions" style={paperPopupStyle}><div className="research-stop-confirm" role="group" aria-label="Confirm new paper generation attempt">
                     <p>Start a new paper attempt?</p>
                     <div className="session-remove-confirm-actions">
@@ -5616,7 +5627,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                     </div>
                   </div></div>}
                 </span>}
-                {generationRunning && canControlDraft && <button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={assignedPaperNumber !== null ? `Stop Paper ${assignedPaperNumber}` : 'Stop paper generation'} data-tooltip={stoppingSelectedPaper ? 'Stopping paper' : 'Stop paper generation'} disabled={loading || stoppingSelectedPaper} onClick={() => void cancelGeneration()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg></button>}
+                {(generationRunning || stoppingSelectedPaper) && canControlDraft && <button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={assignedPaperNumber !== null ? `Stop Paper ${assignedPaperNumber}` : 'Stop paper generation'} data-tooltip={stoppingSelectedPaper ? 'Stopping paper' : 'Stop paper generation'} disabled={loading || stoppingSelectedPaper} onClick={() => void cancelGeneration()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg></button>}
                 {canStartOver && canResumeDraft && <span className="paper-remove-anchor">
                   <button type="button" className="text-view-link text-view-icon workspace-icon-button paper-draft-restart" aria-label="Start over on paper generation" data-tooltip="Start over on paper generation" disabled={busy || loading || !binding} onClick={event => startOverPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><path d="M3 4h2v12H3zM16 4.25v11.5L7 10z"/></svg></button>
 
@@ -5667,7 +5678,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               ? paperProgress
               : { ...(paperProgress ?? selectedRun?.progress ?? {}),
                   resume_stage: paperProgress?.resume_stage ?? selectedRun?.progress?.resume_stage }}
-            onSelectStep={!guest && (canResumeDraft || canControlDraft)
+            onSelectStep={!guest && !selectedRun?.paper_id && (canResumeDraft || canControlDraft)
               ? (step, anchor) => {
                 if (!paperProgress && !selectedRunId) beginPaperFromControl(anchor);
                 else void proposeUnfinishedPaperStepRestart(
@@ -5707,7 +5718,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   <div className="saved-paper-title-first-line">
                     <h4 className="saved-paper-title">Paper {run.number}</h4>
                     <span className="saved-paper-title-tools">
-              {!hasPaperStopIntent(run.run_id) && (run.status === 'active' || run.status === 'queued') && <span className={`research-running-indicator paper-title-activity${run.status === 'queued' ? ' paper-queued-indicator' : ''}`}
+              {!run.stop_pending && !hasPaperStopIntent(run.run_id) && (run.status === 'active' || run.status === 'queued') && <span className={`research-running-indicator paper-title-activity${run.status === 'queued' ? ' paper-queued-indicator' : ''}`}
                 aria-label={run.status === 'queued' ? 'Paper queued' : 'Paper generating'}
                 data-tooltip={formatRunAttribution({ kind: 'paper', number: run.number, creator: run.creator_email, model: run.progress?.model || run.model, thinking: run.progress?.reasoning_effort || run.thinking, mode: 'hover' })}/>}
               {run.can_resume && (!['active', 'queued', 'complete'].includes(run.status) || hasPaperStopIntent(run.run_id)) && <button type="button"
@@ -5724,9 +5735,9 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                 </button>
 
               </span>}
-              {run.can_control && !run.paper_id && !hasPaperStopIntent(run.run_id) && (run.status === 'active' || run.status === 'queued') && <button type="button"
+              {!guest && run.can_control && (run.status === 'active' || run.status === 'queued') && <button type="button"
                 className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control"
-                aria-label={`Stop Paper ${run.number}`} data-tooltip={optimisticPaperStop?.runId === run.run_id ? 'Stopping paper' : 'Stop paper generation'} disabled={optimisticPaperStop?.runId === run.run_id} onClick={() => void cancelGeneration(run.run_id)}>
+                aria-label={`Stop Paper ${run.number}`} data-tooltip={run.stop_pending || hasPaperStopIntent(run.run_id) ? 'Stopping paper' : 'Stop paper generation'} disabled={run.stop_pending || hasPaperStopIntent(run.run_id)} onClick={() => void cancelGeneration(run.run_id)}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg>
               </button>}
                     </span>
@@ -5743,14 +5754,14 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   model: run.progress?.model || run.model,
                   thinking: run.progress?.reasoning_effort || run.thinking,
                 }) || 'Paper metadata unavailable'}
-                {' · '}{hasPaperStopIntent(run.run_id) ? 'Stopping' : run.paper_id && run.status === 'active' ? publishedRunActivityLabel(run)
+                {' · '}{run.stop_pending || hasPaperStopIntent(run.run_id) ? 'Stopping' : run.paper_id && run.status === 'active' ? publishedRunActivityLabel(run)
                   : run.status === 'active' ? 'Generating' : run.status === 'queued' ? 'Queued'
                   : run.status === 'interrupted' ? 'Interrupted'
                   : run.status === 'cancelled' ? 'Stopped' : run.status === 'failed' ? 'Failed' : 'Saved'}
                 {' · Elapsed '}{savedPaperElapsed(Math.max(0, run.progress?.elapsed_seconds ?? 0))}
               </>}
               progress={run.progress}
-              onSelectStep={!guest && (run.can_resume || run.can_control)
+              onSelectStep={!guest && !run.paper_id && (run.can_resume || run.can_control)
                 ? (step, anchor) => void proposeUnfinishedPaperStepRestart(
                     run.run_id, run.number, unfinishedPaperTarget(step), anchor,
                   ) : undefined}
