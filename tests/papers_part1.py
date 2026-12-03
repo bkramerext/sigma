@@ -4588,6 +4588,9 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     decoy = "Cabinet directory lists the names of department secretaries."
     prior = "SIGMA AI-assisted research synthesis. " + statement
     unused = "An unrelated fisheries assessment records seasonal population trends."
+    table_only = "Recorded sample count: 12."
+    low_overlap = "Authorization granted for aid deliveries."
+    generic_quote = "Names of department secretaries."
 
     def saved_source(text: str, slug: str) -> dict[str, Any]:
         url = f"https://example.org/{slug}"
@@ -4618,6 +4621,9 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
         "source_material_scope": {"disposition": "historical_only"},
     }
     unused_source = saved_source(unused, "fisheries-assessment")
+    table_source = saved_source(table_only, "sample-count")
+    low_overlap_source = saved_source(low_overlap, "aid-deliveries")
+    generic_source = saved_source(generic_quote, "department-directory")
     wrong_version = {**primary, "id": "wrong-version", "kind": "external_scholarly_source"}
     unread = {
         **historical,
@@ -4635,6 +4641,9 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
         unrelated,
         historical,
         unused_source,
+        table_source,
+        low_overlap_source,
+        generic_source,
         wrong_version,
         unread,
         tampered,
@@ -4646,8 +4655,15 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
             "id": "C1",
             "statement": statement,
             "status": "conditional",
-            "evidence_refs": [source["id"] for source in sources if source != unused_source],
-            "reasoning": "The claim is conditional on the saved statement's consent requirement.",
+            "evidence_refs": [
+                source["id"]
+                for source in sources
+                if source not in (unused_source, table_source)
+            ],
+            "reasoning": (
+                'The claim is conditional on consent; another document quotes '
+                '"Names of department secretaries."'
+            ),
         },
         {
             "id": "C2",
@@ -4656,6 +4672,13 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
             "evidence_refs": [unused_source["id"]],
             "reasoning": "This is a separate claim, not discussed in the manuscript.",
         },
+        {
+            "id": "C3",
+            "statement": table_only,
+            "status": "established",
+            "evidence_refs": [table_source["id"]],
+            "reasoning": "The recorded count is only used in the comparison table.",
+        },
     ]
     manuscript["abstract"] = statement + " The authorization remains conditional in this record."
     manuscript["abstract_claim_ids"] = ["C1"]
@@ -4663,7 +4686,20 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     manuscript["methods_claim_ids"] = []
     manuscript["conclusion_claim_ids"] = []
     manuscript["sections"] = [
-        {"heading": "Comparison", "paragraphs": [paraphrase], "claim_ids": ["C1", "C2"]}
+        {
+            "heading": "Comparison",
+            "paragraphs": [paraphrase],
+            "claim_ids": ["C1", "C2", "C3"],
+            "tables": [
+                {
+                    "caption": "Table 1. Recorded sample count for comparison.",
+                    "headers": ["Observation", "Count"],
+                    "rows": [["Sample", "12"]],
+                    "claim_ids": ["C3"],
+                    "evidence_refs": [table_source["id"]],
+                }
+            ],
+        }
     ]
     output = papers.PaperDraft.model_validate(manuscript)
     before = papers._json(package)
@@ -4672,8 +4708,14 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert by_ref[primary["id"]]["passage_status"] == "exact_text"
     assert by_ref[related["id"]]["passage_status"] == "related_text"
     assert by_ref[unrelated["id"]]["passage_status"] == "unlocated"
+    assert by_ref[low_overlap_source["id"]]["passage_status"] == "unlocated"
+    assert by_ref[generic_source["id"]]["passage_status"] == "unlocated"
+    assert by_ref[table_source["id"]]["passage_status"] == "exact_text"
+    assert citations._passage({"statement": "Count: 12."}, "Count: 12.")["passage_status"] == (
+        "exact_text"
+    )
     assert not {"wrong-version", "unread", "tampered"} & by_ref.keys()
-    for source in (primary, related, historical, unused_source):
+    for source in (primary, related, historical, unused_source, table_source):
         row = by_ref[source["id"]]
         assert (
             row["passage_text"]
@@ -4684,6 +4726,7 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     related_key = by_ref[related["id"]]["citation_key"]
     prior_key = by_ref[historical["id"]]["citation_key"]
     unused_key = by_ref[unused_source["id"]]["citation_key"]
+    table_key = by_ref[table_source["id"]]["citation_key"]
     assert "statement on emergency relief" in by_key[primary_key]["label"]
     assert "retrieved 2026-05-14" in by_key[primary_key]["label"]
     assert "secondary context" in by_key[prior_key]["label"]
@@ -4701,6 +4744,21 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert r"\cite{" + related_key + "}" in tex
     assert r"\bibitem{" + prior_key + "}" in tex
     assert r"\bibitem{" + unused_key + "}" not in tex
+    assert r"\bibitem{" + table_key + "}" in tex
+    assert r"\cite{" + table_key + "}" in tex
+    without_table = output.model_copy(
+        update={"sections": [output.sections[0].model_copy(update={"tables": []})]}
+    )
+    fallback_tex = papers._tex(
+        without_table,
+        [],
+        "a" * 64,
+        reader_citations=rows,
+        reader_bibliography=bibliography,
+        paper_render_revision=6,
+    )
+    assert r"\cite{" + table_key + "}" not in fallback_tex
+    assert r"\bibitem{" + table_key + "}" not in fallback_tex
     assert "cabinet-directory" not in tex
     assert "support not independently verified" in tex
     assert "no located related passage" in tex
