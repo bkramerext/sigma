@@ -2167,7 +2167,9 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
                 try:
                     await task
                 except ProjectError as exc:
-                    assert "safe visual fallback could not compile" in str(exc)
+                    assert "safe text-only fallback could not compile" in str(exc)
+                    assert "authored TeX remains available" in str(exc)
+                    assert compile_calls == 5
                 else:
                     raise AssertionError("The unrecoverable compile failure must be surfaced")
 
