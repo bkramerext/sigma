@@ -1707,10 +1707,23 @@ async def _production_authorized_acquisition(path: Path) -> None:
     second = "https://example.invalid/second"
     exhausted = "https://example.invalid/exhausted"
     denied = "https://example.invalid/denied"
+    # Public synthetic fixtures, not a claim that SIGMA discovered either source.
+    theorem = (
+        b"Synthetic theorem fixture: a transcendence measure for e, with polynomial degree "
+        b"and logarithmic height dependence, supersedes the weaker proposed estimate "
+        b"only under its nonzero evaluation and integer polynomial hypotheses."
+    )
+    prior = b"Background historical narrative and general context. "
+    prefix = (prior * (1600 // len(prior) + 1))[:1600]
     payloads = {
-        first: b"First exact source: a conditional mathematical boundary.",
-        second: b"Second exact source: a distinct conditional mathematical boundary.",
+        first: prefix + theorem,
+        second: b"Synthetic medical evidence: adult cohort, not pediatric efficacy.",
     }
+    focus = "transcendence measure polynomial logarithmic height"
+    first_selector = f"source-query:{first} | {focus}"
+    second_selector = f"source-query:{second} | adult cohort pediatric efficacy"
+    denied_selector = f"source-query:{denied} | unverified theorem"
+    exhausted_selector = f"source-query:{exhausted} | another result"
     transport_calls: list[str] = []
     receipts: list[tuple[int, str, str]] = []
     passage_ids: dict[str, str] = {}
@@ -1743,11 +1756,12 @@ async def _production_authorized_acquisition(path: Path) -> None:
         row = dict(matches[0])
         for key in ("text", "context"):
             row[key] = resolve_dispatch_source_excerpt(context, row[key])
-        assert isinstance(row["text"], str) and row["text"].encode() == payloads[target]
+        expected = theorem if target == first else payloads[target]
+        assert isinstance(row["text"], str) and row["text"].encode() == expected
         assert row["content_sha256"] == hashlib.sha256(payloads[target]).hexdigest()
         assert research_source_quality.valid_passage(row)
         assert any(
-            result["target"] == target
+            result["target"] == (first_selector if target == first else second_selector)
             and result["status"] == "available"
             and row["id"] in result["passage_ids"]
             for result in context["context_retrieval_results"]
@@ -1764,18 +1778,19 @@ async def _production_authorized_acquisition(path: Path) -> None:
         if role == "investigator":
             output = investigation(cycle)
             if cycle == 1:
-                output["context_requests"] = [request(first)]
+                assert "source-query:" in payload["instructions"]
+                output["context_requests"] = [request(first_selector)]
             elif cycle == 2:
                 identifier = supplied(context, second)
                 output["reasoning_steps"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_steps"][0]["claimed_inspected_passage_ids"] = [identifier]
-                output["context_requests"] = [request(first)]
+                output["context_requests"] = [request(first_selector)]
             else:
                 outcomes = {row["target"]: row for row in context["context_retrieval_results"]}
-                assert outcomes[denied]["acquisition_status"] == "denied", outcomes
-                assert outcomes[exhausted]["acquisition_status"] == "exhausted", outcomes
-                assert not outcomes[denied].get("passage_ids")
-                assert not outcomes[exhausted].get("passage_ids")
+                assert outcomes[denied_selector]["acquisition_status"] == "denied", outcomes
+                assert outcomes[exhausted_selector]["acquisition_status"] == "exhausted", outcomes
+                assert not outcomes[denied_selector].get("passage_ids")
+                assert not outcomes[exhausted_selector].get("passage_ids")
         else:
             assert role == "skeptic"
             output = skeptic(cycle)
@@ -1783,10 +1798,17 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 identifier = supplied(context, first)
                 output["reasoning_assessments"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_assessments"][0]["claimed_inspected_passage_ids"] = [identifier]
-                output["context_requests"] = [request(second)]
+                output["reasoning_assessments"][0]["rationale"] = (
+                    "The synthetic theorem is stronger for nonzero integer polynomial "
+                    "evaluations; it does not resolve the zero-evaluation obstruction."
+                )
+                output["next_question"] = (
+                    "Assess a nonzero adaptation and retain the unresolved zero case."
+                )
+                output["context_requests"] = [request(second_selector)]
             elif cycle == 2:
                 assert supplied(context, first) == passage_ids[first]
-                output["context_requests"] = [request(denied), request(exhausted)]
+                output["context_requests"] = [request(denied_selector), request(exhausted_selector)]
         return httpx.Response(200, json=provider_response(output))
 
     async def handler(http_request: httpx.Request) -> httpx.Response:
@@ -1903,6 +1925,18 @@ async def _production_authorized_acquisition(path: Path) -> None:
     outcomes = final["optional_external_evidence_requests"]
     assert {row["status"] for row in outcomes} == {"available", "denied", "exhausted"}
     assert len({row["request_id"] for row in outcomes}) == len(outcomes)
+    assert any(row.get("target") == first_selector and row.get("query") == focus for row in outcomes)
+    assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
+        "Assess a nonzero adaptation and retain the unresolved zero case."
+    )
+    assert research_source_quality.lookup_saved_passages(
+        final, query=f"source-query:{first} | nonexistentquasar"
+    )["status"] == "missing"
+    assert research_source_quality.lookup_saved_passages(
+        final, query=f"source-query:{denied} | transcendence measure"
+    )["status"] == "missing"
+    assert research_source_quality.focused_source_target("source-query:https://example.invalid") is None
+    assert research_source_quality.focused_source_target("source-query:http://example.invalid | x") is None
     for cycle, role, digest in receipts:
         step = next(row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role)
         assert step["provider_input_audit"]["request_body_sha256"] == digest
@@ -1914,7 +1948,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
             assert basis["cited_passage_ids"] == basis["claimed_inspected_passage_ids"]
     # Verify aliases using independent saved source rows, including corruption
     # and dangling references, never authorizing a row from the wire itself.
-    lookup = research_source_quality.lookup_saved_passages(final, query=first)
+    lookup = research_source_quality.lookup_saved_passages(final, query=first_selector)
     assert lookup["passages"]
     original = lookup["passages"][0]
     aliases = {
