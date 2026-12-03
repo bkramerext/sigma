@@ -6,8 +6,9 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from sigma import scholarly_references
 
@@ -119,10 +120,114 @@ def _quoted_pages(claim: Mapping[str, Any], excerpt: str) -> list[int]:
     return sorted(pages)
 
 
+_COMMON_WORDS = frozenset(
+    "about across after also among and are been before being both can could does each "
+    "from had has have here into its may more most must not only other our over "
+    "record recorded research result results said saved should since source sources "
+    "such than that the their them then there these they this those through under "
+    "upon use used using was were what when where which while will with within would".split()
+)
+
+
+def _terms(text: str) -> set[str]:
+    return {
+        word
+        for word in re.findall(r"[^\W_]+", text.casefold())
+        if len(word) >= 3 and word not in _COMMON_WORDS
+    }
+
+
+def _related(left: str, right: str) -> bool:
+    terms = _terms(left)
+    return len(terms & _terms(right)) >= max(3, (len(terms) + 1) // 2)
+
+
+def discussed(claim: Mapping[str, Any], narrative: str) -> bool:
+    """A conservative discussion locator, not a semantic-support judgment."""
+    statement = str(claim.get("statement", ""))
+    normalized = " ".join(statement.casefold().split())
+    return bool(
+        normalized
+        and (normalized in " ".join(narrative.casefold().split()) or _related(statement, narrative))
+    )
+
+
+def _passage(claim: Mapping[str, Any], excerpt: str) -> dict[str, Any]:
+    """Locate exact saved text; a lexical match never establishes entailment."""
+    statement = str(claim.get("statement", ""))
+    reasoning = str(claim.get("reasoning", ""))
+    quotations = [
+        match.group(1) or match.group(2)
+        for match in re.finditer(r'"([^"\n]{20,})"|“([^”\n]{20,})”', statement + "\n" + reasoning)
+    ]
+    for quotation in [*quotations, statement]:
+        if len(quotation.strip()) >= 20 and quotation in excerpt:
+            start = excerpt.index(quotation)
+            return {
+                "passage_status": "exact_text",
+                "passage_start": start,
+                "passage_end": start + len(quotation),
+                "passage_text": quotation,
+            }
+    # Keep a bounded contiguous slice of the original saved text. Compare
+    # sentences (not the entire document or unrelated author reasoning).
+    best: tuple[int, int, int] | None = None
+    terms = _terms(statement)
+    for match in re.finditer(r"[^\n.!?]+(?:[.!?]+|(?=\n|$))", excerpt):
+        start, end = match.span()
+        if end - start > 1500:
+            continue
+        text = match.group()
+        overlap = len(terms & _terms(text))
+        if _related(statement, text) and (best is None or overlap > best[0]):
+            best = (overlap, start, end)
+    if best is not None:
+        _, start, end = best
+        return {
+            "passage_status": "related_text",
+            "passage_start": start,
+            "passage_end": end,
+            "passage_text": excerpt[start:end],
+        }
+    return {"passage_status": "unlocated"}
+
+
+def _reader_label(
+    source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str
+) -> str:
+    """Use inspected metadata or visibly identified saved locator/filename."""
+    if label == "Saved external document" and url:
+        parsed = urlsplit(url)
+        path = unquote(parsed.path).strip("/")
+        location = " / ".join(part for part in path.split("/") if part)
+        label = "Saved document at " + str(parsed.hostname)
+        if location:
+            label += " — " + " ".join(location.replace("-", " ").replace("_", " ").split())[:160]
+    elif source.get("kind") == "uploaded_pdf":
+        label = "Supplied PDF: " + " ".join(label.replace("_", " ").split())[:180]
+    excerpt = str(row.get("excerpt", ""))
+    if "SIGMA AI-assisted research synthesis" in excerpt[:4000]:
+        label = "Prior SIGMA research synthesis (secondary context): " + label
+    scope = source.get("source_material_scope", {})
+    if isinstance(scope, Mapping) and scope.get("disposition") == "historical_only":
+        label += " (historical saved version)"
+    retrieved = row.get("retrieved_at")
+    if isinstance(retrieved, str):
+        try:
+            day = date.fromisoformat(retrieved[:10])
+        except ValueError:
+            pass
+        else:
+            label += " (retrieved " + day.isoformat() + ")"
+    return label
+
+
 def resolve(
     draft: Mapping[str, Any],
     package: Mapping[str, Any],
     scholarly_audit: list[dict[str, Any]],
+    *,
+    passage_aware: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Resolve direct claim/source associations without changing scientific status."""
     metadata = scholarly_references.catalog(package)
@@ -146,6 +251,16 @@ def resolve(
             continue
         if source["kind"] == "external_source" and saved_optional_ref(row) != ref:
             continue
+        if passage_aware:
+            scope = source.get("source_material_scope")
+            if source["kind"] in {"external_source", "external_scholarly_source"}:
+                if scope is not None or saved_optional_ref(row) != ref:
+                    continue
+            elif not isinstance(scope, Mapping) or scope.get("disposition") not in {
+                "historical_only",
+                "prior_read_matches_selection",
+            }:
+                continue
         digest = row.get("content_sha256") or row["sha256"]
         raw_url = row.get("resolved_url") or row.get("url")
         url = _public_url(raw_url)
@@ -158,6 +273,8 @@ def resolve(
             label = filename if isinstance(filename, str) and filename.strip() else "Supplied PDF"
         else:
             label = "Saved external document"
+        if passage_aware:
+            label = _reader_label(source, row, url, label)
         identity = json.dumps(
             [label, url or raw_url, digest, row["excerpt_sha256"]],
             ensure_ascii=False,
@@ -184,17 +301,19 @@ def resolve(
             document = documents.get(ref)
             if document is None:
                 continue
+            passage = _passage(claim, document["excerpt"]) if passage_aware else {}
             citations.append(
                 {
                     "claim_id": claim["id"],
                     "source_ref": ref,
                     "citation_key": document["key"],
+                    **passage,
                     "quoted_pdf_pages": (
                         _quoted_pages(claim, document["excerpt"]) if document["pdf"] else []
                     ),
                 }
             )
-            if ref not in linked:
+            if ref not in linked and passage.get("passage_status") != "unlocated":
                 bibliography.setdefault(
                     document["key"],
                     {
