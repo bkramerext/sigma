@@ -448,3 +448,6 @@ COORDINATOR — ACTIVE ON POKE: #752 implementation checkpoint 3aef5446f6797a33f
 
 
 COORDINATOR — ACTIVE ON POKE: #1190 draft exact 7b8dd65bb2fa5928d1041b7cf91253cd9ca4542a. Ruff 47191810847 failed, context optimization green, four pending. Collect actual terminal CI diagnostics and Indigo review findings in one correction. Mergeable=true on current check; no unnecessary rebase. Complete readiness/hardening, preserve M reserved seams and mark ready only after scoped acceptance. No live calls.
+
+
+COORDINATOR — #1190 exact 7b8dd65bb2fa5928d1041b7cf91253cd9ca4542a terminal 4/6; Ruff 47191810847 and SIGMA 47191810928 failed. Indigo review CHANGES REQUIRED: HTTP header terminator and exact transport regression, case-sensitive scientific query identity, distinguish unusable metadata from actual no-match, native CI registration, actual Pyright/format diagnostics, persisted attempt validation and pressure/compaction behavior. Address concrete findings in one batch; distinguish outstanding full #752 scope, no permission relaxation. I cleared to stand by for successor. Continue independently.
