@@ -1141,7 +1141,8 @@ VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes 
 
 SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use only the supplied evidence notes, cite exact source IDs, and use only this section's fixed claim IDs. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. Return an empty tables list when evidence does not justify a table."""
 
-_MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:|^_\-'\s])")
+# Factorial is an ordinary mathematical token, not a TeX control sequence.
+_MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:;!?|^_\-'\s])")
 _SAFE_MATH_COMMANDS = {
     "displaystyle",
     "frac",
@@ -1535,6 +1536,11 @@ _MATH_SPAN = re.compile(
 )
 
 
+# Explicit inline code is literal even when its contents look like math.
+_INLINE_CODE_SPAN = re.compile(r"(?<!\x60)\x60[^\x60\n]+\x60(?!\x60)")
+_PROSE_SPAN = re.compile(_INLINE_CODE_SPAN.pattern + "|" + _MATH_SPAN.pattern)
+
+
 def _math_body_and_display(token: str) -> tuple[str, bool]:
     """Recognize math without permitting TeX commands in ordinary prose."""
     if token.startswith(("$" * 2, r"\[")):
@@ -1609,9 +1615,12 @@ def _safe_math(source: str) -> bool:
     def validated_environment(match: re.Match[str]) -> str:
         nonlocal invalid_environment
         name, columns, body = match.groups()
-        if (name == "array") != (columns is not None):
+        if name == "array" and columns is None:
             invalid_environment = True
             return ""
+        if name != "array" and columns is not None:
+            # A leading ordinary math group is not an array column spec.
+            body = "{" + columns + "}" + body
         body = body.replace(r"\hline", " ").replace(r"\\", " ").replace("&", " ")
         if not _safe_math(body):
             invalid_environment = True
@@ -1631,13 +1640,18 @@ def _safe_math(source: str) -> bool:
         validated_substack,
         source,
     )
-    source = re.sub(
+    # Validate innermost environments first. A flat non-greedy match can
+    # pair an outer cases environment with the end of an inner one.
+    environment_pattern = re.compile(
         r"\\begin\{(array|pmatrix|bmatrix|cases|smallmatrix|aligned|gathered|split)\}"
-        r"(?:\{([clr|]{1,24})\})?(.*?)\\end\{\1\}",
-        validated_environment,
-        source,
-        flags=re.DOTALL,
+        r"(?:\{([clr|]{1,24})\})?((?:(?!\\(?:begin|end)\{).)*?)\\end\{\1\}",
+        re.DOTALL,
     )
+    for _ in range(32):
+        reduced = environment_pattern.sub(validated_environment, source)
+        if reduced == source:
+            break
+        source = reduced
     if invalid_environment:
         return False
     # In addition to checking command names, reject malformed math-group
@@ -1666,6 +1680,36 @@ def _safe_math(source: str) -> bool:
             return False
         position = match.end()
     return position == len(validated) and bool(validated.strip())
+
+
+def _break_display_math(body: str) -> str:
+    """Break independent top-level display expressions at explicit quad spacing."""
+    # Do not break through a group, math environment or paired stretchy
+    # delimiter. Unbreakable equations remain intact for PDF verification.
+    if any(command in body for command in (r"\begin", r"\end", r"\left", r"\right")):
+        return body
+    depth = 0
+    cursor = 0
+    rows: list[str] = []
+    start = 0
+    for match in re.finditer(r"\\[A-Za-z]+|\\.|[{}()[\]]", body):
+        token = match.group()
+        if token in ("{", "(", "["):
+            depth += 1
+        elif token in ("}", ")", "]"):
+            depth -= 1
+        elif token == r"\qquad" and depth == 0:
+            rows.append(body[start : match.start()].strip())
+            start = match.end()
+        if depth < 0:
+            return body
+        cursor = match.end()
+    if depth or not rows:
+        return body
+    rows.append(body[start:].strip())
+    if not all(rows) or cursor > len(body):
+        return body
+    return r"\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}"
 
 
 def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
@@ -1728,9 +1772,13 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
 
     output: list[str] = []
     position = 0
-    for match in _MATH_SPAN.finditer(source):
+    for match in _PROSE_SPAN.finditer(source):
         output.append(plain(source[position : match.start()]))
         token = match.group(0)
+        if _INLINE_CODE_SPAN.fullmatch(token):
+            output.append(r"\texttt{" + _latex(token[1:-1]) + "}")
+            position = match.end()
+            continue
         source_body, explicit_display = _math_body_and_display(token)
         body = math_body(source_body)
         consumed_punctuation = ""
@@ -1741,9 +1789,8 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
             if explicit_display or should_display:
                 if match.end() < len(source) and source[match.end()] in ".,;:":
                     consumed_punctuation = source[match.end()]
-                if len(body) > 140 and r"\qquad" in body:
-                    rows = [part.strip() for part in body.split(r"\qquad")]
-                    body = r"\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}"
+                if len(body) > 140:
+                    body = _break_display_math(body)
                 command = r"\[" + body + consumed_punctuation + r"\]"
             else:
                 command = r"$" + body + r"$"
@@ -1768,20 +1815,25 @@ def _latex_table_cell(source: str) -> str:
     def math_spans(text: str) -> str:
         def restore(match: re.Match[str]) -> str:
             token = match.group(0)
-            delim = "$" * 2 if token.startswith("$" * 2) else "$"
-            body = token[len(delim) : -len(delim)]
+            if _INLINE_CODE_SPAN.fullmatch(token):
+                return token
+            body, _ = _math_body_and_display(token)
+            delimiter_length = 2 if token.startswith(("$", r"\[", r"\(")) else 1
             if _safe_math(body):
                 return token
             repaired = re.sub(r"\\\\(?=[A-Za-z])", r"\\", body)
             if repaired != body and _safe_math(repaired):
-                return delim + repaired + delim
+                return token[:delimiter_length] + repaired + token[-delimiter_length:]
             return token
 
-        return _latex_prose(_MATH_SPAN.sub(restore, text))
+        return _latex_prose(_PROSE_SPAN.sub(restore, text))
 
     rendered: list[str] = []
     position = 0
+    code_ranges = [(match.start(), match.end()) for match in _INLINE_CODE_SPAN.finditer(source)]
     for match in currency.finditer(source):
+        if any(start <= match.start() < end for start, end in code_ranges):
+            continue
         # $5 \rightarrow 10$ is mathematical, while "$5 and $10"
         # contains literal currency amounts rather than paired math.
         span = _MATH_SPAN.match(source, match.start())
@@ -7924,7 +7976,10 @@ def _tex(
             r"\begin{center}\small\textit{AI-generated research synthesis \textperiodcentered{} SIGMA}\end{center}"
         )
     parts.append("")
-    parts.insert(1, r"\title{" + esc(readable_source_text(draft.title)) + "}")
+    title = esc(readable_source_text(draft.title))
+    for symbol, marker in _UNICODE_TEXT.items():
+        title = title.replace(symbol, _UNICODE_TEXT_TEX[marker])
+    parts.insert(1, r"\title{" + title + "}")
     parts.insert(2, r"\date{}")
     parts.insert(3, r"\author{SIGMA AI-assisted research synthesis}")
     layout = draft.publication_layout
@@ -10532,6 +10587,11 @@ _ESCAPED_MATH_SPAN = re.compile(r"\\\$([^\n]*?)\\\$")
 _ESCAPED_DISPLAY_MATH_SPAN = re.compile(
     r"\\textbackslash\{\}\[[\s\S]{1,4000}?\\textbackslash\{\}\]"
 )
+_ESCAPED_PAREN_MATH_SPAN = re.compile(
+    r"\\textbackslash\{\}\([^\n]{1,4000}?\\textbackslash\{\}\)"
+)
+# Only renderer-escaped code groups, never arbitrary active TeX environments.
+_TEX_LITERAL_CODE_SPAN = re.compile(r"\\texttt\{(?:\\[A-Za-z]+\{\}|\\[^A-Za-z]|[^{}\\])*\}")
 _LATEX_ESCAPE_INVERSE = (
     (r"\_\allowbreak{}", "_"),
     (r"\textbackslash{}", "\\"),
@@ -10579,17 +10639,17 @@ def _restore_escaped_math_in_tex(tex: str) -> tuple[str, int]:
         restored += 1
         return _latex_prose(original, display_long_math=True)
 
-    repaired_tex = _ESCAPED_MATH_SPAN.sub(repair, tex)
-
-    def repair_display(match: re.Match[str]) -> str:
+    def repair_explicit(match: re.Match[str]) -> str:
         nonlocal restored
         escaped = match.group(0)
         original = escaped
         for encoded, literal in _LATEX_ESCAPE_INVERSE:
             original = original.replace(encoded, literal)
         if (
-            not original.startswith(r"\[")
-            or not original.endswith(r"\]")
+            not (
+                (original.startswith(r"\[") and original.endswith(r"\]"))
+                or (original.startswith(r"\(") and original.endswith(r"\)"))
+            )
             or not matches_renderer_escape(original, escaped)
             or not _safe_math(original[2:-2])
         ):
@@ -10597,10 +10657,23 @@ def _restore_escaped_math_in_tex(tex: str) -> tuple[str, int]:
         restored += 1
         return _latex_prose(original, display_long_math=True)
 
-    return _ESCAPED_DISPLAY_MATH_SPAN.sub(repair_display, repaired_tex), restored
+    def repair_prose(source: str) -> str:
+        source = _ESCAPED_MATH_SPAN.sub(repair, source)
+        source = _ESCAPED_DISPLAY_MATH_SPAN.sub(repair_explicit, source)
+        return _ESCAPED_PAREN_MATH_SPAN.sub(repair_explicit, source)
+
+    parts: list[str] = []
+    cursor = 0
+    for match in _TEX_LITERAL_CODE_SPAN.finditer(tex):
+        parts.append(repair_prose(tex[cursor : match.start()]))
+        parts.append(match.group())
+        cursor = match.end()
+    parts.append(repair_prose(tex[cursor:]))
+    return "".join(parts), restored
 
 
 def _tex_static_diagnostics(tex: str) -> list[str]:
+    tex = _TEX_LITERAL_CODE_SPAN.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), tex)
     diagnostics: list[str] = []
     if tex.count(r"\begin{document}") != 1 or tex.count(r"\end{document}") != 1:
         diagnostics.append("Document start/end structure is missing or duplicated.")
@@ -10641,7 +10714,9 @@ def _tex_static_diagnostics(tex: str) -> list[str]:
         diagnostics.append("A literal TeX command may be double-escaped into printable text.")
     if r"\textbackslash{}[" in tex or r"\textbackslash{}]" in tex:
         diagnostics.append("A display-math delimiter was escaped into printable text.")
-    if any(r"\textbackslash{}" in match.group(0) for match in _ESCAPED_MATH_SPAN.finditer(tex)):
+    if _ESCAPED_PAREN_MATH_SPAN.search(tex) or any(
+        r"\textbackslash{}" in match.group(0) for match in _ESCAPED_MATH_SPAN.finditer(tex)
+    ):
         diagnostics.append("An inline mathematical expression was escaped into printable text.")
     for index, line in enumerate(tex.splitlines(), start=1):
         if len(line) > 180 and (r"\node" in line or r"&" in line):
@@ -10664,8 +10739,35 @@ def _publication_layout_warnings(diagnostics: list[str]) -> list[str]:
     return warnings[:30]
 
 
+_PDF_PRINTED_MATH = re.compile(
+    r"\\(?:[\[\]()]|(?:frac|dfrac|tfrac|sqrt|sum|prod|begin|end|operatorname)\s*[{_])"
+)
+
+
+def _pdf_printed_math_warning(textpage: pypdfium2.PdfTextPage, page_number: int) -> str | None:
+    """Use actual PDF text and font evidence, not merely successful compilation."""
+    text = textpage.get_text_range(errors="replace")
+    for match in _PDF_PRINTED_MATH.finditer(text):
+        # PDFium's text and glyph indexes can differ. Its native mapping
+        # preserves the location even when a text run contains excluded glyphs.
+        index = pypdfium2.raw.FPDFText_GetCharIndexFromTextIndex(
+            textpage, len(text[: match.start()].encode("utf-16-le")) // 2
+        )
+        obj = textpage.get_textobj(index) if index >= 0 else None
+        if obj is not None:
+            font = obj.get_font().get_base_name()
+            if re.search(r"mono|courier|cmtt|lmtt|typewriter", font, re.IGNORECASE):
+                # Explicit literal code is intentionally printed as TeX syntax.
+                continue
+        return (
+            f"Potential unrendered mathematical TeX on PDF page {page_number}: "
+            "literal command or delimiter in non-code text; manual typesetting review is required."
+        )
+    return None
+
+
 def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
-    """Check each PDF text glyph remains inside its rendered page bounds."""
+    """Check rendered math text and each PDF glyph's actual page bounds."""
     try:
         document = pypdfium2.PdfDocument(pdf)
     except (ValueError, RuntimeError, TypeError) as exc:
@@ -10693,6 +10795,10 @@ def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
                             f"PDF geometry inspection reached the {MAX_PDF_TEXT_BOXES:,}-character safety bound."
                         )
                         return page_count, warnings
+                    math_warning = _pdf_printed_math_warning(textpage, page_number + 1)
+                    if math_warning:
+                        warnings.append(math_warning)
+                    geometry_warning_start = len(warnings)
                     glyph_rows: dict[int, list[tuple[int, float, float, float, float, str]]] = {}
                     for index in range(character_count):
                         inspected += 1
@@ -10752,7 +10858,7 @@ def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
                                         f"Potential obscured text on PDF page {page_number + 1}: glyphs {prior_character!r} and {character!r} substantially overlap; manual layout review is required."
                                     )
                                     break
-                        if warnings:
+                        if len(warnings) > geometry_warning_start:
                             break
                         row = glyph_rows.setdefault(baseline, [])
                         if len(row) >= 512:
