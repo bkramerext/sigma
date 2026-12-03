@@ -1568,13 +1568,14 @@ def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
     def remember_auth_request(request):
         if request.url.split("?", 1)[0] in auth_paths:
             auth_requests.append(request)
+            del auth_requests[:-60]
 
     # Observe completed requests without intercepting, retrying or changing
     # browser behavior. Decode and report only if the inheritance check fails.
     context.on("requestfinished", remember_auth_request)
 
     def report_auth_failure(windows):
-        for request in auth_requests[-60:]:
+        for request in auth_requests:
             try:
                 response = request.response()
                 headers = request.all_headers()
@@ -1584,24 +1585,27 @@ def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
                     for cookie in headers.get("cookie", "").split(";")
                 }
                 path = request.url.split("?", 1)[0].removeprefix(ui)
+                window_name = "other"
+                for name, page in windows.items():
+                    if request.frame.page == page:
+                        window_name = name
+                        break
+                scoped_cookie = bool(window_id) and f"sigma_session_{window_id}" in cookie_names
                 record = {
-                    "window": next(
-                        (
-                            name
-                            for name, page in windows.items()
-                            if request.frame.page == page
-                        ),
-                        "other",
-                    ),
+                    "window": window_name,
                     "path": path,
                     "http_status": response.status if response is not None else None,
                     "window_header_present": bool(window_id),
                     "latest_cookie_present": "sigma_session" in cookie_names,
-                    "scoped_cookie_present": bool(window_id)
-                    and f"sigma_session_{window_id}" in cookie_names,
+                    "scoped_cookie_present": scoped_cookie,
                 }
                 if response is not None and path != "/api/cloud-auth/mock/select":
-                    data = response.json()
+                    try:
+                        data = response.json()
+                    except Exception:
+                        # Older response bodies may no longer exist after navigation.
+                        data = None
+                        record["body_unavailable"] = True
                     if isinstance(data, dict):
                         for key in ("ready", "authenticated", "scoped", "adopted"):
                             if isinstance(data.get(key), bool):
