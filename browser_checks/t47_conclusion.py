@@ -333,10 +333,19 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(settings).to_have_css("opacity", "1")
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_visible()
             papers_pane.get_by_role("button", name="New paper", exact=True).click()
+            page.route(
+                "**/api/projects/papers/preflight?**",
+                lambda route: route.fulfill(
+                    status=409,
+                    content_type="application/json",
+                    body='{"error":"No AI connection is available for paper generation."}',
+                ),
+            )
             papers_pane.get_by_role("button", name="Start Paper").click()
             # The isolated fixture lacks provider credentials; a rejected dispatch
             # must not invent a numbered active paper.
             expect(papers_pane.get_by_role("button", name="Stop paper generation")).to_have_count(0)
+            page.unroute("**/api/projects/papers/preflight?**")
             expect(papers_pane.get_by_role("button", name="Generate paper")).to_be_visible()
             # No provider is connected in this offline fixture. The attempted
             # generation must fail safely without fabricating a numbered draft.

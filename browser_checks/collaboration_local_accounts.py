@@ -987,7 +987,58 @@ def exercise(ui: str, workspaces: Path) -> None:
             params={"path": path},
         )
         assert response.status == 200, response.text()
-        assert response.body() == (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+        assert (
+            response.body() == (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+        )
+        scored = owner_context.request.post(
+            ui + "/api/__fixture/collaboration-scoring-result",
+            headers={"Origin": ui},
+            data={"path": path, "paper_id": scoring_run["paper_id"]},
+        )
+        assert scored.status == 200, scored.text()
+        owner.reload()
+        disclosure = owner.get_by_role("button", name="Papers", exact=True)
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
+        card = owner.locator(f'article[data-paper-id="{scoring_run["paper_id"]}"]')
+        card.get_by_role("button", name="Score 58/100", exact=True).click(timeout=20000)
+        dialog = owner.get_by_role("dialog", name="Paper Score")
+        expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
+        status = dialog.get_by_role("region", name="Assessment status")
+        expect(status).to_contain_text("Reader assessment: unverified")
+        expect(status).to_contain_text("does not qualify for a quality star")
+        rows = dialog.locator(".paper-score-categories > details")
+        expect(rows).to_have_count(6)
+        findings = dialog.locator(".paper-score-findings")
+        assert findings.evaluate(
+            """element => element.previousElementSibling.classList.contains('paper-score-categories')"""
+        )
+        summaries = dialog.locator(
+            ".paper-score-categories > details > summary, .paper-score-findings > summary"
+        )
+        expect(summaries).to_have_count(7)
+        assert summaries.evaluate_all(
+            """rows => rows.every(row => !row.parentElement.open &&
+                row.querySelectorAll(':scope > svg.disclosure-chevron').length === 1 &&
+                row.getBoundingClientRect().height >= 44)"""
+        )
+        styles = summaries.evaluate_all(
+            """rows => rows.map(row => {
+                const arrow = getComputedStyle(row.querySelector('svg'));
+                return [arrow.width, arrow.height, arrow.stroke, arrow.strokeWidth];
+            })"""
+        )
+        assert all(style == styles[0] for style in styles)
+        first = summaries.first
+        first.focus()
+        first.press("Enter")
+        expect(rows.first.locator(".paper-score-assessment")).to_be_visible()
+        first.press("Space")
+        expect(rows.first.locator(".paper-score-assessment")).to_be_hidden()
+        findings.locator("summary").first.click()
+        expect(findings).to_contain_text("Deterministic coverage limitation.")
+        expect(findings.locator(".paper-score-category-detail")).to_be_visible()
+        dialog.get_by_role("button", name="Close paper score").click()
         for home in homes:
             home.close()
 

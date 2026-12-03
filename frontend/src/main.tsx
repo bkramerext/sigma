@@ -3092,26 +3092,21 @@ function PaperScoreDialog({ score, error, onClose }: { score: PaperScore; error:
     </header>
     <div className="settings-body paper-score-body">
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="paper-score-overall" aria-label={`${score.rubric_version >= 4 ? 'Effective' : 'Weighted'} paper score ${score.total} out of 100`}>
-        <strong>{score.rubric_version >= 4 ? 'Effective score' : 'Weighted score'}</strong><strong className="paper-score-points">{score.total}/100</strong>
-      </div>
-      {score.editorial_assessment && <>
-        <p>Weighted category score: {score.weighted_total}/100{score.total !== score.weighted_total && ' · Capped for material failure'}</p>
+      <section className="paper-score-summary" aria-label="Score summary">
+        <div className="paper-score-overall" aria-label={`${score.rubric_version >= 4 ? 'Effective' : 'Weighted'} paper score ${score.total} out of 100`}>
+          <strong>{score.rubric_version >= 4 ? 'Effective score' : 'Weighted score'}</strong><strong className="paper-score-points">{score.total}/100</strong>
+        </div>
+        {score.editorial_assessment && <p>Weighted category score: {score.weighted_total}/100{score.total !== score.weighted_total && ' · Capped for material failure'}</p>}
+      </section>
+      {score.editorial_assessment && <section className="paper-score-status" aria-label="Assessment status">
         <p><strong>Reader assessment:</strong> {score.editorial_assessment.disposition.replaceAll('_', ' ')} · Coverage: {score.editorial_assessment.coverage_status.replaceAll('_', ' ')} · Research: {score.editorial_assessment.research_completeness}</p>
         {score.editorial_assessment.coverage_status === 'unverified' && <p className="settings-hint">Editorial coverage is unverified; this score does not qualify for a quality star.</p>}
-        <details><summary>Assessment findings and limitations</summary>
-          <p>{score.editorial_assessment.coverage_explanation}</p>
-          {(score.editorial_assessment.questions ?? []).map((question, index) => <details key={`question-${index}`}><summary>{question.status.replaceAll('_', ' ')}: {question.excerpt}</summary><p>{question.explanation}{question.pages.length ? ` · PDF pages ${question.pages.join(', ')}` : ''}</p></details>)}
-          {Object.entries(score.editorial_assessment.coverage).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')}: {value.replaceAll('_', ' ')}</p>)}
-          {score.editorial_assessment.material_failure_reasons.map((reason, index) => <p key={`failure-${index}`}>{reason}</p>)}
-          {score.editorial_assessment.locator_warnings.map((warning, index) => <p key={`warning-${index}`}>{warning}</p>)}
-          {Object.entries(score.editorial_assessment.checks).map(([key, value]) => <p key={key}><strong>{key.replaceAll('_', ' ')} ({value.status}):</strong> {value.explanation}</p>)}
-        </details>
-      </>}
+      </section>}
       <p className="settings-hint">SIGMA’s research and paper-authoring capabilities are experimental; these provisional scores acknowledge known quality limitations and do not constitute independent scientific verification or human review.</p>
       <div className="paper-score-categories" aria-label="Paper scores">
         {paperScoreCategories.map(({ key, title, standard }) => <details className="paper-score-category" key={key}>
           <summary className="paper-score-category-heading">
+            <DisclosureChevron expanded={false}/>
             <span className="paper-score-category-label">{title} <span className="paper-score-weight">(weight {score.categories[key].weight.toFixed(2)})</span></span>
             <strong className="paper-score-points">{score.categories[key].earned}/100</strong>
           </summary>
@@ -3121,6 +3116,18 @@ function PaperScoreDialog({ score, error, onClose }: { score: PaperScore; error:
           </div>
         </details>)}
       </div>
+      {score.editorial_assessment && (
+        <details className="paper-score-category paper-score-findings"><summary className="paper-score-category-heading"><DisclosureChevron expanded={false}/><span className="paper-score-category-label">Assessment findings and limitations</span></summary>
+          <div className="paper-score-category-detail">
+          <p>{score.editorial_assessment.coverage_explanation}</p>
+          {(score.editorial_assessment.questions ?? []).map((question, index) => <details className="paper-score-question" key={`question-${index}`}><summary className="paper-score-category-heading"><DisclosureChevron expanded={false}/><span>{question.status.replaceAll('_', ' ')}: {question.excerpt}</span></summary><p>{question.explanation}{question.pages.length ? ` · PDF pages ${question.pages.join(', ')}` : ''}</p></details>)}
+          {Object.entries(score.editorial_assessment.coverage).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')}: {value.replaceAll('_', ' ')}</p>)}
+          {score.editorial_assessment.material_failure_reasons.map((reason, index) => <p key={`failure-${index}`}>{reason}</p>)}
+          {score.editorial_assessment.locator_warnings.map((warning, index) => <p key={`warning-${index}`}>{warning}</p>)}
+          {Object.entries(score.editorial_assessment.checks).map(([key, value]) => <p key={key}><strong>{key.replaceAll('_', ' ')} ({value.status}):</strong> {value.explanation}</p>)}
+          </div>
+        </details>
+      )}
     </div>
   </dialog>;
 }

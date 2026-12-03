@@ -632,8 +632,8 @@
 .workspace-page .project-pane-actions .text-view-icon { display: grid; place-items: center; width: 34px; min-width: 34px; height: 34px; min-height: 34px; margin: 0; }
 .workspace-page .project-pane-actions svg { width: 18px; height: 18px; }
 .workspace-page .workspace-section-disclosure { display: inline-flex; align-items: center; gap: 9px; }
-.workspace-page .disclosure-chevron { width: 13px; height: 13px; flex: 0 0 13px; fill: none; stroke: var(--sigma-copper-foreground); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
-.workspace-page .disclosure-chevron.is-expanded { transform: rotate(90deg); }
+.workspace-page .disclosure-chevron, .paper-score-dialog .disclosure-chevron { width: 13px; height: 13px; flex: 0 0 13px; fill: none; stroke: var(--sigma-copper-foreground); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.workspace-page .disclosure-chevron.is-expanded, .paper-score-dialog details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 .workspace-page .workspace-section-disclosure:focus-visible,
 .workspace-page .session-row-disclosure:focus-visible,
 .workspace-page .strategy-row-disclosure:focus-visible,
