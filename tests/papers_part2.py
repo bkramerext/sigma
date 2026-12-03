@@ -1336,6 +1336,137 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
         assert asyncio.run(check(mode, private_text)) == "Provider returned an incomplete response"
 
 
+def test_section_wire_table_contract_and_safe_validation_diagnostics() -> None:
+    """A formerly wire-valid ragged table must be excluded by the new schema."""
+    old = papers.LongSectionDraft.model_json_schema()["$defs"]["PaperTable"]
+    assert "maxLength" not in old["properties"]["headers"]["items"]
+    assert "maxItems" not in old["properties"]["rows"]["items"]
+    schema = papers._paper_response_schema(papers.LongSectionDraft, include_diagrams=True)
+    variants = schema["$defs"]["PaperTable"]["anyOf"]
+    assert len(variants) == 5
+    for width, variant in enumerate(variants, 2):
+        fields = variant["properties"]
+        headers = fields["headers"]
+        rows = fields["rows"]["items"]
+        assert variant["additionalProperties"] is False
+        assert set(variant["required"]) == set(fields)
+        assert headers["minItems"] == headers["maxItems"] == width
+        assert rows["minItems"] == rows["maxItems"] == width
+        for cell in (headers["items"], rows["items"]):
+            assert cell["minLength"] == 1 and cell["maxLength"] == 240
+            assert cell["pattern"] == r"\S"
+
+    secret = "PRIVATE-ARBITRARY-PROVIDER-FIELD"
+    valid: dict[str, Any] = {
+        "tables": [
+            {
+                "caption": "A source-linked comparison of alternatives.",
+                "headers": ["Alternative", "Result"],
+                "rows": [["Recorded case", "Supported"]],
+                "evidence_refs": ["source:fixture"],
+                "claim_ids": ["C1"],
+            }
+        ],
+        "examples": [],
+        "paragraphs": ["The recorded result remains supported."],
+    }
+    ragged = copy.deepcopy(valid)
+    ragged["tables"][0]["rows"][0].append("Unexpected third cell")
+    long_cell = copy.deepcopy(valid)
+    long_cell["tables"][0]["rows"][0][1] = secret * 20
+    extra = copy.deepcopy(valid)
+    extra[secret] = secret
+    wrong_example = copy.deepcopy(valid)
+    wrong_example["examples"] = [
+        {
+            "title": "Example",
+            "text": "An illustrative example grounded in the saved evidence.",
+            "claim_ids": ["C1"],
+            "after_paragraph": "1",
+        }
+    ]
+    actual_client = httpx.AsyncClient
+
+    async def check(body: dict[str, Any], mode: str) -> papers.LongSectionDraft | str:
+        dispatched = 0
+
+        async def handler(request):
+            nonlocal dispatched
+            dispatched += 1
+            sent = json.loads(request.content)["text"]["format"]["schema"]
+            assert sent == schema
+            raw = {
+                "id": "resp_fixture",
+                "status": "completed",
+                "model": "gpt-6.1-sol",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(body)}],
+                    }
+                ],
+            }
+            if mode == "api_key":
+                return httpx.Response(200, json=raw)
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": raw["id"]},
+                },
+                {"type": "response.completed", "sequence_number": 1, "response": raw},
+            ]
+            stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
+
+        with (
+            patch.object(papers.cloud_workspaces, "enabled", return_value=False),
+            patch.object(
+                papers.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: actual_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+        ):
+            try:
+                result, _ = await papers._provider_structured(
+                    {"section_number": 2},
+                    {"mode": mode, "token": "fixture"},
+                    {"model": "gpt-6.1-sol", "reasoning_effort": "high"},
+                    instructions="Write a factual section.",
+                    schema_name="sigma_long_paper_section",
+                    response_model=papers.LongSectionDraft,
+                    include_diagrams=True,
+                )
+            except ProjectError as exc:
+                assert not papers._retryable_paper_response_failure(exc)
+                diagnostic = papers._section_failure_diagnosis(exc)
+                assert secret not in diagnostic
+                assert dispatched == 1
+                return diagnostic
+        assert dispatched == 1 and isinstance(result, papers.LongSectionDraft)
+        return result
+
+    for mode in ("api_key", "chatgpt"):
+        accepted = asyncio.run(check(valid, mode))
+        assert isinstance(accepted, papers.LongSectionDraft)
+        assert accepted.model_dump() == valid
+        for body, detail in (
+            (ragged, "tables[0]: table_row_width"),
+            (long_cell, "tables[0]: table_cell_bound"),
+            (extra, "?: extra_forbidden"),
+            (wrong_example, "examples[0].after_paragraph: int_type"),
+        ):
+            diagnosis = asyncio.run(check(body, mode))
+            assert isinstance(diagnosis, str) and detail in diagnosis
+
+    parser_error = ValueError("plan_stream:seq(kind=" + secret + ")")
+    assert papers._malformed_section_diagnosis(parser_error) == (
+        "Provider stream failed protocol validation"
+    )
+
+
 def test_paper_failure_reason_survives_reopen() -> None:
     """A disconnected browser can still see why the previous stage failed."""
     with TemporaryDirectory() as directory:
@@ -5350,6 +5481,140 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     assert any("substantially overlap" in item for item in overlap_warnings), overlap_warnings
     assert papers._repair_tex_layout(overlap_tex, overlap_warnings) is None
     print("PASS real overprint negative control: overlapping glyph boxes require layout review")
+
+
+def test_factorial_math_and_literal_code_rendering() -> None:
+    """Synthetic scientific math regression; no private manuscript or provider call."""
+    inline = r"$n!=\prod_{j=1}^{n}j$"
+    cases = (
+        r"\[A_{n,k}=\begin{cases}\frac{n!}{k!(n-k)!},&0\le k\le n,"
+        r"\\0,&\text{otherwise}.\end{cases}\]"
+    )
+    nested = (
+        r"\[q(x)=\begin{cases}\begin{cases}1!,&x=0,\\2!,&x=1."
+        r"\end{cases},&x\ge0,\\0,&x<0.\end{cases}\]"
+    )
+    rows = [
+        r"A_{n}=\sum_{j=1}^{n}\frac{(j+1)!}{j!}",
+        r"B_{n}=\prod_{j=1}^{n}\frac{(j+2)!}{(j+1)!}",
+        r"C_{n}=\sum_{j=1}^{n}\frac{(j+3)!}{(j+2)!}",
+        r"D_{n}=\prod_{j=1}^{n}\frac{(j+4)!}{(j+3)!}",
+    ]
+    long_math = r"\[" + r"\qquad ".join(rows) + r"\]"
+    literal = r"\[\frac{1!}{2!}\]"
+    code = chr(96) + literal + chr(96)
+    rendered_code = r"\texttt{" + papers._latex(literal) + "}"
+    assert papers._latex_prose(inline) == inline
+    for opening, closing, expected in (
+        ("$", "$", inline),
+        ("$$", "$$", r"\[n!=\prod_{j=1}^{n}j\]"),
+        (r"\(", r"\)", inline),
+        (r"\[", r"\]", r"\[n!=\prod_{j=1}^{n}j\]"),
+    ):
+        doubled = opening + r"n!=\\prod_{j=1}^{n}j" + closing
+        assert papers._latex_table_cell(doubled) == expected
+    assert papers._latex_prose(cases) == cases
+    assert papers._latex_prose(nested) == nested
+    rendered_long = papers._latex_prose(long_math)
+    assert rendered_long == r"\[\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}\]"
+    assert papers._latex_prose(code) == rendered_code
+    assert papers._latex_table_cell(code) == rendered_code
+    assert papers._restore_escaped_math_in_tex(rendered_code) == (rendered_code, 0)
+    for source in (inline, cases, nested, r"\(\frac{n!}{2}\)"):
+        restored, count = papers._restore_escaped_math_in_tex(papers._latex(source))
+        assert count == 1
+        assert restored == papers._latex_prose(source, display_long_math=True)
+    for unsafe in (
+        r"\[\input{private_file}\]",
+        r"\[\def\x{1}x!\]",
+        r"\[\begin{cases}n!,&x=0,\\\input{private_file},&x=1.\end{cases}\]",
+        r"\[\begin{cases}1!\end{array}\]",
+    ):
+        escaped = papers._latex(unsafe)
+        assert papers._latex_prose(unsafe) == escaped
+        assert papers._restore_escaped_math_in_tex(escaped) == (escaped, 0)
+
+    original = draft()
+    paragraphs = [
+        "The finite counting identity is " + inline + ".",
+        "The following expression separates two cases. " + cases,
+        "A nested case is also retained. " + nested,
+        "Independent finite expressions are displayed below. " + long_math,
+        "Literal notation for the renderer is " + code + ".",
+    ]
+    claim = original.claims[0].model_copy(
+        update={"statement": "The synthetic factorial relation is " + inline + "."}
+    )
+    paper = original.model_copy(
+        update={
+            "title": "A mathematician’s factorial fixture",
+            "claims": [claim],
+            "sections": [
+                original.sections[0].model_copy(update={"paragraphs": paragraphs}),
+                original.sections[1],
+            ],
+        }
+    )
+    tex = papers._tex(paper, [], "f" * 64, math_style=True, include_claim_details=True)
+    assert r"\title{A mathematician\textquoteright{}s factorial fixture}" in tex
+    assert cases in tex and nested in tex and rendered_long in tex
+    assert tex.count(inline) >= 2  # body and claim notes
+    assert rendered_code in tex
+    assert paper.sections[0].paragraphs == paragraphs
+    assert papers._restore_escaped_math_in_tex(tex) == (tex, 0)
+    assert not any(
+        "escaped into printable text" in item for item in papers._tex_static_diagnostics(tex)
+    )
+    if not shutil.which("tectonic"):
+        import os
+
+        assert os.environ.get("SIGMA_REQUIRE_REAL_PAPER_PDF") != "1", (
+            "Rendered math acceptance requires installed Tectonic"
+        )
+        return
+    diagnostics: list[str] = []
+    pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
+    assert pdf.startswith(b"%PDF-")
+    _, warnings = papers._pdf_text_bounds_diagnostics(pdf)
+    assert not any(
+        "unrendered mathematical TeX" in item or "horizontal page bounds" in item
+        for item in warnings
+    ), warnings
+    assert not any(r"Overfull \hbox" in item for item in diagnostics), diagnostics
+    with pypdfium2.PdfDocument(pdf) as document:
+        extracted = ""
+        for page in document:
+            textpage = page.get_textpage()
+            try:
+                extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
+        assert literal in extracted, extracted
+        assert "mathematician’s" in extracted or "mathematician's" in extracted
+    # Real PDFs can compile successfully while displaying escaped math.
+    # Put both failures on separate pages: an earlier diagnostic must not
+    # suppress later geometry inspection.
+    damaged = tex.replace(
+        r"\end{document}",
+        r"\clearpage\noindent "
+        + papers._latex(cases)
+        + "\n"
+        + r"\clearpage\noindent "
+        + papers._latex("$n!$")
+        + "\n"
+        + r"\clearpage\noindent\hspace*{.95\textwidth}"
+        + r"\makebox[0pt][l]{$"
+        + "+".join([r"x^{123}"] * 30)
+        + r"$}"
+        + "\n"
+        + r"\end{document}",
+    )
+    bad_pdf = papers._compile_pdf(damaged, timeout_seconds=90)
+    _, bad_warnings = papers._pdf_text_bounds_diagnostics(bad_pdf)
+    assert sum("unrendered mathematical TeX" in item for item in bad_warnings) >= 2, bad_warnings
+    assert any("horizontal page bounds" in item for item in bad_warnings), bad_warnings
+    print("PASS real PDF factorial math, literal code, escaped-math and clipping controls")
 
 
 def test_fast_long_draft_obeys_combined_diagram_and_table_preference() -> None:

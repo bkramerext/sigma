@@ -91,8 +91,7 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
     doi = one("doi")
     arxiv_id = one("arxiv_id")
     if arxiv_id and (
-        parsed.hostname not in {"arxiv.org", "www.arxiv.org"}
-        or not _ARXIV.fullmatch(arxiv_id)
+        parsed.hostname not in {"arxiv.org", "www.arxiv.org"} or not _ARXIV.fullmatch(arxiv_id)
     ):
         return None
     if not venues and arxiv_id:
