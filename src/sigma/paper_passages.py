@@ -292,8 +292,7 @@ class PassageIndex:
                 passage = group[distance]
                 key = (passage.record["source_ref"], passage.record["field"])
                 if any(
-                    passage.start <= end and passage.end >= start
-                    for start, end in selected[key]
+                    passage.start <= end and passage.end >= start for start, end in selected[key]
                 ):
                     take(passage, byte_limit - used, contiguous=True)
         for passage in rest:

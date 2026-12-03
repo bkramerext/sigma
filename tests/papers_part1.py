@@ -3949,6 +3949,8 @@ def test_original_passage_retrieval_exact_late_text_and_scope() -> None:
 
 
 def test_original_passage_short_math_query_and_argument_continuity() -> None:
+    from itertools import pairwise
+
     from sigma import paper_passages
 
     method = "A preliminary method that does not establish the proposition. " * 1_500
@@ -3974,7 +3976,7 @@ def test_original_passage_short_math_query_and_argument_continuity() -> None:
     assert proof_rows[0]["start_offset"] == 0
     assert all(
         left["end_offset"] >= right["start_offset"]
-        for left, right in zip(proof_rows, proof_rows[1:], strict=False)
+        for left, right in pairwise(proof_rows)
     )
     for row in proof_rows:
         assert row["content_excerpt"] == proof[row["start_offset"] : row["end_offset"]]
