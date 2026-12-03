@@ -6031,6 +6031,14 @@ def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -
         research_sessions, "_accepted_obligation_basis", return_value="accepted_exact_wire"
     ):
         boundaries = papers._reader_research_boundaries(draft(), package)
+        material_context = papers._publication_material_boundary_context(
+            package, {source["id"] for source in sources}, 12_000
+        )
+    texts = {item["text"] for item in material_context["material_records"]}
+    assert critical in texts and negative in texts and old not in texts
+    assert not any(text.startswith("Historical caveat") for text in texts)
+    assert len(papers._json(material_context)) <= 12_000
+    assert papers._publication_material_boundary_context(package, set(), 0) == {}
     assert any(critical in item and "objective-blocking" in item for item in boundaries[:2])
     assert not any(old in item for item in boundaries)
     assert any(negative in item and "recorded conditions" in item for item in boundaries)

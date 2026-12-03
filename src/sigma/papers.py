@@ -6874,13 +6874,13 @@ def _publication_material_boundary_context(
         if item["source_ref"] not in allowed_refs:
             result["records_not_selected"] += 1
             continue
-        entry = {
-            key: item[key] for key in ("kind", "source_ref", "text", "scope_assumptions")
-        }
+        entry = {key: item[key] for key in ("kind", "source_ref", "text", "scope_assumptions")}
         result["material_records"].append(entry)
         if len(_json(result)) > max_bytes:
             result["material_records"].pop()
             result["records_not_selected"] += 1
+    if not notices and not result["material_records"] and not result["records_not_selected"]:
+        return {}
     return result if len(_json(result)) <= max_bytes else {}
 
 
