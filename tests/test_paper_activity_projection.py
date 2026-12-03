@@ -28,6 +28,32 @@ class PublishedPaperProjectionTests(TestCase):
             "artifact_id": None,
         }
 
+    def test_published_scoring_can_be_stopped_only_by_runner(self) -> None:
+        completed = {**self.reservation, "status": "complete", "artifact_id": self.paper_id}
+        key = f"{self.path}#paper:{self.run_id}"
+        progress = {
+            "status": "running",
+            "stage": "scoring",
+            "detail": "Waiting for scoring response",
+            "paper_id": self.paper_id,
+        }
+        with (
+            patch.object(project_collaboration, "list_execution_runs", return_value=[completed]),
+            patch.object(project_collaboration, "collaborator_identity", return_value=self.author),
+            patch.object(project_collaboration, "is_project_owner", return_value=False),
+            patch.dict(papers._active_progress, {key: progress}),
+            patch.object(papers, "stop_request_pending", return_value=True),
+        ):
+            run = papers.run_progress_list(self.path)[0]
+            self.assertEqual(run["paper_id"], self.paper_id)
+            self.assertTrue(run["can_control"])
+            self.assertTrue(run["stop_pending"])
+            self.assertFalse(run["can_remove"])
+            with patch.object(
+                project_collaboration, "collaborator_identity", return_value="other@example.test"
+            ):
+                self.assertFalse(papers.run_progress_list(self.path)[0]["can_control"])
+
     def test_project_owner_can_remove_published_collaborator_paper(self) -> None:
         completed = {**self.reservation, "status": "complete", "artifact_id": self.paper_id}
         with (
