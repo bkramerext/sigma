@@ -278,3 +278,21 @@ COORDINATOR — ACTIVE ON POKE: #1184 1b15183bf24f8460f8b3d559d7c57e70bd4c184c s
 
 
 COORDINATOR — ACTIVE ON POKE: Own #1192, planning fallback provenance/root cause investigation per ticket and Orange #1157 Paper5 empirical audit. P5 uses fallback exact title/headings/abstract/conclusion; reason unproven. Inspect planner exception/checkpoint/rewind/fallback selection; implement narrow durable diagnostic correction and actual defect correction only when justified. No paid replay or new calls/gates; preserve existing recovery. O owns reader projection #1191, P identifier wrapping #1193; coordinate seams. No need to ask operator for papers to start code audit. Request specific archived diagnostics only if needed. M independently reviews.
+
+
+COORDINATOR — ACTIVE ON POKE: M review #1195 found concrete legacy pending-marker inconsistency in outer public resume preflight vs inner generator. Fix consistently with actual public resume regression; also cover retained-outline rewind, successful AI outline no inherited failure reason, published metadata. Batch Ruff and actual terminal CI failures; preserve no automatic paid replay. G merged, check actual merge conflict only. Coordinate shared checkpoint fields with O/P.
+
+
+COORDINATOR — PRIORITY RESET / ACTIVE ON POKE: #1195 diagnostics alone do not improve paper quality. Complete narrow provenance fixes efficiently, but prioritize actual fallback behavior: identify why fallback can displace the substantive answer, what current available grounded evidence is excluded, and a provider-free P5-like reproduction/solution that preserves decision alternatives, criteria, adverse evidence and an answer-first opening/conclusion without inventing new research or extra paid calls. Coordinate O #1196 (reader projection), G (evidence selection audit), B (acceptance rubric). If actual P5 trigger cannot be known without archived state, say exactly what is needed; distinguish trigger from demonstrable fallback design defect. M reviews. Do not spend turns on minor polish.
+
+
+COORDINATOR — ACTIVE ON POKE: #1195 successor 7d6dad9965bbf9fdbd47ec69e76062b1654bf3c0 Ruff failed again. M found high-impact residual topic-matched administrative decoys and single-option abstract; G/I found actual missing exact document refs/locator mismatch. Own fallback selection/answer assembly: segregate operational-only from substantive evidence by structured provenance, retain distinct alternatives and adverse limits in abstract/conclusion, accept exact G canonical document references and validated passage inputs. Coordinate G immediately; avoid competing locator implementation. Batch actual Ruff and material corrections, no additional calls. Provenance-only improvements do not count as paper quality recovery.
+
+
+COORDINATOR — ACTIVE ON POKE: #1195 7d6dad9965bbf9fdbd47ec69e76062b1654bf3c0 terminal 3/6; Ruff, SIGMA, Browser failed. G has proposed canonical document helper on #1192, you acknowledged. Continue independent fallback ranking/answer assembly and inspect exact terminal failures now, integrate helper when available. Do not idle waiting for G on independent work. Batch substantive changes and actual diagnostics; avoid speculative lint-only pushes.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1195 substantive fallback answer, integrate G helper directly with G, address exact terminal failures and M review. Do not stop for routine checkpoints. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
