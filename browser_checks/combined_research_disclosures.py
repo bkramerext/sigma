@@ -268,6 +268,28 @@ def main():
                 economics = saved_view["outcome"]["metrics"]["economics"]
                 assert economics["version"] == 1
                 baseline = session_file.read_bytes()
+                evidence = outcome.locator(".outcome-evidence-subsection")
+                open_disclosure(evidence)
+                artifact = evidence.locator(".research-artifacts > ol > li > details").first
+                open_disclosure(artifact)
+                validated = artifact.locator(".research-artifact-content > details").filter(
+                    has=page.locator("summary.validated-role-outputs-heading")
+                )
+                summary = validated.locator(":scope > summary")
+                expect(summary).to_have_text("Full validated role outputs")
+                open_disclosure(validated)
+                for label in ("Investigator", "Skeptic"):
+                    peer = validated.locator(":scope > details > summary").filter(
+                        has_text=re.compile("^" + label + "$")
+                    )
+                    expect(peer).to_be_visible()
+                    expect(peer).to_have_css("font-weight", "600")
+                expect(summary).to_have_css("font-weight", "600")
+                expect(summary.locator(".disclosure-chevron")).to_be_visible()
+                summary.press("Enter")
+                expect(validated).not_to_have_attribute("open", "")
+                artifact.locator(":scope > summary").click()
+                evidence.locator(":scope > summary").click()
                 obligations_group = outcome.get_by_test_id("knowledge-obligations-disclosure")
                 source_group = outcome.get_by_test_id("knowledge-source-disclosure")
                 diagnostics = outcome.get_by_test_id("research-diagnostics-disclosure")

@@ -324,3 +324,9 @@ COORDINATOR — ACTIVE review queue: B #1170 exact 66c8f3966878e4b5819aa8e61c288
 
 
 COORDINATOR — O #1172 merged. New review assignment #1175 exact 8ce1e1774485ece239e626617ddd93abb99032d6, fallback summary complete claim scope, qualifications, exact linkage, abstract bound and historical behavior. B #1170 requires integration successor; review combined delta when available.
+
+
+COORDINATOR — B #1170 integrated successor fc6bb4176fcb2657a3aa3c9695989756e93aafa4 CI active, review exact merge delta. O #1175 c19da28a fixes Ruff/fixture, but prior claim-identity review findings not yet addressed; review actual next corrective head after O acts. M merged.
+
+
+COORDINATOR — O #1175 successor 10e635718abeeee36d99a5c9ad8155cbc879bafe addresses your exact-ID findings; perform corrective source review now; Ruff and Part4 failed. B #1170 fc6bb417 cleared but conflicts with main, owner needs new reconciliation. Review next integration when available.

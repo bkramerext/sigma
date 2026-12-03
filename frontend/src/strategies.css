@@ -367,6 +367,7 @@
 .workspace-page .research-artifacts summary { padding: 11px 13px; color: var(--sigma-copper-foreground); cursor: pointer; overflow-wrap: anywhere; }
 .workspace-page .research-artifacts summary span { display: block; padding-top: 5px; color: #bac8d3; font-size: 12px; }
 .workspace-page .research-artifact-content { padding: 0 14px 14px; color: #c4d0da; line-height: 1.55; overflow-wrap: anywhere; }
+.workspace-page .research-artifact-content .validated-role-outputs-heading { font-weight: 600; }
 .workspace-page .research-artifact-content h4 { margin: 12px 0 5px; color: var(--sigma-copper-foreground); text-transform: capitalize; }
 .workspace-page .research-artifact-markdown { overflow-wrap: anywhere; }
 .workspace-page .research-artifact-markdown > :first-child { margin-top: 0; }
