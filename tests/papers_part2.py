@@ -5892,10 +5892,12 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     assert identifier in legacy and path not in legacy
     assert path in current
     assert current.replace(path, identifier) == legacy
-    assert papers._tex(
-        identifier_draft, [], "f" * 64, paper_render_revision=1,
-        include_claim_details=True,
-    ) != legacy
+    assert (
+        papers._tex(
+            identifier_draft, [], "f" * 64, paper_render_revision=1, include_claim_details=True
+        )
+        != legacy
+    )
     assert papers._visual_caption("Table 1. Synthetic comparison.", "Table") == (
         "1",
         "Synthetic comparison.",

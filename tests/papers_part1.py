@@ -968,16 +968,27 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
             "model": "fixture-model",
             "reasoning_effort": "high",
         }
+        identifier = "1234567890abcdef" * 4
         raw_tex = (
             r"\documentclass{article}"
             + "\n"
             + r"\begin{document}"
             + "\n"
             + r"$\\alpha=3$"
+            + "\nRecorded request: "
+            + identifier
             + "\n"
             + r"\end{document}"
             + "\n"
         )
+        def render_fixture(*_args, **kwargs):
+            return raw_tex.replace(
+                identifier,
+                papers._latex_prose(
+                    identifier, wrap_identifiers=kwargs["paper_render_revision"] == 2
+                ),
+            )
+
         author_calls = 0
         received_chunks: list[str] = []
         events: list[papers.PaperProgressEvent] = []
@@ -1032,7 +1043,7 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 ),
                 patch.object(papers, "_provider", new=author),
                 patch.object(papers, "_provider_structured", new=provider),
-                patch.object(papers, "_tex", return_value=raw_tex),
+                patch.object(papers, "_tex", new=render_fixture),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 patch.object(
                     papers.paper_writing_sources,
@@ -1046,7 +1057,8 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 mock_pdf_inspection(),
             ):
                 try:
-                    await run(interrupt=True)
+                    with patch.object(papers, "_paper_render_revision", return_value=1):
+                        await run(interrupt=True)
                 except asyncio.CancelledError:
                     pass
                 else:
@@ -1063,6 +1075,8 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                     checkpoint, raw_tex.replace("=3", "=4")
                 )
                 assert received_chunks == [raw_tex]
+                assert saved.pop("paper_render_revision") == 1
+                papers._save_work(str(path), saved)
                 resumed = await run()
                 result = papers.get_paper(str(path), resumed["paper_id"])
                 assert author_calls == 1
@@ -1077,7 +1091,14 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 next_version = await run()
                 assert next_version["paper_id"] != resumed["paper_id"]
                 assert author_calls == 2
-                assert received_chunks == [raw_tex, checkpoint["initial_tex"]] * 2
+                wrapped = papers._latex_prose(identifier)
+                assert wrapped != identifier
+                assert received_chunks == [
+                    raw_tex,
+                    checkpoint["initial_tex"],
+                    raw_tex.replace(identifier, wrapped),
+                    checkpoint["initial_tex"].replace(identifier, wrapped),
+                ]
                 assert papers._load_work(str(path)) is None
                 assert any(
                     "Compiling for diagnostics" in (event["detail"] or "") for event in events
