@@ -373,3 +373,6 @@ COORDINATOR — #1126 CI: exact 250ed2f all checks green except Part3 recurring 
 
 NEW ACTIVE ASSIGNMENT — #1132 PQ empirical regression — editorial coherence, claim status and theorem numbering
 Prior merged assignments superseded. Operator authorizes exactly three PQ implementation owners: P typesetting, G bibliography, O editorial. Your exclusive scope is in #1132; read full ticket. Own implementation, focused regressions, pinned Ruff checks where executable, consolidated CI corrections and independent review follow-through. Avoid other owners' seams and active Blue/Cyan work; coordinate actual overlap only. No private manuscript upload, live calls or deployment. Report blockers to Coordinator, not operator; no status-only turns with feasible work remaining. Coordinator integration and same-research comparison after all three merge.
+
+
+COORDINATOR — #1137 all CI green at bbe1e4f9, I final delta review assigned. Reconcile feature against current main including P #1136 49bf5a28 with exact hunk preservation, rerun required CI on combined candidate, do not merge. This is necessary because previous green candidate predates P paper renderer changes. Report exact combined head and retain all prior tests.
