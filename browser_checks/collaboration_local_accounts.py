@@ -999,9 +999,7 @@ def exercise(ui: str, workspaces: Path) -> None:
         )
         assert listing.status == 200, listing.text()
         saved = next(
-            row
-            for row in get_json(listing)["papers"]
-            if row["paper_id"] == scoring_run["paper_id"]
+            row for row in get_json(listing)["papers"] if row["paper_id"] == scoring_run["paper_id"]
         )
         assert saved["score_status"] == "current", saved["score_status"]
         assert saved["score"]["total"] == 58
@@ -1029,9 +1027,7 @@ def exercise(ui: str, workspaces: Path) -> None:
         if disclosure.get_attribute("aria-expanded") == "false":
             disclosure.click()
         expect(disclosure).to_have_attribute("aria-expanded", "true", timeout=20000)
-        card = owner.locator(
-            f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]'
-        )
+        card = owner.locator(f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]')
         try:
             expect(card).to_be_visible(timeout=20000)
             score_button = card.locator("button.paper-inline-score")
