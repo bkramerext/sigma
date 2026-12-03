@@ -1295,8 +1295,12 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
             if mode == "api_key":
                 return httpx.Response(200, json=raw)
             events = [
-                {"type": "response.created", "response": {"id": raw["id"]}},
-                {"type": "response.incomplete", "response": raw},
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": raw["id"]},
+                },
+                {"type": "response.incomplete", "sequence_number": 1, "response": raw},
             ]
             stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
             return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
@@ -1326,7 +1330,8 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
         raise AssertionError("Incomplete output must not become authored prose")
 
     for mode in ("api_key", "chatgpt"):
-        assert asyncio.run(check(mode, "max_output_tokens")) == "Provider output-token limit reached"
+        diagnosis = asyncio.run(check(mode, "max_output_tokens"))
+        assert diagnosis == "Provider output-token limit reached"
         assert asyncio.run(check(mode, private_text)) == "Provider returned an incomplete response"
 
 
