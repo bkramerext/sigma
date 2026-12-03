@@ -1353,9 +1353,11 @@ async def middleware(request: Request, call_next):
                     )
                 )
             return await _guest_project_response(request, call_next)
-        response = JSONResponse({"error": "Authentication required."}, status_code=401)
-        _clear_cookie(response, cfg, SESSION_COOKIE)
-        return response
+        # An unauthorized request can have been dispatched before a different
+        # window completes sign-in. Its delayed response must not erase that
+        # newer HttpOnly default or any scoped session. Invalid tokens still
+        # fail closed; explicit login/logout owns cookie mutation.
+        return JSONResponse({"error": "Authentication required."}, status_code=401)
     if principal.role == "guest":
         guest_auth_paths = {
             ("POST", "/api/cloud-auth/logout"),

@@ -328,6 +328,21 @@ class CloudAuthTests(CloudAuthFixture):
         # newly opened windows, without changing either already-scoped window.
         latest = self.client.get("/api/cloud-auth/status")
         self.assertEqual(latest.json()["user"]["email"], "nontrivialzeeros@gmail.com")
+        # A request from an unauthenticated window must not delete the
+        # latest successful login from another window in this browser.
+        unpinned = "e" * 32
+        rejected = self.client.get("/api/ai/models", headers={"X-Sigma-Window": unpinned})
+        self.assertEqual(rejected.status_code, 401)
+        self.assertNotIn("set-cookie", rejected.headers)
+        self.assertEqual(
+            self.client.get("/api/cloud-auth/status").json()["user"]["email"],
+            "nontrivialzeeros@gmail.com",
+        )
+        self.assertFalse(
+            self.client.get(
+                "/api/cloud-auth/status", headers={"X-Sigma-Window": unpinned}
+            ).json()["authenticated"]
+        )
         third = "c" * 32
         adopted = self.client.post(
             "/api/cloud-auth/window/adopt",
