@@ -671,8 +671,7 @@ def check_robust_link_retrieval() -> None:
                 assert requests[0].startswith(b"GET /robots.txt HTTP/1.1\r\n")
                 assert requests[1].startswith(b"GET /reconstruction.pdf HTTP/1.1\r\n")
                 assert all(
-                    b"User-Agent: SIGMA-SuppliedEvidence/1.0\r\n" in request
-                    for request in requests
+                    b"User-Agent: SIGMA-SuppliedEvidence/1.0\r\n" in request for request in requests
                 )
 
     binary, media_type, resolved = fake_http("application/octet-stream", pdf)
