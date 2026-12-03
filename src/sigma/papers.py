@@ -7642,12 +7642,13 @@ def _reader_synthesis_boundary_projection(
                 synopsis += "; shared conditions: " + "; ".join(sorted(shared))
             synopsis += (
                 f"; {len(rows)} exact scope sets not individually reproduced; "
-                "conditions must not be treated as interchangeable"
-                + trace(refs)
+                "conditions must not be treated as interchangeable" + trace(refs)
             )
             details.append(synopsis)
         return (
-            "; " + "; ".join(details) + "; no applicability outside recorded conditions is established"
+            "; "
+            + "; ".join(details)
+            + "; no applicability outside recorded conditions is established"
         )
 
     def trace(refs: set[str]) -> str:
