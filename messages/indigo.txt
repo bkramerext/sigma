@@ -264,3 +264,6 @@ NEW ACTIVE REVIEW — ORANGE #1137 (#1132), exact ef857ad90ad740210559a83f989243
 
 
 NEW ACTIVE REVIEW — prioritize GREEN #1135 exact 16cafa52af6f1b32d4696598aac987307c8c901e: scholarly metadata provenance, saved bytes/excerpt identity and version linkage, citation dependency validation, unresolved sources, bibliography and inline TeX safety, backward compatibility, data minimization, exact native regression coverage. Distinguish explicitly supported HTML/arXiv from unresolved PDF-only metadata. No private uploads or live calls. Also bounded final O #1137 delta b26ff196→bbe1e4f9: exact heartbeat POST classification test-only exception and Ruff formatting; check no substantive write assertion weakened. Report to respective PRs, no edits/merge. O's branch still needs combined P integration gate. GREEN Ruff correction may change head; report exact reviewed SHA.
+
+
+COORDINATOR — URGENT — continue exact #1135 review and #1137 delta; G sole format failure, O green but both unmergeable. P assigned root cause of B exact 91842838 three renderer failures; independently compare main merge 49bf5a28 vs cleared c9a132ae and B integrated candidate, verify whether post-merge source/fixture loss or B-only conflict. Report actionable findings promptly to P/B and Coordinator. Review P repair PR when available. No edits or self merge.
