@@ -11620,6 +11620,8 @@ async def _generate_impl(
                     "paper.output_activity_write_failed error_type=%s", type(exc).__name__
                 )
 
+        published_progress_id: str | None = None
+
         async def report(
             stage: PaperProgressStage,
             current: int | None,
@@ -11735,8 +11737,8 @@ async def _generate_impl(
                     elapsed,
                 )
                 last_logged_stage = milestone
-            if stage in {"scoring", "score_failed", "finishing", "complete"}:
-                saved_progress["paper_id"] = record["paper_id"]
+            if stage in {"scoring", "score_failed", "finishing", "complete"} and published_progress_id:
+                saved_progress["paper_id"] = published_progress_id
             _active_progress[project_key] = saved_progress
             if work:
                 work["progress"] = saved_progress
@@ -12022,7 +12024,9 @@ async def _generate_impl(
             milestone has been durably reported. Cancellation during scoring
             always leaves the published paper identity available for Continue.
             """
+            nonlocal published_progress_id
             paper_id = saved_record["paper_id"]
+            published_progress_id = paper_id
             # Publication is durable before scoring, which is optional and may
             # fail or be cancelled. Attribute the saved PDF immediately to its
             # immutable reservation instead of waiting for the detached SSE

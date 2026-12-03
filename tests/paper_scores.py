@@ -340,9 +340,15 @@ def test_stale_scoring_request_rechecks_cache_after_authentication_wait() -> Non
             save_score = paper_scores._save_score
 
             def save_and_signal(
-                score_path: str, saved_paper_id: str, score: dict[str, Any]
+                score_path: str,
+                saved_paper_id: str,
+                score: dict[str, Any],
+                *,
+                expected_project_id: str | None = None,
             ) -> dict[str, Any]:
-                saved = save_score(score_path, saved_paper_id, score)
+                saved = save_score(
+                    score_path, saved_paper_id, score, expected_project_id=expected_project_id
+                )
                 score_saved.set()
                 return saved
 
