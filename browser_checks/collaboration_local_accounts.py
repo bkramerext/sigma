@@ -611,9 +611,15 @@ def exercise(ui: str, workspaces: Path) -> None:
         ) as attachment:
             chooser.value.set_files(pdf_fixture)
         assert attachment.value.ok, attachment.value.text()
-        uploaded_source = get_json(attachment.value)
-        uploaded_name = uploaded_source["filename"]
+        # Chromium can evict a browser response body after the collaboration
+        # refresh. Assert the actual upload status, UI and persisted record.
+        uploaded_name = pdf_fixture.name
         expect(member.get_by_role("button", name=f"Disable {uploaded_name}")).to_be_visible()
+        uploaded_rows = get_json(
+            owner_context.request.get(ui + "/api/projects/evidence", params={"path": path})
+        )["files"]
+        uploaded_source = next(row for row in uploaded_rows if row.get("filename") == uploaded_name)
+        assert uploaded_source["enabled"] is True
         member.get_by_role("button", name=f"Disable {uploaded_name}").click()
         expect(member.get_by_role("button", name=f"Enable {uploaded_name}")).to_be_visible()
         member.reload()
@@ -1421,9 +1427,10 @@ def exercise(ui: str, workspaces: Path) -> None:
             entry.get("url") == "https://example.org/stale-source-743" for entry in sources
         )
 
-        # Identical PDFs uploaded by separate collaborators are de-duplicated
-        # by their content hash rather than losing or duplicating the manifest.
+        # Use distinct valid PDF bytes so the existing duplicate-upload
+        # test is independent of the earlier active-session attachment.
         pdf = (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+        pdf += b"\n% Independent collaboration duplicate-upload fixture\n"
         uploaded = []
         for account in (owner_context, member_context):
             result = account.request.post(
