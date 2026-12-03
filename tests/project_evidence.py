@@ -1721,12 +1721,16 @@ async def _production_authorized_acquisition(path: Path) -> None:
     }
     focus = "transcendence measure polynomial logarithmic height"
     first_selector = f"source-query:{first} | {focus}"
+    refocus = "historical narrative"
+    refocused_selector = f"source-query:{first} | {refocus}"
+    missing_selector = f"source-query:{first} | nonexistentquasar"
     second_selector = f"source-query:{second} | adult cohort pediatric efficacy"
     denied_selector = f"source-query:{denied} | unverified theorem"
     exhausted_selector = f"source-query:{exhausted} | another result"
     transport_calls: list[str] = []
     receipts: list[tuple[int, str, str]] = []
     passage_ids: dict[str, str] = {}
+    focused_receipts: dict[str, dict] = {}
     before_resume = asyncio.Event()
     resumed = asyncio.Event()
     real_call = research_sessions._portfolio_role_call
@@ -1747,7 +1751,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     def request(target: str) -> dict[str, str]:
         return {"kind": "external_evidence", "target": target}
 
-    def supplied(context: dict, target: str) -> str:
+    def supplied(context: dict, target: str, selector: str, expected: bytes) -> str:
         identifier = "external:" + hashlib.sha256(target.encode()).hexdigest()
         matches = [
             row for row in context["retrieved_source_passages"] if row["source_id"] == identifier
@@ -1756,17 +1760,17 @@ async def _production_authorized_acquisition(path: Path) -> None:
         row = dict(matches[0])
         for key in ("text", "context"):
             row[key] = resolve_dispatch_source_excerpt(context, row[key])
-        expected = theorem if target == first else payloads[target]
         assert isinstance(row["text"], str) and row["text"].encode() == expected
         assert row["content_sha256"] == hashlib.sha256(payloads[target]).hexdigest()
         assert research_source_quality.valid_passage(row)
-        assert any(
-            result["target"] == (first_selector if target == first else second_selector)
-            and result["status"] == "available"
-            and row["id"] in result["passage_ids"]
+        result = next(
+            result
             for result in context["context_retrieval_results"]
+            if result["target"] == selector
         )
-        passage_ids[target] = row["id"]
+        assert result["status"] == "available" and row["id"] in result["passage_ids"]
+        focused_receipts[selector] = result
+        passage_ids[selector] = row["id"]
         return row["id"]
 
     async def fixture_response(http_request: httpx.Request) -> httpx.Response:
@@ -1781,10 +1785,16 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 assert "source-query:" in payload["instructions"]
                 output["context_requests"] = [request(first_selector)]
             elif cycle == 2:
-                identifier = supplied(context, second)
+                identifier = supplied(context, second, second_selector, payloads[second])
                 output["reasoning_steps"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_steps"][0]["claimed_inspected_passage_ids"] = [identifier]
-                output["context_requests"] = [request(first_selector)]
+                output["reasoning_steps"][0]["claim"] = (
+                    "Adult cohort evidence does not establish pediatric efficacy."
+                )
+                output["context_requests"] = [
+                    request(refocused_selector),
+                    request(missing_selector),
+                ]
             else:
                 outcomes = {row["target"]: row for row in context["context_retrieval_results"]}
                 assert outcomes[denied_selector]["acquisition_status"] == "denied", outcomes
@@ -1795,7 +1805,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
             assert role == "skeptic"
             output = skeptic(cycle)
             if cycle == 1:
-                identifier = supplied(context, first)
+                identifier = supplied(context, first, first_selector, theorem)
                 output["reasoning_assessments"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_assessments"][0]["claimed_inspected_passage_ids"] = [identifier]
                 output["reasoning_assessments"][0]["rationale"] = (
@@ -1807,7 +1817,18 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 )
                 output["context_requests"] = [request(second_selector)]
             elif cycle == 2:
-                assert supplied(context, first) == passage_ids[first]
+                identifier = supplied(context, first, refocused_selector, prefix)
+                assert identifier != passage_ids[first_selector]
+                output["reasoning_assessments"][0]["basis_passage_ids"] = [identifier]
+                output["reasoning_assessments"][0]["claimed_inspected_passage_ids"] = [identifier]
+                missing = next(
+                    row
+                    for row in context["context_retrieval_results"]
+                    if row["target"] == missing_selector
+                )
+                assert missing["status"] == "missing" and not missing.get("passage_ids")
+                assert missing["acquisition_status"] == "available"
+                focused_receipts[missing_selector] = missing
                 output["context_requests"] = [request(denied_selector), request(exhausted_selector)]
         return httpx.Response(200, json=provider_response(output))
 
@@ -1928,6 +1949,19 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert any(
         row.get("target") == first_selector and row.get("query") == focus for row in outcomes
     )
+    assert any(
+        row.get("target") == refocused_selector and row.get("query") == refocus
+        for row in outcomes
+    )
+    assert len({row["request_id"] for row in focused_receipts.values()}) == len(
+        focused_receipts
+    )
+    assert len({row["dependency_key"] for row in focused_receipts.values()}) == len(
+        focused_receipts
+    )
+    assert final["artifacts"][1]["investigator_output"]["reasoning_steps"][0]["claim"] == (
+        "Adult cohort evidence does not establish pediatric efficacy."
+    )
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
         "Assess a nonzero adaptation and retain the unresolved zero case."
     )
@@ -1954,7 +1988,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     for cycle, role, digest in receipts:
         step = next(row for row in final["steps"] if row["cycle"] == cycle and row["role"] == role)
         assert step["provider_input_audit"]["request_body_sha256"] == digest
-        if (cycle, role) in {(1, "skeptic"), (2, "investigator")}:
+        if (cycle, role) in {(1, "skeptic"), (2, "investigator"), (2, "skeptic")}:
             key = "reasoning_steps" if role == "investigator" else "reasoning_assessments"
             basis = step["output"][key][0]["passage_basis"]
             assert basis["inspection_status"] == "model_reported"
@@ -1991,11 +2025,15 @@ async def _production_authorized_acquisition(path: Path) -> None:
         row["source_id"]: row for row in source_view["rows"] if row["origin"] == "optional"
     }
     assert len(source_rows) == 2
-    for target, identifier in passage_ids.items():
+    for target, selectors in (
+        (first, [first_selector, refocused_selector]),
+        (second, [second_selector]),
+    ):
         row = source_rows["external:" + hashlib.sha256(target.encode()).hexdigest()]
-        assert row["supplied_passage_ids"] == [identifier], row
-        assert row["cited_passage_ids"] == [identifier], row
-        assert row["claimed_inspected_passage_ids"] == [identifier], row
+        expected_ids = {passage_ids[selector] for selector in selectors}
+        assert set(row["supplied_passage_ids"]) == expected_ids, row
+        assert set(row["cited_passage_ids"]) == expected_ids, row
+        assert set(row["claimed_inspected_passage_ids"]) == expected_ids, row
         assert row["inspection_status"] == "model_reported"
         assert row["independently_verified"] is False
     print("PASS actual saved exact-source quality projection")
