@@ -16,6 +16,7 @@ MAX_CHARS = 16_000
 # Imported snapshots cannot establish instruction authority with a self-signed hash.
 KNOWN_GUIDES = {
     "1.0": "33483b73e41279cd18f68300835545844486e910a3eadad82cd5cc86ed6a8abf",
+    "1.1": "2d642704c6e93132c180ac991c65c4fd573b4a55df6c107a4d692f58328ec77c",
 }
 SECTIONS = (
     "Purpose and authority",
