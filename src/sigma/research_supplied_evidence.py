@@ -28,7 +28,12 @@ from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 from uuid import UUID
 
-from sigma import project_evidence, research_reference_content, research_source_quality
+from sigma import (
+    project_evidence,
+    research_reference_content,
+    research_source_quality,
+    scholarly_references,
+)
 from sigma.projects import inspect_project, project_path, project_read_lock, project_write_lock
 from sigma.research_evidence_dependencies import (
     acquisition_condition,
@@ -254,6 +259,10 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
             incomplete_extract=truncated,
             reason=None,
         )
+        if content_type == "text/html":
+            metadata = scholarly_references.extract_html(decoded, resolved)
+            if metadata is not None:
+                result["scholarly_metadata"] = metadata
     except (
         ValueError,
         OSError,
