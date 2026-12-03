@@ -1570,6 +1570,160 @@ def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
         assert len(calls) == 3
 
 
+def test_publication_visual_integrity_retains_tables_and_discloses_missing_references() -> None:
+    """Valid claim-linked tables survive authoring/resume; missing ones are not invented."""
+    package, plan = fast_package()
+    project_ref = "project:fast-fixture"
+    session_ref = "session:onp-fixture"
+    plan = plan.model_copy(
+        update={
+            "sections": [
+                section.model_copy(update={"evidence_refs": [project_ref]})
+                for section in plan.sections
+            ],
+            "abstract": plan.abstract
+            + " The accompanying comparison table presents the alternatives.",
+            "conclusions": ["The coverage table identifies the remaining verification gaps."],
+        }
+    )
+    comparison = papers.PaperTable(
+        caption="Comparison table for the recorded candidate.",
+        headers=["Candidate", "Recorded status"],
+        rows=[["Proposed construction", "Unverified"], ["Base case", "Recorded"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    risk = papers.PaperTable(
+        caption="Risk register for the verification obligations.",
+        headers=["Risk", "Boundary"],
+        rows=[["Missing proof check", "Unresolved"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    rejected = comparison.model_copy(
+        update={"caption": "Coverage table with invalid links.", "evidence_refs": ["unknown"]}
+    )
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    calls: list[str] = []
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        calls.append(schema_name)
+        if schema_name == "sigma_long_paper_plan":
+            return plan, "fixture-model"
+        assert input_value["section_plan"]["evidence_refs"] == [project_ref]
+        assert session_ref in input_value["shared_claim_register"][0]["evidence_refs"]
+        assert session_ref in {
+            row["source_ref"] for row in input_value["original_research_excerpts"]
+        }
+        if input_value["section_number"] == 1:
+            return papers.LongSectionDraft(
+                paragraphs=[
+                    "The comparison table shows the recorded alternatives.",
+                    "The coverage table identifies the gaps.",
+                    "According to Smith, Table 9 of the original study lists prior results.",
+                ],
+                tables=[comparison, rejected],
+            ), "fixture-model"
+        return papers.LongSectionDraft(
+            paragraphs=["The risk register table lists unresolved checks."],
+            tables=[risk],
+        ), "fixture-model"
+
+    async def generate():
+        with patch.object(papers, "_provider_structured", new=provider):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+
+    output, _, _ = asyncio.run(generate())
+    assert [section.tables for section in output.sections] == [[comparison], [risk]]
+    assert len(calls) == 3
+    assert any("invalid source or claim links" in issue for issue in state["generation_issues"])
+    # Old saved sections can contain a table which was not checked against
+    # the fixed local claim register. Resume must apply the same projection.
+    state["section_drafts"]["1"]["tables"].append(rejected.model_dump())
+    resumed, _, _ = asyncio.run(generate())
+    assert len(calls) == 3
+    assert resumed.sections == output.sections
+    frozen = resumed.model_dump()
+    repaired = papers.PaperDraft.model_validate(
+        papers._repair_paper_references(resumed, {project_ref, session_ref})
+    )
+    warnings = papers._validate(repaired, package)
+    tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=5)
+    assert "The accompanying comparison table (Table 1) presents" in tex
+    assert "The comparison table (Table 1) shows" in tex
+    assert "The risk register table (Table 2) lists" in tex
+    assert "no matching table is included in this paper" in tex
+    assert "Table 9 of the original study" in tex
+    assert r"\caption{Comparison table for the recorded candidate.}" in tex
+    assert r"\caption{Risk register for the verification obligations.}" in tex
+    assert "Missing proof check" in tex and "Proposed construction" in tex
+    assert "Coverage table with invalid links" not in tex
+    assert resumed.model_dump() == frozen
+    # Only definite local references are candidates; attribution and literals
+    # must not be edited, and a topic match cannot manufacture a figure.
+    from sigma import publication_visuals
+
+    catalog = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("diagram", "Review flow diagram", 0, None),
+        ]
+    )
+    protected = 'According to Smith, Table 9 of his study is cited. "Table 8 shows data."'
+    assert catalog.project(protected, 0) == protected
+    assert catalog.project("The review flow diagram illustrates the checks.", 0) == (
+        "The review flow diagram (presented as an unnumbered relationship list) "
+        "illustrates the checks."
+    )
+    assert "no matching figure" in catalog.project("Figure 7 below illustrates the checks.", 0)
+    assert "no matching table" in catalog.project("The coverage table identifies the gap.", 0)
+    assert "no matching table" in catalog.project("The accompanying table shows the result.", 1)
+    assert "no matching table" in catalog.project("The table below shows the result.", 1)
+    assert "no matching table" in catalog.project(
+        "The baseline table of the criteria shows data.", 0
+    )
+    assert "no matching table" in catalog.project("The risk register lists the risks.", 0)
+    assert catalog.project(r"Math literal $Table 7$ is retained.", 0) == (
+        r"Math literal $Table 7$ is retained."
+    )
+    repeated = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("table", "Comparison table", 1, 2),
+        ]
+    )
+    assert "Table 2" in repeated.project("The comparison table shows the result.", 1)
+    assert "not uniquely resolved" in repeated.project("The comparison table shows the result.")
+    for revision in (1, 2, 3, 4):
+        legacy = papers._tex(repaired, [], "a" * 64, paper_render_revision=revision)
+        assert "The comparison table shows" in legacy
+        assert "no matching table is included in this paper" not in legacy
+    disabled = papers._tex(
+        papers._without_optional_visuals(repaired), [], "a" * 64, paper_render_revision=5
+    )
+    assert r"\begin{tabular}" not in disabled and r"\begin{longtable}" not in disabled
+    assert "The comparison table (no matching table is included in this paper)" in disabled
+
+    if shutil.which("tectonic"):
+        pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=[])
+        document = pypdfium2.PdfDocument(pdf)
+        extracted = " ".join(
+            " ".join(document[index].get_textpage().get_text_range().split())
+            for index in range(len(document))
+        )
+        assert "Table 1:" in extracted and "Table 2:" in extracted
+        assert "Missing proof check" in extracted
+        assert "no matching table is included in this paper" in extracted
+        document.close()
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -5143,8 +5297,8 @@ def test_table_cross_section_claim_is_omitted_without_losing_authored_prose() ->
     assert papers._validate(repaired, {"sources": [{"id": "project:pid", "data": {}}]})
 
 
-def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
-    """Broken optional table typesetting must not discard paid scientific prose."""
+def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
+    """Broken optional visual typesetting must not discard paid scientific prose."""
     with TemporaryDirectory() as directory:
         path = Path(directory) / "table-render-recovery.sigma"
         view = initialize_project(
@@ -5172,12 +5326,36 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
                 evidence_refs=[source],
                 claim_ids=["C1"],
             )
+            diagram = papers.PaperDiagram(
+                caption="Review flow diagram for the saved result.",
+                nodes=[
+                    papers.DiagramNode(id="candidate", label="Candidate"),
+                    papers.DiagramNode(id="review", label="Review"),
+                ],
+                edges=[papers.DiagramEdge(source="candidate", target="review")],
+                evidence_refs=[source],
+                claim_ids=["C1"],
+            )
             return paper.model_copy(
                 update={
+                    "diagrams": [diagram] if figure_mode != "none" else [],
                     "sections": [
-                        paper.sections[0].model_copy(update={"tables": [table]}),
+                        paper.sections[0].model_copy(
+                            update={
+                                "tables": [table],
+                                "paragraphs": [
+                                    *paper.sections[0].paragraphs,
+                                    "The candidate-discriminator table shows the saved result.",
+                                    *(
+                                        ["The review flow diagram illustrates the saved result."]
+                                        if figure_mode != "none"
+                                        else []
+                                    ),
+                                ],
+                            }
+                        ),
                         paper.sections[1],
-                    ]
+                    ],
                 }
             ), config["model"]
 
@@ -5186,7 +5364,23 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             compile_attempts += 1
             if r"\begin{tabular}" in tex or r"\begin{longtable}" in tex:
                 raise RuntimeError("Fixture table alignment failure")
+            if figure_mode == "fails" and r"\begin{tikzpicture}" in tex:
+                raise RuntimeError("Fixture TikZ figure failure")
             return b"%PDF-fixture"
+
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            from sigma import paper_scores
+
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture scoring."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            return paper_scores._save_score(
+                path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
+            )
 
         with (
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
@@ -5195,6 +5389,11 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             ),
             patch.object(papers, "_provider", new=author),
             patch.object(papers, "_compile_pdf", new=compile_tex),
+            (
+                nullcontext()
+                if figure_mode == "none"
+                else patch("sigma.paper_scores.score_paper", new=persist_score)
+            ),
             mock_pdf_inspection(),
         ):
             result = asyncio.run(
@@ -5207,9 +5406,37 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
         assert saved["pdf_available"] is True
         assert all(not section["tables"] for section in saved["draft"]["sections"])
         assert r"\begin{tabular}" not in saved["tex_source"]
+        assert "no matching table is included in this paper" in saved["tex_source"]
+        assert saved["generation"]["table_count"] == 0
+        assert saved["generation"]["paper_render_revision"] == 5
         assert saved["generation"]["publication_status"] == "needs_review"
-        assert any("text-only rendering" in issue for issue in saved["generation"]["sigma_issues"])
+        if figure_mode == "survives":
+            assert saved["generation"]["diagram_count"] == 1
+            assert r"\begin{figure}" in saved["tex_source"]
+            assert "The review flow diagram (Figure 1)" in saved["tex_source"]
+            assert any(
+                "table-free rendering" in issue for issue in saved["generation"]["sigma_issues"]
+            )
+        else:
+            assert saved["generation"]["diagram_count"] == 0
+            assert not saved["draft"]["diagrams"]
+            assert r"\begin{figure}" not in saved["tex_source"]
+            if figure_mode == "fails":
+                assert "no matching diagram is included in this paper" in saved["tex_source"]
+                assert any(
+                    "table-free rendering also failed" in issue
+                    for issue in saved["generation"]["sigma_issues"]
+                )
+            else:
+                assert any(
+                    "text-only rendering" in issue for issue in saved["generation"]["sigma_issues"]
+                )
         assert papers._load_work(str(path)) is None
+
+
+def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
+    for figure_mode in ("none", "survives", "fails"):
+        _assert_optional_visual_tex_failure(figure_mode)
 
 
 def test_persistent_invalid_paper_validation_still_blocks_publication() -> None:
@@ -7467,7 +7694,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({}) == 5
+    assert papers._paper_render_revision({"paper_render_revision": 5}) == 5
     assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1

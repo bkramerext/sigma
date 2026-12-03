@@ -1269,8 +1269,27 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                 ),
             )
 
+        original_tex = render_fixture(paper_render_revision=legacy_revision)
         author_calls = 0
         received_chunks: list[str] = []
+
+        async def fixture_score(path_value, paper_id, *_args, **_kwargs):
+            if legacy_revision < 3:
+                # Preserve the existing historical mock/diagnostic coverage.
+                return {"total": 76}
+            from sigma import paper_scores
+
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture scoring."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            return paper_scores._save_score(
+                path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
+            )
+
         events: list[papers.PaperProgressEvent] = []
 
         async def author(package, *_args):
@@ -1330,10 +1349,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                     "select",
                     new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
                 ),
-                patch(
-                    "sigma.paper_scores.score_paper",
-                    new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
-                ),
+                patch("sigma.paper_scores.score_paper", new=fixture_score),
                 mock_pdf_inspection(),
             ):
                 try:
@@ -1350,13 +1366,13 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                 checkpoint = saved["proofreading"]
                 assert checkpoint["pass_number"] == 2
                 assert checkpoint["attempts"] == ["pending"]
-                assert checkpoint["initial_tex"] != raw_tex
+                assert checkpoint["initial_tex"] != original_tex
                 assert checkpoint["provider_calls_attempted"] == 1
-                assert papers._proofreading_matches_render(checkpoint, raw_tex)
+                assert papers._proofreading_matches_render(checkpoint, original_tex)
                 assert not papers._proofreading_matches_render(
-                    checkpoint, raw_tex.replace("=3", "=4")
+                    checkpoint, original_tex.replace("=3", "=4")
                 )
-                assert received_chunks == [raw_tex]
+                assert received_chunks == [original_tex]
                 assert saved["paper_render_revision"] == legacy_revision
                 if legacy_revision == 1:
                     saved.pop("paper_render_revision")
@@ -1364,7 +1380,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                 resumed = await run()
                 result = papers.get_paper(str(path), resumed["paper_id"])
                 assert author_calls == 1
-                assert received_chunks == [raw_tex, checkpoint["initial_tex"]]
+                assert received_chunks == [original_tex, checkpoint["initial_tex"]]
                 assert result["generation"]["proofreading"]["provider_calls_attempted"] == 2
                 assert result["generation"]["proofreading"]["prior_render_provider_calls"] == 0
                 assert r"$\alpha=3$" in result["tex_source"]
@@ -1378,10 +1394,10 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                 wrapped = papers._latex_prose(identifier)
                 assert wrapped != identifier
                 assert received_chunks == [
-                    raw_tex,
+                    original_tex,
                     checkpoint["initial_tex"],
                     raw_tex.replace(identifier, wrapped),
-                    checkpoint["initial_tex"].replace(identifier, wrapped),
+                    raw_tex.replace(identifier, wrapped).replace(r"\\alpha", r"\alpha"),
                 ]
                 assert papers._load_work(str(path)) is None
                 assert any(
@@ -1392,7 +1408,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
 
 
 def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
-    for legacy_revision in (1, 2):
+    for legacy_revision in (1, 2, 3, 4):
         _assert_proofreading_resume_after_revised_pass(legacy_revision)
 
 
@@ -2109,10 +2125,10 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         def fail_compile_visual_and_fallback(_tex, **_kwargs):
             nonlocal compile_calls
             compile_calls += 1
-            if compile_calls in {2, 3, 4}:
-                # The proofread source, original authored TeX, and bounded
-                # text-only fallback all fail: this is a genuine compiler
-                # outage, so the checkpoint must remain resumable.
+            if compile_calls in {2, 3, 4, 5}:
+                # The proofread source, original authored TeX, table-free
+                # fallback, and final text-only fallback all fail: the
+                # checkpoint must remain resumable.
                 raise RuntimeError("fixture compiler unavailable for an unrelated reason")
             return b"%PDF-fixture"
 
@@ -2151,7 +2167,9 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
                 try:
                     await task
                 except ProjectError as exc:
-                    assert "safe visual fallback could not compile" in str(exc)
+                    assert "safe text-only fallback could not compile" in str(exc)
+                    assert "authored TeX remains available" in str(exc)
+                    assert compile_calls == 5
                 else:
                     raise AssertionError("The unrecoverable compile failure must be surfaced")
 
@@ -2197,7 +2215,7 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
 
         saved = papers.get_paper(str(path), result["paper_id"])
         assert provider_calls == 1
-        assert compile_calls == 6
+        assert compile_calls == 7
         assert saved["generation"]["provider_calls_attempted"] == 3
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
         assert saved["generation"]["provider_calls_lifetime_total"] == 3
@@ -4882,8 +4900,13 @@ def _run_publication_checkpoint_recovery_scenario(
                 assert checkpoint["paper_render_revision"] == legacy_revision
                 if legacy_revision == 1:
                     checkpoint.pop("paper_render_revision")
-                assert audit_identifier in checkpoint["proofread_ready"]["tex"]
-                assert r"\path{" + audit_identifier not in checkpoint["proofread_ready"]["tex"]
+                expected_identifier = papers._latex_prose(
+                    audit_identifier, wrap_identifiers=legacy_revision >= 3
+                )
+                assert expected_identifier in checkpoint["proofread_ready"]["tex"]
+                assert (r"\path{" + audit_identifier in checkpoint["proofread_ready"]["tex"]) == (
+                    legacy_revision >= 3
+                )
                 papers._save_work(str(path), checkpoint)
             proofread_before_resume = proofreading_calls
             compiled_before_resume = compile_calls
@@ -5036,7 +5059,7 @@ def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
 
 
 def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
-    for legacy_revision in (1, 2):
+    for legacy_revision in (1, 2, 3, 4):
         _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
 
 
