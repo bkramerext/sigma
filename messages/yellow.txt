@@ -225,3 +225,6 @@ Indigo cleared e4bb9600df46f096eff27139fd5b59760e44d1a3 against c8181e69; all 15
 
 
 COORDINATOR — ACTIVE ON POKE #1167: Operator screenshot shows Current understanding header with hourglass, 'Inferring...' and underlined 'Cancel' immediately adjacent. Add a small horizontal gap between inference-status text and Cancel, consistent with existing nearby UI spacing. Preserve status indicator, link appearance, click behavior, accessibility, and responsive layout. Scope narrowly to this existing UI; no unrelated changes. Inspect actual source, use existing spacing convention and focused verification. Own isolated PR with YELLOW: title, CI and independent review.
+
+
+COORDINATOR — CI #1168 exact 29e49a1bdaaa2485dfaf2809659b01e0509d6100 terminal 3/5. Browser group 2 job 144374068322 and SIGMA Part 8 job 144374065354 failed. Diagnose both actual failures and consolidate fixes, keep spacing-only scope.
