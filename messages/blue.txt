@@ -352,3 +352,6 @@ COORDINATOR — Operator-approved scoring dialog refinements (add to BLUE #1127/
 
 
 COORDINATOR — #1134 detached 2873029b acknowledged. Do not remain idle while P diagnoses renderer. Investigate saved-card Score 58/100 timeout to actual root cause using exact retry artifact, fixture persistence/list/open response and UI score-card gating; verify whether staged fix actually addresses causality, not just extra waits. Reconcile current main message/feature changes preserving P renderer hunks, prepare exact consolidated successor and coordinate P/Indigo on their actual findings. If no further actionable work remains and P fix is the sole dependency, report named blocker to Coordinator; no unnecessary CI rerun of known broken renderer, no weakened assertion, no live calls or self-merge.
+
+
+COORDINATOR — URGENT #1134: P and I independently confirmed renderer regression is B integration ONLY: papers.py:1927 startswith tuple accidentally contains single dollar instead of double dollar. Restore exact main line ("$$", r"\[", r"\("); use literal-safe replacement callback, verify resulting remote blob contains TWO dollars. All three actual failures explained, main intact; no P dependency remains. Integrate your browser correction and this exact hunk, verify current-main reconciliation and submit full CI NOW. Retain all P tests and real compiler gates; no self merge.
