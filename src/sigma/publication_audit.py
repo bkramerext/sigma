@@ -138,7 +138,6 @@ def overlap_warnings(paper: Mapping[str, Any]) -> list[str]:
     return findings
 
 
-
 # Only explicit author-numbered local results are eligible for normalization.
 # Protect literal mathematics, code and quotations from editorial rewriting.
 _RESULT_REF = re.compile(
@@ -146,11 +145,11 @@ _RESULT_REF = re.compile(
 )
 _RESULT_DECLARATION = re.compile(
     r"^\s*(Lemma|Proposition|Theorem|Corollary|Definition)\s+"
-    r"(\d+(?:\.\d+)+)(?=\s*\(|\s*[:.]|\s*$)"
+    r"(\d+(?:\.\d+)+)(?=\s*[:.]|\s*$)"
 )
 _LITERAL = re.compile(
     r'(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$.*?(?<!\\)\$|'
-    r'\\\[.*?\\\]|\\\(.*?\\\)|' + r'\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"',
+    r'\\\[.*?\\\]|\\\(.*?\\\)|\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"',
     re.DOTALL,
 )
 _EXTERNAL_QUALIFIER = re.compile(r"\s+(?:of|from|in)\s+(?:\[|[A-Z])")
@@ -190,7 +189,9 @@ def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
         for table in section.get("tables", []):
             add(table, ("caption", "headers"))
             for row in table.get("rows", []):
-                slots.extend((row, index) for index, item in enumerate(row) if isinstance(item, str))
+                slots.extend(
+                    (row, index) for index, item in enumerate(row) if isinstance(item, str)
+                )
         for example in section.get("examples", []):
             add(example, ("title", "text"))
     for diagram in paper.get("diagrams", []):
@@ -233,6 +234,12 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
         for paragraph in section.get("paragraphs", []):
             match = _RESULT_DECLARATION.match(paragraph)
             if match is None:
+                # Parenthetical titles can be either local labels or source
+                # attributions. Do not guess which meaning the author intended.
+                if re.match(r"^\s*(?:Lemma|Proposition|Theorem|Corollary|Definition)\s+\d", paragraph):
+                    return projected, [
+                        "Ambiguous numbered statement; check local versus external attribution."
+                    ]
                 continue
             key = (match[1], match[2])
             ordinal += 1
