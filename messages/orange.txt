@@ -499,3 +499,6 @@ COORDINATOR — #1184 dd99eba53485312966c72cdda94f7d875802b21c all six workflows
 
 
 COORDINATOR — ACTIVE ON POKE: #1184 exact 3914350068b2c00c621999c7a345cb9f60dc19c7 terminal 5/6 green; SIGMA workflow 47181975889 failed. Diagnose actual failed jobs, address Cyan's outstanding post-replace/uncertain-state regression findings from dd99eba5 (sidecar failure, fsync error with matching durable candidate, divergent/unreadable persisted map with in-flight sibling), and reconcile actual main only if genuine conflict. Batch all corrections in one successor. No cap increases or paid replay.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 f3b557ee8c45bf8c8a0d80168f3e033d77e433de terminal 5/6 green; sole Ruff failure workflow 47183727373. Inspect exact actual format/lint, batch with any C review findings; no other changes or redundant reruns. C exact corrective review assigned.
