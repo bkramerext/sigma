@@ -1885,10 +1885,12 @@ async def _production_authorized_acquisition(path: Path) -> None:
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"].removeprefix("research_")
         receipts.append((cycle, role, hashlib.sha256(http_request.content).hexdigest()))
+        assert "Evaluate strategic value separately from local correctness" in payload["instructions"]
+        assert "source-query:" in payload["instructions"]
         if role == "investigator":
+            assert "material objective gap" in payload["instructions"]
             output = investigation(cycle)
             if cycle == 1:
-                assert "source-query:" in payload["instructions"]
                 output["context_requests"] = [request(first_selector)]
             elif cycle == 2:
                 identifier = supplied(context, second, second_selector, payloads[second])
@@ -1909,6 +1911,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 assert not outcomes[exhausted_selector].get("passage_ids")
         else:
             assert role == "skeptic"
+            assert "Accept sound local reasoning" in payload["instructions"]
             output = skeptic(cycle)
             if cycle == 1:
                 identifier = supplied(context, first, first_selector, theorem)
@@ -1917,6 +1920,11 @@ async def _production_authorized_acquisition(path: Path) -> None:
                 output["reasoning_assessments"][0]["rationale"] = (
                     "The synthetic theorem is stronger for nonzero integer polynomial "
                     "evaluations; it does not resolve the zero-evaluation obstruction."
+                )
+                output["strategy_contribution"] = "unproductive"
+                output["contribution_rationale"] = (
+                    "Locally sound but superseded by the stronger synthetic theorem; "
+                    "no new independence case follows. Redirect to the unresolved zero case."
                 )
                 output["next_question"] = (
                     "Assess a nonzero adaptation and retain the unresolved zero case."
@@ -1963,6 +1971,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     session_id = started["id"]
     initial = research_sessions._read(str(path), session_id)
     assert initial["research_context_version"] == 3
+    assert initial["research_method_version"] == "phase2-i2-v5"
     assert initial["cycle_limit"] == 3 and initial["call_limit"] == 6
     assert initial["supervisor_ceiling_calls"] == 0
     policy = {
@@ -2064,6 +2073,12 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert final["artifacts"][1]["investigator_output"]["reasoning_steps"][0]["argument"] == (
         "Adult cohort evidence does not establish pediatric efficacy."
     )
+    first_review = final["artifacts"][0]["skeptic_output"]
+    assert first_review["reasoning_assessments"][0]["disposition"] == "accepted"
+    assert first_review["strategy_contribution"] == "unproductive"
+    assert first_review["objective_status"] == "partial"
+    assert "superseded" in first_review["contribution_rationale"]
+    assert final["research_method_version"] == "phase2-i2-v5"
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
         "Assess a nonzero adaptation and retain the unresolved zero case."
     )
