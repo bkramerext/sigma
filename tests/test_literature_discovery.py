@@ -17,10 +17,10 @@ from provider_replay import synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
 from sigma import research_literature as literature
-from sigma.research_context_budget import compact_dispatch_context
 from sigma import research_sessions as sessions
 from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import project_path
+from sigma.research_context_budget import compact_dispatch_context
 from sigma.rq_architecture_profiles import profiles
 
 QUERY = "finite recurrence boundary estimates"
@@ -84,7 +84,7 @@ def test_metadata_projection() -> None:
 
 
 def test_metadata_compaction() -> None:
-    context = {
+    context: dict[str, Any] = {
         "context_manifest": {},
         "context_retrieval_results": [
             {
@@ -124,7 +124,9 @@ def test_metadata_http_request() -> None:
     tls = MagicMock()
     tls.wrap_socket.return_value.__enter__.return_value = secure
     with (
-        patch.object(literature.research_reference_content, "_public_endpoint", return_value=endpoint),
+        patch.object(
+            literature.research_reference_content, "_public_endpoint", return_value=endpoint
+        ),
         patch.object(literature.research_robots, "require_allowed"),
         patch.object(literature.socket, "socket", return_value=raw),
         patch.object(literature.ssl, "create_default_context", return_value=tls),
@@ -203,9 +205,8 @@ async def _native(path: Path, *, enabled: bool, matches: bool) -> None:
             assert DOI not in json.dumps(context) and TITLE not in json.dumps(context)
             assert bool(context.get("literature_search_available")) is enabled
             output = investigation(1)
-            output["context_requests"] = (
-                [{"kind": "literature_search", "target": QUERY}] if enabled else []
-            )
+            # Intentionally attempt the hidden kind even when authority is absent.
+            output["context_requests"] = [{"kind": "literature_search", "target": QUERY}]
         else:
             assert role == "skeptic"
             output = skeptic(1)
@@ -252,8 +253,9 @@ async def _native(path: Path, *, enabled: bool, matches: bool) -> None:
                 for field in ("evidence_catalog", "retrieved_source_passages"):
                     assert DOI not in json.dumps(contexts["skeptic"].get(field, []))
         else:
-            assert not rows
             assert not saved.get("literature_search_attempts")
+            assert all(row["status"] == "literature_search_unavailable" for row in rows)
+            assert all("candidate_metadata" not in row for row in rows)
 
 
 def test_native_discovery() -> None:
