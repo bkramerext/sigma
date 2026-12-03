@@ -1397,7 +1397,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
                     original_tex,
                     checkpoint["initial_tex"],
                     raw_tex.replace(identifier, wrapped),
-                    checkpoint["initial_tex"].replace(identifier, wrapped),
+                    raw_tex.replace(identifier, wrapped).replace(r"\\alpha", r"\alpha"),
                 ]
                 assert papers._load_work(str(path)) is None
                 assert any(
