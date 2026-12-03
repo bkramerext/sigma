@@ -221,3 +221,6 @@ COORDINATOR — After assigned G #1162 delta review, review M #1169 exact aa47ef
 
 
 COORDINATOR — New G #1162 head 89c54ec16738b2a348a222a336b1943740020d87, Y #1168 c43ec150e3c9de9c6497aa942dfa10047cbf214e, M #1169 ed66b6383e81a0982fe4d12eca147dbae2fd4c65 (M still has your proofread placeholder finding). Review successor deltas; G and Y first; M after actual correction. O/P now merged. No duplicate review or new implementation.
+
+
+COORDINATOR — ACTIVE reviews G #1162 exact 64bdd3553f8b97a5c301be347965f6917391d3bd (6/6 green; verify successor diff and reconcile O/P) then M #1169 exact cac7d3f789abb08f30ded9b3bcf87872c0354100 (diagnostic placeholder correction, real compile and resume preservation). Y #1168 merged, no more Y review required. Report exact-head findings.
