@@ -36,7 +36,7 @@ _TEST_TRANSPORT: ContextVar[Callable[[str], bytes] | None] = ContextVar(
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(
-        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
@@ -106,7 +106,8 @@ def _query(value: Any) -> str | None:
         or not 1 <= len(value) <= 256
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
         or not value.strip()
-        or len(value.encode("utf-8")) > 1024
+        or len(value.encode("utf-8", errors="replace")) > 1024
+        or any(0xD800 <= ord(char) <= 0xDFFF for char in value)
     ):
         return None
     return " ".join(value.split())
@@ -187,7 +188,7 @@ def _fetch_metadata(query: str, allowed: Callable[[], bool]) -> bytes:
 def _text(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split())[:limit]
+    return " ".join(value.encode("utf-8", errors="replace").decode().split())[:limit]
 
 
 def _first_text(value: Any, limit: int) -> str:
@@ -274,6 +275,44 @@ def _valid_attempt(row: Any, binding: str, query: str) -> bool:
     )
 
 
+def _valid_candidate(value: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "candidate_id",
+        "origin",
+        "status",
+        "title",
+        "authors",
+        "year",
+        "venue",
+        "doi",
+        "url",
+        "abstract",
+    }:
+        return False
+    doi = value["doi"]
+    authors = value["authors"]
+    year = value["year"]
+    return (
+        value["status"] == "metadata_only_not_read"
+        and value["origin"] == ADAPTER
+        and isinstance(doi, str)
+        and re.fullmatch(r"10\.\d{4,9}/[a-z0-9._;()/+-]{1,160}", doi) is not None
+        and value["url"] == "https://doi.org/" + doi
+        and value["candidate_id"] == "literature:" + _digest([ADAPTER, doi])
+        and isinstance(value["title"], str)
+        and bool(value["title"])
+        and len(value["title"]) <= 240
+        and isinstance(authors, list)
+        and len(authors) <= 6
+        and all(isinstance(name, str) and 0 < len(name) <= 100 for name in authors)
+        and (year is None or (type(year) is int and 1000 <= year <= 2100))
+        and isinstance(value["venue"], str)
+        and len(value["venue"]) <= 160
+        and isinstance(value["abstract"], str)
+        and len(value["abstract"]) <= 400
+    )
+
+
 def _result(row: dict[str, Any]) -> dict[str, Any]:
     status = row.get("status")
     if status == "reserved":
@@ -284,18 +323,12 @@ def _result(row: dict[str, Any]) -> dict[str, Any]:
     if (
         not isinstance(values, list)
         or len(values) > MAX_CANDIDATES
+        or not all(_valid_candidate(value) for value in values)
+        or len({value["doi"] for value in values}) != len(values)
         or row.get("result_sha256") != _digest(values)
-        or len(json.dumps(values, ensure_ascii=False).encode()) > 12_000
-        or any(
-            not isinstance(value, dict)
-            or value.get("status") != "metadata_only_not_read"
-            or value.get("origin") != ADAPTER
-            or not isinstance(value.get("doi"), str)
-            or not re.fullmatch(r"10\.\d{4,9}/[a-z0-9._;()/+-]{1,160}", value["doi"])
-            or value.get("url") != "https://doi.org/" + value["doi"]
-            or value.get("candidate_id") != "literature:" + _digest([ADAPTER, value["doi"]])
-            for value in values
-        )
+        or len(json.dumps(values, ensure_ascii=True).encode()) > 12_000
+        or not isinstance(row.get("response_sha256"), str)
+        or re.fullmatch(r"[0-9a-f]{64}", row["response_sha256"]) is None
     ):
         return {"status": "literature_search_unavailable", "reason": "invalid_saved_metadata"}
     return {
