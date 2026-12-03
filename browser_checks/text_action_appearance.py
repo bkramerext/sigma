@@ -62,17 +62,28 @@ def assert_inference_cancel_spacing(page):
                 const status = text.getBoundingClientRect();
                 const icon = element.firstElementChild.getBoundingClientRect();
                 const cancel = element.lastElementChild.getBoundingClientRect();
-                return {
+                const button = element.lastElementChild;
+                const layout = {
                     iconGap: status.left - icon.right,
                     cancelGap: cancel.left - status.right,
-                    decoration: getComputedStyle(element.lastElementChild).textDecorationLine,
-                    margin: getComputedStyle(element.lastElementChild).marginInlineStart
+                    decoration: getComputedStyle(button).textDecorationLine,
+                    margin: getComputedStyle(button).marginInlineStart
                 };
+                // Compare against the original zero-margin layout rather than
+                // assuming the hourglass has no intrinsic spacing.
+                button.style.marginInlineStart = '0px';
+                layout.originalIconGap = text.getBoundingClientRect().left -
+                    element.firstElementChild.getBoundingClientRect().right;
+                layout.originalCancelGap = button.getBoundingClientRect().left -
+                    text.getBoundingClientRect().right;
+                button.style.removeProperty('margin-inline-start');
+                return layout;
             }"""
         )
         assert layout["margin"] == "5px", layout
         assert layout["cancelGap"] >= 7, layout
-        assert layout["cancelGap"] > layout["iconGap"], layout
+        assert abs(layout["iconGap"] - layout["originalIconGap"]) < 1, layout
+        assert abs(layout["cancelGap"] - layout["originalCancelGap"] - 5) < 1, layout
         assert "underline" in layout["decoration"], layout
     page.locator("#inference-spacing-fixture").evaluate("element => element.remove()")
 
