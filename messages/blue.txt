@@ -373,3 +373,6 @@ COORDINATOR — URGENT ACTIVE ON POKE #1152: Operator reports ONP Paper 4 'Scori
 
 
 COORDINATOR — URGENT #1155 exact 1d0d0baa Ruff lint job 144329091048 failed. Diagnose and queue exact fix, collect remaining CI failures then consolidated push. Root cause of live scoring delay remains unestablished; #1152 stays open.
+
+
+COORDINATOR — CI #1155 8d89315a terminal 4/6: Ruff format job 144332304628 and Browser group 4 job 144332309283 failed. Consolidate exact corrections.
