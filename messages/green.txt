@@ -394,3 +394,6 @@ COORDINATOR — URGENT #1150 exact 41f99186 CI failed SIGMA Part 2 mandatory pai
 
 
 COORDINATOR — CI #1150 27bc9293 all six passed; GitHub mergeable=false now reported, verify actual merge conflict versus recomputation. Reconcile only if genuine, coordinate with Indigo on exact reviewed head; no unnecessary rebase.
+
+
+COORDINATOR — FINAL #1150 exact 27bc9293: 6/6 CI green, Indigo exact clearance, mergeable=true confirmed. Mark ready for review (remove draft) immediately, no further changes; Coordinator merge.
