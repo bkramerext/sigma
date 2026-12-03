@@ -7137,6 +7137,11 @@ def _current_publication_boundary_projection(
         qualifier += "; " + scope_label(row.get("scope_assumptions", []))
         if original is not None:
             qualifier += "; " + source_label(original)
+        if len(originals) > 1:
+            qualifier += f"; {len(originals)} saved observations"
+        dispositions = row.get("disposition_history", [])
+        if dispositions and isinstance(dispositions[-1], dict):
+            qualifier += "; latest recorded disposition: " + source_label(dispositions[-1])
         # The original observations and exact ID remain in the frozen ledger.
         # Source labels distinguish identically worded dependencies without
         # printing opaque hashes or every historical occurrence.
@@ -7145,6 +7150,7 @@ def _current_publication_boundary_projection(
     for statement, qualifiers in groups.items():
         if (
             len(qualifiers) == 1
+            and len(author_listed) == 1
             and "; no additional recorded assumptions" in qualifiers[0]
             and " ".join(statement.split()) in author_listed
         ):

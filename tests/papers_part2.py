@@ -6841,7 +6841,9 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert "not treated as resolved" in article
     assert paper.limitations[0] in article
     assert followup not in article
-    assert len(" ".join(projected)) < len(" ".join(legacy)) + len(adverse) * 5
+    assert " ".join(legacy).count(common) >= 2
+    assert " ".join(projected).count(common) == 1
+    assert " ".join(projected).count("8 saved observations") == 2
     detailed = papers._tex(
         paper,
         [],
