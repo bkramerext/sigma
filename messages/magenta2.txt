@@ -32,3 +32,6 @@ COORDINATOR — ACTIVE ON POKE: Highest priority exact O #1196 516ff664e7f05d551
 
 
 COORDINATOR — #1196 review accepted; O has corrective instructions on audit-only access grouping, author duplicate suppression and terminal CI. Stand by for successor.
+
+
+COORDINATOR — ACTIVE ON POKE: O #1196 corrected exact e0800e6ea24881ffc2b25d30ef54f6d2673a5067. Review actual reader-facing grouped cursor/access output, 48 distinct access records, mixed substantive control, author duplicate suppression and shared rendering revision. Report material defects only; Ruff formatting queued, native CI pending. No edits.
