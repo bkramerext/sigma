@@ -19,7 +19,7 @@ _WORD = (
 _REFERENCE = re.compile(
     r"\b(?:(?P<number_kind>table|figure|fig\.|diagram|map)\s+(?P<number>[1-9]\d*)"
     rf"|(?:the|this)\s+(?:(?P<subject>{_WORD}(?:[ \t]+{_WORD}){{0,2}})\s+)?"
-    r"(?P<kind>table|figure|diagram|map)(?!\s+\d))\b",
+    r"(?P<kind>table|figure|diagram|map|risk register)(?!\s+\d))\b",
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
@@ -81,7 +81,7 @@ class ReferenceCatalog:
             after = text[match.end() :]
             if (
                 _ATTRIBUTION.search(before)
-                or _EXTERNAL_AFTER.match(after)
+                or (match["number"] is not None and _EXTERNAL_AFTER.match(after))
                 or re.search(r"(?:[’']s|\[[^\]]+\])\s*$", before)
             ):
                 return original
@@ -95,12 +95,28 @@ class ReferenceCatalog:
                 subject = " ".join(words[1:])
             raw_kind = (match["number_kind"] or match["kind"]).casefold()
             kind = "figure" if raw_kind == "fig." else raw_kind
+            if kind == "risk register":
+                kind = "table"
+                subject = "risk register"
             number = match["number"]
+            # A descriptive complement is local only when the clause contains
+            # a definite presentation verb; external source attributions stay untouched.
+            local_complement = bool(
+                re.match(
+                    r"\s+of (?:the|these|this|our)\s+[^.!?;\n]{1,100}\b"
+                    r"(?:shows?|lists?|distinguishes?|identifies?|presents?|records?|compares?)\b",
+                    after,
+                    re.IGNORECASE,
+                )
+            )
+            if number is None and _EXTERNAL_AFTER.match(after) and not local_complement:
+                return original
             if (
                 number is None
                 and not local_modifier
                 and not _LOCAL_BEFORE.search(before)
                 and not _LOCAL_AFTER.match(after)
+                and not local_complement
             ):
                 return original
             if number is None and re.match(r"\s*\((?:Table|Figure|Fig\.|Map)\s+\d+", after):
@@ -116,9 +132,9 @@ class ReferenceCatalog:
                 if section is not None and re.match(r"\s+in this section\b", after, re.IGNORECASE):
                     candidates = [item for item in candidates if item.section == section]
             elif subject in _GENERIC:
-                local = [item for item in candidates if item.section == section]
-                if local:
-                    candidates = local
+                # Without a known local target, a sole remote table is not
+                # evidence that it accompanies or follows this passage.
+                candidates = [item for item in candidates if item.section == section]
             else:
                 # Exact, normalized caption subject only. Topic overlap does
                 # not authorize a fabricated reference to an unrelated table.
@@ -127,6 +143,13 @@ class ReferenceCatalog:
                     for item in candidates
                     if f" {subject} " in f" {_normalized(item.caption)} "
                 ]
+                local = [item for item in candidates if item.section == section]
+                if local:
+                    candidates = local
+                elif section is not None and (
+                    local_modifier or re.match(r"\s+(?:below|above)\b", after, re.IGNORECASE)
+                ):
+                    candidates = []
             if not candidates:
                 return f"{original} (no matching {kind} is included in this paper)"
             if len(candidates) != 1:

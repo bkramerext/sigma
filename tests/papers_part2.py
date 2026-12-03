@@ -1581,7 +1581,8 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
                 section.model_copy(update={"evidence_refs": [project_ref]})
                 for section in plan.sections
             ],
-            "abstract": plan.abstract + " The accompanying comparison table presents the alternatives.",
+            "abstract": plan.abstract
+            + " The accompanying comparison table presents the alternatives.",
             "conclusions": ["The coverage table identifies the remaining verification gaps."],
         }
     )
@@ -1654,7 +1655,7 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
         papers._repair_paper_references(resumed, {project_ref, session_ref})
     )
     warnings = papers._validate(repaired, package)
-    tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=4)
+    tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=5)
     assert "The accompanying comparison table (Table 1) presents" in tex
     assert "The comparison table (Table 1) shows" in tex
     assert "The risk register table (Table 2) lists" in tex
@@ -1683,12 +1684,27 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
     )
     assert "no matching figure" in catalog.project("Figure 7 below illustrates the checks.", 0)
     assert "no matching table" in catalog.project("The coverage table identifies the gap.", 0)
-    for revision in (1, 2, 3):
+    assert "no matching table" in catalog.project("The accompanying table shows the result.", 1)
+    assert "no matching table" in catalog.project("The table below shows the result.", 1)
+    assert "no matching table" in catalog.project("The baseline table of the criteria shows data.", 0)
+    assert "no matching table" in catalog.project("The risk register lists the risks.", 0)
+    assert catalog.project(r"Math literal $Table 7$ is retained.", 0) == (
+        r"Math literal $Table 7$ is retained."
+    )
+    repeated = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("table", "Comparison table", 1, 2),
+        ]
+    )
+    assert "Table 2" in repeated.project("The comparison table shows the result.", 1)
+    assert "not uniquely resolved" in repeated.project("The comparison table shows the result.")
+    for revision in (1, 2, 3, 4):
         legacy = papers._tex(repaired, [], "a" * 64, paper_render_revision=revision)
         assert "The comparison table shows" in legacy
         assert "no matching table is included in this paper" not in legacy
     disabled = papers._tex(
-        papers._without_optional_visuals(repaired), [], "a" * 64, paper_render_revision=4
+        papers._without_optional_visuals(repaired), [], "a" * 64, paper_render_revision=5
     )
     assert r"\begin{tabular}" not in disabled and r"\begin{longtable}" not in disabled
     assert "The comparison table (no matching table is included in this paper)" in disabled
@@ -5353,7 +5369,7 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 4
+        assert saved["generation"]["paper_render_revision"] == 5
         assert saved["generation"]["publication_status"] == "needs_review"
         assert any("text-only rendering" in issue for issue in saved["generation"]["sigma_issues"])
         assert papers._load_work(str(path)) is None
@@ -7378,7 +7394,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({}) == 5
+    assert papers._paper_render_revision({"paper_render_revision": 5}) == 5
     assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
@@ -7396,6 +7413,235 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
         for item in projected
     )
     assert papers._json(package) == original
+
+
+def test_reader_synthesis_large_frozen_ledger() -> None:
+    from sigma import editorial_guide
+
+    theme = "Verify whether the comparative result depends on the sampling condition."
+    alias = "Determine whether the comparative result depends on the sampling condition."
+    distinct = "Establish whether the untreated comparison supports the finding."
+    author_question = "Check whether an independent measurement is available."
+    author_caveat = "The available observations do not establish a causal comparison."
+    adverse = "The comparison fails under the untreated condition."
+    conflicting = "The independent check contradicts the reported effect."
+    access = "Retrieve missing interval 6400."
+    sources: list[dict[str, Any]] = []
+    for index in range(205):
+        assumptions = [f"Archived condition number {index} applies to this observation."]
+        notes = [f"Check the archived observation number {index}."]
+        if index < 94:
+            notes.append(f"Inspect the additional archived observation number {index}.")
+        impacts = []
+        if index < 16:
+            notes[0] = theme if index % 2 == 0 else alias
+            impacts = [
+                {
+                    "text": notes[0],
+                    "impact": "objective_blocking",
+                    "rationale": "The comparative result depends on this question.",
+                }
+            ]
+        elif index == 16:
+            notes[0] = distinct
+            impacts = [
+                {
+                    "text": distinct,
+                    "impact": "objective_blocking",
+                    "rationale": "The independent comparison is required.",
+                }
+            ]
+        elif index == 17:
+            notes[0] = author_question
+        elif index == 18:
+            notes[0] = access
+        fields: dict[str, Any] = (
+            {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        )
+        if index == 19:
+            fields["negative_findings"] = [adverse]
+        if index == 20:
+            fields["contradictory_findings"] = [conflicting]
+        if index == 21:
+            fields["negative_findings"] = [adverse]
+            fields["retracted_by_artifact_ids"] = ["later"]
+        sources.append(
+            {
+                "id": f"artifact:fixture-session:record-{index}",
+                "kind": "artifact",
+                "data": {
+                    "id": f"record-{index}",
+                    "session_id": "fixture-session",
+                    "project_id": "fixture-project",
+                    "strategy_id": "fixture-strategy",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "assumptions": assumptions,
+                    "open_obligations": notes,
+                    **fields,
+                },
+            }
+        )
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    original = papers._json(package)
+    base = draft()
+    paper = base.model_copy(
+        update={
+            "limitations": [author_caveat],
+            "open_obligations": [author_question, access],
+            "conclusions": [base.abstract, "Independent comparison remains conditional."],
+            "conclusion_claim_ids": base.abstract_claim_ids,
+        }
+    )
+    ledger = papers._frozen_boundary_ledger(package)
+    assert len(ledger["obligations"]) == 299
+    scopes = {item for row in ledger["obligations"] for item in row["scope_assumptions"]}
+    assert len(scopes) == 205
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    old = papers._publication_boundaries_for_render(paper, package, candidates, 3, math_style=False)
+    new = papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=False)
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=True)
+        == old
+    )
+    audit = papers._format_boundary_audit(candidates)
+    before = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=old,
+        reader_research_boundaries=audit,
+        paper_render_revision=3,
+    )
+    after = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+    )
+    assert "299 dependencies not established as closed" in after
+    assert "18 such scoped identities form 3 presentation themes" in after
+    assert "280 other dependencies are retained in the archive" in after
+    assert "not resolved by omission" in after
+    assert after.count(theme) + after.count(alias) == 1
+    assert "16 distinct recorded scope(s)" in after
+    assert "16 exact scope sets not individually reproduced" in after
+    assert "conditions must not be treated as interchangeable" in after
+    assert distinct in after and author_question in after and author_caveat in after
+    assert adverse in after and conflicting in after
+    assert "retracted record, not relied upon" in after
+    assert "applicability to this analysis not established" in after
+    assert "Source-inspection gaps:" in after and access not in after
+    assert "Check the archived observation number 204." not in after
+    assert "Archived condition number 204" not in after
+    assert before.count(base.abstract) == 2 and after.count(base.abstract) == 1
+    assert "Independent comparison remains conditional." in after
+    assert paper.title in after
+    old_chars = sum(len(text) for text in old)
+    new_chars = sum(len(text) for text in new)
+    assert new_chars < old_chars / 3
+    assert len(after) < len(before) / 2
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
+    explicit = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+        include_validation_notes=True,
+    )
+    assert "Research boundary audit" in explicit
+
+    # Small groups must preserve disjoint applicability conditions and their
+    # distinct recorded dispositions, not just the intersection or a count.
+    small_sources = copy.deepcopy(sources[:2])
+    for index, condition in enumerate(("Consent is present.", "Consent is absent.")):
+        data = small_sources[index]["data"]
+        data["assumptions"] = [condition]
+        data["open_obligations"] = [theme if index == 0 else alias]
+        data["negative_findings"] = [adverse]
+        if index == 1:
+            data["obligation_dispositions"] = [
+                {"text": alias, "status": "blocked", "rationale": "Evidence unavailable."}
+            ]
+    small_package = {**package, "sources": small_sources}
+    small_original = papers._json(small_package)
+    small_ledger = papers._frozen_boundary_ledger(small_package)
+    assert len(small_ledger["obligations"]) == 2
+    assert {row["status"] for row in small_ledger["obligations"]} == {"unresolved", "blocked"}
+    small_candidates = papers._research_boundary_candidates(
+        paper, small_package, preserve_scope=True
+    )
+    small = papers._publication_boundaries_for_render(
+        paper, small_package, small_candidates, 4, math_style=False
+    )
+    guide = papers.PaperReaderGuide(
+        question="What is established by the available comparison?",
+        answer=base.abstract,
+        route="Read the comparison and then consider its limitations.",
+        boundary="No applicability outside the recorded conditions is established.",
+    )
+    guided = paper.model_copy(update={"reader_guide": guide})
+    small_tex = papers._tex(
+        guided,
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    dependency = next(item for item in small if item.startswith("Material dependency:"))
+    assert "blocked, objective-blocking, 1 record(s), conditions: Consent is absent." in dependency
+    assert (
+        "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    )
+    adverse_text = next(item for item in small if item.startswith("Reported adverse finding:"))
+    for condition in ("Consent is present.", "Consent is absent."):
+        assert "negative finding, 1 record(s), conditions: " + condition in adverse_text
+        assert condition in small_tex
+    assert "2 distinct recorded scope(s)" in small_tex
+    assert "not individually reproduced" not in dependency
+    assert small_tex.count(base.abstract) == 1
+    assert r"\textbf{The answer.}" not in small_tex
+    distinct_answer = "The evidence does not establish a result for either consent condition."
+    distinct_guide = guide.model_copy(update={"answer": distinct_answer})
+    distinct_tex = papers._tex(
+        guided.model_copy(update={"reader_guide": distinct_guide}),
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    assert distinct_answer in distinct_tex
+    assert r"\textbf{The answer.}" in distinct_tex
+    assert papers._json(small_package) == small_original
+    assert papers._frozen_boundary_ledger(small_package) == small_ledger
+    if shutil.which("tectonic"):
+        before_pdf = pypdfium2.PdfDocument(papers._compile_pdf(before, timeout_seconds=90))
+        after_pdf = pypdfium2.PdfDocument(papers._compile_pdf(after, timeout_seconds=90))
+        try:
+            assert len(after_pdf) < len(before_pdf)
+            print(f"PASS reader synthesis compiled pages: {len(before_pdf)} -> {len(after_pdf)}")
+        finally:
+            before_pdf.close()
+            after_pdf.close()
+    print(
+        f"PASS reader synthesis: {old_chars} -> {new_chars} boundary characters; "
+        f"{len(before)} -> {len(after)} article characters; "
+        f"{len(before.split())} -> {len(after.split())} article whitespace words; "
+        f"{len(ledger['obligations'])} identities and {len(scopes)} exact assumptions retained"
+    )
 
 
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:

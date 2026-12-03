@@ -1392,7 +1392,7 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
 
 
 def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
-    for legacy_revision in (1, 2):
+    for legacy_revision in (1, 2, 3, 4):
         _assert_proofreading_resume_after_revised_pass(legacy_revision)
 
 
@@ -5036,7 +5036,7 @@ def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
 
 
 def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
-    for legacy_revision in (1, 2):
+    for legacy_revision in (1, 2, 3, 4):
         _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
 
 
