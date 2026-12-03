@@ -1400,7 +1400,8 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(checkpoint["next_question"], artifact["next_question"])
 
     async def test_dispatched_unknown_restart_retains_liability(self):
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory() as directory, ExitStack() as cleanup:
+            cleanup.callback(session_log.flush)
             path = Path(directory) / "unknown.sigma"
             view, strategy, credential, config = await setup(path)
             limits = {
