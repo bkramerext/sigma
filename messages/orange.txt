@@ -460,3 +460,6 @@ COORDINATOR — CI #1175 exact 10e635718abeeee36d99a5c9ad8155cbc879bafe terminal
 
 
 COORDINATOR — MERGE CHECKPOINT: P #1174 merged at 3119c081659005288970dbb16da45ca0b19c3dc3; visual floats remain with explanatory sections, including maps. Exact integrated CI and review green. Your #1175 bc1888764c40f5276992d34ee59bdbb9eb1fc7bc CI active; I assigned corrective review. Keep independent prospecting moving but avoid overlapping publication merges until B #1170 lands.
+
+
+COORDINATOR — ACTIVE ON POKE: Operator wants you prospecting for further high-leverage substantive publication improvements now, while #1175 CI runs and usage credits recover. Inspect existing manuscripts/pipeline, identify concrete next defects, prioritize and pursue independent fixes; do not wait for B merge or new paper. Avoid overlapping edits or merges until B #1170 lands. No paid calls.
