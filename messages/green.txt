@@ -424,3 +424,6 @@ COORDINATOR — ACTIVE ON POKE: O #1157 prospect identified worked-example attri
 
 
 COORDINATOR — STOP duplicate worked-example attribution implementation: O already opened #1178, all six workflows green. Leave that PR to O and C. Instead prospect for actual source-use/citation consistency defects not overlapping existing PRs; report concrete evidence and recommended scoped fix first. No paid calls.
+
+
+COORDINATOR — APPROVED ACTIVE IMPLEMENTATION: #1159 prospect on optional retrieved original-source delivery asymmetry. Extend existing passage collector to eligible exact versioned optional documents, reuse citation identity/digest validation, preserve source scope and retraction, original source material precedence, bounded budgets and no additional provider calls. Include native fast-path planner/section request regression with late relevant/adverse excerpts, exact IDs and renderer citation, negative tampered/ineligible cases. Coordinate with B, who is available for seam advice. New GREEN: PR; own CI; C review. No claim of actual ONP impact.
