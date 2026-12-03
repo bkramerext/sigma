@@ -5877,6 +5877,48 @@ def test_pdf_layout_repairs_are_bounded_and_protect_research_semantics() -> None
     assert papers._repair_tex_layout(second[0], [warnings[0]]) is None
     assert papers._repair_tex_layout(source, [r"Underfull \hbox badness 10000"]) is None
 
+    # The actual bibliography renderer emits a standalone escaped locator.
+    # At maximum emergency stretch a long unbroken locator cannot reflow.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    plain_locator = r"\par " + papers._latex(locator)
+    wrapped_locator = r"\par \url{" + locator + "}"
+    bibliography = (
+        "\\documentclass[11pt]{article}\n"
+        "\\usepackage[T1]{fontenc}\n"
+        "\\usepackage[margin=1in]{geometry}\n"
+        "\\usepackage[hyphens]{url}\n"
+        "\\usepackage{xurl}\n"
+        "\\emergencystretch=8em\n"
+        "\\begin{document}\n"
+        "\\begin{thebibliography}{99}\n"
+        "\\bibitem{source} Saved source.\n"
+        f"{plain_locator}\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}"
+    )
+    # No repair without observed horizontal overflow. A bibliography repair
+    # must retain the exact URL and never change prose or TeX commands.
+    assert papers._repair_tex_layout(bibliography, []) is None
+    repaired = papers._repair_tex_layout(bibliography, [warnings[0]])
+    assert repaired is not None
+    repaired_tex, detail = repaired
+    assert repaired_tex == bibliography.replace(plain_locator, wrapped_locator)
+    assert "1 exact bibliography URL" in detail
+    assert papers._repair_tex_layout(repaired_tex, [warnings[0]]) is None
+    negatives = [
+        r"\par Reference: " + papers._latex(locator),
+        r"\par https://example.org/\input{private}",
+        r"\par " + papers._latex("https://example.org/{unsafe}"),
+        wrapped_locator,
+    ]
+    for line in negatives:
+        untouched = bibliography.replace(plain_locator, line)
+        assert papers._repair_tex_layout(untouched, [warnings[0]]) is None
+    outside_bibliography = bibliography.replace(plain_locator, "").replace(
+        r"\end{thebibliography}", r"\end{thebibliography}" + "\n" + plain_locator
+    )
+    assert papers._repair_tex_layout(outside_bibliography, [warnings[0]]) is None
+
 
 def test_caption_limits_reject_cutoff_and_allow_complete_long_caption() -> None:
     common = {
@@ -6373,6 +6415,52 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     finally:
         identifier_document.close()
     print("PASS real wrapped audit identifier PDF with complete extracted identity")
+
+    # Actual pinned compiler reproduction: plain bibliography locators can
+    # overflow even at maximum stretch. Correct only the standalone locator
+    # after compilation reports the overflow, and inspect the resulting PDF.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    locator_tex = "\n".join(
+        [
+            r"\documentclass[11pt]{article}",
+            r"\usepackage[T1]{fontenc}",
+            r"\usepackage[margin=1in]{geometry}",
+            r"\usepackage[hyphens]{url}",
+            r"\usepackage{xurl}",
+            r"\emergencystretch=8em",
+            r"\begin{document}",
+            r"\begin{thebibliography}{99}",
+            r"\bibitem{source} Saved source.",
+            r"\par " + papers._latex(locator),
+            r"\end{thebibliography}",
+            r"\end{document}",
+        ]
+    )
+    locator_diagnostics: list[str] = []
+    papers._compile_pdf(locator_tex, timeout_seconds=90, diagnostics=locator_diagnostics)
+    locator_warnings = papers._publication_layout_warnings(locator_diagnostics)
+    assert any(r"Overfull \hbox" in warning for warning in locator_warnings), locator_warnings
+    locator_repair = papers._repair_tex_layout(locator_tex, locator_warnings)
+    assert locator_repair is not None
+    fixed_locator_tex, _ = locator_repair
+    fixed_diagnostics: list[str] = []
+    fixed_pdf = papers._compile_pdf(
+        fixed_locator_tex, timeout_seconds=90, diagnostics=fixed_diagnostics
+    )
+    assert not papers._publication_layout_warnings(fixed_diagnostics), fixed_diagnostics
+    assert not papers._pdf_text_bounds_diagnostics(fixed_pdf)[1]
+    with pypdfium2.PdfDocument(fixed_pdf) as document:
+        extracted = ""
+        for page in document:
+            textpage = page.get_textpage()
+            try:
+                extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
+    assert locator in "".join(extracted.split()), extracted
+    print("PASS real bibliography URL overflow repaired with complete extracted locator")
+
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
@@ -7379,7 +7467,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 3
+    assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
@@ -7396,6 +7485,235 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
         for item in projected
     )
     assert papers._json(package) == original
+
+
+def test_reader_synthesis_large_frozen_ledger() -> None:
+    from sigma import editorial_guide
+
+    theme = "Verify whether the comparative result depends on the sampling condition."
+    alias = "Determine whether the comparative result depends on the sampling condition."
+    distinct = "Establish whether the untreated comparison supports the finding."
+    author_question = "Check whether an independent measurement is available."
+    author_caveat = "The available observations do not establish a causal comparison."
+    adverse = "The comparison fails under the untreated condition."
+    conflicting = "The independent check contradicts the reported effect."
+    access = "Retrieve missing interval 6400."
+    sources: list[dict[str, Any]] = []
+    for index in range(205):
+        assumptions = [f"Archived condition number {index} applies to this observation."]
+        notes = [f"Check the archived observation number {index}."]
+        if index < 94:
+            notes.append(f"Inspect the additional archived observation number {index}.")
+        impacts = []
+        if index < 16:
+            notes[0] = theme if index % 2 == 0 else alias
+            impacts = [
+                {
+                    "text": notes[0],
+                    "impact": "objective_blocking",
+                    "rationale": "The comparative result depends on this question.",
+                }
+            ]
+        elif index == 16:
+            notes[0] = distinct
+            impacts = [
+                {
+                    "text": distinct,
+                    "impact": "objective_blocking",
+                    "rationale": "The independent comparison is required.",
+                }
+            ]
+        elif index == 17:
+            notes[0] = author_question
+        elif index == 18:
+            notes[0] = access
+        fields: dict[str, Any] = (
+            {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        )
+        if index == 19:
+            fields["negative_findings"] = [adverse]
+        if index == 20:
+            fields["contradictory_findings"] = [conflicting]
+        if index == 21:
+            fields["negative_findings"] = [adverse]
+            fields["retracted_by_artifact_ids"] = ["later"]
+        sources.append(
+            {
+                "id": f"artifact:fixture-session:record-{index}",
+                "kind": "artifact",
+                "data": {
+                    "id": f"record-{index}",
+                    "session_id": "fixture-session",
+                    "project_id": "fixture-project",
+                    "strategy_id": "fixture-strategy",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "assumptions": assumptions,
+                    "open_obligations": notes,
+                    **fields,
+                },
+            }
+        )
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    original = papers._json(package)
+    base = draft()
+    paper = base.model_copy(
+        update={
+            "limitations": [author_caveat],
+            "open_obligations": [author_question, access],
+            "conclusions": [base.abstract, "Independent comparison remains conditional."],
+            "conclusion_claim_ids": base.abstract_claim_ids,
+        }
+    )
+    ledger = papers._frozen_boundary_ledger(package)
+    assert len(ledger["obligations"]) == 299
+    scopes = {item for row in ledger["obligations"] for item in row["scope_assumptions"]}
+    assert len(scopes) == 205
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    old = papers._publication_boundaries_for_render(paper, package, candidates, 3, math_style=False)
+    new = papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=False)
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=True)
+        == old
+    )
+    audit = papers._format_boundary_audit(candidates)
+    before = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=old,
+        reader_research_boundaries=audit,
+        paper_render_revision=3,
+    )
+    after = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+    )
+    assert "299 dependencies not established as closed" in after
+    assert "18 such scoped identities form 3 presentation themes" in after
+    assert "280 other dependencies are retained in the archive" in after
+    assert "not resolved by omission" in after
+    assert after.count(theme) + after.count(alias) == 1
+    assert "16 distinct recorded scope(s)" in after
+    assert "16 exact scope sets not individually reproduced" in after
+    assert "conditions must not be treated as interchangeable" in after
+    assert distinct in after and author_question in after and author_caveat in after
+    assert adverse in after and conflicting in after
+    assert "retracted record, not relied upon" in after
+    assert "applicability to this analysis not established" in after
+    assert "Source-inspection gaps:" in after and access not in after
+    assert "Check the archived observation number 204." not in after
+    assert "Archived condition number 204" not in after
+    assert before.count(base.abstract) == 2 and after.count(base.abstract) == 1
+    assert "Independent comparison remains conditional." in after
+    assert paper.title in after
+    old_chars = sum(len(text) for text in old)
+    new_chars = sum(len(text) for text in new)
+    assert new_chars < old_chars / 3
+    assert len(after) < len(before) / 2
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
+    explicit = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+        include_validation_notes=True,
+    )
+    assert "Research boundary audit" in explicit
+
+    # Small groups must preserve disjoint applicability conditions and their
+    # distinct recorded dispositions, not just the intersection or a count.
+    small_sources = copy.deepcopy(sources[:2])
+    for index, condition in enumerate(("Consent is present.", "Consent is absent.")):
+        data = small_sources[index]["data"]
+        data["assumptions"] = [condition]
+        data["open_obligations"] = [theme if index == 0 else alias]
+        data["negative_findings"] = [adverse]
+        if index == 1:
+            data["obligation_dispositions"] = [
+                {"text": alias, "status": "blocked", "rationale": "Evidence unavailable."}
+            ]
+    small_package = {**package, "sources": small_sources}
+    small_original = papers._json(small_package)
+    small_ledger = papers._frozen_boundary_ledger(small_package)
+    assert len(small_ledger["obligations"]) == 2
+    assert {row["status"] for row in small_ledger["obligations"]} == {"unresolved", "blocked"}
+    small_candidates = papers._research_boundary_candidates(
+        paper, small_package, preserve_scope=True
+    )
+    small = papers._publication_boundaries_for_render(
+        paper, small_package, small_candidates, 4, math_style=False
+    )
+    guide = papers.PaperReaderGuide(
+        question="What is established by the available comparison?",
+        answer=base.abstract,
+        route="Read the comparison and then consider its limitations.",
+        boundary="No applicability outside the recorded conditions is established.",
+    )
+    guided = paper.model_copy(update={"reader_guide": guide})
+    small_tex = papers._tex(
+        guided,
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    dependency = next(item for item in small if item.startswith("Material dependency:"))
+    assert "blocked, objective-blocking, 1 record(s), conditions: Consent is absent." in dependency
+    assert (
+        "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    )
+    adverse_text = next(item for item in small if item.startswith("Reported adverse finding:"))
+    for condition in ("Consent is present.", "Consent is absent."):
+        assert "negative finding, 1 record(s), conditions: " + condition in adverse_text
+        assert condition in small_tex
+    assert "2 distinct recorded scope(s)" in small_tex
+    assert "not individually reproduced" not in dependency
+    assert small_tex.count(base.abstract) == 1
+    assert r"\textbf{The answer.}" not in small_tex
+    distinct_answer = "The evidence does not establish a result for either consent condition."
+    distinct_guide = guide.model_copy(update={"answer": distinct_answer})
+    distinct_tex = papers._tex(
+        guided.model_copy(update={"reader_guide": distinct_guide}),
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    assert distinct_answer in distinct_tex
+    assert r"\textbf{The answer.}" in distinct_tex
+    assert papers._json(small_package) == small_original
+    assert papers._frozen_boundary_ledger(small_package) == small_ledger
+    if shutil.which("tectonic"):
+        before_pdf = pypdfium2.PdfDocument(papers._compile_pdf(before, timeout_seconds=90))
+        after_pdf = pypdfium2.PdfDocument(papers._compile_pdf(after, timeout_seconds=90))
+        try:
+            assert len(after_pdf) < len(before_pdf)
+            print(f"PASS reader synthesis compiled pages: {len(before_pdf)} -> {len(after_pdf)}")
+        finally:
+            before_pdf.close()
+            after_pdf.close()
+    print(
+        f"PASS reader synthesis: {old_chars} -> {new_chars} boundary characters; "
+        f"{len(before)} -> {len(after)} article characters; "
+        f"{len(before.split())} -> {len(after.split())} article whitespace words; "
+        f"{len(ledger['obligations'])} identities and {len(scopes)} exact assumptions retained"
+    )
 
 
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:
