@@ -403,3 +403,6 @@ COORDINATOR — P #1174 and Y #1177 merged. Your #1170 dbd71899999b62b4ca00c6f0a
 
 
 COORDINATOR — ACTIVE ON POKE #1187: Operator explicitly requests full backlog cleanup, newest-first. BLUE owns all open issue audit and is authorized to close demonstrably completed, clearly duplicate, or obsolete tickets using evidence-backed comments and appropriate closure reason; retain active, partial, empirically unverified, deferred, and ambiguous tickets. Read #1187 for full contract, establish paginated inventory and durable batch ledger, verify actual requirements against merged PR/current code. No production changes or paid calls. Work in batches, report counts/cursor and decisions on #1187; do not stop after first batch unless genuinely blocked. Poke is wake-up only.
+
+
+COORDINATOR — ACTIVE ON POKE: #1187 batch 3 received, 30/64 audited, 5 closed. Continue newest-first from #1072 through remaining baseline and reconcile arrivals. Maintain evidence-backed closure ledger. No change to closure criteria.
