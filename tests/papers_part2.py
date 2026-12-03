@@ -5417,9 +5417,7 @@ def test_factorial_math_and_literal_code_rendering() -> None:
             ],
         }
     )
-    tex = papers._tex(
-        paper, [], "f" * 64, math_style=True, include_claim_details=True
-    )
+    tex = papers._tex(paper, [], "f" * 64, math_style=True, include_claim_details=True)
     assert r"\title{A mathematician\textquoteright{}s factorial fixture}" in tex
     assert cases in tex and nested in tex and rendered_long in tex
     assert tex.count(inline) >= 2  # body and claim notes
@@ -5443,8 +5441,12 @@ def test_factorial_math_and_literal_code_rendering() -> None:
     with pypdfium2.PdfDocument(pdf) as document:
         extracted = ""
         for page in document:
-            with page.get_textpage() as textpage:
+            textpage = page.get_textpage()
+            try:
                 extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
         assert literal in extracted, extracted
         assert "mathematician’s" in extracted or "mathematician's" in extracted
     # Real PDFs can compile successfully while displaying escaped math.
@@ -5452,10 +5454,15 @@ def test_factorial_math_and_literal_code_rendering() -> None:
     # suppress later geometry inspection.
     damaged = tex.replace(
         r"\end{document}",
-        r"\clearpage\noindent " + papers._latex(cases)
-        + "\n" + r"\clearpage\noindent\hspace*{.95\textwidth}"
-        + r"\makebox[0pt][l]{$" + "+".join([r"x^{123}"] * 30)
-        + r"$}" + "\n" + r"\end{document}",
+        r"\clearpage\noindent "
+        + papers._latex(cases)
+        + "\n"
+        + r"\clearpage\noindent\hspace*{.95\textwidth}"
+        + r"\makebox[0pt][l]{$"
+        + "+".join([r"x^{123}"] * 30)
+        + r"$}"
+        + "\n"
+        + r"\end{document}",
     )
     bad_pdf = papers._compile_pdf(damaged, timeout_seconds=90)
     _, bad_warnings = papers._pdf_text_bounds_diagnostics(bad_pdf)

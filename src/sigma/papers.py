@@ -1142,7 +1142,7 @@ VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes 
 SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use only the supplied evidence notes, cite exact source IDs, and use only this section's fixed claim IDs. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. Return an empty tables list when evidence does not justify a table."""
 
 # Factorial is an ordinary mathematical token, not a TeX control sequence.
-_MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:;!?|^_\-'\s])")
+_MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:!|^_\-'\s])")
 _SAFE_MATH_COMMANDS = {
     "displaystyle",
     "frac",
