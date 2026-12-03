@@ -5261,7 +5261,13 @@ def _check_optional_geographic_figures() -> None:
     assert r"\input{" not in rendered
     assert len(rendered) > len(deferred)
     assert rendered.index("Evidence reviewed") < rendered.index(r"\begin{figure}")
-    assert rendered.index(r"\end{figure}") < rendered.index("Interpretation")
+    for tex in (deferred, rendered):
+        assert r"\usepackage{placeins}" in tex
+        assert (
+            tex.index(r"\end{figure}")
+            < tex.index(r"\FloatBarrier")
+            < tex.index(r"\section{Interpretation}")
+        )
     assert geographic_figures.render_map("World")
     assert geographic_figures.render_map("Amazon basin") == geographic_figures.render_map(
         "Amazon basin"
@@ -5343,6 +5349,10 @@ def _check_optional_geographic_figures() -> None:
             )
             assert "Amazon basin" in text
             assert "Natural Earth" in text
+            normalized = " ".join(text.split())
+            assert normalized.index("Generalized geographic context") < normalized.index(
+                "Interpretation"
+            )
             print("PASS real geographic figure PDF from standalone exported TeX")
         finally:
             document.close()
@@ -5385,6 +5395,8 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     assert papers._local_table_references("Table 1 reports a baseline.", {"1": "3"}) == (
         "Table 1 reports a baseline."
     )
+    text_only = papers._tex(draft(), [], "f" * 64)
+    assert r"\FloatBarrier" not in text_only and r"\usepackage{placeins}" not in text_only
     if not shutil.which("tectonic"):
         return
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
@@ -5585,6 +5597,7 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     ]
     graph_diagram = papers.PaperDiagram(
         caption="Figure 8: Source-grounded review flow; the remaining obligation qualifies the finding.",
+        placement_after_section="Evidence reviewed",
         nodes=graph_nodes,
         edges=graph_edges,
         boundaries=[
@@ -5714,6 +5727,15 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert all(" ".join(edge.label.split()) in normalized_text for edge in onp_edges)
                 assert "project:pid" not in extracted
             if name == "Diagram":
+                assert r"\usepackage{placeins}" in tex
+                assert (
+                    tex.index(r"\end{figure}")
+                    < tex.index(r"\FloatBarrier")
+                    < tex.index(r"\section{Interpretation}")
+                )
+                assert normalized_text.index("Figure 1: Source-grounded review flow") < (
+                    normalized_text.index("Interpretation")
+                )
                 assert papers._diagram_layout(graph_diagram) is not None
                 assert "edge badge" in tex and "minimum height=" in tex
                 assert "Independent review" in normalized_text

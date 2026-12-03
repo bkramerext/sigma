@@ -8518,8 +8518,17 @@ def _tex(
             "ledger remains available with the generation record."
         )
         parts.append(prose_text(disclosure))
+
+    def finish_section_visuals(start: int) -> None:
+        # Keep deferred floats with their explanatory section, without
+        # forcing a page break for ordinary text or nonfloating longtables.
+        if any(item.startswith((r"\begin{figure}", r"\begin{table}")) for item in parts[start:]):
+            parts.append(r"\FloatBarrier")
+
+    visual_start = len(parts)
     for diagram in diagram_assignments.get(None, []):
         parts.extend(render_figure(diagram))
+    finish_section_visuals(visual_start)
 
     table_number = 0
     for section_index, section in enumerate(draft.sections):
@@ -8558,10 +8567,12 @@ def _tex(
                     ]
                 )
         parts.append(article_sources(section.claim_ids))
+        visual_start = len(parts)
         for diagram in diagram_assignments.get(section_index, []):
             parts.extend(render_figure(diagram))
         for table in section.tables:
             parts.extend(render_table(table))
+        finish_section_visuals(visual_start)
 
     def claim_register() -> None:
         discussed = {
@@ -8913,6 +8924,8 @@ def _tex(
                     "are retained with the archived paper metadata."
                 )
             )
+    if r"\FloatBarrier" in parts:
+        parts.insert(parts.index(r"\begin{document}"), r"\usepackage{placeins}")
     parts.append(r"\end{document}")
     return "\n".join(parts) + "\n"
 
