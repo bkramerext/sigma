@@ -11399,7 +11399,11 @@ Return the complete plan JSON matching the schema."""
                 )
         if package.get("editorial_guide", {}).get("version") == "1.2":
             long_plan = _with_contextual_geography(
-                long_plan, project_data, notes, package["sources"], include_diagrams=include_diagrams
+                long_plan,
+                project_data,
+                notes,
+                package["sources"],
+                include_diagrams=include_diagrams,
             )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")

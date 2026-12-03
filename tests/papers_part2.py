@@ -6021,9 +6021,7 @@ def _check_optional_geographic_figures() -> None:
         plan, {"problem": "Analyze an algebraic proof."}, notes, sources, include_diagrams=True
     ).maps
     assert (
-        papers._with_contextual_geography(
-            selected, project, notes, sources, include_diagrams=True
-        )
+        papers._with_contextual_geography(selected, project, notes, sources, include_diagrams=True)
         == selected
     )
     strategy = {"id": ref, "kind": "strategy", "data": {"title": claim.statement}}
