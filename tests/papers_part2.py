@@ -6024,6 +6024,154 @@ def _check_optional_geographic_figures() -> None:
     from sigma import geographic_figures
 
     ordinary = draft("project:pid")
+    package, plan = fast_package()
+    project = {
+        "title": "Amazon basin rainfall assessment",
+        "problem": "Assess regional rainfall evidence in the Amazon basin.",
+    }
+    ref = package["sources"][1]["id"]
+    claim = plan.claims[0].model_copy(
+        update={
+            "statement": "The saved study discusses seasonal rainfall in the Amazon basin.",
+            "evidence_refs": [ref],
+        }
+    )
+    plan = plan.model_copy(update={"claims": [claim]})
+    notes = [
+        papers.EvidenceNote(
+            statement="result: The saved study discusses seasonal rainfall in the Amazon basin.",
+            kind="result",
+            evidence_refs=[ref],
+        )
+    ]
+    sources = package["sources"]
+    selected = papers._with_contextual_geography(
+        plan, project, notes, sources, include_diagrams=True
+    )
+    assert len(selected.maps) == 1
+    assert selected.maps[0].region == "Amazon basin"
+    assert selected.maps[0].evidence_refs == [ref]
+    assert selected.maps[0].claim_ids == [claim.id]
+    assert selected.maps[0].placement_after_section == plan.sections[0].heading
+    assert not papers._with_contextual_geography(
+        plan, project, notes, sources, include_diagrams=False
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, project, [], sources, include_diagrams=True
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, {"problem": "Analyze an algebraic proof."}, notes, sources, include_diagrams=True
+    ).maps
+    assert (
+        papers._with_contextual_geography(selected, project, notes, sources, include_diagrams=True)
+        == selected
+    )
+    strategy = {"id": ref, "kind": "strategy", "data": {"title": claim.statement}}
+    title_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "title: " + claim.statement}
+    )
+    assert not papers._with_contextual_geography(
+        plan, project, [title_note], [strategy], include_diagrams=True
+    ).maps
+    excerpt = claim.statement
+    digest = papers.hashlib.sha256(excerpt.encode()).hexdigest()
+    document_source = {
+        "id": ref,
+        "kind": "uploaded_pdf",
+        "data": {
+            "status": "retrieved",
+            "excerpt": excerpt,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+        },
+        "source_material_scope": {"disposition": "historical_only"},
+    }
+    document_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "historical_only/excerpt: " + excerpt}
+    )
+    assert papers._with_contextual_geography(
+        plan, project, [document_note], [document_source], include_diagrams=True
+    ).maps
+
+    # Exercise new and recovered outlines, not only direct map construction.
+    package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
+    package["sources"][0]["data"].update(project)
+    package["sources"][1]["data"] = {"results": {"rainfall": claim.statement}}
+    plan = plan.model_copy(
+        update={
+            "claims": [claim],
+            "sections": [
+                section.model_copy(update={"evidence_refs": [ref]}) for section in plan.sections
+            ],
+        }
+    )
+
+    async def generate(*, recover: bool, enabled: bool) -> papers.PaperDraft:
+        state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+        if recover:
+            state["planning_fallback_pending"] = True
+        dispatched: list[str] = []
+
+        async def provider(_input, _binding, _config, *, schema_name, **_kwargs):
+            dispatched.append(schema_name)
+            if schema_name == "sigma_long_paper_plan":
+                assert not recover
+                return plan, "fixture-model"
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(paragraphs=[claim.statement]), "fixture-model"
+
+        with patch.object(papers, "_provider_structured", new=provider):
+            result, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
+        assert len(result.maps) == int(enabled)
+        assert state["planning_origin"] == ("fallback" if recover else "ai")
+        before = len(dispatched)
+        with patch.object(papers, "_provider_structured", new=provider):
+            resumed, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert resumed.maps == result.maps
+        assert len(dispatched) == before
+        return result
+
+    generated = asyncio.run(generate(recover=True, enabled=True))
+    assert asyncio.run(generate(recover=False, enabled=True)).maps
+    assert not asyncio.run(generate(recover=True, enabled=False)).maps
+    repaired_generated = papers._repair_paper_references(
+        generated, {source["id"] for source in package["sources"]}
+    )
+    assert isinstance(repaired_generated, papers.PaperDraft)
+    assert repaired_generated.maps == generated.maps
+    generated_tex = papers._tex(repaired_generated, [], "fixture", defer_geographic_maps=True)
+    assert r"\SigmaGeographicMap{Amazon basin}" in generated_tex
+    expanded = geographic_figures.expand_placeholders(generated_tex)
+    assert r"\SigmaGeographicMap" not in expanded
+    assert "Made with Natural Earth" in expanded
+    if shutil.which("tectonic"):
+        generated_pdf = papers._compile_pdf(expanded, timeout_seconds=90)
+        document = pypdfium2.PdfDocument(generated_pdf)
+        try:
+            content = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            assert "Amazon basin" in content and "Natural Earth" in content
+        finally:
+            document.close()
+
     map_spec = papers.PaperMap(
         region="Amazon basin",
         caption="Generalized geographic context for the discussion of the Amazon basin.",

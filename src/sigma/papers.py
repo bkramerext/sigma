@@ -2970,6 +2970,87 @@ def _long_plan_input(
     }
 
 
+def _with_contextual_geography(
+    plan: LongPaperPlan,
+    project_data: Mapping[str, Any],
+    notes: list[EvidenceNote],
+    sources: list[dict[str, Any]],
+    *,
+    include_diagrams: bool,
+) -> LongPaperPlan:
+    """Recover a missing broad orientation map without another provider call."""
+    if not include_diagrams or plan.maps:
+        return plan
+    commission = " ".join(
+        str(project_data.get(field) or "")
+        for field in ("title", "problem", "desired_outcomes", "paper_requirements")
+    )
+    regions = geographic_figures.named_regions(commission)
+    if not regions:
+        return plan
+    claims = {claim.id: claim for claim in plan.claims}
+    sources_by_ref = {source["id"]: source for source in sources}
+
+    def eligible(note: EvidenceNote, ref: str) -> bool:
+        source = sources_by_ref.get(ref)
+        if source is None:
+            return False
+        kind = source.get("kind")
+        label, _, fragment = note.statement.partition(": ")
+        if kind in _INDEXED_DOCUMENT_KINDS:
+            return any(
+                label == path and fragment in " ".join(text.split())
+                for path, text in _indexed_document_fields(source)
+            )
+        return (
+            kind in {"session", "artifact", "agentic_run", "agentic_step"}
+            and note.kind in {"result", "negative", "limitation"}
+            and not any(
+                part in {"title", "name", "description", "goal", "status", "metadata"}
+                for part in label.casefold().split("/")
+            )
+        )
+
+    for region in regions:
+        for section in plan.sections:
+            for claim_id in section.claim_ids:
+                claim = claims.get(claim_id)
+                if claim is None or region not in geographic_figures.named_regions(claim.statement):
+                    continue
+                # Require a substantive indexed proposition, not a title or
+                # project pointer. An orientation map does not verify it.
+                refs = {
+                    ref
+                    for note in notes
+                    if note.kind in {"result", "negative", "context", "limitation"}
+                    and region in geographic_figures.named_regions(note.statement)
+                    for ref in note.evidence_refs
+                    if ref in claim.evidence_refs
+                    and ref in section.evidence_refs
+                    and eligible(note, ref)
+                }
+                if not refs or not geographic_figures.available(region):
+                    continue
+                return plan.model_copy(
+                    update={
+                        "maps": [
+                            PaperMap(
+                                region=region,
+                                caption=(
+                                    f"Generalized physical orientation of the {region}. "
+                                    "Context only; the map does not establish the cited claim "
+                                    "or depict political boundaries or operational activity."
+                                ),
+                                evidence_refs=sorted(refs)[:20],
+                                claim_ids=[claim_id],
+                                placement_after_section=section.heading,
+                            )
+                        ]
+                    }
+                )
+    return plan
+
+
 def _evidence_based_long_plan(
     project_data: Mapping[str, Any],
     notes: list[EvidenceNote],
@@ -11636,6 +11717,14 @@ Return the complete plan JSON matching the schema."""
                         package.get("editorial_guide", {}).get("version") == "1.2"
                     ),
                 )
+        if package.get("editorial_guide", {}).get("version") == "1.2":
+            long_plan = _with_contextual_geography(
+                long_plan,
+                project_data,
+                notes,
+                package["sources"],
+                include_diagrams=include_diagrams,
+            )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")
         state.update(
