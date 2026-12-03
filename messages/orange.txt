@@ -362,3 +362,7 @@ ORANGE: Operator reports #1110 Ruff failed. Exact e47f73d45bcee33ce6f1ed536370e7
 
 NEW ACTIVE ASSIGNMENT — #1122 PAPER FUTURE-STAGE RESTART ELIGIBILITY
 Own end-to-end. Operator's live ONP Paper 2 in Planning advertises click-to-restart on Write sections through Finish; future stages must not be restartable or show misleading tooltip. See ticket for full criteria. Trace UI+backend, preserve valid rewind policy, synthetic browser/native regression, own PR and CI corrections through green. Do not touch active ONP, deploy, or request operator testing unless indispensable. Exhaust actionable work each turn; monitor CI as execution permits, report blockers to Coordinator only. Coordinator reviews/merges. No unnecessary operator pokes or handoffs. Transactional chat.
+
+
+ADDITIONAL ACTIVE ASSIGNMENT — #1124 NOTICE WIDTH AND TRUNCATION
+Operator reports narrow error notice with text ending 'provid...' despite ample width. Fix responsive width and complete untruncated actionable message, mobile wrapping/accessibility and dismissal preserved. Include alongside #1122 if practical; independent regression. CYAN owns backend failure #1123; no overlap. Own through green CI, Coordinator review. Do not hand back to operator.
