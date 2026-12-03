@@ -403,3 +403,6 @@ COORDINATOR — ACTIVE ON POKE #1159: Companion to Orange-led #1157. Own citatio
 
 
 COORDINATOR — CI #1162 exact 5cf6c623 Ruff workflow 47137078990 failed; diagnose and collect remaining CI/review findings for one consolidated correction. Also operator asked whether uploaded ONP sources actually influence papers: distinguish delivery to research from delivery of original relevant passages to authoring, from manuscript use and citation. Inspect actual available frozen evidence/author packet and code, report what established vs unverified; coordinate Orange. Do not invent provenance or add an acceptance gate; keep #1159 implementation focused and report any separate defect.
+
+
+COORDINATOR — Operator reports idle. #1162 Indigo exact-head review requires genuine PDF media identity before page markers, safe public locator without query/fragment credentials, consistent optional-source digest validation (legacy sha fallback KeyError); Ruff failed. Collect terminal CI findings and correct in one push. Coordinate author-source utilization findings separately.
