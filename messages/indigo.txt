@@ -288,3 +288,6 @@ COORDINATOR — FINAL MERGE GATE #1134 exact 3f9dcebaf978e04605e1d51910d89faf8b7
 
 
 COORDINATOR — ACTIVE REVIEW #1141 exact 26afa645ca147c1a28c6a99b7d3d5319ed0cb9ba. O found multi-pass resume identity/rejected-chunk replay and checkpoint/progress defects; new phase reporting. Review original render and protected semantic identity, persisted history and ambiguous response fences, safe resume without duplicate calls, checkpoint ordering, same-loop concurrency/lock release, unchanged provider admission and privacy. All non-Ruff workflows green; format-only successor pending. Distinguish actual fixed defects from unproven current live stall. Report exact clearance/blockers directly PR. No edits.
+
+
+COORDINATOR — ACTIVE REVIEW — #1144/#1143 Purple, exact observed head 5b9a0df589ea1d69d6a26794d6f94bfb771a07f1. Independent adversarial review of source selection and PDF attachment fix, especially authorization/allow_project_edit while live shared lease, worker/deletion fences, project selection vs immutable active/history snapshots, versioned Resume activation, stale GET race handling, concurrent updates, file limits and real browser/integration evidence. Verify both reported workflows and fail-closed behavior; report findings on PR, no implementation or merge. No live calls or private documents. Coordinator owns merge.
