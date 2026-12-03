@@ -12648,9 +12648,12 @@ def _agent_context(
             context["investigator_output"] = pending
     if record.get("research_context_version") == 3:
         attach_current_peer(context, record, role, cycle)
-        if research_literature.authority(
-            record.get("project_path", ""), record.get("id", ""), record
-        ) is not None:
+        if (
+            research_literature.authority(
+                record.get("project_path", ""), record.get("id", ""), record
+            )
+            is not None
+        ):
             context["literature_search_available"] = True
         _attach_requested_history(record, context, role, cycle)
         _seed_large_source_passages(record, context)

@@ -115,12 +115,16 @@ def _query(value: Any) -> str | None:
 
 def _fetch_metadata(query: str, allowed: Callable[[], bool]) -> bytes:
     """Fixed HTTPS endpoint, DNS-pinned TLS, robots, no redirect or compression."""
-    url = ENDPOINT + "?" + urlencode(
-        {
-            "query.bibliographic": query,
-            "rows": MAX_CANDIDATES,
-            "select": "DOI,title,author,issued,container-title,abstract",
-        }
+    url = (
+        ENDPOINT
+        + "?"
+        + urlencode(
+            {
+                "query.bibliographic": query,
+                "rows": MAX_CANDIDATES,
+                "select": "DOI,title,author,issued,container-title,abstract",
+            }
+        )
     )
     deadline = time.monotonic() + MAX_SECONDS
     if not allowed():
@@ -178,9 +182,7 @@ def _fetch_metadata(query: str, allowed: Callable[[], bool]) -> bytes:
                 if not chunk:
                     break
                 payload.extend(chunk)
-            if len(payload) > MAX_BYTES or (
-                declared is not None and len(payload) != int(declared)
-            ):
+            if len(payload) > MAX_BYTES or (declared is not None and len(payload) != int(declared)):
                 raise ValueError("search_invalid_length")
             return bytes(payload)
 
@@ -202,11 +204,7 @@ def candidates(raw: bytes) -> list[dict[str, Any]]:
     try:
         body = json.loads(raw, object_pairs_hook=_unique_fields)
         items = body["message"]["items"]
-        if (
-            body.get("status") != "ok"
-            or not isinstance(items, list)
-            or len(items) > MAX_CANDIDATES
-        ):
+        if body.get("status") != "ok" or not isinstance(items, list) or len(items) > MAX_CANDIDATES:
             raise ValueError("invalid_search_response")
     except (KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise ValueError("invalid_search_response") from exc
@@ -214,7 +212,7 @@ def candidates(raw: bytes) -> list[dict[str, Any]]:
     seen: set[str] = set()
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("invalid_search_item")
+            raise TypeError("invalid_search_item")
         doi = item.get("DOI")
         title = _first_text(item.get("title"), 240)
         # Canonical DOI URL constructed by the server; arbitrary returned
@@ -264,14 +262,14 @@ def candidates(raw: bytes) -> list[dict[str, Any]]:
 
 
 def _valid_attempt(row: Any, binding: str, query: str) -> bool:
+    normalized = _query(row.get("query")) if isinstance(row, dict) else None
     return (
         isinstance(row, dict)
         and row.get("authority") == binding
         and row.get("adapter") == ADAPTER
         and row.get("query_key") == _digest([binding, query.casefold()])
-        and isinstance(row.get("query"), str)
-        and _query(row["query"]) is not None
-        and _query(row["query"]).casefold() == query.casefold()
+        and normalized is not None
+        and normalized.casefold() == query.casefold()
     )
 
 
@@ -408,6 +406,7 @@ async def service(
         query = _query(request.get("target"))
         if query is None:
             continue
+        attempt: dict[str, Any] | None = None
         async with state_lock:
             with project_write_lock(path):
                 current = port.read(path, session_id)
@@ -457,17 +456,20 @@ async def service(
                     }
                     attempts.append(attempt)
                 port.save(path, current)
-        if not reserved:
+        if attempt is None:
             continue
 
-        def still_authorized() -> bool:
+        def still_authorized(
+            expected_scope: tuple[str, int] | None = scope,
+            expected_request: dict[str, Any] = request,
+        ) -> bool:
             try:
                 latest = port.read(path, session_id)
                 branch = slot(latest)
                 return (
                     branch is not None
-                    and authority(path, session_id, latest) == scope
-                    and request in resolve(branch, role, cycle)[:4]
+                    and authority(path, session_id, latest) == expected_scope
+                    and expected_request in resolve(branch, role, cycle)[:4]
                 )
             except (ValueError, OSError, ProjectError):
                 return False
@@ -491,7 +493,7 @@ async def service(
                 "result_sha256": _digest(values),
                 "response_sha256": hashlib.sha256(raw).hexdigest(),
             }
-        except (ValueError, OSError, http.client.HTTPException, RecursionError):
+        except (ValueError, TypeError, OSError, http.client.HTTPException, RecursionError):
             outcome = {"status": "search_failed"}
         # Cancellation leaves the durable reservation uncertain, never replayed.
         async with state_lock:
