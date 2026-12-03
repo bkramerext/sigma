@@ -4527,7 +4527,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3}
+        or value["paper_render_revision"] not in {1, 2, 3, 4}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7329,7 +7329,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 3
+    return 4
 
 
 def _current_publication_boundary_projection(
@@ -8394,13 +8394,26 @@ def _tex(
     displayed_dependencies: set[tuple[str | None, str, str | None]] = set()
     displayed_reader_keys: set[str] = set()
 
-    def article_sources(claim_ids: list[str]) -> str:
+    def article_sources(claim_ids: list[str], narrative: str = "") -> str:
         # Existing claim links apply to the narrative group, not automatically
         # to each paragraph. Say so rather than inventing paragraph precision.
+        if paper_render_revision >= 4:
+            claim_ids = [
+                claim.id
+                for claim in draft.claims
+                if claim.id in claim_ids
+                and paper_source_citations.discussed(claim.model_dump(), narrative)
+            ]
         grouped: dict[str, list[list[int]]] = {}
         for row in reader_citations or []:
-            if row["claim_id"] in claim_ids:
-                grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
+            if row["claim_id"] not in claim_ids:
+                continue
+            if paper_render_revision >= 4 and row.get("passage_status") not in {
+                "exact_text",
+                "related_text",
+            }:
+                continue
+            grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
         if not grouped:
             return ""
         citations = []
@@ -8416,11 +8429,13 @@ def _tex(
                 else ""
             )
             citations.append(r"\cite" + qualifier + "{" + key + "}")
-        return (
-            r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
-            + ", ".join(citations)
-            + ".\n"
+        source_label = (
+            r"\par\smallskip\noindent\textit{Related saved source passages "
+            r"(support not independently verified):} "
+            if paper_render_revision >= 4
+            else r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
         )
+        return source_label + ", ".join(citations) + ".\n"
 
     def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
@@ -9066,13 +9081,13 @@ def _tex(
         parts += [
             r"\begin{abstract}",
             article_paragraph(draft.abstract, draft.abstract_claim_ids),
-            article_sources(draft.abstract_claim_ids),
+            article_sources(draft.abstract_claim_ids, draft.abstract),
             r"\end{abstract}",
         ]
     else:
         narrative_heading(layout.summary_heading, unnumbered=True)
         parts.append(article_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
-        parts.append(article_sources(draft.abstract_claim_ids))
+        parts.append(article_sources(draft.abstract_claim_ids, draft.abstract))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
         parts.extend(
@@ -9096,10 +9111,10 @@ def _tex(
             article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
-        parts.append(article_sources(draft.problem_framing_claim_ids))
+        parts.append(article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing)))
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
         parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
-        parts.append(article_sources(draft.methods_claim_ids))
+        parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
@@ -9107,13 +9122,13 @@ def _tex(
                 article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
-            parts.append(article_sources(draft.problem_framing_claim_ids))
+            parts.append(article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing)))
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
                 article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
-            parts.append(article_sources(draft.methods_claim_ids))
+            parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     if material_omissions:
         disclosure = (
             "Some research evidence could not be included in this analysis and may affect "
@@ -9179,7 +9194,11 @@ def _tex(
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
                 )
-        parts.append(article_sources(section.claim_ids))
+        parts.append(
+            article_sources(
+                section.claim_ids, "\n".join(section.paragraphs + [e.text for e in section.examples])
+            )
+        )
         visual_start = len(parts)
         for diagram in diagram_assignments.get(section_index, []):
             parts.extend(render_figure(diagram))
@@ -9289,7 +9308,7 @@ def _tex(
                 for item in draft.conclusions
             ]
     if draft.conclusions:
-        parts.append(article_sources(draft.conclusion_claim_ids))
+        parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(draft.conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
         parts.append(r"\section{Additional evidence boundaries}")
         parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
@@ -9315,6 +9334,16 @@ def _tex(
             esc(
                 "One or more external theorem or published-result citations remain unresolved; "
                 "bibliographic compliance has not been established."
+            )
+        )
+    if paper_render_revision >= 4 and any(
+        row.get("passage_status") == "unlocated" for row in reader_citations or []
+    ):
+        parts.append(
+            esc(
+                "Some archived claim-to-document associations have no located related "
+                "passage in the saved extract. These associations remain in the research "
+                "record and are not presented as verified support."
             )
         )
     visible_reader_entries = [
@@ -14438,7 +14467,10 @@ async def _generate_impl(
             draft.model_dump(), package
         )
         reader_citations, reader_bibliography = paper_source_citations.resolve(
-            draft.model_dump(), package, scholarly_audit
+            draft.model_dump(),
+            package,
+            scholarly_audit,
+            passage_aware=_paper_render_revision(work) >= 4,
         )
         record = {
             "schema_version": 1,
