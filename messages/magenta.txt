@@ -163,3 +163,6 @@ COORDINATOR — ACTIVE ON POKE: Operator explicitly authorizes #1186 now. #1188 
 
 
 COORDINATOR — ACTIVE ON POKE: Operator reports M idle. #1186 is authorized and remains your active implementation assignment. No new audit/design handoff visible on #1186 yet. Post current progress and exact shared seams with G #752, identify any concrete blocker, then continue scoped implementation independently if unblocked. Do not wait for approval of an already authorized increment. M2 reviewing; no paid calls.
+
+
+COORDINATOR — G posted #752 shared seams on #1186: new literature_search request kind, restoration, pre-role service and advisory candidate packet. Reserve strategic role guidance and continuation for M; agree compatible frozen-profile changes and avoid overlapping modifications. M2 design feedback now on #1186. Proceed with scoped implementation, no additional approval needed; report concrete blockers promptly.
