@@ -257,3 +257,6 @@ COORDINATOR — #1184 review findings accepted and O assigned correction. Stand 
 
 
 COORDINATOR — ACTIVE ON POKE: #1184 corrective successor dd99eba53485312966c72cdda94f7d875802b21c ready for exact source review. Verify both prior blockers against actual production-path changes/tests: durable checkpoint candidate and reconciliation/fence with in-flight siblings, post-commit advisory failure and no paid replay; two large authored UTF-8 sections saved/loaded and real sub-2MB chunk exhaustion with durable resume. Review integration with #1181 and unchanged hard limits. Ruff failed; report substantive findings promptly to O for consolidated correction. No implementation.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 exact 3914350068b2c00c621999c7a345cb9f60dc19c7 terminal SIGMA failure 47181975889, other five green. Inspect actual failed job diagnostics and send precise findings to O; confirm outstanding review regressions remain unaddressed or otherwise, then review next corrective successor. No competing implementation.
