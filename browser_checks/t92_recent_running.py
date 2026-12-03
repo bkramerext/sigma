@@ -226,6 +226,22 @@ with sync_playwright() as playwright:
     for width, height in ((1280, 720), (390, 844), (320, 700)):
         page.set_viewport_size({"width": width, "height": height})
         expect(activity).to_be_visible()
+        # The title-to-activity gap is exactly two pixels wider than the
+        # previous 8px column gap with a -1px activity margin. Other controls
+        # retain their original gap and the activity's right margin.
+        spacing = activity.evaluate(
+            """button => ({
+              columnGap: getComputedStyle(button.parentElement).columnGap,
+              marginLeft: getComputedStyle(button).marginLeft,
+              marginRight: getComputedStyle(button).marginRight,
+              actualGap: button.getBoundingClientRect().left
+                - button.previousElementSibling.getBoundingClientRect().right
+            })"""
+        )
+        assert spacing["columnGap"] == "8px", spacing
+        assert spacing["marginLeft"] == "1px", spacing
+        assert spacing["marginRight"] == "8px", spacing
+        assert abs(spacing["actualGap"] - 9) < 0.1, spacing
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
     page.reload()
