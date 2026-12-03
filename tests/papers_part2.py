@@ -7694,7 +7694,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 6
+    assert papers._paper_render_revision({}) == 7
+    assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
     assert papers._paper_render_revision({"paper_render_revision": 6}) == 6
     assert papers._paper_render_revision({"paper_render_revision": 5}) == 5
     assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
@@ -7714,6 +7715,174 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
         for item in projected
     )
     assert papers._json(package) == original
+
+
+def test_reader_materiality_production_shape() -> None:
+    """Observed Paper7 selection distribution, not its actual frozen data."""
+    from sigma import editorial_guide
+
+    themes = [
+        f"Determine whether independent comparison condition {index} changes the conclusion."
+        for index in range(139)
+    ]
+    themes[8] = "Retrieve missing interval 6400 and establish whether the comparison is independent."
+    themes[10] = "Reconstruct the historical request log for the earlier review."
+    themes[11] = "Restore the earlier provider response history for the prior strategy."
+    selected = [*themes[:9], themes[22]]
+    adverse = "The independent comparison contradicts the reported direction of effect."
+    contrary = "The observed association does not establish a causal effect."
+    historical = "The earlier extract was incomplete at the time of review."
+    sources: list[dict[str, Any]] = []
+    for index in range(32):
+        source_id = f"record-{index}"
+        condition = (
+            "Consent is present."
+            if index == 0
+            else "Consent is absent."
+            if index == 1
+            else f"Comparison cohort {index} has its own recorded sampling boundary."
+        )
+        conditions = [
+            condition,
+            "A request for an observation does not establish that the observation was made.",
+            "The saved observations cannot by themselves establish causal independence.",
+            "The comparison is conditional on the recorded measurement and source authority.",
+            "The comparison does not generalize beyond the stated control conditions.",
+            "Earlier source-access restrictions are historical unless current evidence establishes them.",
+        ]
+        sources.append(
+            {
+                "id": f"artifact:fixture-session:{source_id}",
+                "kind": "artifact",
+                "data": {
+                    "id": source_id,
+                    "session_id": "fixture-session",
+                    "project_id": "fixture-project",
+                    "strategy_id": "fixture-strategy",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "assumptions": conditions,
+                    "open_obligations": [],
+                    "objective_review": {"obligation_impacts": []},
+                },
+            }
+        )
+    for index, statement in enumerate(themes):
+        scopes = [index % 32]
+        if index < 22:
+            scopes.append((index + 1) % 32)
+        for scope in scopes:
+            data = sources[scope]["data"]
+            data["open_obligations"].append(statement)
+            data["objective_review"]["obligation_impacts"].append(
+                {
+                    "text": statement,
+                    "impact": "objective_blocking",
+                    "rationale": "Recorded research dependency, not necessarily reader-critical.",
+                }
+            )
+    for index in range(138):
+        sources[index % 32]["data"]["open_obligations"].append(
+            f"Inspect archived observation {index} for the historical record."
+        )
+    sources[0]["data"]["negative_findings"] = [adverse]
+    sources[1]["data"]["contradictory_findings"] = [adverse, contrary]
+    sources[2]["data"]["negative_findings"] = [historical]
+    sources[2]["data"]["retracted_by_artifact_ids"] = ["later"]
+    sources[3]["data"]["limitations"] = [historical]
+    sources[1]["data"]["obligation_dispositions"] = [
+        {"text": themes[0], "status": "blocked", "rationale": "Evidence unavailable."}
+    ]
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    original = papers._json(package)
+    base = draft()
+    paper = base.model_copy(
+        update={
+            "open_obligations": selected,
+            "limitations": [contrary],
+            "reader_guide": papers.PaperReaderGuide(
+                question="What is established by the comparison?",
+                answer=base.abstract,
+                route="Read the comparison and then examine its limitations.",
+                boundary="No generalization beyond the recorded scope is established.",
+            ),
+        }
+    )
+    ledger = papers._frozen_boundary_ledger(package)
+    assert len(ledger["obligations"]) == 299
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    revisions = (3, 6, 7)
+    projections = {
+        rev: papers._publication_boundaries_for_render(
+            paper, package, candidates, rev, math_style=False
+        )
+        for rev in revisions
+    }
+    old = "\n".join(projections[6])
+    new = "\n".join(projections[7])
+    assert "161 such scoped identities form 139 presentation themes" in old
+    assert "19 such scoped identities form 10 presentation themes" in new
+    assert "280 other dependencies" in new
+    assert "142 marked objective-blocking during research" in new
+    assert "not resolved by omission" in new
+    assert "ledger entries" in new
+    assert themes[8] in new and themes[10] not in new and themes[11] not in new
+    assert adverse in new and contrary in new
+    assert historical not in new
+    assert "1 retracted adverse observations" in new
+    assert "Consent is present." in new and "Consent is absent." in new
+    shared = sources[0]["data"]["assumptions"][1]
+    assert old.count(shared) > 1 and new.count(shared) == 1
+    dependency = next(
+        item for item in projections[7] if item.startswith("Material dependency: " + themes[0])
+    )
+    assert "blocked, objective-blocking" in dependency
+    assert "unresolved, objective-blocking" in dependency
+    assert "scope 1" in dependency and "scope 2" in dependency
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 7, math_style=True)
+        == projections[3]
+    )
+    audit = papers._format_boundary_audit(candidates)
+    articles = {
+        rev: papers._tex(
+            paper,
+            [],
+            "a" * 64,
+            editorial_revision=True,
+            publication_boundaries=projections[rev],
+            reader_research_boundaries=audit,
+            paper_render_revision=rev,
+        )
+        for rev in revisions
+    }
+    assert articles[7].count(themes[0]) == 1
+    assert articles[7].count(base.abstract) == 1
+    assert "Research boundary audit" in papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=projections[7],
+        reader_research_boundaries=audit,
+        paper_render_revision=7,
+        include_validation_notes=True,
+    )
+    for rev in (3, 6):
+        assert len(new) < len("\n".join(projections[rev]))
+        assert len(articles[7]) < len(articles[rev])
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
+    for rev in revisions:
+        boundary = "\n".join(projections[rev])
+        print(
+            f"PASS production-shape revision {rev}: {len(boundary)} boundary chars, "
+            f"{len(boundary.split())} boundary words, {len(articles[rev])} article chars, "
+            f"{len(articles[rev].split())} article words"
+        )
 
 
 def test_reader_synthesis_large_frozen_ledger() -> None:
