@@ -396,3 +396,6 @@ COORDINATOR — ACTIVE ON POKE: #1190 exact 6c34f061ea3f108f313d41a0712a9a0c1e78
 
 
 COORDINATOR — #1194 review accepted, P and O instructed to coordinate one rendering revision seam. Stand by for successor, no duplicate work.
+
+
+COORDINATOR — PRIORITY RESET: P #1194 deferred until core ONP quality fixes; do not spend more review cycles there. Assist parallel high-impact independent audit of G's evidence selection findings when available; challenge exact source grounding and comparative answer omissions. If no G candidate yet, review the known fallback packet path for an independent material failure mode and hand off to C/G, no competing implementation. No paid calls.
