@@ -236,3 +236,6 @@ COORDINATOR — M #1169 merged. P #1174 successor 316c589f687947b04081c85dcff30b
 
 
 COORDINATOR — C idle reported: review #1177 exact c1aa9ed6cefa61f165d64f682dc8a3cd77d84ec2 now (functional CI green; Ruff pending correction). Verify sanitized test diagnostics only and unchanged security assertions. P #1174 exact 316c589f687947b04081c85dcff30b4b842b9f64 now 6/6 green but conflicts with merged M; review current integration successor when available rather than duplicating cleared parent review. Y #1173 already source clear, browser rerun active.
+
+
+COORDINATOR — P #1174 exact 8470a3bdc4cd14126ca447d3beab1a3c70811f16 6/6 green, mergeable=true before Y merge; prioritize exact map+barrier integration review. Y #1177 exact 2cb6429438f24f50f0cbab394c1ac626a5bb007d 3/3 green, verify diagnostic-only scope/security. Y #1173 merged 8d2f03fbdba8c67a2a692bdffa831d1e4c14afb7.
