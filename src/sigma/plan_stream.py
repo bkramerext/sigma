@@ -76,6 +76,20 @@ def _safe_provider_limit_headers(headers: Any) -> dict[str, str]:
     return safe
 
 
+class IncompleteProviderResponse(ProjectError):
+    """A terminal incomplete response with only allowlisted reason metadata."""
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        super().__init__(
+            "ChatGPT returned an incomplete response. Retry explicitly; no strategy was saved."
+        )
+        details = raw.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        self.reason = (
+            reason if reason in ("max_output_tokens", "content_filter") else "unknown"
+        )
+
+
 class ChatGPTProviderRejection(ProjectError):
     """A classified provider error with real HTTP/stream provenance.
 
@@ -511,9 +525,7 @@ async def completed(
                         provider_limit_headers=response.headers,
                     )
                 if kind == "response.incomplete":
-                    raise ProjectError(
-                        "ChatGPT returned an incomplete response. Retry explicitly; no strategy was saved."
-                    )
+                    raise IncompleteProviderResponse(raw)
                 if raw.get("status") != "completed" or refused:
                     raise ProjectError(
                         "ChatGPT declined or did not complete this proposal; no strategy was saved."

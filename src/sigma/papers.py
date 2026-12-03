@@ -47,7 +47,12 @@ from sigma import (
 )
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.paper_stream_guard import JSONWhitespaceGuard, JSONWhitespaceStall
-from sigma.plan_stream import ChatGPTProviderRejection, completed, failure
+from sigma.plan_stream import (
+    ChatGPTProviderRejection,
+    IncompleteProviderResponse,
+    completed,
+    failure,
+)
 from sigma.project_reports import _compile_pdf, _latex
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
@@ -492,10 +497,67 @@ class PaperTransientFailure(ProjectError):
     """
 
 
+class PaperStageResponseFailure(ProjectError):
+    """A rejected structured response, classified without provider text."""
+
+    def __init__(self, message: str, diagnosis: str) -> None:
+        super().__init__(message)
+        self.diagnosis = diagnosis
+
+
+def _incomplete_stage_diagnosis(reason: Any) -> str:
+    if reason == "max_output_tokens":
+        return "Provider output-token limit reached"
+    if reason == "content_filter":
+        return "Provider content filter stopped the response"
+    return "Provider returned an incomplete response"
+
+
+def _section_failure_diagnosis(exc: Exception) -> str:
+    """Use only local categories, never echo raw provider text or validation input."""
+    if isinstance(exc, PaperStageResponseFailure):
+        return exc.diagnosis
+    if isinstance(exc, PaperConnectionFailure):
+        return "Provider connection could not be established"
+    if isinstance(exc, PaperServiceUnavailable):
+        return "Provider service unavailable before output"
+    if isinstance(exc, PaperTransientFailure):
+        cause = exc.__cause__
+        if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
+            return "Provider request timed out"
+        if isinstance(cause, httpx.HTTPError):
+            return "Provider connection interrupted"
+        if isinstance(cause, ProjectError):
+            if str(cause).startswith("Paper stream ended before a valid response.completed."):
+                return "Provider stream ended without completion"
+            if _retryable_paper_response_failure(cause):
+                return "Temporary provider request failure"
+        if "one-hour total attempt budget" in str(exc):
+            return "Paper-stage time budget exhausted"
+        return "Provider request interrupted or incomplete"
+    if isinstance(exc, ValidationError):
+        return "Provider response failed structured-output validation"
+    if isinstance(exc, ProjectError):
+        message = str(exc)
+        if message.startswith("Provider generated text exceeds the bounded response capacity."):
+            return "Provider output exceeded the response-size bound"
+        if message.startswith("Provider returned malformed long-paper stage content"):
+            return "Provider response failed structured-output validation"
+        if message.startswith("Provider returned no single structured long-paper stage"):
+            return "Provider returned no single structured response"
+        if message.startswith("Provider did not complete the selected long-paper stage"):
+            return "Provider response did not complete or match the selected model"
+    return "Section response could not be validated"
+
+
 def _retryable_paper_response_failure(exc: ProjectError) -> bool:
     """Classify transient Responses failures without retrying permanent rejections."""
     if isinstance(exc, ChatGPTProviderRejection):
-        if exc.code == "subscription_sharing_usage_limit_exceeded":
+        if exc.code in {
+            "subscription_sharing_usage_limit_exceeded",
+            "insufficient_quota",
+            "billing_hard_limit_reached",
+        }:
             return False
         return exc.http_status in {429, 500, 502, 503, 504}
     message = str(exc)
@@ -8643,6 +8705,18 @@ async def _provider_structured(
             or raw.get("status") != "completed"
             or raw.get("model") != config["model"]
         ):
+            if schema_name == "sigma_long_paper_section":
+                diagnosis = "Provider response did not complete"
+                if isinstance(raw, dict):
+                    if raw.get("status") == "incomplete":
+                        details = raw.get("incomplete_details")
+                        reason = details.get("reason") if isinstance(details, dict) else None
+                        diagnosis = _incomplete_stage_diagnosis(reason)
+                    elif raw.get("status") == "completed":
+                        diagnosis = "Provider response model did not match the selected model"
+                raise PaperStageResponseFailure(
+                    "Provider did not complete the selected long-paper stage", diagnosis
+                )
             raise ProjectError("Provider did not complete the selected long-paper stage")
         contents = [
             part
@@ -8703,6 +8777,13 @@ async def _provider_structured(
                     usage_sink.update(measured)
                     usage_sink["estimated_cost_usd"] = _estimate_cost(config["model"], measured)
         return parsed_response, config["model"]
+    except IncompleteProviderResponse as exc:
+        if schema_name == "sigma_long_paper_section":
+            raise PaperStageResponseFailure(
+                "Provider did not complete the selected long-paper stage",
+                _incomplete_stage_diagnosis(exc.reason),
+            ) from exc
+        raise
     except ProjectError as exc:
         if _retryable_paper_response_failure(exc):
             if schema_name == "sigma_research_qa":
@@ -9788,7 +9869,10 @@ or document markup."""
         # can be retried after the user reviews potential paid consumption.
         if isinstance(exc, ChatGPTProviderRejection):
             return False
-        if isinstance(exc, (PaperSafeRetryFailure, PaperTransientFailure, ValidationError)):
+        if isinstance(
+            exc,
+            (PaperSafeRetryFailure, PaperTransientFailure, PaperStageResponseFailure, ValidationError),
+        ):
             return True
         if not isinstance(exc, ProjectError):
             return False
@@ -9937,15 +10021,22 @@ or document markup."""
             # A failed or malformed AI response is *not* authored prose. Preserve
             # already completed siblings, but do not checkpoint a fabricated
             # section or let later stages report a successful publication.
+            diagnosis = _section_failure_diagnosis(exc)
+            logging.getLogger("sigma.lifecycle").warning(
+                "paper.section_response_failed project_id=%s section=%d diagnosis=%s",
+                project_id or "unknown",
+                section_number,
+                diagnosis,
+            )
             _record_paper_generation_issue(
                 state,
-                f"Paper section {section_number} ({section.heading}) was not authored "
-                f"after {type(exc).__name__}; completed sections remain available.",
+                f"Paper section {section_number} was not authored: {diagnosis}. "
+                "Completed sections remain available.",
             )
             save_state(state)
             raise ProjectError(
                 f"Paper section {section_number} ({section.heading}) did not finish. "
-                "Already authored sections are preserved. The failed request may "
+                f"{diagnosis}. Already authored sections are preserved. The failed request may "
                 "have consumed allowance; review before authorizing another paid attempt."
             ) from exc
         # No await between registering a completed result and saving the
