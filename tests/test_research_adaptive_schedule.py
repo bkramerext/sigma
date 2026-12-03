@@ -1677,18 +1677,21 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(accepted), expected)
             self.assertEqual(len(accepted), len(expected))
             failed = [step for step in steps if step["status"] == "failed"]
-            self.assertEqual(len(failed), 1)
-            self.assertEqual(failed[0]["response_validation_kind"], "research_validation_failure")
-            correction = [step for step in steps if step.get("automatic_retry_of")]
-            self.assertEqual(len(correction), 1)
-            self.assertEqual(correction[0]["automatic_retry_of"], failed[0]["id"])
-            self.assertEqual(correction[0]["strategy_id"], first.id)
-            self.assertEqual(correction[0]["cycle"], 1)
-            self.assertEqual(len(requests), 9)
-            self.assertEqual(saved["calls_used"], 9)
+            self.assertEqual(failed, [])
+            self.assertFalse(any(step.get("automatic_retry_of") for step in steps))
+            affected_step = next(
+                step
+                for step in steps
+                if (step["strategy_id"], step["role"], step["cycle"]) == (first.id, "skeptic", 1)
+            )
+            self.assertEqual(affected_step["output"]["ignored_obligation_review_count"], 1)
+            self.assertEqual(affected_step["output"]["obligation_reviews"], [])
+            self.assertEqual(len(requests), 8)
+            self.assertEqual(set(requests), expected)
+            self.assertEqual(saved["calls_used"], 8)
             self.assertEqual(len(saved["artifacts"]), 4)
-            self.assertEqual(saved["tokens_used"], 1800)
-            self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 9)
+            self.assertEqual(saved["tokens_used"], 1600)
+            self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 8)
             self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
 
     async def test_extended_budget_stop_recovers_saved_opportunity(self):

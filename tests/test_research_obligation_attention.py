@@ -1463,9 +1463,12 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                             for review in step.get("output", {}).get("obligation_reviews", [])
                         },
                     )
+                    self.assertEqual(saved["status"], "ended", saved.get("message"))
                     self.assertTrue(
                         any(
-                            step.get("role") == "skeptic" and step.get("status") != "completed"
+                            step.get("role") == "skeptic"
+                            and step.get("status") == "completed"
+                            and step.get("output", {}).get("ignored_obligation_review_count") == 1
                             for step in saved["steps"]
                         )
                     )

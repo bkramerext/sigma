@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import unittest
+from contextlib import ExitStack
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +24,14 @@ from research_sessions_part1 import (
     wait_for,
 )
 
-from sigma import chat, project_transfer, projects, research_sessions, session_supervisor
+from sigma import (
+    chat,
+    project_transfer,
+    projects,
+    research_sessions,
+    session_log,
+    session_supervisor,
+)
 from sigma.context_optimization.wire_context import decode_context
 from sigma.research_adaptive_iteration import AdaptivePolicy
 from sigma.research_adaptive_iteration_records import selected_question
@@ -779,13 +787,28 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assert_copy_roundtrip(path, saved, directory)
 
     async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
+        # Compatibility test for the historical validation-recovery scheduler.
+        # The live validator no longer rejects otherwise valid scientific output.
+        original_accept = research_sessions._accept_obligation_reviews
+
+        def legacy_reject(*args, **kwargs):
+            accepted, ignored = original_accept(*args, **kwargs)
+            if ignored:
+                raise research_sessions.ProjectError(
+                    "An addressed obligation needs a complete unretracted supplied argument"
+                )
+            return accepted, ignored
+
         with (
             TemporaryDirectory() as directory,
             patch(
                 "sigma.global_research_settings._path",
                 return_value=Path(directory) / "research-settings.json",
             ),
+            ExitStack() as cleanup,
         ):
+            # The worker has settled, but its asynchronous log writes may still be queued.
+            cleanup.callback(session_log.flush)
             input_cap = 600_000
             for scenario in (
                 "corrected",
@@ -917,6 +940,11 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                         patch.object(research_sessions, "_save", side_effect=inspect_save),
+                        patch.object(
+                            research_sessions,
+                            "_accept_obligation_reviews",
+                            side_effect=legacy_reject,
+                        ),
                     ):
                         started = await research_sessions.start_session(
                             str(path),
