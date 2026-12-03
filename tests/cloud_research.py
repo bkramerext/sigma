@@ -3595,7 +3595,7 @@ def main() -> None:
                     asyncio.run(run_invalid_response())
 
                 async def run_sponsored_obligation_recovery() -> None:
-                    """Known-invalid sponsored ChatGPT evidence is charged before a retry."""
+                    """Sponsored research retains usable output and charges only actual calls."""
                     import httpx
                     from research_sessions_part1 import (
                         REAL_CLIENT,
@@ -3647,8 +3647,7 @@ def main() -> None:
                         else:
                             current = context["evidence_catalog"]["current_investigator"]
                             assert current["closure_argument"] is False
-                            retry = len(seen) == 3
-                            assert bool(context.get("retry_after_obligation_validation")) == retry
+                            assert not context.get("retry_after_obligation_validation")
                             assert "closure_argument=true" in payload["instructions"]
                             output = skeptic(1)
                             output["reasoning_assessments"] = []
@@ -3657,9 +3656,9 @@ def main() -> None:
                                     "obligation_id": context["obligation_ledger"][0][
                                         "obligation_id"
                                     ],
-                                    "status": "unresolved" if retry else "addressed",
+                                    "status": "addressed",
                                     "basis_artifact_ids": [],
-                                    "basis_step_ids": [] if retry else [current["step_id"]],
+                                    "basis_step_ids": [current["step_id"]],
                                     "rationale": "Synthetic evidence does not settle the obligation.",
                                 }
                             ]
@@ -3748,7 +3747,6 @@ def main() -> None:
                         assert seen == [
                             "research_investigator",
                             "research_skeptic",
-                            "research_skeptic",
                         ], (
                             seen,
                             final["status"],
@@ -3757,31 +3755,18 @@ def main() -> None:
                                 for step in final["steps"]
                             ],
                         )
-                        assert len(checkpoints) == 1
-                        marker, rows = checkpoints[0]
-                        accepted, rejected = marker["steps"]
+                        assert not checkpoints
+                        assert final["status"] == "ended", final["message"]
+                        accepted, skeptic_step = final["steps"]
                         assert accepted["status"] == "completed"
-                        assert rejected["failure_kind"] == "response_invalid"
-                        assert rejected["response_validation_kind"] == "research_validation_failure"
-                        assert rejected["validation_recovery_scheduled"] is True
-                        assert rejected["attempt_status"] == "usage_estimated"
-                        assert rejected["token_usage_status"] == "reported"
-                        assert "output" not in rejected
-                        assert marker["tokens_used"] == 400
-                        assert marker["tokens_reserved"] == 0
-                        assert marker["current_steps"] == [] and marker["current_step"] is None
-                        assert sorted(rows) == sorted(
-                            (step["id"], "usage_estimated", 120, 80, 200)
-                            for step in (accepted, rejected)
-                        )
-                        correction = final["steps"][2]
-                        assert correction["status"] == "completed", final["message"]
-                        assert correction["automatic_retry_of"] == rejected["id"]
-                        assert correction["id"] != rejected["id"]
-                        assert correction["cycle"] == rejected["cycle"]
-                        assert final["calls_used"] == 3
+                        assert skeptic_step["status"] == "completed"
+                        assert skeptic_step["token_usage_status"] == "reported"
+                        assert skeptic_step["output"]["ignored_obligation_review_count"] == 1
+                        assert skeptic_step["output"]["obligation_reviews"] == []
+                        assert not skeptic_step.get("automatic_retry_of")
+                        assert final["calls_used"] == 2
                         assert final["call_limit"] == started["call_limit"]
-                        assert final["tokens_used"] == 600
+                        assert final["tokens_used"] == 400
                         assert final["tokens_reserved"] == 0
                         assert len(final["artifacts"]) == 1
                         assert all(
@@ -3801,7 +3786,7 @@ def main() -> None:
                         assert after["held_usd"] == before["held_usd"]
                         assert (
                             after["user_reserved_or_observed_tokens"]
-                            == before["user_reserved_or_observed_tokens"] + 600
+                            == before["user_reserved_or_observed_tokens"] + 400
                         )
                         assert (
                             after["unknown_provider_attempts"]
@@ -3810,7 +3795,7 @@ def main() -> None:
                         for _ in range(3):
                             research_sessions.get_session(live_view.path, started["id"])
                             await asyncio.sleep(0)
-                        assert len(seen) == 3
+                        assert len(seen) == 2
                         supervisor.assert_not_awaited()
 
                 asyncio.run(run_sponsored_obligation_recovery())

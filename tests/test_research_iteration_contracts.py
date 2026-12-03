@@ -930,7 +930,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                         patch.object(research_sessions, "_save", side_effect=inspect_save),
                         patch.object(
-                            research_sessions, "_accept_obligation_reviews", side_effect=legacy_reject
+                            research_sessions,
+                            "_accept_obligation_reviews",
+                            side_effect=legacy_reject,
                         ),
                     ):
                         started = await research_sessions.start_session(

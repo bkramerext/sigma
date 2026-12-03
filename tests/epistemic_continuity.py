@@ -751,18 +751,23 @@ async def invalid_source_project(
             str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
         )
         rejected = await wait_for(path, started["id"])
-    assert rejected["status"] == "failed" and not rejected["artifacts"]
-    assert "evidence requirement" in rejected["message"], rejected["message"]
+    assert rejected["status"] == "ended", rejected["message"]
+    assert rejected["calls_used"] == 2 and len(rejected["artifacts"]) == 1
+    assert all(step["status"] == "completed" for step in rejected["steps"])
+    output = rejected["artifacts"][0]["skeptic_output"]
+    assert output["ignored_obligation_review_count"] == 1
+    assert output["obligation_reviews"] == []
     assert source_file.read_bytes() == source_bytes
     audit = export_project_view(str(path))
     assert any(
-        item["id"] == rejected["id"] and item["status"] == "failed"
+        item["id"] == rejected["id"] and item["status"] == "ended"
         for item in audit["research_sessions"]
     )
     return {
         "project_id": view.project.id,
         "rejected_session_id": rejected["id"],
         "tainted_source_artifact_id": source_artifact_id,
+        "closure_rejected_research_retained": True,
         "kind": kind,
         "source_record_unchanged_after_rejected_call": True,
     }
