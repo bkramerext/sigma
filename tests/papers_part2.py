@@ -5239,6 +5239,70 @@ def _check_optional_geographic_figures() -> None:
         "Amazon basin"
     )
 
+    # Exercise the real proofreading checkpoint, not merely the final renderer.
+    # The synthetic provider sees only compact placeholders; the diagnostics
+    # compiler receives the expanded source. Resume must not replay a response.
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "map-proofreading.sigma"
+        view = initialize_project(path, "Map proofread fixture", "Explain geographic context.")
+        state = papers._new_work(
+            "a" * 64, view.project.id, "b" * 64, "fixture", "high", kind="one_shot"
+        )
+        compiler_inputs: list[str] = []
+        provider_inputs: list[str] = []
+        real_compile = papers._compile_pdf
+        has_compiler = bool(shutil.which("tectonic"))
+
+        def compile_diagnostic(tex, **kwargs):
+            compiler_inputs.append(tex)
+            assert r"\SigmaGeographicMap" not in tex
+            if has_compiler:
+                return real_compile(tex, **kwargs)
+            return b"%PDF-fixture"
+
+        async def provider(packet, *_args, **_kwargs):
+            chunk = packet["exact_tex_chunk"]
+            provider_inputs.append(chunk)
+            assert r"\begin{tikzpicture}" not in chunk
+            assert not any("Undefined control sequence" in line for line in packet["diagnostics"])
+            return papers.TeXProofreadResult(corrections=[]), "fixture"
+
+        async def report(*_args, **_kwargs):
+            pass
+
+        async def run():
+            return await papers._proofread_tex(
+                deferred,
+                state,
+                binding={"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                config={"model": "fixture", "reasoning_effort": "high"},
+                project_id=view.project.id,
+                project_path_value=str(path),
+                report=report,
+            )
+
+        with (
+            patch.object(papers, "_compile_pdf", new=compile_diagnostic),
+            patch.object(papers, "_provider_structured", new=provider),
+        ):
+            corrected, receipt = asyncio.run(run())
+            assert corrected == deferred and receipt["status"] == "complete"
+            assert compiler_inputs == [rendered]
+            assert "".join(provider_inputs) == deferred
+            before = len(provider_inputs)
+            assert papers._proofreading_matches_render(state["proofreading"], deferred)
+            resumed, reused = asyncio.run(run())
+            assert resumed == corrected and reused["status"] == "complete"
+            assert len(provider_inputs) == before and compiler_inputs == [rendered]
+        assert geographic_figures.placeholder_identity(deferred) != (
+            geographic_figures.placeholder_identity(
+                deferred.replace("Amazon basin}", "Congo basin}", 1)
+            )
+        )
+        assert geographic_figures.placeholder_identity(original_tex) == ()
+        if has_compiler:
+            print("PASS real geographic proofreading diagnostics and checkpoint resume")
+
     if shutil.which("tectonic"):
         # Compile the exported standalone source, without the package dataset.
         with patch.object(geographic_figures, "_land", side_effect=AssertionError("dataset used")):
