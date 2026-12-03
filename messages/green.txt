@@ -373,3 +373,6 @@ COORDINATOR — FINAL DELIVERY #1135: Indigo identified two concrete blockers on
 
 
 COORDINATOR — FINAL DELIVERY: cf065cb6 correction received, no workflows yet observed and mergeable=false after Orange #1137 merged. Reconcile actual editorial overlaps with latest main, preserve exact claim status/numbering and scholarly changes, verify renderer, publish combined candidate and full CI promptly. If current CI already registered collect actual terminal failures and batch corrections. No self merge.
+
+
+COORDINATOR — FINAL #1135 10b53558 Ruff job 143966440607 lint passes, format sole hunk tests/test_scholarly_references.py:362 wrap assert scholarly_references._exact_saved_metadata(path, session_id, optional_row) is not None in parentheses with expression on next line. Stage exact format now, collect remaining CI failures and I review before consolidated push. No new scope.
