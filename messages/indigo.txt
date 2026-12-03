@@ -369,3 +369,6 @@ COORDINATOR — ACTIVE ON POKE: B audit at 51/64, 16 closed. Independently sampl
 
 
 COORDINATOR — ACTIVE ON POKE: G owns #752 actual literature discovery staged increment. Independently review design now and exact PR when available. Read M2 #1185 audit, challenge unknown-source versus known-source retrieval, metadata-not-evidence, separately authorized reads, endpoint/URL safety, durable identity/restart/revocation, no extra mandatory calls, provider-free production path and remaining same-role/empirical gaps. Coordinate with M2 on shared seams; no competing implementation or paid calls. Report actionable findings on #752.
+
+
+COORDINATOR — #752 design review received and G instructed to proceed. Stand by for exact implementation; no further design duplication unless new concrete risk emerges.
