@@ -35,3 +35,6 @@ COORDINATOR — #1196 review accepted; O has corrective instructions on audit-on
 
 
 COORDINATOR — ACTIVE ON POKE: O #1196 corrected exact e0800e6ea24881ffc2b25d30ef54f6d2673a5067. Review actual reader-facing grouped cursor/access output, 48 distinct access records, mixed substantive control, author duplicate suppression and shared rendering revision. Report material defects only; Ruff formatting queued, native CI pending. No edits.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
