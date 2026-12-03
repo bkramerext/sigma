@@ -5371,14 +5371,18 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       <p>{paperNoticeCopy ? paperNoticeCopy.description : paperErrorSummary(paperNoticeMessage)}</p>
       {paperNoticeCopy && <p><strong>Next:</strong> {paperNoticeCopy.next}</p>}
     </SessionNotice> : null;
-  const allPapersRunning = paperRuns.some(run => run.status === 'active' && !hasPaperStopIntent(run.run_id))
-    || generationRunning && paperProgress?.status !== 'queued';
-  const allPapersQueued = !allPapersRunning && paperRuns.some(run => run.status === 'queued' && !hasPaperStopIntent(run.run_id));
+  // The selected card's color and its contribution to project activity
+  // must agree, even when progress arrives before the run-list snapshot.
+  const selectedPaperActivity = !stoppingSelectedPaper && (paperRestartPending || paperStepRestartBusy ||
+    paperStartOptimistic || paperProgress?.status === 'active' || paperProgress?.status === 'queued')
+    ? (paperRestartPending || (!paperStartOptimistic && paperProgress?.status === 'queued') ? 'queued' : 'active')
+    : null;
+  const otherActivePapers = otherPaperRuns.filter(run => !run.stop_pending && !hasPaperStopIntent(run.run_id));
+  const allPapersRunning = selectedPaperActivity === 'active' || otherActivePapers.some(run => run.status === 'active');
+  const allPapersQueued = selectedPaperActivity === 'queued' || otherActivePapers.some(run => run.status === 'queued');
   const activePaperRunIds = [
-    ...new Set([
-      ...paperRuns.filter(run => run.status === 'active' && !hasPaperStopIntent(run.run_id)).map(run => run.run_id),
-      ...(generationRunning && selectedRunId ? [selectedRunId] : []),
-    ]),
+    ...otherActivePapers.filter(run => run.status === 'active').map(run => run.run_id),
+    ...(selectedPaperActivity === 'active' && selectedRunId ? [selectedRunId] : []),
   ];
   const activePaperRunIdsKey = activePaperRunIds.join('|');
   // Fetch checkpoint capabilities only when an unfinished bar is expanded.
@@ -5623,7 +5627,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         {showDraftPaper && <article className="saved-paper-card paper-draft-card" aria-label={draftDisplayTitle} data-paper-version={assignedPaperNumber ?? undefined}>
           <div className="saved-paper-row"><div className="saved-paper-heading">
             <SavedPaperTitle title={draftDisplayTitle} itemLabel="paper in progress" expanded={draftPaperExpanded} controls="paper-draft-content" onToggle={() => setDraftPaperExpanded(value => !value)} copyName="paper text" copied={false} onCopy={() => {}} copyInTitle={false}
-              badge={!stoppingSelectedPaper && (paperRestartPending || paperStepRestartBusy || paperStartOptimistic || paperProgress?.status === 'active' || paperProgress?.status === 'queued') ? <span className={`research-running-indicator paper-title-activity${paperRestartPending || (!paperStartOptimistic && paperProgress?.status === 'queued') ? ' paper-queued-indicator' : ''}`} aria-label={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Paper resuming' : 'Paper starting') : paperProgress?.status === 'queued' ? 'Paper queued' : 'Paper generating'} data-tooltip={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Resuming paper' : 'Starting paper') : formatRunAttribution({ kind: 'paper', number: assignedPaperNumber, creator: activeDraftCreator, model: paperProgress?.model || model, thinking: paperProgress?.reasoning_effort || effort, mode: 'hover' })}/> : undefined}
+              badge={selectedPaperActivity ? <span className={`research-running-indicator paper-title-activity${selectedPaperActivity === 'queued' ? ' paper-queued-indicator' : ''}`} aria-label={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Paper resuming' : 'Paper starting') : paperProgress?.status === 'queued' ? 'Paper queued' : 'Paper generating'} data-tooltip={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Resuming paper' : 'Starting paper') : formatRunAttribution({ kind: 'paper', number: assignedPaperNumber, creator: activeDraftCreator, model: paperProgress?.model || model, thinking: paperProgress?.reasoning_effort || effort, mode: 'hover' })}/> : undefined}
               actions={<>
                 {!generationRunning && !stoppingSelectedPaper && canResumeDraft && <span className="paper-remove-anchor paper-play-tooltip" data-tooltip={paperPlayTooltip}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={continuationAvailable ? (assignedPaperNumber !== null ? `Resume Paper ${assignedPaperNumber}` : 'Resume paper') : 'Generate paper'} disabled={paperPlayDisabled} onClick={event => beginPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button>
                   {confirmPlayRestartDraft && <div className="paper-remove-actions" style={paperPopupStyle}><div className="research-stop-confirm" role="group" aria-label="Confirm new paper generation attempt">
@@ -9527,9 +9531,9 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
   }, []);
   const visibleActiveRuns = activeRuns.filter(run => !optimisticStoppedRuns.has(`${run.kind}:${run.id ?? ''}`));
   // Stop applies to ONE run. Another paper must keep its green pulse.
-  const panePaperRunning = paperActiveRunIds.length
+  const panePaperRunning = paperRunning && (paperActiveRunIds.length
     ? paperActiveRunIds.some(id => !optimisticStoppedRuns.has(`paper:${id}`))
-    : paperRunning && ![...optimisticStoppedRuns].some(key => key.startsWith('paper:'));
+    : ![...optimisticStoppedRuns].some(key => key.startsWith('paper:')));
   const [activityLoaded, setActivityLoaded] = useState(false);
   useEffect(() => {
     if (guest || !view) return;
@@ -10427,7 +10431,9 @@ function App() {
         '.research-running-indicator, .session-running i, .paper-stage-list li.is-active, .paper-stage-list li.is-queued'
       );
       for (const node of Array.from(nodes)) {
-        for (const animation of node.getAnimations()) {
+        // Stage dots are ::before animations, not animations on the li itself.
+        // Include pseudo-elements for these nodes; ordinary indicators need only themselves.
+        for (const animation of node.getAnimations({ subtree: node.matches('.paper-stage-list li') })) {
           if ('animationName' in animation &&
             animation.animationName === 'research-running-heartbeat' &&
             animation.startTime !== 0) {
@@ -10441,9 +10447,13 @@ function App() {
     };
     const observer = new MutationObserver(schedule);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    // CSS can recreate a heartbeat without a DOM mutation (e.g. a motion preference change).
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    motion.addEventListener('change', schedule);
     schedule();
     return () => {
       observer.disconnect();
+      motion.removeEventListener('change', schedule);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, []);

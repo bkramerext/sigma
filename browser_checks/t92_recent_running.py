@@ -226,6 +226,31 @@ with sync_playwright() as playwright:
     for width, height in ((1280, 720), (390, 844), (320, 700)):
         page.set_viewport_size({"width": width, "height": height})
         expect(activity).to_be_visible()
+        # Measure the exact +2px delta against the previous -1px margin
+        # at each viewport, without assuming a fixed responsive column gap.
+        spacing = activity.evaluate(
+            """button => {
+              const gap = () => button.getBoundingClientRect().left
+                - button.previousElementSibling.getBoundingClientRect().right;
+              const style = getComputedStyle(button);
+              const marginLeft = style.marginLeft;
+              const marginRight = style.marginRight;
+              const columnGap = getComputedStyle(button.parentElement).columnGap;
+              const actualGap = gap();
+              const previousInlineMargin = button.style.marginLeft;
+              let previousGap;
+              try {
+                button.style.marginLeft = '-1px';
+                previousGap = gap();
+              } finally {
+                button.style.marginLeft = previousInlineMargin;
+              }
+              return {columnGap, marginLeft, marginRight, actualGap, previousGap};
+            }"""
+        )
+        assert spacing["marginLeft"] == "1px", spacing
+        assert spacing["marginRight"] == "8px", spacing
+        assert abs(spacing["actualGap"] - spacing["previousGap"] - 2) < 0.1, spacing
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
     page.reload()

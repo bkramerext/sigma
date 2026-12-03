@@ -36,18 +36,31 @@
 .workspace-page .papers-pane .paper-stage-list li { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 5px; margin: 0; padding: 1px 0; color: #8598a8; }
 .workspace-page .papers-pane .paper-stage-list li[data-paper-step="Writing sections"] { gap: 11px; }
 .workspace-page .papers-pane .paper-stage-list li.is-queued { color: var(--sigma-copper-foreground); }
-.workspace-page .papers-pane .paper-stage-list li.is-queued::before { content: ''; width: 8px; height: 8px; flex: 0 0 8px; margin-right: 2px; border-radius: 50%; background: #ffff00; animation: research-running-heartbeat 1.25s ease-in-out infinite; }
 .workspace-page .papers-pane .paper-stage-list li strong { color: inherit; }
 .workspace-page .papers-pane .paper-stage-list li.is-active { color: var(--sigma-copper-foreground); }
-.workspace-page .papers-pane .paper-stage-list li.is-active::before { content: ''; width: 8px; height: 8px; flex: 0 0 8px; margin-right: 2px; border-radius: 50%; background: #55bd70; animation: research-running-heartbeat 1.25s ease-in-out infinite; }
+.workspace-page .papers-pane .paper-stage-list li:is(.is-active, .is-queued)::before {
+  content: ''; box-sizing: border-box; width: 8px; height: 8px; flex: 0 0 8px;
+  margin-right: 2px; border-radius: 50%; border: 1px solid var(--paper-pulse-border);
+  background: var(--paper-pulse-color); box-shadow: 0 0 0 0 var(--pulse-shadow-rest);
+  animation: research-running-heartbeat 1.25s ease-in-out infinite;
+}
 .workspace-page .papers-pane .paper-stage-list li.is-past { color: #a9b9c6; }
 .workspace-page .papers-pane .paper-stage-list li span { color: #d4e0eb; }
 .workspace-page .papers-pane .paper-progress-error { color: #efa89a; }
 .workspace-page .papers-pane .paper-progress-substep { display: block; color: #c5d3df; font-size: 12px; line-height: 1.45; }
-.workspace-page .papers-pane .paper-title-activity { margin: 0; vertical-align: middle; }
-.workspace-page .papers-pane .paper-title-activity.paper-queued-indicator {
-  border-color: #eac16a; background: #e3b74d;
-  --pulse-shadow-rest: #e3b74d40; --pulse-shadow-peak: #e3b74d80;
+/* Paper title and stage dots use the same status palette and heartbeat. */
+.workspace-page .papers-pane :is(.paper-title-activity, .paper-stage-list li.is-active) {
+  --paper-pulse-color: #55bd70; --paper-pulse-border: #70c889;
+  --pulse-shadow-rest: #55bd7040; --pulse-shadow-peak: #55bd7030;
+}
+.workspace-page .papers-pane :is(.paper-title-activity.paper-queued-indicator, .paper-stage-list li.is-queued) {
+  --paper-pulse-color: var(--activity-queued-color); --paper-pulse-border: var(--activity-queued-border);
+  --pulse-shadow-rest: var(--activity-queued-shadow-rest); --pulse-shadow-peak: var(--activity-queued-shadow-peak);
+}
+.workspace-page .papers-pane .paper-title-activity {
+  margin: 0; vertical-align: middle;
+  border-color: var(--paper-pulse-border); background: var(--paper-pulse-color);
+  box-shadow: 0 0 0 0 var(--pulse-shadow-rest);
 }
 
 /* Paper versions are independent disclosure cards, like Session rows. */
@@ -151,7 +164,7 @@
   .workspace-page .papers-pane .saved-paper-card { padding: 12px 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-page .papers-pane .paper-stage-list li.is-active::before { animation: none; }
+  .workspace-page .papers-pane .paper-stage-list li:is(.is-active, .is-queued)::before { animation: none; }
 }
 
 /* Modeless Include popup follows the action, without a backdrop. */
