@@ -198,13 +198,18 @@ def _reader_label(
     source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str
 ) -> str:
     """Use inspected metadata or visibly identified saved locator/filename."""
-    if label == "Saved external document" and url:
-        parsed = urlsplit(url)
-        path = unquote(parsed.path).strip("/")
-        location = " / ".join(part for part in path.split("/") if part)
-        label = "Saved document at " + str(parsed.hostname)
-        if location:
-            label += " — " + " ".join(location.replace("-", " ").replace("_", " ").split())[:160]
+    if label == "Saved external document":
+        locator = url or _http_url(row.get("resolved_url") or row.get("url"))
+        if locator:
+            parsed = urlsplit(locator)
+            label = "Saved document at " + str(parsed.hostname)
+            # Never expose query-bearing locators or decoded control characters.
+            path = unquote(parsed.path).strip("/") if url else ""
+            path = "".join(character for character in path if character.isprintable())
+            location = " / ".join(part for part in path.split("/") if part)
+            if location:
+                location = " ".join(location.replace("-", " ").replace("_", " ").split())
+                label += " — " + location[:160]
     elif source.get("kind") == "uploaded_pdf":
         label = "Supplied PDF: " + " ".join(label.replace("_", " ").split())[:180]
     excerpt = str(row.get("excerpt", ""))

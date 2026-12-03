@@ -7231,7 +7231,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({}) == 5
+    assert papers._paper_render_revision({"paper_render_revision": 5}) == 5
     assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1

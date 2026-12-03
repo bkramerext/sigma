@@ -4527,7 +4527,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7329,7 +7329,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 4
+    return 5
 
 
 def _current_publication_boundary_projection(
@@ -8397,7 +8397,7 @@ def _tex(
     def article_sources(claim_ids: list[str], narrative: str = "") -> str:
         # Existing claim links apply to the narrative group, not automatically
         # to each paragraph. Say so rather than inventing paragraph precision.
-        if paper_render_revision >= 4:
+        if paper_render_revision >= 5:
             claim_ids = [
                 claim.id
                 for claim in draft.claims
@@ -8408,7 +8408,7 @@ def _tex(
         for row in reader_citations or []:
             if row["claim_id"] not in claim_ids:
                 continue
-            if paper_render_revision >= 4 and row.get("passage_status") not in {
+            if paper_render_revision >= 5 and row.get("passage_status") not in {
                 "exact_text",
                 "related_text",
             }:
@@ -8432,7 +8432,7 @@ def _tex(
         source_label = (
             r"\par\smallskip\noindent\textit{Related saved source passages "
             r"(support not independently verified):} "
-            if paper_render_revision >= 4
+            if paper_render_revision >= 5
             else r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
         )
         return source_label + ", ".join(citations) + ".\n"
@@ -9340,7 +9340,7 @@ def _tex(
                 "bibliographic compliance has not been established."
             )
         )
-    if paper_render_revision >= 4 and any(
+    if paper_render_revision >= 5 and any(
         row.get("passage_status") == "unlocated" for row in reader_citations or []
     ):
         parts.append(
@@ -14467,6 +14467,12 @@ async def _generate_impl(
                 item["source_ref"],
             ):
                 source_reference_map.setdefault(source_id, item["label"])
+        # Freeze the citation and render policy together before recording
+        # any derived publication metadata. Paid legacy TeX stays on its
+        # original revision, including during a PDF-only restart.
+        if "paper_render_revision" not in work:
+            work["paper_render_revision"] = _paper_render_revision(work)
+            _save_work(path, work)
         scholarly_audit, scholarly_bibliography = scholarly_references.resolve_draft(
             draft.model_dump(), package
         )
@@ -14474,7 +14480,7 @@ async def _generate_impl(
             draft.model_dump(),
             package,
             scholarly_audit,
-            passage_aware=_paper_render_revision(work) >= 4,
+            passage_aware=work["paper_render_revision"] >= 5,
         )
         record = {
             "schema_version": 1,

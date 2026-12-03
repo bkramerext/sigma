@@ -4694,7 +4694,7 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
         "a" * 64,
         reader_citations=rows,
         reader_bibliography=bibliography,
-        paper_render_revision=4,
+        paper_render_revision=5,
     )
     assert r"\cite{" + primary_key + "}" in tex
     assert r"\cite{" + related_key + "}" in tex
