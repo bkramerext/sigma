@@ -2183,6 +2183,135 @@ def test_display_math_is_rendered_and_escaped_equations_are_safely_recovered() -
     assert count == 0
 
 
+def test_editorial_revision_local_numbering_and_claim_status() -> None:
+    """Synthetic empirical controls; never use the operator's private manuscript."""
+    from sigma import editorial_guide, publication_audit
+
+    caveat = (
+        "The uniform estimate is still missing because the boundary hypothesis remains unresolved."
+    )
+    unique = "A separate endpoint case requires a proof."
+    base = draft()
+    raw = base.model_dump()
+    raw["abstract"] += " " + caveat
+    raw["problem_framing"] = [caveat, "We use the mandatory calibration example."]
+    raw["sections"][0]["paragraphs"] = [
+        "Lemma 1.1. The sum of two even integers is even.",
+        r"Write $a=2m$ and $b=2n$; hence $a+b=2(m+n)$.",
+    ]
+    raw["sections"][1]["paragraphs"] = [
+        "Proposition 2.1 (closure under finite sums). Lemma 1.1 yields closure.",
+        caveat,
+    ]
+    raw["limitations"] = [caveat, unique]
+    raw["open_obligations"] = [unique]
+    raw["conclusions"] = ["Proposition 2.1 follows by induction."]
+    raw["claims"][0].update(
+        status="derived",
+        statement="Lemma 1.1 gives closure under addition of even integers.",
+        reasoning="Write the two integers as twice integers and add them.",
+    )
+    paper = papers.PaperDraft.model_validate(raw)
+    original = paper.model_dump()
+    projected, diagnostics = publication_audit.local_numbering(original)
+    assert diagnostics == []
+    assert projected["sections"][0]["paragraphs"][0].startswith("Lemma 3.1.")
+    assert projected["sections"][1]["paragraphs"][0].startswith(
+        "Proposition 4.1 (closure under finite sums). Lemma 3.1"
+    )
+    assert projected["conclusions"] == ["Proposition 4.1 follows by induction."]
+    assert projected["sections"][0]["paragraphs"][1] == original["sections"][0]["paragraphs"][1]
+    assert projected["claims"][0]["status"] == "derived"
+    assert projected["claims"][0]["evidence_refs"] == original["claims"][0]["evidence_refs"]
+    assert publication_audit.local_numbering(projected) == (projected, [])
+    assert paper.model_dump() == original
+    review = publication_audit.editorial_warnings(original)
+    assert any("mandatory calibration" in item for item in review)
+    assert any("Substantial repeated sentence" in item for item in review)
+
+    # Collisions and literal/attributed references are not silently edited.
+    for extra in (
+        "Lemma 1.1. A different result has the same inherited label.",
+        'The historical quotation reads "Lemma 1.1".',
+        "Theorem 9.9 follows from Lemma 3.1 of a different source.",
+        "Lemma 1.1 of Smith is a different author's result.",
+        "Smith's Lemma 1.1 gives another result.",
+        "Lemma 1.1 (Smith, 1997) gives another result.",
+        "According to Smith (1997), Lemma 1.1 gives a different result.",
+        "Smith proved a different result in Lemma 1.1.",
+        "The quoted passage reads 'Lemma 1.1'.",
+        "The quoted passage reads ‘Lemma 1.1’.",
+        "The literal label is ``Lemma 1.1``.",
+        "The literal label is ```Lemma 1.1```.",
+    ):
+        ambiguous = copy.deepcopy(original)
+        ambiguous["sections"][1]["paragraphs"].append(extra)
+        unchanged, warnings = publication_audit.local_numbering(ambiguous)
+        assert warnings and unchanged == ambiguous, extra
+
+    tex = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        math_style=True,
+        editorial_revision=True,
+        include_claim_details=True,
+        material_omissions=[{"field_ref": "fixture"}],
+    )
+    assert "Lemma 3.1." in tex and "Proposition 4.1 (closure" in tex
+    assert "Lemma 1.1." not in tex and "Proposition 2.1 (closure" not in tex
+    assert r"$a+b=2(m+n)$" in tex
+    assert "Derivation presented; independent verification not established" in tex
+    assert tex.count(unique) == 1
+    assert r"\section{Open obligations}" not in tex
+    assert "Some research evidence could not be included" in tex
+    assert "omission ledger" not in tex
+    assert paper.model_dump() == original
+    legacy = papers._tex(paper, [], "a" * 64, math_style=True)
+    assert "Lemma 1.1." in legacy
+    assert r"\section{Open obligations}" in legacy
+    assert editorial_guide.frozen_snapshot()["version"] == "1.1"
+
+    # Status distinctions survive native schema validation and reference
+    # repair; missing evidence still downgrades supported status, never promotes.
+    for status in ("derived", "conditional", "proof_candidate", "conjecture"):
+        raw["claims"][0]["status"] = status
+        candidate = papers.PaperDraft.model_validate(raw)
+        repaired = papers.PaperDraft.model_validate(
+            papers._repair_paper_references(candidate, {"project:pid"})
+        )
+        assert repaired.claims[0].status == status
+        package = {
+            "sources": [
+                {
+                    "id": "project:pid",
+                    "kind": "project",
+                    "data": {
+                        "verification_status": "incomplete",
+                        "negative_findings": ["A counterexample contradicts a dependency."],
+                    },
+                }
+            ],
+        }
+        warnings = papers._validate(candidate, package)
+        if status in {"derived", "conditional"}:
+            assert any(f"labeled {status}" in item and "incomplete" in item for item in warnings)
+            assert any(
+                f"labeled {status}" in item and "contradiction language" in item
+                for item in warnings
+            )
+        assert candidate.claims[0].status == status
+        unsupported = papers.PaperDraft.model_validate(
+            papers._repair_paper_references(candidate, set())
+        )
+        expected = "unresolved" if status in {"derived", "conditional"} else status
+        assert unsupported.claims[0].status == expected
+
+    # A concise answer repeated only in abstract and conclusion is normal.
+    minimal = {"abstract": caveat, "conclusions": [caveat], "sections": []}
+    assert publication_audit.editorial_warnings(minimal) == []
+
+
 def test_publication_paragraphs_math_and_bounded_optional_appendix() -> None:
     """Readable PDF prose without losing math or overflowing the evidence appendix."""
     source = " ".join(

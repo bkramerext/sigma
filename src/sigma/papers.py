@@ -668,7 +668,15 @@ class PaperClaim(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: str = Field(pattern=r"^C[1-9][0-9]{0,2}$")
     statement: str = Field(min_length=10, max_length=1600)
-    status: Literal["established", "conjecture", "unresolved", "limitation"]
+    status: Literal[
+        "established",
+        "derived",
+        "conditional",
+        "proof_candidate",
+        "conjecture",
+        "unresolved",
+        "limitation",
+    ]
     evidence_refs: list[str] = Field(max_length=20)
     reasoning: str = Field(min_length=10, max_length=2400)
 
@@ -1044,8 +1052,11 @@ unanswered finding. Structure and voice follow the commissioned deliverable and 
 research process. A useful, honest partial answer can be excellent even when research is incomplete.
 Every material factual claim needs stable evidence_refs from
 the supplied source catalog. Link every abstract, framing, methods paragraph, section, and
-conclusion to the relevant structured claim IDs. Label claims established, conjecture, unresolved,
-or limitation.
+conclusion to the relevant structured claim IDs. Label claims established (supported known result),
+derived (complete displayed argument, not independent verification), conditional (explicit hypotheses),
+proof_candidate (incomplete or unverified argument with a material gap), conjecture (an actual
+unproved proposed statement), unresolved, or limitation. Never label a result conjecture merely
+because independent review is absent; never upgrade an incomplete argument to derived or established.
 
 When the evidence contains a mathematical proof or proof candidate, write for a reader learning the
 argument, not a reader checking only the final formula. State the definitions and assumptions that
@@ -6305,6 +6316,21 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
             (source["data"] for source in package["sources"] if source["kind"] == "project"), {}
         )
         warnings = _intent_coverage_warnings(draft, project) + warnings
+        if package["editorial_guide"].get("version") == "1.1":
+            from sigma import publication_audit
+
+            warnings.extend(publication_audit.editorial_warnings(draft.model_dump()))
+            if project.get("investigation_type") == "mathematical":
+                projection, numbering_warnings = publication_audit.local_numbering(
+                    draft.model_dump()
+                )
+                warnings.extend(numbering_warnings)
+                try:
+                    PaperDraft.model_validate(projection)
+                except ValidationError:
+                    warnings.append(
+                        "Local result numbering exceeds an authored-field bound; review manually."
+                    )
     claim_ids = {claim.id for claim in draft.claims}
     source_map = {item["id"]: item["data"] for item in package["sources"]}
     source_text = json.dumps(package["sources"], ensure_ascii=False).casefold()
@@ -6320,7 +6346,7 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
             warnings.append(
                 f"{claim.id} has no source reference and is not independently supported."
             )
-        if claim.status == "established":
+        if claim.status in {"established", "derived", "conditional"}:
             statuses: list[str] = []
             for ref in claim.evidence_refs:
                 source = source_map[ref]
@@ -6335,7 +6361,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
                 for status in statuses
             ):
                 warnings.append(
-                    f"{claim.id} is labeled established, but cited saved evidence includes unverified, incomplete, or conjectural material."
+                    f"{claim.id} is labeled {claim.status}, but cited saved evidence includes "
+                    "unverified, incomplete, or conjectural material. Check the actual dependencies; "
+                    "absence of independent verification alone does not invalidate a derivation."
                 )
             if any(
                 marker in source_text
@@ -6348,7 +6376,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
                 )
             ):
                 warnings.append(
-                    f"{claim.id} is labeled established while the frozen evidence contains counterexample or contradiction language; inspect the cited sources before accepting it."
+                    f"{claim.id} is labeled {claim.status} while the frozen evidence contains "
+                    "counterexample or contradiction language; inspect the cited sources "
+                    "before accepting it."
                 )
     if _CITATION_LIKE.search(_draft_text(draft)):
         warnings.append(
@@ -7547,6 +7577,7 @@ def _tex(
     integrity_excerpts: bool = False,
     include_research_details: bool = True,
     include_claim_details: bool = False,
+    editorial_revision: bool = False,
     include_validation_notes: bool = False,
     include_research_excerpts: bool = False,
     research_diagnostics: list[dict[str, str]] | None = None,
@@ -7559,6 +7590,16 @@ def _tex(
     # detailed article must not silently append an audit log to the PDF.
     # Research detail is not consent to append the entire saved transcript.
     # An explicit excerpts choice must remain independent.
+    if editorial_revision and math_style:
+        from sigma import publication_audit
+
+        projected, _numbering_warnings = publication_audit.local_numbering(draft.model_dump())
+        # Preserve the original authored draft and frozen evidence. If a longer
+        # label would violate an authored-field bound, retain the original.
+        try:
+            draft = PaperDraft.model_validate(projected)
+        except ValidationError:
+            pass
     esc = _latex
     prose = _latex_prose
 
@@ -8177,13 +8218,15 @@ def _tex(
             narrative_heading(layout.methods_heading)
             parts += [article_paragraph(text) + "\n" for text in draft.methods]
     if material_omissions:
-        parts.append(
-            prose_text(
-                "This synthesis uses a bounded selection of the archived research. "
-                "Unreviewed records could affect its conclusions; the full omission "
-                "ledger remains available with the generation record."
-            )
+        disclosure = (
+            "Some research evidence could not be included in this analysis and may affect "
+            "its conclusions."
+            if editorial_revision
+            else "This synthesis uses a bounded selection of the archived research. "
+            "Unreviewed records could affect its conclusions; the full omission "
+            "ledger remains available with the generation record."
         )
+        parts.append(prose_text(disclosure))
     for diagram in diagram_assignments.get(None, []):
         parts.extend(render_diagram(diagram))
 
@@ -8243,7 +8286,13 @@ def _tex(
                 + "] "
                 + prose_text(claim.statement)
                 + r" \textit{Status: }"
-                + esc(claim.status)
+                + esc(
+                    {
+                        "derived": "Derivation presented; independent verification not established",
+                        "conditional": "Conditional on the stated hypotheses",
+                        "proof_candidate": "Proof candidate; not established",
+                    }.get(claim.status, claim.status)
+                )
                 + "."
             )
             if claim.evidence_refs:
@@ -8251,7 +8300,7 @@ def _tex(
         parts.append(r"\end{description}")
         parts.append(r"\end{sloppypar}")
 
-    if layout is None:
+    if layout is None and not editorial_revision:
         parts.append(
             r"\section{Verification status and limitations}"
             if math_style
@@ -8291,10 +8340,14 @@ def _tex(
                 remaining.append(item)
                 seen.add(normalized)
         if remaining:
-            narrative_heading(layout.uncertainty_heading)
+            narrative_heading(
+                layout.uncertainty_heading
+                if layout is not None
+                else "Limitations and open questions"
+            )
             parts += [article_paragraph(item) + "\n" for item in remaining]
         if draft.conclusions:
-            narrative_heading(layout.conclusion_heading)
+            narrative_heading(layout.conclusion_heading if layout is not None else "Conclusion")
             parts += [article_paragraph(item) + "\n" for item in draft.conclusions]
     if reader_research_boundaries:
         parts.append(r"\section{Additional evidence boundaries}")
@@ -9084,7 +9137,7 @@ def _repair_paper_references(
         sources = list(dict.fromkeys(ref for ref in claim.evidence_refs if ref in known_evidence))
         changed = len(sources) != len(claim.evidence_refs)
         status = claim.status
-        if (unknown_sources or not sources) and status == "established":
+        if (unknown_sources or not sources) and status in {"established", "derived", "conditional"}:
             status = "unresolved"
         if unknown_sources:
             diagnostics.append(
@@ -9092,7 +9145,7 @@ def _repair_paper_references(
             )
         elif changed:
             diagnostics.append(f"Repeated source links were removed from claim {identity}.")
-        elif not sources and claim.status == "established":
+        elif not sources and claim.status in {"established", "derived", "conditional"}:
             diagnostics.append(f"Claim {identity} had no saved evidence and was marked unresolved.")
         claims.append(
             claim.model_copy(update={"id": identity, "evidence_refs": sources, "status": status})
@@ -9103,7 +9156,8 @@ def _repair_paper_references(
     # lists. Similar but conflicting research claims must remain separate.
     before_deduplication = claims
     downgraded = any(
-        repaired.status == "unresolved" and original.status == "established"
+        repaired.status == "unresolved"
+        and original.status in {"established", "derived", "conditional"}
         for repaired, original in zip(before_deduplication, paper.claims, strict=True)
     )
     canonical: dict[tuple[str, str, str, tuple[str, ...]], str] = {}
@@ -9861,8 +9915,10 @@ Reserve a worked example or explanatory figure for a step whose reasoning would
 otherwise be hard to follow. A figure must explain a supported relation, not
 decorate the paper. The conclusion must answer the opening question at the
 same strength justified by the body.
-Respect the project's investigation type. For mathematics, distinguish a validated
-proof from an unverified proof candidate, preserve definitions, constructions, counterexamples
+Respect the project's investigation type. For mathematics, distinguish established known results,
+complete displayed derivations, conditional deductions, incomplete proof candidates, and actual
+conjectures. Keep verification provenance separate; never invent independent review. Preserve
+definitions, constructions, counterexamples
 and gaps, and do not invent bridging steps. For experimental research, distinguish observations,
 analyses, hypotheses and proposed experiments; never present an unrun experiment as a result.
 Use the representative preview to choose an outline, not to assert complete evidence
@@ -13043,6 +13099,7 @@ async def _generate_impl(
                 "integrity_excerpts": work.get("evidence_strategy") == "structured_v1",
                 "include_research_details": include_research_details,
                 "include_claim_details": include_claim_details,
+                "editorial_revision": package.get("editorial_guide", {}).get("version") == "1.1",
                 "include_validation_notes": include_validation_notes,
                 "include_research_excerpts": include_research_excerpts,
                 "research_diagnostics": (
