@@ -8490,6 +8490,42 @@ def _long_paper_call_timeout(schema_name: str) -> int:
     return PLANNING_CALL_SECONDS if schema_name == "sigma_long_paper_plan" else CALL_SECONDS
 
 
+def _validated_stage_response(raw: Any, model: str, schema_name: str) -> dict[str, Any]:
+    if isinstance(raw, dict) and raw.get("status") == "completed" and raw.get("model") == model:
+        return raw
+    message = "Provider did not complete the selected long-paper stage"
+    if schema_name != "sigma_long_paper_section":
+        raise ProjectError(message)
+    diagnosis = "Provider response did not complete"
+    if isinstance(raw, dict):
+        if raw.get("status") == "incomplete":
+            details = raw.get("incomplete_details")
+            reason = details.get("reason") if isinstance(details, dict) else None
+            diagnosis = _incomplete_stage_diagnosis(reason)
+        elif raw.get("status") == "completed":
+            diagnosis = "Provider response model did not match the selected model"
+    raise PaperStageResponseFailure(message, diagnosis)
+
+
+def _classify_stage_error(exc: ProjectError, schema_name: str) -> ProjectError:
+    if isinstance(exc, IncompleteProviderResponse) and schema_name == "sigma_long_paper_section":
+        return PaperStageResponseFailure(
+            "Provider did not complete the selected long-paper stage",
+            _incomplete_stage_diagnosis(exc.reason),
+        )
+    if not _retryable_paper_response_failure(exc):
+        return exc
+    if schema_name == "sigma_research_qa":
+        # No automatic replay of a possibly billed Research Q/A request.
+        return ProjectError(
+            "Research Q/A provider request failed. No automatic retry was attempted; "
+            "check saved answers before explicitly retrying."
+        )
+    return PaperTransientFailure(
+        "Temporary paper-stage provider failure; completed sections remain available."
+    )
+
+
 async def _provider_structured(
     input_value: Any,
     binding: Mapping[str, Any],
@@ -8700,24 +8736,7 @@ async def _provider_structured(
                                 ) from exc
                             raise
         cloud_research.settle_provider_attempt(attempt, raw)
-        if (
-            not isinstance(raw, dict)
-            or raw.get("status") != "completed"
-            or raw.get("model") != config["model"]
-        ):
-            if schema_name == "sigma_long_paper_section":
-                diagnosis = "Provider response did not complete"
-                if isinstance(raw, dict):
-                    if raw.get("status") == "incomplete":
-                        details = raw.get("incomplete_details")
-                        reason = details.get("reason") if isinstance(details, dict) else None
-                        diagnosis = _incomplete_stage_diagnosis(reason)
-                    elif raw.get("status") == "completed":
-                        diagnosis = "Provider response model did not match the selected model"
-                raise PaperStageResponseFailure(
-                    "Provider did not complete the selected long-paper stage", diagnosis
-                )
-            raise ProjectError("Provider did not complete the selected long-paper stage")
+        raw = _validated_stage_response(raw, config["model"], schema_name)
         contents = [
             part
             for item in raw.get("output", [])
@@ -8777,27 +8796,11 @@ async def _provider_structured(
                     usage_sink.update(measured)
                     usage_sink["estimated_cost_usd"] = _estimate_cost(config["model"], measured)
         return parsed_response, config["model"]
-    except IncompleteProviderResponse as exc:
-        if schema_name == "sigma_long_paper_section":
-            raise PaperStageResponseFailure(
-                "Provider did not complete the selected long-paper stage",
-                _incomplete_stage_diagnosis(exc.reason),
-            ) from exc
-        raise
     except ProjectError as exc:
-        if _retryable_paper_response_failure(exc):
-            if schema_name == "sigma_research_qa":
-                # This shared provider adapter is also used by Research Q/A.
-                # Never claim an unfinished question has completed paper
-                # sections, and never silently retry a possibly billed call.
-                raise ProjectError(
-                    "Research Q/A provider request failed. No automatic retry was attempted; "
-                    "check saved answers before explicitly retrying."
-                ) from exc
-            raise PaperTransientFailure(
-                "Temporary paper-stage provider failure; completed sections remain available."
-            ) from exc
-        raise
+        classified = _classify_stage_error(exc, schema_name)
+        if classified is exc:
+            raise
+        raise classified from exc
     except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
         raise PaperConnectionFailure(
             "Could not establish a provider connection for a paper stage. "
@@ -9871,7 +9874,12 @@ or document markup."""
             return False
         if isinstance(
             exc,
-            (PaperSafeRetryFailure, PaperTransientFailure, PaperStageResponseFailure, ValidationError),
+            (
+                PaperSafeRetryFailure,
+                PaperTransientFailure,
+                PaperStageResponseFailure,
+                ValidationError,
+            ),
         ):
             return True
         if not isinstance(exc, ProjectError):

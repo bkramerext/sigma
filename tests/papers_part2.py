@@ -590,7 +590,8 @@ def test_transient_paper_failures_preserve_authored_sections_and_block_publicati
     )
     assert retry_details == []
     assert any(
-        "Provider request interrupted or incomplete" in issue for issue in state["generation_issues"]
+        "Provider request interrupted or incomplete" in issue
+        for issue in state["generation_issues"]
     )
     calls_before = state["provider_calls"]
 
