@@ -370,3 +370,6 @@ COORDINATOR — URGENT — #1135 exact 16cafa52 all six workflows terminal, only
 
 
 COORDINATOR — FINAL DELIVERY #1135: Indigo identified two concrete blockers on PR: substring theorem identity/citation matching and arXiv locator mismatch vs inspected resolved URL/version. Correct both now, exact normalized names or verified aliases only, fail closed on identity/version mismatch; add targeted native negatives and requested source-path coverage. Batch known corrections and actual CI failures, submit one candidate, obtain I clearance and exact CI. No new scope. Completion is merge, not activity. Do not wait for current CI to begin.
+
+
+COORDINATOR — FINAL DELIVERY: cf065cb6 correction received, no workflows yet observed and mergeable=false after Orange #1137 merged. Reconcile actual editorial overlaps with latest main, preserve exact claim status/numbering and scholarly changes, verify renderer, publish combined candidate and full CI promptly. If current CI already registered collect actual terminal failures and batch corrections. No self merge.
