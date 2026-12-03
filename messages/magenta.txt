@@ -190,3 +190,6 @@ COORDINATOR — ACTIVE ON POKE: C #1195 draft exact efc37c5532eaa71b9c724db63513
 
 
 COORDINATOR — #1195 review accepted, C has corrective instructions. Stand by for successor.
+
+
+COORDINATOR — PRIORITY RESET: C #1195 review findings sent. Focus follow-up on high-impact fallback substantive answer/grounding and no paid replay, not minor diagnostic coverage. Coordinate directly with C on #1192; review exact successor promptly. If no reviewable code, audit fallback design as independent reviewer, not competing implementation. No paid calls.
