@@ -372,3 +372,6 @@ COORDINATOR — ACTIVE ON POKE: Indigo #1194 CHANGES REQUIRED: identifier wrappi
 
 
 COORDINATOR — DEPRIORITIZE #1194: operator wants major paper quality improvement first. Preserve existing branch and review findings, coordinate your rendering marker requirements with O, but do not block #1196 on cosmetic identifier wrapping. Stand by unless O requests narrow shared seam assistance. No further CI churn for #1194 until core quality work is ready.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
