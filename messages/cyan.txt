@@ -191,3 +191,6 @@ COORDINATOR — ACTIVE #1138: operator explicitly authorizes immediate fix. Own 
 
 
 COORDINATOR — ADDITIONAL OPERATOR REQUIREMENT for #1138: project-title activity indicator currently shows green while Paper 3 is queued/yellow and no research session is running. Aggregate actual child activity colors: if at least one green activity, project indicator green; otherwise if at least one yellow activity (and no green), project indicator yellow. Preserve existing idle/terminal behavior when neither exists. Reuse canonical color and shared pulse phase where applicable, not a hard-coded green for any activity. Add real browser tests for yellow-only, green-only, mixed (green wins), and transition to idle; include in same PR and CI. No changes to actual execution state or live project.
+
+
+COORDINATOR — ADDITIONAL OPERATOR REQUIREMENT #1138: on the home-page project listing, increase horizontal spacing between project title text and its activity indicator by exactly 2 CSS px relative to the existing gap. Keep surrounding controls, alignment, wrapping and other indicator spacing unchanged. Include in same PR; verify computed gap or focused browser/layout assertion.
