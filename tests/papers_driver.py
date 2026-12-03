@@ -148,6 +148,7 @@ def main_part1() -> None:
     test_section_terminal_incomplete_reason_is_safe_and_not_replayed()
     test_section_wire_table_contract_and_safe_validation_diagnostics()
     test_failed_planning_checkpoint_continues_without_repeating_paid_plan()
+    test_planning_failure_provenance_survives_interrupted_fallback()
     test_paper_failure_reason_survives_reopen()
     test_paper_progress_counts_keep_generation_resumable()
     test_paper_paused_progress_preserves_disconnect_reason()

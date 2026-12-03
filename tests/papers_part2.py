@@ -2177,10 +2177,76 @@ def test_failed_planning_checkpoint_continues_without_repeating_paid_plan() -> N
         assert calls == 1 + len(generated.sections)
         assert state["plan"] is not None
         assert "planning_fallback_pending" not in state
+        assert papers._planning_provenance(state) == {
+            "planning_origin": "fallback",
+            "planning_fallback_reason": "legacy_pending",
+        }
         assert any("planning stage did not" in x for x in generated.validation_warnings)
 
     asyncio.run(check())
     assert dispatched and set(dispatched) == {"sigma_long_paper_section"}
+
+
+def test_planning_failure_provenance_survives_interrupted_fallback() -> None:
+    package, _ = fast_package()
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "planning-provenance.sigma"
+        project = initialize_project(path, "Planning", "Keep failure provenance.").project
+        state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+        attempted: list[str] = []
+
+        async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+            attempted.append(schema_name)
+            if schema_name == "sigma_long_paper_plan":
+                raise papers.PaperStageResponseFailure("private response", "private diagnosis")
+            return papers.LongSectionDraft(
+                paragraphs=[f"Saved evidence supports section {input_value['section_number']}."]
+            ), "fixture-model"
+
+        async def generate(checkpoint):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                checkpoint,
+                lambda value: papers._save_work(str(path), value),
+                structured_fast_path=True,
+            )
+
+        with (
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "_evidence_based_long_plan", side_effect=asyncio.CancelledError),
+        ):
+            try:
+                asyncio.run(generate(state))
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("Interrupted fallback must not finish")
+        saved = papers._load_work(str(path))
+        assert saved is not None
+        assert saved["planning_fallback_pending"] is True
+        assert saved["planning_fallback_reason"] == "response_invalid"
+        assert "private response" not in papers._json(saved).decode()
+        assert "private diagnosis" not in papers._json(saved).decode()
+        assert attempted == ["sigma_long_paper_plan"]
+        with patch.object(papers, "_provider_structured", new=provider):
+            asyncio.run(generate(saved))
+        durable = papers._load_work(str(path))
+        assert durable is not None
+        assert papers._planning_provenance(durable) == {
+            "planning_origin": "fallback",
+            "planning_fallback_reason": "response_invalid",
+        }
+        assert "planning_fallback_pending" not in durable
+        assert attempted.count("sigma_long_paper_plan") == 1
+        assert papers._planning_provenance({"planning_origin": "fallback"}) == {
+            "planning_origin": "fallback"
+        }
+        assert papers._planning_provenance({}) == {}
+        assert papers._planning_provenance({"planning_origin": "ai"}) == {
+            "planning_origin": "ai"
+        }
 
 
 def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
