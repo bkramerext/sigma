@@ -12489,6 +12489,35 @@ def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
     return page_count, list(dict.fromkeys(warnings))[:30]
 
 
+def _repair_bibliography_locators(tex: str) -> tuple[str, int]:
+    """Make only exact, renderer-escaped standalone HTTP(S) locators breakable."""
+    if r"\usepackage{xurl}" not in tex:
+        return tex, 0
+    count = 0
+
+    def repair_line(match: re.Match[str]) -> str:
+        nonlocal count
+        escaped = match.group(1)
+        locator = re.sub(r"\\([&%#_$])", r"\1", escaped).replace(r"\textasciitilde{}", "~")
+        # Reject TeX commands, spaces, braces and any non-round-tripping
+        # representation. Never rewrite attributed prose or arbitrary code.
+        locator_pattern = r"https?://[A-Za-z0-9][A-Za-z0-9./:?#@!$&()*+,;=%_~-]*"
+        if not re.fullmatch(locator_pattern, locator) or _latex(locator) != escaped:
+            return match.group(0)
+        count += 1
+        return r"\par \url{" + locator + "}"
+
+    def repair_bibliography(match: re.Match[str]) -> str:
+        return re.sub(r"(?m)^\\par ([^\r\n]+)$", repair_line, match.group(0))
+
+    repaired = re.sub(
+        r"(?ms)^\\begin\{thebibliography\}\{[0-9]+\}\n.*?^\\end\{thebibliography\}$",
+        repair_bibliography,
+        tex,
+    )
+    return repaired, count
+
+
 def _repair_tex_layout(tex: str, warnings: list[str]) -> tuple[str, str] | None:
     """Apply one bounded, semantics-preserving TeX line-break adjustment."""
     repaired = tex
@@ -12499,6 +12528,9 @@ def _repair_tex_layout(tex: str, warnings: list[str]) -> tuple[str, str] | None:
         for item in warnings
     )
     if horizontal_overflow:
+        repaired, locator_count = _repair_bibliography_locators(repaired)
+        if locator_count:
+            actions.append(f"Made {locator_count} exact bibliography URL locator(s) breakable.")
         match = re.search(r"(?m)^\\emergencystretch=(2|4)em$", repaired)
         if match:
             current = int(match.group(1))

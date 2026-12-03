@@ -5877,6 +5877,50 @@ def test_pdf_layout_repairs_are_bounded_and_protect_research_semantics() -> None
     assert papers._repair_tex_layout(second[0], [warnings[0]]) is None
     assert papers._repair_tex_layout(source, [r"Underfull \hbox badness 10000"]) is None
 
+    # The actual bibliography renderer emits a standalone escaped locator.
+    # At maximum emergency stretch a long unbroken locator cannot reflow.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    plain_locator = r"\par " + papers._latex(locator)
+    wrapped_locator = r"\par \url{" + locator + "}"
+    bibliography = "\n".join(
+        [
+            r"\documentclass[11pt]{article}",
+            r"\usepackage[T1]{fontenc}",
+            r"\usepackage[margin=1in]{geometry}",
+            r"\usepackage[hyphens]{url}",
+            r"\usepackage{xurl}",
+            r"\emergencystretch=8em",
+            r"\begin{document}",
+            r"\begin{thebibliography}{99}",
+            r"\bibitem{source} Saved source.",
+            plain_locator,
+            r"\end{thebibliography}",
+            r"\end{document}",
+        ]
+    )
+    # No repair without observed horizontal overflow. A bibliography repair
+    # must retain the exact URL and never change prose or TeX commands.
+    assert papers._repair_tex_layout(bibliography, []) is None
+    repaired = papers._repair_tex_layout(bibliography, [warnings[0]])
+    assert repaired is not None
+    repaired_tex, detail = repaired
+    assert repaired_tex == bibliography.replace(plain_locator, wrapped_locator)
+    assert "1 exact bibliography URL" in detail
+    assert papers._repair_tex_layout(repaired_tex, [warnings[0]]) is None
+    negatives = [
+        r"\par Reference: " + papers._latex(locator),
+        r"\par https://example.org/\input{private}",
+        r"\par " + papers._latex("https://example.org/{unsafe}"),
+        wrapped_locator,
+    ]
+    for line in negatives:
+        untouched = bibliography.replace(plain_locator, line)
+        assert papers._repair_tex_layout(untouched, [warnings[0]]) is None
+    outside_bibliography = bibliography.replace(plain_locator, "").replace(
+        r"\end{thebibliography}", r"\end{thebibliography}" + "\n" + plain_locator
+    )
+    assert papers._repair_tex_layout(outside_bibliography, [warnings[0]]) is None
+
 
 def test_caption_limits_reject_cutoff_and_allow_complete_long_caption() -> None:
     common = {
@@ -6225,6 +6269,52 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     finally:
         identifier_document.close()
     print("PASS real wrapped audit identifier PDF with complete extracted identity")
+
+    # Actual pinned compiler reproduction: plain bibliography locators can
+    # overflow even at maximum stretch. Correct only the standalone locator
+    # after compilation reports the overflow, and inspect the resulting PDF.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    locator_tex = "\n".join(
+        [
+            r"\documentclass[11pt]{article}",
+            r"\usepackage[T1]{fontenc}",
+            r"\usepackage[margin=1in]{geometry}",
+            r"\usepackage[hyphens]{url}",
+            r"\usepackage{xurl}",
+            r"\emergencystretch=8em",
+            r"\begin{document}",
+            r"\begin{thebibliography}{99}",
+            r"\bibitem{source} Saved source.",
+            r"\par " + papers._latex(locator),
+            r"\end{thebibliography}",
+            r"\end{document}",
+        ]
+    )
+    locator_diagnostics: list[str] = []
+    papers._compile_pdf(locator_tex, timeout_seconds=90, diagnostics=locator_diagnostics)
+    locator_warnings = papers._publication_layout_warnings(locator_diagnostics)
+    assert any(r"Overfull \hbox" in warning for warning in locator_warnings), locator_warnings
+    locator_repair = papers._repair_tex_layout(locator_tex, locator_warnings)
+    assert locator_repair is not None
+    fixed_locator_tex, _ = locator_repair
+    fixed_diagnostics: list[str] = []
+    fixed_pdf = papers._compile_pdf(
+        fixed_locator_tex, timeout_seconds=90, diagnostics=fixed_diagnostics
+    )
+    assert not papers._publication_layout_warnings(fixed_diagnostics), fixed_diagnostics
+    assert not papers._pdf_text_bounds_diagnostics(fixed_pdf)[1]
+    with pypdfium2.PdfDocument(fixed_pdf) as document:
+        extracted = ""
+        for page in document:
+            textpage = page.get_textpage()
+            try:
+                extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
+    assert locator in "".join(extracted.split()), extracted
+    print("PASS real bibliography URL overflow repaired with complete extracted locator")
+
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
