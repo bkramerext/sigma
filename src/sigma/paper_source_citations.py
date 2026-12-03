@@ -194,6 +194,10 @@ def resolve(
             if ref not in linked:
                 bibliography.setdefault(
                     document["key"],
-                    {key: value for key, value in document.items() if key not in {"excerpt", "pdf"}},
+                    {
+                        key: value
+                        for key, value in document.items()
+                        if key not in {"excerpt", "pdf"}
+                    },
                 )
     return citations, list(bibliography.values())
