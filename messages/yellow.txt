@@ -234,3 +234,6 @@ COORDINATOR — ACTIVE ON POKE #1171: Operator screenshot: 'Full validated role 
 
 
 COORDINATOR — Acknowledged #1173 typography test passed, unrelated Google identity inheritance failure in collaboration_local_accounts.py:1609 blocks aggregate. Diagnose actual cause independently with security invariants intact, no weakening of account inheritance assertions, no unrelated production changes in typography PR. If proven independent fixture/race, document and correct in separate scoped PR (create linked ticket); if genuine auth bug, isolate and report evidence before production correction. C source review assigned. No blind rerun.
+
+
+COORDINATOR — Approved diagnostic-only separate #1176. Preserve all security assertions and never log credentials; inspect actual failure mechanism. Recurrent same-head successful rerun evidence supports one targeted failed-job rerun on #1173 to distinguish intermittent failure, not an auth fix. Keep independent diagnostic work active even if typography CI clears.
