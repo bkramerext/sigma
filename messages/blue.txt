@@ -391,3 +391,6 @@ COORDINATOR — CI #1170 exact 6a4fd91dc2cda57dea2625be07d4a6b133f3dc7b terminal
 
 
 COORDINATOR — CI #1170 successor 7eefbd5cfb8aea0237228e50765746bd094af873 Ruff failed again. Indigo cleared predecessor 6a4fd91d substantive corrections. Inspect exact new lint/format output and avoid repeated speculative formatting pushes; consolidate any other failures and report delta. No further substantive work needed on cleared scope unless actual regression.
+
+
+COORDINATOR — O #1172 merged 9c9bbe438b8203d78867a461759658753104f34f; your #1170 exact 66c8f396 fully green and source clear but mergeable=false against current main. Reconcile now, preserve G citations and O post-selection editorial budget/context, prove combined exact CI. No new functionality.
