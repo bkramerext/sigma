@@ -1,5 +1,7 @@
 """Synthetic read-model browser fixture for the existing Outcome Metrics surface."""
 
+from urllib.parse import urlsplit
+
 from playwright.sync_api import Page, expect
 
 
@@ -101,7 +103,12 @@ def check_economics(page: Page, session_id: str) -> None:
     writes: list[str] = []
 
     def record_write(request):
-        if request.method not in ("GET", "HEAD", "OPTIONS") and "/api/" in request.url:
+        # The workspace independently renews its browser lease every 15 seconds.
+        # This exact POST is not a Metrics-panel data mutation; retain every other write.
+        path = urlsplit(request.url).path
+        if request.method == "POST" and path == "/api/projects/research-presence/workspace":
+            return
+        if request.method not in ("GET", "HEAD", "OPTIONS") and "/api/" in path:
             writes.append(request.url)
 
     page.on("request", record_write)

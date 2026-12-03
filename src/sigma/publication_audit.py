@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 
@@ -134,4 +135,237 @@ def overlap_warnings(paper: Mapping[str, Any]) -> list[str]:
             *findings[:12],
             f"{len(findings) - 12} more substantial paragraph overlaps require review.",
         ]
+    return findings
+
+
+# Only explicit author-numbered local results are eligible for normalization.
+# Protect literal mathematics, code and quotations from editorial rewriting.
+_RESULT_REF = re.compile(r"\b(Lemma|Proposition|Theorem|Corollary|Definition)\s+(\d+(?:\.\d+)+)\b")
+_RESULT_DECLARATION = re.compile(
+    r"^\s*(Lemma|Proposition|Theorem|Corollary|Definition)\s+"
+    r"(\d+(?:\.\d+)+)(?=\s*[:.]|\s*\([a-z][^()\n]{0,120}\)\s*[:.]|\s*$)"
+)
+_LITERAL = re.compile(
+    r"(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$.*?(?<!\\)\$|"
+    r'\\\[.*?\\\]|\\\(.*?\\\)|\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"',
+    re.DOTALL,
+)
+_EXTERNAL_QUALIFIER = re.compile(r"\s+(?:of|from|in)\s+(?:\[|[A-Z])|\s*\([A-Z][^()\n]*\)|\s*\[\d")
+_EXTERNAL_PREFIX = re.compile(r"(?:[A-Z][\w-]*[’\']s|\[[^\]]+\])\s*$")
+# A changed label in a quotation/code-bearing or externally attributed field
+# cannot safely be bound by matching the number alone. Decline the entire
+# projection rather than modifying a possibly external statement.
+_ATTRIBUTION_CUE = re.compile(
+    r"\b(?:according to|attributed to|stated|proved|shown|reported|described|cited|"
+    r"(?:see|cf\.?)\s+[A-Z][a-z]+|(?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_QUOTATION_OR_CODE = re.compile(r"[\x60\"“”‘]|(?<!\w)'|(?<!\w)’")
+
+
+def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
+    """Only manuscript fields, never source excerpts, IDs or intent quotes."""
+    slots: list[tuple[Any, Any]] = []
+
+    def add(obj: dict[str, Any], keys: tuple[str, ...]) -> None:
+        for key in keys:
+            value = obj.get(key)
+            if isinstance(value, str):
+                slots.append((obj, key))
+            elif isinstance(value, list):
+                slots.extend(
+                    (value, index) for index, item in enumerate(value) if isinstance(item, str)
+                )
+
+    add(
+        paper,
+        (
+            "title",
+            "abstract",
+            "problem_framing",
+            "methods",
+            "limitations",
+            "open_obligations",
+            "conclusions",
+        ),
+    )
+    guide = paper.get("reader_guide")
+    if isinstance(guide, dict):
+        add(guide, ("question", "answer", "route", "boundary"))
+    for section in paper.get("sections", []):
+        add(section, ("heading", "paragraphs"))
+        for table in section.get("tables", []):
+            add(table, ("caption", "headers"))
+            for row in table.get("rows", []):
+                slots.extend(
+                    (row, index) for index, item in enumerate(row) if isinstance(item, str)
+                )
+        for example in section.get("examples", []):
+            add(example, ("title", "text"))
+    for diagram in paper.get("diagrams", []):
+        add(diagram, ("caption", "placement_after_section"))
+        for item in [
+            *diagram.get("nodes", []),
+            *diagram.get("edges", []),
+            *diagram.get("boundaries", []),
+        ]:
+            add(item, ("label",))
+    # Claim notes are reader-facing when explicitly included. The archived
+    # claim statement, reasoning and evidence records remain unchanged.
+    for claim in paper.get("claims", []):
+        add(claim, ("statement",))
+    return slots
+
+
+def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Project unique local result labels onto actual section order.
+
+    A single mapping rewrites declarations and references simultaneously,
+    never chaining substitutions. Ambiguous duplicate labels, attributed
+    references, or a collision with an unbound reference require review, not
+    speculative relabeling. Return a copy; the archived draft is authoritative.
+    """
+    projected = deepcopy(dict(paper))
+    layout = projected.get("publication_layout")
+    offset = 2
+    if isinstance(layout, dict):
+        offset = sum(
+            bool(projected.get(field) and layout.get(heading))
+            for field, heading in (
+                ("problem_framing", "framing_heading"),
+                ("methods", "methods_heading"),
+            )
+        )
+    mapping: dict[tuple[str, str], str] = {}
+    for index, section in enumerate(projected.get("sections", []), offset + 1):
+        ordinal = 0
+        for paragraph in section.get("paragraphs", []):
+            match = _RESULT_DECLARATION.match(paragraph)
+            if match is None:
+                # Ordinary references at paragraph start are not declarations.
+                # A parenthetical source attribution is not a local title.
+                continue
+            key = (match[1], match[2])
+            ordinal += 1
+            if key in mapping:
+                return projected, [
+                    "Ambiguous duplicate local result label; check numbering and references."
+                ]
+            mapping[key] = f"{index}.{ordinal}"
+    changes = {key: number for key, number in mapping.items() if key[1] != number}
+    if not changes:
+        return projected, []
+    targets = {(kind, number) for (kind, _old), number in mapping.items()}
+    slots = _authored_text_slots(projected)
+
+    def key_for(match: re.Match[str]) -> tuple[str, str]:
+        return match[1], match[2]
+
+    for obj, key in slots:
+        text = obj[key]
+        literals = list(_LITERAL.finditer(text))
+        for match in _RESULT_REF.finditer(text):
+            ref = key_for(match)
+            protected = any(
+                literal.start() <= match.start() < literal.end() for literal in literals
+            )
+            attributed = (
+                _EXTERNAL_QUALIFIER.match(text, match.end()) is not None
+                or _EXTERNAL_PREFIX.search(text[: match.start()]) is not None
+            )
+            ambiguous_context = (
+                _ATTRIBUTION_CUE.search(text) is not None
+                or _QUOTATION_OR_CODE.search(text) is not None
+            )
+            if ref in changes and (protected or attributed or ambiguous_context):
+                return projected, [
+                    (
+                        "A local result label also occurs in literal or attributed text; "
+                        "numbering needs editorial review."
+                    )
+                ]
+            if ref not in mapping and ref in targets:
+                return projected, [
+                    (
+                        "A proposed local result number collides with an unbound reference; "
+                        "numbering needs editorial review."
+                    )
+                ]
+
+    def replace(match: re.Match[str]) -> str:
+        number = changes.get(key_for(match))
+        return f"{match[1]} {number}" if number is not None else match[0]
+
+    for obj, key in slots:
+        obj[key] = _RESULT_REF.sub(replace, obj[key])
+    return projected, []
+
+
+_INTERNAL_EDITORIAL_TERMS = re.compile(
+    r"\b(?:bounded (?:outline )?preview|omission ledger|saved proof candidates?|"
+    r"mandatory calibration|author(?:ing)? checkpoint|investigator/skeptic agreement)\b",
+    re.IGNORECASE,
+)
+
+
+def editorial_warnings(paper: Mapping[str, Any]) -> list[str]:
+    """Non-dispositive prompts for review, not a phrase ban or truth judgment."""
+    slots = _authored_text_slots(dict(paper))
+    terms = sorted(
+        {
+            match[0].casefold()
+            for obj, key in slots
+            for match in _INTERNAL_EDITORIAL_TERMS.finditer(obj[key])
+        }
+    )
+    findings = []
+    if terms:
+        findings.append(
+            "Possible internal research-process language in reader-facing text: "
+            + ", ".join(terms[:8])
+            + ". Explain the substantive limitation or finding instead where appropriate."
+        )
+    # Normal concise summary/conclusion repetition is permitted. Flag only
+    # a substantial exact sentence recurring in several distinct components;
+    # the independent scorer assesses paraphrased repetition and significance.
+    regions: list[tuple[str, str]] = []
+
+    def add_region(name: str, value: Any) -> None:
+        if isinstance(value, str):
+            regions.append((name, value))
+        elif isinstance(value, list):
+            regions.extend((name, item) for item in value if isinstance(item, str))
+
+    for field in (
+        "abstract",
+        "problem_framing",
+        "methods",
+        "limitations",
+        "open_obligations",
+        "conclusions",
+    ):
+        add_region(field, paper.get(field))
+    guide = paper.get("reader_guide")
+    if isinstance(guide, dict):
+        for value in guide.values():
+            add_region("reader_guide", value)
+    for index, section in enumerate(paper.get("sections", []), 1):
+        add_region(f"section {index}", section.get("paragraphs"))
+        for table in section.get("tables", []):
+            add_region(f"section {index} table", table.get("caption"))
+            for row in table.get("rows", []):
+                add_region(f"section {index} table", row)
+    repeats: dict[str, set[str]] = {}
+    for region, text in regions:
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            tokens = re.findall(r"\w+", sentence.casefold())
+            if len(tokens) >= 8:
+                repeats.setdefault(" ".join(tokens), set()).add(region)
+    repeated = [sorted(names) for names in repeats.values() if len(names) >= 3]
+    if repeated:
+        findings.append(
+            f"Substantial repeated sentence(s) across {len(repeated)} sets of manuscript "
+            "components (for example: " + ", ".join(repeated[0]) + "). "
+            "Review for redundant qualifications; preserve distinct evidence and necessary summaries."
+        )
     return findings

@@ -57,6 +57,7 @@ def main_part1() -> None:
     test_diagram_compile_fallback_preserves_evidence_tables_and_provider_accounting()
     test_unrelated_compile_failure_does_not_remove_valid_diagrams()
     test_research_details_toggle_preserves_science_and_opt_in_diagnostics()
+    test_editorial_revision_local_numbering_and_claim_status()
     test_publication_paragraphs_math_and_bounded_optional_appendix()
     test_summary_only_research_uses_zero_paid_evidence_extraction_calls()
     test_one_shot_provider_failure_requires_explicit_reset_without_rebilling()
