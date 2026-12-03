@@ -4711,8 +4711,9 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert by_ref[low_overlap_source["id"]]["passage_status"] == "unlocated"
     assert by_ref[generic_source["id"]]["passage_status"] == "unlocated"
     assert by_ref[table_source["id"]]["passage_status"] == "exact_text"
-    assert citations._passage({"statement": "Count: 12."}, "Count: 12.")["passage_status"] == (
-        "exact_text"
+    assert (
+        citations._passage({"statement": "Count: 12."}, "Count: 12.")["passage_status"]
+        == "exact_text"
     )
     assert not {"wrong-version", "unread", "tampered"} & by_ref.keys()
     for source in (primary, related, historical, unused_source, table_source):
