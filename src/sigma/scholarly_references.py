@@ -382,7 +382,9 @@ def normalized_name(text: str) -> str:
 
 
 def prompt_catalog(
-    package: Mapping[str, Any], *, allowed_refs: set[str] | None = None,
+    package: Mapping[str, Any],
+    *,
+    allowed_refs: set[str] | None = None,
     max_bytes: int = 24_000,
 ) -> list[dict[str, Any]]:
     """Deliver bounded exact source excerpts and their metadata to an author."""

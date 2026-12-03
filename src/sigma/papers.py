@@ -6172,7 +6172,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
         warnings.insert(
             0,
             "Unresolved scholarly citation dependencies: "
-            + "; ".join(f"{row[\x27claim_id\x27]}: {row[\x27name\x27]}" for row in unresolved_dependencies[:5])
+            + "; ".join(
+                f"{row['claim_id']}: {row['name']}" for row in unresolved_dependencies[:5]
+            )
             + ". Bibliographic compliance is not established.",
         )
     if _CITATION_LIKE.search(_draft_text(draft)):
@@ -7437,7 +7439,9 @@ def _tex(
             displayed_dependencies.add(identity)
             key = dependency["citation_key"]
             if key:
-                rendered.append(esc("Published dependency: " + dependency["name"]) + r"~\cite{" + key + "}.")
+                rendered.append(
+                    esc("Published dependency: " + dependency["name"]) + r"~\cite{" + key + "}."
+                )
             else:
                 rendered.append(esc("Unresolved scholarly citation: " + dependency["name"] + "."))
         return "\n\n".join(rendered)
@@ -8011,16 +8015,26 @@ def _tex(
         )
     if layout is None:
         parts.append(r"\section{" + esc(readable_source_text(opening_heading)) + "}")
-        parts += [article_paragraph(text, draft.problem_framing_claim_ids) + "\n" for text in draft.problem_framing]
+        parts += [
+            article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+            for text in draft.problem_framing
+        ]
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
-        parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
+        parts += [
+            article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
+        ]
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
-            parts += [article_paragraph(text, draft.problem_framing_claim_ids) + "\n" for text in draft.problem_framing]
+            parts += [
+                article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+                for text in draft.problem_framing
+            ]
         if draft.methods:
             narrative_heading(layout.methods_heading)
-            parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
+            parts += [
+                article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
+            ]
     if material_omissions:
         parts.append(
             prose_text(
@@ -8115,7 +8129,10 @@ def _tex(
                 + [r"\end{itemize}"]
             )
         parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
-        parts += [article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions]
+        parts += [
+            article_paragraph(item, draft.conclusion_claim_ids) + "\n"
+            for item in draft.conclusions
+        ]
     else:
         # Suppress only exact repetitions already present in the narrative.
         # Distinct limitations and obligations must remain reader-visible.
@@ -8140,14 +8157,18 @@ def _tex(
             parts += [article_paragraph(item) + "\n" for item in remaining]
         if draft.conclusions:
             narrative_heading(layout.conclusion_heading)
-            parts += [article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions]
+            parts += [
+                article_paragraph(item, draft.conclusion_claim_ids) + "\n"
+                for item in draft.conclusions
+            ]
     if reader_research_boundaries:
         parts.append(r"\section{Additional evidence boundaries}")
         parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
-        row for row in scholarly_audit or []
+        row
+        for row in scholarly_audit or []
         if (row["claim_id"], row["name"], row["citation_key"]) not in displayed_dependencies
     ]
     if outstanding_dependencies:
@@ -8157,13 +8178,16 @@ def _tex(
             text = row["claim_id"] + ": " + row["name"]
             parts.append(
                 esc(text) + r"~\cite{" + key + "}."
-                if key else esc(text + " (unresolved scholarly citation).")
+                if key
+                else esc(text + " (unresolved scholarly citation).")
             )
     if scholarly_audit and any(row["status"] == "unresolved" for row in scholarly_audit):
-        parts.append(esc(
-            "One or more external theorem or published-result citations remain unresolved; "
-            "bibliographic compliance has not been established."
-        ))
+        parts.append(
+            esc(
+                "One or more external theorem or published-result citations remain unresolved; "
+                "bibliographic compliance has not been established."
+            )
+        )
     if scholarly_bibliography:
         parts.append(r"\begin{thebibliography}{99}")
         for entry in scholarly_bibliography:
@@ -8355,8 +8379,11 @@ def _tex(
             esc("Snapshot SHA-256: " + snapshot_hash),
             esc(
                 "Generated by an AI author from the cited saved research snapshot. This document is not independent verification. "
-                + ("Scholarly references identify inspected source records, not verified theorem applicability."
-                   if scholarly_bibliography else "No verified scholarly bibliography was available.")
+                + (
+                    "Scholarly references identify inspected source records, not verified theorem applicability."
+                    if scholarly_bibliography
+                    else "No verified scholarly bibliography was available."
+                )
             ),
         ]
         if warnings or obligation_reconciliation:
@@ -10072,8 +10099,11 @@ or document markup."""
         }
         section_input["scholarly_source_catalog"] = scholarly_references.prompt_catalog(
             package,
-            allowed_refs=set(section.evidence_refs) | {
-                ref for claim in long_plan.claims if claim.id in section.claim_ids
+            allowed_refs=set(section.evidence_refs)
+            | {
+                ref
+                for claim in long_plan.claims
+                if claim.id in section.claim_ids
                 for ref in claim.evidence_refs
             },
             max_bytes=max(0, min(12_000, 212_000 - len(_json(section_input)))),
