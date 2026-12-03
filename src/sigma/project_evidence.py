@@ -26,8 +26,8 @@ _NAME = re.compile(r"[^\w .()\-]", re.UNICODE)
 
 def _name(value: str) -> str:
     name = _NAME.sub("_", Path(value.replace("\\", "/")).name).strip(" .")
-    if not name or len(name) > 120:
-        raise ProjectError("Evidence filename must be 1–120 characters.")
+    if not name:
+        raise ProjectError("Evidence filename must not be empty.")
     if not name.lower().endswith(".pdf"):
         raise ProjectError("Only PDF evidence is supported.")
     return name

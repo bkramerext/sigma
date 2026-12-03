@@ -32,6 +32,20 @@ def test_project_evidence_lifecycle() -> None:
         assert project_evidence.get_pdf(str(path), entry["id"])[1] == pdf
         context = project_evidence.evidence_context(str(path))
         assert context[0]["filename"] == "draft.pdf"
+        # The user-facing name is metadata, not a storage path. Retain long
+        # publication filenames without imposing the former 120-char cap.
+        long_name = "Long published document title " * 8 + "appendix.pdf"
+        long_pdf = b"%PDF-1.7 long filename fixture"
+        with patch.object(
+            project_evidence, "_extract", return_value=(1, "[PDF page 1] Claim B", False)
+        ):
+            long_entry = project_evidence.add_evidence(str(path), long_name, long_pdf)
+        assert long_entry["filename"] == long_name
+        assert project_evidence.get_pdf(str(path), long_entry["id"])[1] == long_pdf
+        assert any(
+            row["filename"] == long_name for row in project_evidence.list_evidence(str(path))
+        )
+        project_evidence.remove_evidence(str(path), long_entry["id"])
         assert context[0]["id"] == "uploaded-pdf:" + entry["id"]
         assert "PDF page 1" in context[0]["excerpt"]
         assert "unverified" in context[0]["provenance"]
