@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 from uuid import uuid4
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1006,18 +1007,43 @@ def exercise(ui: str, workspaces: Path) -> None:
         assert saved["score"]["total"] == 58
         # Reopen through the same project URL used by the other paper checks.
         # Wait for the real persisted card, not a stale active-run card.
-        owner.goto(url)
+        with owner.expect_response(
+            lambda response: (
+                response.url.split("?")[0].endswith("/api/projects/papers")
+                and response.request.method == "GET"
+                and "include_runs=false" in response.url
+            ),
+            timeout=20000,
+        ) as browser_listing:
+            owner.goto(url)
+        assert browser_listing.value.ok, browser_listing.value.status
+        browser_saved = next(
+            row
+            for row in get_json(browser_listing.value)["papers"]
+            if row["paper_id"] == scoring_run["paper_id"]
+        )
+        assert browser_saved["score_status"] == "current", browser_saved["score_status"]
+        assert browser_saved["score"]["total"] == 58
         disclosure = owner.get_by_role("button", name="Papers", exact=True)
         expect(disclosure).to_be_visible(timeout=20000)
         if disclosure.get_attribute("aria-expanded") == "false":
             disclosure.click()
         expect(disclosure).to_have_attribute("aria-expanded", "true", timeout=20000)
-        card = owner.locator(f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]')
-        expect(card).to_be_visible(timeout=20000)
-        score_button = card.locator("button.paper-inline-score")
-        expect(score_button).to_have_text("Score 58/100", timeout=20000)
-        expect(score_button).to_be_enabled()
-        score_button.click()
+        card = owner.locator(
+            f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]'
+        )
+        try:
+            expect(card).to_be_visible(timeout=20000)
+            score_button = card.locator("button.paper-inline-score")
+            expect(score_button).to_have_text("Score 58/100", timeout=20000)
+            expect(score_button).to_be_enabled()
+            score_button.click()
+        except (AssertionError, PlaywrightTimeoutError):
+            print(
+                "Paper score card diagnostic:",
+                owner.locator("#papers-pane-content").inner_text(timeout=2000),
+            )
+            raise
         dialog = owner.get_by_role("dialog", name="Paper Score")
         expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
         status = dialog.get_by_role("region", name="Assessment status")
