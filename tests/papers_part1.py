@@ -217,6 +217,11 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
                 "data": {
                     "findings": [substantive],
                     "negative_findings": [adverse],
+                    "results": {
+                        "comparison": "The comparison remains subject to further agreement.",
+                        "provider_input_audit": {"results": [audit]},
+                        "nested": [{"context_retrieval_results": [{"result": audit}]}],
+                    },
                     "steps": [
                         {
                             "provider_input_audit": {
@@ -254,6 +259,11 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
     delivered = "\n".join(row["content_excerpt"] for row in excerpts)
     assert substantive in delivered and adverse in delivered
     assert audit not in delivered and search not in delivered
+    assert any(
+        row["field"] == "results/comparison"
+        and row["content"] == "The comparison remains subject to further agreement."
+        for row in records
+    )
     assert papers._json(package) == original
 
 
@@ -331,17 +341,26 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     exact_refs = {source["id"] for source in valid}
     denied_refs = {source["id"] for source in denied}
     assert optional[0]["id"] in papers.scholarly_references.catalog(package)
-    for source, text in zip(valid, texts, strict=True):
-        assert papers._indexed_document_fields(source) == [("excerpt", text)]
+    locators = [
+        "historical_only/excerpt",
+        "optional_external_evidence/excerpt",
+        "optional_external_evidence/excerpt",
+    ]
+    for source, text, locator in zip(valid, texts, locators, strict=True):
+        assert papers._indexed_document_fields(source) == [(locator, text)]
     assert all(not papers._indexed_document_fields(source) for source in denied)
 
     notes, omissions = papers._structured_evidence_index(package)
     assert not omissions
-    for source, text in zip(valid, texts, strict=True):
+    for source, text, locator in zip(valid, texts, locators, strict=True):
         assert any(
-            note.evidence_refs == [source["id"]] and note.statement == f"excerpt: {text}"
+            note.evidence_refs == [source["id"]]
+            and note.statement == f"{locator}: {text}"
             for note in notes
         )
+    assert {row["source_ref"] for row in papers.paper_passages.supplied_records(package)} == {
+        scoped["id"]
+    }
     assert not any(set(note.evidence_refs) & denied_refs for note in notes)
     project = package["sources"][0]["data"]
     source_ids = {source["id"] for source in package["sources"]}

@@ -2652,7 +2652,10 @@ def _indexed_document_fields(source: Mapping[str, Any]) -> list[tuple[str, str]]
         "prior_read_matches_selection",
     }:
         return []
-    return [("excerpt", data["excerpt"])]
+    disposition = (
+        scope["disposition"] if isinstance(scope, dict) else "optional_external_evidence"
+    )
+    return [(f"{disposition}/excerpt", data["excerpt"])]
 
 
 def _structured_evidence_index(
@@ -2916,6 +2919,8 @@ def _evidence_based_long_plan(
     def collect_fields(value: Any, source_ref: str, source_kind: str, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
                 collect_fields(child, source_ref, source_kind, child_path)
         elif isinstance(value, list):
@@ -2931,8 +2936,20 @@ def _evidence_based_long_plan(
 
     for source in sources or []:
         source_ref = str(source.get("id") or "")
-        if any(ref == source_ref for ref, _label in requested_fields):
-            collect_fields(source.get("data", {}), source_ref, str(source.get("kind") or ""))
+        if not any(ref == source_ref for ref, _label in requested_fields):
+            continue
+        source_kind = str(source.get("kind") or "")
+        if source_kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                # Old checkpoints may use an unqualified or scholarly alias.
+                # Resolve only against the same verified original excerpt.
+                for label in (path, "excerpt", "scholarly_excerpt"):
+                    if (source_ref, label.casefold()) in requested_fields:
+                        field_values.setdefault((source_ref, label.casefold()), []).append(
+                            (source_kind, path, " ".join(text.split()))
+                        )
+        else:
+            collect_fields(source.get("data", {}), source_ref, source_kind)
 
     def candidate(note: EvidenceNote) -> tuple[int, str, str, tuple[str, ...]]:
         """Select complete, source-verified research prose."""
@@ -7141,25 +7158,45 @@ def _research_integrity_records(package: dict[str, Any]) -> list[dict[str, Any]]
     records: list[dict[str, Any]] = []
     seen_by_source: dict[str, set[bytes]] = {}
 
-    def visit(source_ref: str, value: Any, path: str = "") -> None:
-        seen_content = seen_by_source.setdefault(source_ref, set())
+    def contains_provenance(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(
+                key in _PAPER_PROVENANCE_FIELDS or contains_provenance(child)
+                for key, child in value.items()
+            )
+        if isinstance(value, list):
+            return any(contains_provenance(child) for child in value)
+        return False
 
+    def retain(source_ref: str, value: Any, path: str) -> None:
+        # Keep original subtrees byte-exact. If a composite contains private
+        # workflow provenance, select its clean children at their real paths,
+        # not a modified composite labeled as the original.
+        if contains_provenance(value):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if key not in _PAPER_PROVENANCE_FIELDS:
+                        retain(source_ref, child, f"{path}/{key}")
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    retain(source_ref, child, f"{path}/{index}")
+            return
+        if value in (None, "", [], {}):
+            return
+        encoded = _json(value)
+        seen_content = seen_by_source.setdefault(source_ref, set())
+        if encoded not in seen_content:
+            seen_content.add(encoded)
+            records.append({"source_ref": source_ref, "field": path, "content": value})
+
+    def visit(source_ref: str, value: Any, path: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 if key in _PAPER_PROVENANCE_FIELDS:
                     continue
                 child_path = f"{path}/{key}" if path else str(key)
-                if key in _RESEARCH_RECORD_KEYS and child not in (None, "", [], {}):
-                    encoded = _json(child)
-                    if encoded not in seen_content:
-                        seen_content.add(encoded)
-                        records.append(
-                            {
-                                "source_ref": source_ref,
-                                "field": child_path,
-                                "content": child,
-                            }
-                        )
+                if key in _RESEARCH_RECORD_KEYS:
+                    retain(source_ref, child, child_path)
                 visit(source_ref, child, child_path)
         elif isinstance(value, list):
             for index, child in enumerate(value):
