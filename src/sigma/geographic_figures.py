@@ -149,6 +149,16 @@ AUTHORING = (
 )
 
 
+def named_regions(text: str) -> tuple[str, ...]:
+    """Match explicit catalogue names, not inferred place associations."""
+    return tuple(
+        region
+        for region in REGIONS
+        if region != "World"
+        and re.search(r"(?<!\w)" + re.escape(region) + r"(?!\w)", text, re.IGNORECASE)
+    )
+
+
 def available(region: str) -> bool:
     if region not in REGIONS:
         return False

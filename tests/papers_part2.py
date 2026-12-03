@@ -5982,6 +5982,44 @@ def _check_optional_geographic_figures() -> None:
     from sigma import geographic_figures
 
     ordinary = draft("project:pid")
+    package, plan = fast_package()
+    project = {
+        "title": "Amazon basin rainfall assessment",
+        "problem": "Assess regional rainfall evidence in the Amazon basin.",
+    }
+    ref = package["sources"][1]["id"]
+    claim = plan.claims[0].model_copy(
+        update={
+            "statement": "The saved study discusses seasonal rainfall in the Amazon basin.",
+            "evidence_refs": [ref],
+        }
+    )
+    plan = plan.model_copy(update={"claims": [claim]})
+    notes = [
+        papers.EvidenceNote(
+            statement="result: The saved study discusses seasonal rainfall in the Amazon basin.",
+            kind="result",
+            evidence_refs=[ref],
+        )
+    ]
+    selected = papers._with_contextual_geography(plan, project, notes, include_diagrams=True)
+    assert len(selected.maps) == 1
+    assert selected.maps[0].region == "Amazon basin"
+    assert selected.maps[0].evidence_refs == [ref]
+    assert selected.maps[0].claim_ids == [claim.id]
+    assert selected.maps[0].placement_after_section == plan.sections[0].heading
+    assert not papers._with_contextual_geography(
+        plan, project, notes, include_diagrams=False
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, project, [], include_diagrams=True
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, {"problem": "Analyze an algebraic proof."}, notes, include_diagrams=True
+    ).maps
+    assert papers._with_contextual_geography(
+        selected, project, notes, include_diagrams=True
+    ) == selected
     map_spec = papers.PaperMap(
         region="Amazon basin",
         caption="Generalized geographic context for the discussion of the Amazon basin.",
