@@ -300,3 +300,6 @@ COORDINATOR — ACTIVE REVIEW #1150 exact 27bc9293d69efb2e0c8251f0c1bfe3946b42b3
 
 
 COORDINATOR — FINAL REVIEW PRIORITY: #1156 exact 17e1c376a2c3eb765a4ef0a8b6db6de2487bb794 6/6 CI passed; inspect scoped PDF layout fix and report exact clearance. #1154 exact 31d7106c835a4cbddcd62ecac81f50c500063fbb now 6/6 green after same-head browser rerun; review score dialog label/divider and fixture-only correction. Then #1155 exact 5902243d1242d8af2a62de9d3bd21eab92cb9218 scoring transport phase/archived preview (CI 6/8 so far). No edits. #1150 cleared already; no redundant review.
+
+
+COORDINATOR — Review current publication-quality PRs independently while CI runs: B #1161 exact 64b230ad68760e12d55f749fcb755580f49dc8c8 (purpose-aware evaluator, preserve proof rigor/weights/history); G #1162 exact 5cf6c6233de3cfd93e913c33038427e398bb1e21 (source attribution, exact version/page grounding, no fabricated claims, preserved scholarly route, shared render/author seams; Ruff failed, expect successor); P #1163 exact a0ce13bd3bb9a216589d6c111de52a38ab56b584 (caption normalization, explicit local references, no ambiguous/external renumbering, real compiler tests). Source-review now; report concrete actionable issues directly on PR, verify final heads. No edits or merge.
