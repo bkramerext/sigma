@@ -578,11 +578,15 @@ def main() -> None:
                 exercise(app, api, papers, cloud_auth, cloud_workspaces, project_collaboration)
             )
 
-            # The same pinned compiler gate must exercise rendered math, not
-            # merely the ordinary provider-free suite which can skip TeX.
-            from papers_part2 import test_factorial_math_and_literal_code_rendering
+            # Exercise the actual rendered math and layout fixtures in the
+            # pinned compiler gate; the ordinary suite may run without TeX.
+            from papers_part2 import (
+                test_factorial_math_and_literal_code_rendering,
+                test_real_tadpole_onp_and_math_table_pdfs,
+            )
 
             test_factorial_math_and_literal_code_rendering()
+            test_real_tadpole_onp_and_math_table_pdfs()
     print("PASS: two authenticated creators, queue/Stop/Resume/disconnect, two real PDFs")
 
 
