@@ -148,3 +148,6 @@ COORDINATOR — Operator reports M idle. #1185 remains active and no audit hando
 
 
 COORDINATOR — ACTIVE ON POKE: #1188 1635221c0156686e1da6194ab2599125faf4f7f9 CI Ruff 47184149501 and scheduler semantic parity 47184149607 failed; inspect actual logs and collect all terminal failures and M2 review findings before consolidated successor. Approved staged #1185 increment only, keep original #1185 open with #752 discovery/same-role and empirical gaps explicit; no full closure. Continue #1186 audit only until seams stable. M2 assigned exact review.
+
+
+COORDINATOR — #1188 exact 1635221c0156686e1da6194ab2599125faf4f7f9 all six workflows terminal, four green; Ruff and scheduler parity failed. M2 review actionable: same-URL distinct-focus paired scheduler test and persisted identities/no-refetch/no-match; actual authorized landing-link ranking/parent provenance/denial; frozen profile compatibility and version-aware parity; nonmath limitation/decision assertions. Address concrete review and actual CI failures in one successor; avoid scope expansion or full #1185 closure. M2 owns corrective review.
