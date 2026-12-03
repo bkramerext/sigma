@@ -17,6 +17,7 @@ from provider_replay import synthetic_transport
 from research_sessions_part1 import investigation, provider_response, setup, skeptic, wait_for
 
 from sigma import research_literature as literature
+from sigma.research_context_budget import compact_dispatch_context
 from sigma import research_sessions as sessions
 from sigma.context_optimization.wire_context import decode_context
 from sigma.projects import project_path
@@ -47,13 +48,29 @@ def test_metadata_projection() -> None:
     row = {
         "status": "finished",
         "candidates": values,
-        "result_sha256": literature._digest(values),
+        "unusable_count": 0,
+        "result_sha256": literature._digest([values, 0]),
         "response_sha256": hashlib.sha256(raw).hexdigest(),
     }
     assert literature._result(row)["status"] == "literature_metadata_only"
     values[0]["evidence_id"] = "forged-evidence"
-    row["result_sha256"] = literature._digest(values)
+    row["result_sha256"] = literature._digest([values, 0])
     assert literature._result(row)["reason"] == "invalid_saved_metadata"
+    unusable, count = literature._parse_candidates(_response(_item("invalid", TITLE)))
+    row.update(
+        candidates=unusable,
+        unusable_count=count,
+        result_sha256=literature._digest([unusable, count]),
+    )
+    assert literature._result(row)["status"] == "literature_unusable_metadata"
+    exact = {
+        "authority": "test",
+        "adapter": literature.ADAPTER,
+        "query": "bound for H",
+        "query_key": literature._digest(["test", "bound for H"]),
+    }
+    assert literature._valid_attempt(exact, "test", "bound for H")
+    assert not literature._valid_attempt(exact, "test", "bound for h")
     for malformed in (
         b'{"status":"ok","status":"ok","message":{"items":[]}}',
         b"x" * (literature.MAX_BYTES + 1),
@@ -64,6 +81,26 @@ def test_metadata_projection() -> None:
             pass
         else:
             raise AssertionError("Invalid discovery response accepted")
+
+
+def test_metadata_compaction() -> None:
+    context = {
+        "context_manifest": {},
+        "context_retrieval_results": [
+            {
+                "kind": "literature_search",
+                "request_id": "request",
+                "candidate_metadata": [{"abstract": "x" * 2000}],
+                "status": "literature_metadata_only",
+            }
+        ],
+        "retrieved_source_passages": [{"id": "real", "text": "required passage"}],
+    }
+    assert compact_dispatch_context(context, limit=512)
+    assert context["retrieved_source_passages"] == [{"id": "real", "text": "required passage"}]
+    result = context["context_retrieval_results"][0]
+    assert result["status"] == "literature_metadata_omitted_dispatch_budget"
+    assert "candidate_metadata" not in result
 
 
 def test_metadata_http_request() -> None:
@@ -230,4 +267,5 @@ def test_native_discovery() -> None:
 if __name__ == "__main__":
     test_metadata_projection()
     test_metadata_http_request()
+    test_metadata_compaction()
     test_native_discovery()

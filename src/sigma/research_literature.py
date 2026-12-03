@@ -197,7 +197,7 @@ def _first_text(value: Any, limit: int) -> str:
     return _text(value[0], limit) if isinstance(value, list) and value else ""
 
 
-def candidates(raw: bytes) -> list[dict[str, Any]]:
+def _parse_candidates(raw: bytes) -> tuple[list[dict[str, Any]], int]:
     """Normalize only bounded bibliographic metadata; never follow returned URLs."""
     if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
         raise ValueError("search_response_too_large")
@@ -258,7 +258,11 @@ def candidates(raw: bytes) -> list[dict[str, Any]]:
                 "abstract": _text(item.get("abstract"), 400),
             }
         )
-    return result
+    return result, len(items) - len(result)
+
+
+def candidates(raw: bytes) -> list[dict[str, Any]]:
+    return _parse_candidates(raw)[0]
 
 
 def _valid_attempt(row: Any, binding: str, query: str) -> bool:
@@ -267,9 +271,9 @@ def _valid_attempt(row: Any, binding: str, query: str) -> bool:
         isinstance(row, dict)
         and row.get("authority") == binding
         and row.get("adapter") == ADAPTER
-        and row.get("query_key") == _digest([binding, query.casefold()])
+        and row.get("query_key") == _digest([binding, query])
         and normalized is not None
-        and normalized.casefold() == query.casefold()
+        and normalized == query
     )
 
 
@@ -318,20 +322,28 @@ def _result(row: dict[str, Any]) -> dict[str, Any]:
     if status != "finished":
         return {"status": "literature_search_unavailable", "reason": status}
     values = row.get("candidates")
+    omitted = row.get("unusable_count")
     if (
         not isinstance(values, list)
         or len(values) > MAX_CANDIDATES
         or not all(_valid_candidate(value) for value in values)
         or len({value["doi"] for value in values}) != len(values)
-        or row.get("result_sha256") != _digest(values)
+        or type(omitted) is not int
+        or not 0 <= omitted <= MAX_CANDIDATES - len(values)
+        or row.get("result_sha256") != _digest([values, omitted])
         or len(json.dumps(values, ensure_ascii=True).encode()) > 12_000
         or not isinstance(row.get("response_sha256"), str)
         or re.fullmatch(r"[0-9a-f]{64}", row["response_sha256"]) is None
     ):
         return {"status": "literature_search_unavailable", "reason": "invalid_saved_metadata"}
+    if omitted:
+        status = "literature_partial_metadata" if values else "literature_unusable_metadata"
+    else:
+        status = "literature_metadata_only" if values else "literature_no_match"
     return {
-        "status": "literature_metadata_only" if values else "literature_no_match",
+        "status": status,
         "candidate_metadata": values,
+        "unusable_count": omitted,
         "metadata_sha256": row["result_sha256"],
     }
 
@@ -363,17 +375,16 @@ def delivery(record: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
         return {"status": "literature_search_unavailable", "reason": "no_saved_request"}
     if saved.get("reason"):
         return {"status": "literature_search_unavailable", "reason": saved["reason"]}
-    attempt = next(
-        (
-            row
-            for row in record.get("literature_search_attempts", [])
-            if _valid_attempt(row, binding, query)
-        ),
-        None,
-    )
-    if attempt is None:
+    matching = [
+        row
+        for row in record.get("literature_search_attempts", [])
+        if _valid_attempt(row, binding, query)
+    ]
+    if not matching:
         return {"status": "literature_search_unavailable", "reason": "no_saved_attempt"}
-    return _result(attempt)
+    if len(matching) != 1 or saved.get("query_key") != matching[0]["query_key"]:
+        return {"status": "literature_search_unavailable", "reason": "ambiguous_saved_attempt"}
+    return _result(matching[0])
 
 
 async def service(
@@ -428,16 +439,17 @@ async def service(
                     continue
                 if len(receipts) >= MAX_REQUESTS:
                     continue
-                previous = next(
-                    (
-                        row
-                        for row in attempts
-                        if binding is not None and _valid_attempt(row, binding, query)
-                    ),
-                    None,
-                )
+                matches = [
+                    row
+                    for row in attempts
+                    if binding is not None and _valid_attempt(row, binding, query)
+                ]
+                previous = matches[0] if matches else None
+                receipt["query_key"] = _digest([binding, query])
                 if scope is None:
                     receipt["reason"] = "search_authority_unavailable"
+                elif len(matches) > 1:
+                    receipt["reason"] = "ambiguous_saved_attempt"
                 elif previous is None and len(attempts) >= scope[1]:
                     receipt["reason"] = "search_budget_exhausted"
                 receipts.append(receipt)
@@ -447,7 +459,7 @@ async def service(
                         "adapter": ADAPTER,
                         "authority": binding,
                         "query": query,
-                        "query_key": _digest([binding, query.casefold()]),
+                        "query_key": _digest([binding, query]),
                         "request_id": request["request_id"],
                         "strategy_id": strategy_id,
                         "destination_role": role,
@@ -486,11 +498,12 @@ async def service(
                 raw = await asyncio.to_thread(transport, query)
             else:
                 raw = await asyncio.to_thread(_fetch_metadata, query, still_authorized)
-            values = candidates(raw)
+            values, omitted = _parse_candidates(raw)
             outcome = {
                 "status": "finished",
                 "candidates": values,
-                "result_sha256": _digest(values),
+                "unusable_count": omitted,
+                "result_sha256": _digest([values, omitted]),
                 "response_sha256": hashlib.sha256(raw).hexdigest(),
             }
         except (ValueError, TypeError, OSError, http.client.HTTPException, RecursionError):
