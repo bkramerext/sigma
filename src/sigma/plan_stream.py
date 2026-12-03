@@ -85,9 +85,7 @@ class IncompleteProviderResponse(ProjectError):
         )
         details = raw.get("incomplete_details")
         reason = details.get("reason") if isinstance(details, dict) else None
-        self.reason = (
-            reason if reason in ("max_output_tokens", "content_filter") else "unknown"
-        )
+        self.reason = reason if reason in ("max_output_tokens", "content_filter") else "unknown"
 
 
 class ChatGPTProviderRejection(ProjectError):

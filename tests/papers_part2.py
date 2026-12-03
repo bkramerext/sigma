@@ -590,8 +590,7 @@ def test_transient_paper_failures_preserve_authored_sections_and_block_publicati
     )
     assert retry_details == []
     assert any(
-        "Provider request interrupted or incomplete" in issue
-        for issue in state["generation_issues"]
+        "Provider request interrupted or incomplete" in issue for issue in state["generation_issues"]
     )
     calls_before = state["provider_calls"]
 
@@ -1257,6 +1256,16 @@ def test_paper_transient_error_classification_excludes_permanent_rejections() ->
             streamed=True,
         )
     )
+    for code in ("insufficient_quota", "billing_hard_limit_reached"):
+        assert not papers._retryable_paper_response_failure(
+            ChatGPTProviderRejection(
+                "Provider billing rejection",
+                state="limited",
+                code=code,
+                http_status=429,
+                streamed=False,
+            )
+        )
     assert papers._retryable_paper_response_failure(
         ChatGPTProviderRejection(
             "Provider rate limit",
@@ -1290,9 +1299,7 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
                 {"type": "response.incomplete", "response": raw},
             ]
             stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
-            return httpx.Response(
-                200, text=stream, headers={"content-type": "text/event-stream"}
-            )
+            return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
 
         with (
             patch.object(papers.cloud_workspaces, "enabled", return_value=False),
@@ -1319,12 +1326,8 @@ def test_section_terminal_incomplete_reason_is_safe_and_not_replayed() -> None:
         raise AssertionError("Incomplete output must not become authored prose")
 
     for mode in ("api_key", "chatgpt"):
-        assert asyncio.run(check(mode, "max_output_tokens")) == (
-            "Provider output-token limit reached"
-        )
-        assert asyncio.run(check(mode, private_text)) == (
-            "Provider returned an incomplete response"
-        )
+        assert asyncio.run(check(mode, "max_output_tokens")) == "Provider output-token limit reached"
+        assert asyncio.run(check(mode, private_text)) == "Provider returned an incomplete response"
 
 
 def test_paper_failure_reason_survives_reopen() -> None:
