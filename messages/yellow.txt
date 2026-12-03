@@ -246,3 +246,6 @@ COORDINATOR — #1173 merged at 8d2f03fbdba8c67a2a692bdffa831d1e4c14afb7 after t
 
 
 COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: C requested cross-check of browser t47_conclusion.py:260 Research Problem heading absent in group3 artifact 15770154900, and G browser failure. Inspect exact failing jobs and identify common causal fixture/UI defect vs intermittent setup; if concrete independent CI fix, own separate narrow PR and coordinate affected workers. No weakening assertions or speculative changes. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
