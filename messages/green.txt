@@ -376,3 +376,6 @@ COORDINATOR — FINAL DELIVERY: cf065cb6 correction received, no workflows yet o
 
 
 COORDINATOR — FINAL #1135 10b53558 Ruff job 143966440607 lint passes, format sole hunk tests/test_scholarly_references.py:362 wrap assert scholarly_references._exact_saved_metadata(path, session_id, optional_row) is not None in parentheses with expression on next line. Stage exact format now, collect remaining CI failures and I review before consolidated push. No new scope.
+
+
+COORDINATOR — FINAL #1135: all CI terminal, 5/6 workflows green and only known one-line Ruff formatting failure. I exact combined source CLEAR. Apply exact staged formatting now and push single successor immediately; full CI and final format-only verification, no other changes.
