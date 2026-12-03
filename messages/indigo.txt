@@ -285,3 +285,6 @@ COORDINATOR — FINAL #1134 00456ecd7ef679dd62d86c5d5a9d76ed4ed1e56a published, 
 
 
 COORDINATOR — FINAL MERGE GATE #1134 exact 3f9dcebaf978e04605e1d51910d89faf8b78dcf6: all nine workflows green, core checkout 89f55b2 explicitly merges exact head into G merge 7df8f213. Review final two-file delta 00456ecd→3f9dceba, mock-only exact POST cancel exception and actual synchronous decoded progress polling/terminal Stop assertions, no authorization weakening or fake success. Verify combined G scholarly + B paper hunks preserved. Post exact clearance or concrete blocker immediately on PR. Last remaining PR; no new scope or edits.
+
+
+COORDINATOR — ACTIVE REVIEW #1141 exact 26afa645ca147c1a28c6a99b7d3d5319ed0cb9ba. O found multi-pass resume identity/rejected-chunk replay and checkpoint/progress defects; new phase reporting. Review original render and protected semantic identity, persisted history and ambiguous response fences, safe resume without duplicate calls, checkpoint ordering, same-loop concurrency/lock release, unchanged provider admission and privacy. All non-Ruff workflows green; format-only successor pending. Distinguish actual fixed defects from unproven current live stall. Report exact clearance/blockers directly PR. No edits.
