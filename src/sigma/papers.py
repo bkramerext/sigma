@@ -8236,7 +8236,9 @@ def _tex(
                 seen.add(normalized)
         if remaining:
             narrative_heading(
-                layout.uncertainty_heading if layout is not None else "Limitations and open questions"
+                layout.uncertainty_heading
+                if layout is not None
+                else "Limitations and open questions"
             )
             parts += [article_paragraph(item) + "\n" for item in remaining]
         if draft.conclusions:

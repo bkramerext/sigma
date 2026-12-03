@@ -2187,7 +2187,9 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
     """Synthetic empirical controls; never use the operator's private manuscript."""
     from sigma import editorial_guide, publication_audit
 
-    caveat = "The uniform estimate is still missing because the boundary hypothesis remains unresolved."
+    caveat = (
+        "The uniform estimate is still missing because the boundary hypothesis remains unresolved."
+    )
     unique = "A separate endpoint case requires a proof."
     base = draft()
     raw = base.model_dump()

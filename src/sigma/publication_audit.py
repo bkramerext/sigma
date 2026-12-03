@@ -9,8 +9,8 @@ verify mechanically.
 from __future__ import annotations
 
 import re
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 
@@ -140,21 +140,17 @@ def overlap_warnings(paper: Mapping[str, Any]) -> list[str]:
 
 # Only explicit author-numbered local results are eligible for normalization.
 # Protect literal mathematics, code and quotations from editorial rewriting.
-_RESULT_REF = re.compile(
-    r"\b(Lemma|Proposition|Theorem|Corollary|Definition)\s+(\d+(?:\.\d+)+)\b"
-)
+_RESULT_REF = re.compile(r"\b(Lemma|Proposition|Theorem|Corollary|Definition)\s+(\d+(?:\.\d+)+)\b")
 _RESULT_DECLARATION = re.compile(
     r"^\s*(Lemma|Proposition|Theorem|Corollary|Definition)\s+"
     r"(\d+(?:\.\d+)+)(?=\s*[:.]|\s*\([a-z][^()\n]{0,120}\)\s*[:.]|\s*$)"
 )
 _LITERAL = re.compile(
-    r'(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$.*?(?<!\\)\$|'
+    r"(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$.*?(?<!\\)\$|"
     r'\\\[.*?\\\]|\\\(.*?\\\)|\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"',
     re.DOTALL,
 )
-_EXTERNAL_QUALIFIER = re.compile(
-    r"\s+(?:of|from|in)\s+(?:\[|[A-Z])|\s*\([A-Z][^()\n]*\)|\s*\[\d"
-)
+_EXTERNAL_QUALIFIER = re.compile(r"\s+(?:of|from|in)\s+(?:\[|[A-Z])|\s*\([A-Z][^()\n]*\)|\s*\[\d")
 _EXTERNAL_PREFIX = re.compile(r"(?:[A-Z][\w-]*[’\']s|\[[^\]]+\])\s*$")
 
 
@@ -270,13 +266,17 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
             )
             if ref in changes and (protected or attributed):
                 return projected, [
-                    "A local result label also occurs in literal or attributed text; "
-                    "numbering needs editorial review."
+                    (
+                        "A local result label also occurs in literal or attributed text; "
+                        "numbering needs editorial review."
+                    )
                 ]
             if ref not in mapping and ref in targets:
                 return projected, [
-                    "A proposed local result number collides with an unbound reference; "
-                    "numbering needs editorial review."
+                    (
+                        "A proposed local result number collides with an unbound reference; "
+                        "numbering needs editorial review."
+                    )
                 ]
 
     def replace(match: re.Match[str]) -> str:
