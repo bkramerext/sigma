@@ -15,8 +15,10 @@ from sigma.projects import initialize_project
 
 if __package__:
     from .papers_part1 import fast_package
+    from .test_scholarly_references import run as run_scholarly_references
 else:
     from papers_part1 import fast_package
+    from test_scholarly_references import run as run_scholarly_references
 
 
 def _source(url: str, digest: str = "a" * 64) -> dict[str, str]:
@@ -1089,6 +1091,7 @@ def test_combined_proofreader_preflights_escaped_context() -> None:
 
 
 if __name__ == "__main__":
+    run_scholarly_references()
     test_combined_proofreader_preflights_escaped_context()
     test_native_long_authoring_delivers_frozen_domain_guidance()
     test_publication_selection_reports_denial_truncation_and_selection_limit()

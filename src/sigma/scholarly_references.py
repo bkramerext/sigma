@@ -22,12 +22,14 @@ _FIELDS = {
     "citation_conference_title",
     "citation_book_title",
     "citation_doi",
+    "citation_arxiv_id",
     "citation_volume",
     "citation_issue",
     "citation_firstpage",
     "citation_lastpage",
 }
-_DOI = re.compile(r"10\.\d{4,9}/[^\s<>]+", re.IGNORECASE)
+_DOI = re.compile(r"10\.\d{4,9}/[^\s<>?#\\]+", re.IGNORECASE)
+_ARXIV = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})(?:v[1-9]\d*)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?:18|19|20)\d{2}(?=$|[-/ .])")
 
 
@@ -86,24 +88,29 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
     if any(match is None for match in matches):
         return None
     years = {match.group() for match in matches if match is not None}
-    venues = {
-        one(key)
-        for key in ("journal_title", "conference_title", "book_title")
-        if one(key)
-    }
+    venues = {one(key) for key in ("journal_title", "conference_title", "book_title") if one(key)}
     authors = values.get("citation_author", [])
     doi = one("doi")
+    arxiv_id = one("arxiv_id")
+    if arxiv_id and (
+        parsed.hostname not in {"arxiv.org", "www.arxiv.org"}
+        or not _ARXIV.fullmatch(arxiv_id)
+    ):
+        return None
+    if not venues and arxiv_id:
+        venues.add("arXiv preprint")
     if (
         not one("title")
         or not authors
         or len(authors) > _MAX_AUTHORS
+        or sum(map(len, authors)) > 4000
         or len(years) != 1
         or len(venues) != 1
         or (doi and not _DOI.fullmatch(doi))
     ):
         return None
     # A URL with query credentials is not a suitable printed locator.
-    if not doi and (parsed.query or parsed.fragment):
+    if not doi and not arxiv_id and (parsed.query or parsed.fragment):
         return None
     return {
         "authors": authors,
@@ -114,7 +121,13 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
         "issue": one("issue"),
         "first_page": one("firstpage"),
         "last_page": one("lastpage"),
-        "locator": "https://doi.org/" + doi if doi else resolved_url,
+        "locator": (
+            "https://doi.org/" + doi
+            if doi
+            else "https://arxiv.org/abs/" + arxiv_id
+            if arxiv_id
+            else resolved_url
+        ),
         "metadata_origin": "inspected_html_citation_tags",
     }
 
@@ -128,8 +141,7 @@ def verified_metadata(row: Mapping[str, Any], raw: bytes) -> dict[str, Any] | No
         or row.get("retracted_by_artifact_ids")
         or row.get("content_sha256") != hashlib.sha256(raw).hexdigest()
         or not isinstance(row.get("excerpt"), str)
-        or row.get("excerpt_sha256")
-        != hashlib.sha256(row["excerpt"].encode()).hexdigest()
+        or row.get("excerpt_sha256") != hashlib.sha256(row["excerpt"].encode()).hexdigest()
         or not isinstance(row.get("resolved_url"), str)
     ):
         return None
@@ -142,11 +154,10 @@ def verified_metadata(row: Mapping[str, Any], raw: bytes) -> dict[str, Any] | No
     return metadata
 
 
-def _exact_saved_metadata(
-    path: str, session_id: str, row: dict[str, Any]
-) -> dict[str, Any] | None:
+def _exact_saved_metadata(path: str, session_id: str, row: dict[str, Any]) -> dict[str, Any] | None:
     """Read only canonical project-scoped source snapshots, never arbitrary paths."""
-    from sigma import project_evidence, research_supplied_evidence as supplied
+    from sigma import project_evidence
+    from sigma import research_supplied_evidence as supplied
     from sigma.projects import ProjectError, project_write_lock
 
     try:
@@ -217,7 +228,20 @@ def _exact_saved_metadata(
                 return None
             if raw is None or len(raw) > supplied.MAX_REMOTE_BYTES:
                 return None
-            return verified_metadata(row, raw)
+            metadata = verified_metadata(row, raw)
+            if metadata is None:
+                return None
+            # Receipt digests bind both representations but are not enough to
+            # show that the quoted excerpt actually occurs in the raw source.
+            # Re-run the bounded offline extraction on the exact same bytes.
+            reread = supplied.read_link(row["url"], (raw, row["content_type"], row["resolved_url"]))
+            if (
+                reread.get("status") != "retrieved"
+                or reread.get("incomplete_extract")
+                or reread.get("excerpt") != row.get("excerpt")
+            ):
+                return None
+            return metadata
     except (ValueError, TypeError, KeyError, AttributeError, OSError, ProjectError):
         return None
 
@@ -297,8 +321,7 @@ def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             or data.get("retracted")
             or data.get("retracted_by_artifact_ids")
             or not isinstance(data.get("excerpt"), str)
-            or data.get("excerpt_sha256")
-            != hashlib.sha256(data["excerpt"].encode()).hexdigest()
+            or data.get("excerpt_sha256") != hashlib.sha256(data["excerpt"].encode()).hexdigest()
             or not isinstance(data.get("content_sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", data["content_sha256"])
         ):
@@ -320,6 +343,7 @@ def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             or not isinstance(authors, list)
             or not 1 <= len(authors) <= _MAX_AUTHORS
             or any(not isinstance(a, str) or not 0 < len(a) <= _MAX_VALUE for a in authors)
+            or sum(map(len, authors)) > 4000
             or any(
                 not isinstance(metadata.get(key), str) or len(metadata[key]) > 2048
                 for key in text_fields
@@ -366,8 +390,9 @@ INSTRUCTIONS = (
 # advisory only; arbitrary theorem names cannot be identified exhaustively by regex.
 _NAMED_RESULT = re.compile(
     r"\b(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+(?:[–—-][A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+)+"
-    r"(?:\s+theorem)?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+[’']s\s+"
-    r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality|conjecture))\b"
+    r"(?:\s+(?:theorem|lemma|inequality)|(?=\s+(?:gives|implies|settles|states|yields|establishes)))"
+    r"|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+[’']s\s+"
+    r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality))\b"
 )
 
 
@@ -376,9 +401,7 @@ def named_results(text: str) -> list[str]:
 
 
 def normalized_name(text: str) -> str:
-    return " ".join(
-        text.casefold().replace("’", "'").replace("–", "-").replace("—", "-").split()
-    )
+    return " ".join(text.casefold().replace("’", "'").replace("–", "-").replace("—", "-").split())
 
 
 def prompt_catalog(
@@ -477,3 +500,56 @@ def resolve(
                     }
                 )
     return audit, list(bibliography.values())
+
+
+def resolve_draft(
+    draft: Mapping[str, Any], package: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Also expose named theorem citations introduced in narrative-only prose."""
+    audit, bibliography = resolve(draft.get("claims", []), package)
+    groups: list[tuple[str, list[str], list[str]]] = [
+        ("Abstract", [draft.get("abstract", "")], draft.get("abstract_claim_ids", [])),
+        ("Framing", draft.get("problem_framing", []), draft.get("problem_framing_claim_ids", [])),
+        ("Methods", draft.get("methods", []), draft.get("methods_claim_ids", [])),
+        ("Conclusion", draft.get("conclusions", []), draft.get("conclusion_claim_ids", [])),
+    ]
+    for number, section in enumerate(draft.get("sections", []), 1):
+        groups.append(
+            (
+                f"Section {number}",
+                [
+                    *section.get("paragraphs", []),
+                    *(example["text"] for example in section.get("examples", [])),
+                ],
+                section.get("claim_ids", []),
+            )
+        )
+    known: set[tuple[str, str]] = set()
+    for location, paragraphs, claim_ids in groups:
+        for name in named_results(" ".join(paragraphs)):
+            normalized = normalized_name(name)
+            if (location, normalized) in known:
+                continue
+            known.add((location, normalized))
+            if any(
+                row["claim_id"] in claim_ids
+                and (
+                    normalized in normalized_name(row["name"])
+                    or normalized_name(row["name"]) in normalized
+                )
+                for row in audit
+            ):
+                continue
+            audit.append(
+                {
+                    "claim_id": None,
+                    "location": location,
+                    "name": name,
+                    "source_ref": None,
+                    "quotation": "",
+                    "status": "unresolved",
+                    "reason": "narrative_named_result_without_linked_claim_dependency",
+                    "citation_key": None,
+                }
+            )
+    return audit, bibliography

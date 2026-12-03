@@ -6164,16 +6164,15 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
                 warnings.append(
                     f"{claim.id} is labeled established while the frozen evidence contains counterexample or contradiction language; inspect the cited sources before accepting it."
                 )
-    scholarly_audit, _ = scholarly_references.resolve(
-        [claim.model_dump() for claim in draft.claims], package
-    )
+    scholarly_audit, _ = scholarly_references.resolve_draft(draft.model_dump(), package)
     unresolved_dependencies = [row for row in scholarly_audit if row["status"] == "unresolved"]
     if unresolved_dependencies:
         warnings.insert(
             0,
             "Unresolved scholarly citation dependencies: "
             + "; ".join(
-                f"{row['claim_id']}: {row['name']}" for row in unresolved_dependencies[:5]
+                f"{row['claim_id'] or row.get('location', 'Article')}: {row['name']}"
+                for row in unresolved_dependencies[:5]
             )
             + ". Bibliographic compliance is not established.",
         )
@@ -7407,7 +7406,7 @@ def _tex(
     def prose_text(text: str) -> str:
         return prose(readable_source_text(text))
 
-    displayed_dependencies: set[tuple[str, str, str | None]] = set()
+    displayed_dependencies: set[tuple[str | None, str, str | None]] = set()
 
     def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
@@ -7439,9 +7438,10 @@ def _tex(
             displayed_dependencies.add(identity)
             key = dependency["citation_key"]
             if key:
-                rendered.append(
-                    esc("Published dependency: " + dependency["name"]) + r"~\cite{" + key + "}."
-                )
+                if rendered:
+                    rendered[-1] += r"~\cite{" + key + "}"
+                else:
+                    rendered.append(r"\cite{" + key + "}")
             else:
                 rendered.append(esc("Unresolved scholarly citation: " + dependency["name"] + "."))
         return "\n\n".join(rendered)
@@ -8020,9 +8020,7 @@ def _tex(
             for text in draft.problem_framing
         ]
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
-        parts += [
-            article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
-        ]
+        parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
@@ -8130,8 +8128,7 @@ def _tex(
             )
         parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
         parts += [
-            article_paragraph(item, draft.conclusion_claim_ids) + "\n"
-            for item in draft.conclusions
+            article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions
         ]
     else:
         # Suppress only exact repetitions already present in the narrative.
@@ -8175,7 +8172,7 @@ def _tex(
         parts.append(r"\section*{Scholarly source dependencies}")
         for row in outstanding_dependencies:
             key = row["citation_key"]
-            text = row["claim_id"] + ": " + row["name"]
+            text = (row["claim_id"] or row.get("location", "Article")) + ": " + row["name"]
             parts.append(
                 esc(text) + r"~\cite{" + key + "}."
                 if key
@@ -12695,8 +12692,8 @@ async def _generate_impl(
                 item["source_ref"],
             ):
                 source_reference_map.setdefault(source_id, item["label"])
-        scholarly_audit, scholarly_bibliography = scholarly_references.resolve(
-            [claim.model_dump() for claim in draft.claims], package
+        scholarly_audit, scholarly_bibliography = scholarly_references.resolve_draft(
+            draft.model_dump(), package
         )
         record = {
             "schema_version": 1,
