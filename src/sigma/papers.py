@@ -8919,8 +8919,19 @@ async def _provider_structured(
     on_output_delta: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[BaseModel, str]:
     """One bounded structured provider call for a long-paper stage."""
+    proofread_call = schema_name == "sigma_tex_proofread_patches"
+    if proofread_call:
+        logging.getLogger("sigma.lifecycle").info(
+            "paper.proofread_admission_start project_id=%s", project_id or "unknown"
+        )
     binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     input_text = _provider_input_text(input_value, schema_name, max_input_bytes)
+    if proofread_call:
+        logging.getLogger("sigma.lifecycle").info(
+            "paper.proofread_admission_ready project_id=%s input_bytes=%d",
+            project_id or "unknown",
+            len(input_text.encode("utf-8")),
+        )
     stage_timeout_seconds = _long_paper_call_timeout(schema_name)
     payload: dict[str, Any] = {
         "model": config["model"],
@@ -9041,6 +9052,13 @@ async def _provider_structured(
                     "POST", "https://api.openai.com/v1/responses", headers=headers, json=payload
                 ) as response,
             ):
+                if proofread_call:
+                    stream_log.info(
+                        "paper.proofread_transport_headers project_id=%s status=%d elapsed_s=%.1f",
+                        project_id or "unknown",
+                        response.status_code,
+                        monotonic() - request_started,
+                    )
                 if schema_name == "sigma_long_paper_section":
                     logging.getLogger("sigma.lifecycle").info(
                         "paper.provider_headers project_id=%s section=%s status=%d elapsed_s=%.1f",
@@ -9066,7 +9084,7 @@ async def _provider_structured(
                         else None,
                         on_event_observed=(
                             observed_stream_event
-                            if schema_name == "sigma_long_paper_section"
+                            if schema_name == "sigma_long_paper_section" or proofread_call
                             else None
                         ),
                         incomplete_message=(
@@ -9132,6 +9150,16 @@ async def _provider_structured(
         if len(texts) != 1:
             raise ProjectError("Provider returned no single structured long-paper stage")
         parsed_response = response_model.model_validate_json(texts[0])
+        if proofread_call:
+            stream_log.info(
+                "paper.proofread_response_validated project_id=%s elapsed_s=%.1f "
+                "text_bytes=%d reasoning_events=%d text_events=%d",
+                project_id or "unknown",
+                monotonic() - request_started,
+                len(texts[0].encode("utf-8")),
+                stream_reasoning_events,
+                stream_text_events,
+            )
         if schema_name == "sigma_long_paper_section":
             usage_data = raw.get("usage")
             if not isinstance(usage_data, dict):
@@ -11383,8 +11411,8 @@ def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> b
     if hashlib.sha256(original.encode()).hexdigest() != saved_hash:
         return False
     revised = checkpoint.get("initial_tex")
-    if not isinstance(revised, str) or _tex_semantic_signature(revised) != _tex_semantic_signature(
-        original
+    if not isinstance(revised, str) or (
+        _tex_semantic_signature(revised) != _tex_semantic_signature(original)
     ):
         raise ProjectError("Saved proofreading changed protected content; the draft is preserved.")
     return True

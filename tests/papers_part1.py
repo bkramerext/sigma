@@ -965,8 +965,14 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
             "reasoning_effort": "high",
         }
         raw_tex = (
-            r"\documentclass{article}" "\n" r"\begin{document}" "\n"
-            r"$\\alpha=3$" "\n" r"\end{document}" "\n"
+            r"\documentclass{article}"
+            + "\n"
+            + r"\begin{document}"
+            + "\n"
+            + r"$\\alpha=3$"
+            + "\n"
+            + r"\end{document}"
+            + "\n"
         )
         author_calls = 0
         received_chunks: list[str] = []
@@ -1012,62 +1018,62 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 timeout=30,
             )
 
-        with (
-            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
-            patch.object(
-                papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
-            ),
-            patch.object(papers, "_provider", new=author),
-            patch.object(papers, "_provider_structured", new=provider),
-            patch.object(papers, "_tex", return_value=raw_tex),
-            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
-            patch.object(
-                papers.paper_writing_sources,
-                "select",
-                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
-            ),
-            patch(
-                "sigma.paper_scores.score_paper",
-                new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
-            ),
-            mock_pdf_inspection(),
-        ):
-            try:
-                asyncio.run(run(interrupt=True))
-            except asyncio.CancelledError:
-                pass
-            else:
-                raise AssertionError("The second-pass interruption must reach generation")
-            saved = papers._load_work(str(path))
-            assert saved is not None
-            checkpoint = saved["proofreading"]
-            assert checkpoint["pass_number"] == 2
-            assert checkpoint["attempts"] == ["pending"]
-            assert checkpoint["initial_tex"] != raw_tex
-            assert checkpoint["provider_calls_attempted"] == 1
-            assert papers._proofreading_matches_render(checkpoint, raw_tex)
-            assert not papers._proofreading_matches_render(checkpoint, raw_tex.replace("=3", "=4"))
-            assert received_chunks == [raw_tex]
-            resumed = asyncio.run(run())
-            result = papers.get_paper(str(path), resumed["paper_id"])
-            assert author_calls == 1
-            assert received_chunks == [raw_tex, checkpoint["initial_tex"]]
-            assert result["generation"]["proofreading"]["provider_calls_attempted"] == 2
-            assert result["generation"]["proofreading"]["prior_render_provider_calls"] == 0
-            assert r"$\alpha=3$" in result["tex_source"]
-            assert papers._load_work(str(path)) is None
+        async def exercise() -> None:
+            with (
+                patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
+                patch.object(
+                    papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+                ),
+                patch.object(papers, "_provider", new=author),
+                patch.object(papers, "_provider_structured", new=provider),
+                patch.object(papers, "_tex", return_value=raw_tex),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
+                ),
+                patch(
+                    "sigma.paper_scores.score_paper",
+                    new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
+                ),
+                mock_pdf_inspection(),
+            ):
+                try:
+                    await run(interrupt=True)
+                except asyncio.CancelledError:
+                    pass
+                else:
+                    raise AssertionError("The second-pass interruption must reach generation")
+                saved = papers._load_work(str(path))
+                assert saved is not None
+                checkpoint = saved["proofreading"]
+                assert checkpoint["pass_number"] == 2
+                assert checkpoint["attempts"] == ["pending"]
+                assert checkpoint["initial_tex"] != raw_tex
+                assert checkpoint["provider_calls_attempted"] == 1
+                assert papers._proofreading_matches_render(checkpoint, raw_tex)
+                assert not papers._proofreading_matches_render(checkpoint, raw_tex.replace("=3", "=4"))
+                assert received_chunks == [raw_tex]
+                resumed = await run()
+                result = papers.get_paper(str(path), resumed["paper_id"])
+                assert author_calls == 1
+                assert received_chunks == [raw_tex, checkpoint["initial_tex"]]
+                assert result["generation"]["proofreading"]["provider_calls_attempted"] == 2
+                assert result["generation"]["proofreading"]["prior_render_provider_calls"] == 0
+                assert r"$\alpha=3$" in result["tex_source"]
+                assert papers._load_work(str(path)) is None
 
-            # The next independent version must acquire/release the same project
-            # gate normally and must not inherit the previous version's cursor.
-            next_version = asyncio.run(run())
-            assert next_version["paper_id"] != resumed["paper_id"]
-            assert author_calls == 2
-            assert received_chunks == [raw_tex, checkpoint["initial_tex"]] * 2
-            assert papers._load_work(str(path)) is None
-            assert any(
-                "Compiling for diagnostics" in (event["detail"] or "")
-                for event in events
-            )
+                # The next independent version must acquire/release the same project
+                # gate normally and must not inherit the previous version's cursor.
+                next_version = await run()
+                assert next_version["paper_id"] != resumed["paper_id"]
+                assert author_calls == 2
+                assert received_chunks == [raw_tex, checkpoint["initial_tex"]] * 2
+                assert papers._load_work(str(path)) is None
+                assert any("Compiling for diagnostics" in (event["detail"] or "") for event in events)
+
+        asyncio.run(exercise())
 
 
 def test_proofreading_resume_does_not_replay_rejected_chunk() -> None:
@@ -1081,12 +1087,17 @@ def test_proofreading_resume_does_not_replay_rejected_chunk() -> None:
             "a" * 64, view.project.id, "b" * 64, "fixture", "high", kind="one_shot"
         )
         tex = (
-            r"\documentclass{article}" "\n" r"\begin{document}" "\n\n"
+            r"\documentclass{article}"
+            + "\n"
+            + r"\begin{document}"
+            + "\n\n"
             + "The result is 3. "
             + "A " * 5_500
             + "\n\n"
             + "B " * 5_500
-            + "\n\n" r"\end{document}" "\n"
+            + "\n\n"
+            + r"\end{document}"
+            + "\n"
         )
         assert len(papers._tex_chunks(tex)) == 2
         calls: list[int] = []
