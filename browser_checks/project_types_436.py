@@ -1275,9 +1275,7 @@ with sync_playwright() as playwright:
             "cancelled": "Stopped",
             "failed": "Failed",
         }[progress_case["status"]]
-        expect(card.locator(".saved-paper-meta")).to_contain_text(
-            expected_status, timeout=10000
-        )
+        expect(card.locator(".saved-paper-meta")).to_contain_text(expected_status, timeout=10000)
         expect(timeline.locator("[data-paper-step='Planning'] strong")).to_have_text("Planning")
         disclosure = card.locator(".saved-paper-title-toggle")
         if disclosure.get_attribute("aria-expanded") == "false":
