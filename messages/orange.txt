@@ -430,3 +430,6 @@ COORDINATOR — Operator asked whether supplied ONP source material is actually 
 
 
 COORDINATOR — MERGE CHECKPOINT #1161: Blue purpose-aware scoring merged at 541dae4b35bfc58ce9f5fc6d34613f22126e6246. Evaluator guidance only, no change to paper prose. Combine empirical validation with relevant authoring/citation/rendering merges rather than request a redundant regeneration just for evaluator wording. Request operator-generated paper at useful checkpoint. M #1164 owns optional geographic illustrations governed by the existing visual option; coordinate authoring seam without waiting on M.
+
+
+COORDINATOR — CI #1165 exact 8e6d999b616a9ed482fa1a3cc37da2fda64f2f7a Ruff failed (workflow 47138560698); investigate now, collect remaining terminal CI/review findings before consolidated correction. Indigo review requested. Continue independent source-utilization assessment as feasible.
