@@ -6914,9 +6914,7 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert papers._paper_render_revision({}) == 2
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
-    assert (
-        papers._paper_render_revision({"paper_render_revision": 2, "proofread_ready": {}}) == 2
-    )
+    assert papers._paper_render_revision({"paper_render_revision": 2, "proofread_ready": {}}) == 2
     assert papers._paper_render_revision({"paper_render_revision": 1}) == 1
 
     candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)

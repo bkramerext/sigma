@@ -7136,14 +7136,11 @@ def _current_publication_boundary_projection(
         blocking = importance.get("level") == "objective_blocking"
         # Recognize only complete, mechanical retrieval requests. Mixed
         # requests and all scientific propositions retain their exact wording.
-        if (
-            obligation_lifecycle.proposition(statement)[0] == "access"
-            or re.fullmatch(
-                r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
-                r"(?:interval|offset) \d+[.]?",
-                statement,
-                re.IGNORECASE,
-            )
+        if obligation_lifecycle.proposition(statement)[0] == "access" or re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+            r"(?:interval|offset) \d+[.]?",
+            statement,
+            re.IGNORECASE,
         ):
             access_groups.setdefault((disposition, scope, blocking), []).append(number)
             continue
@@ -7215,7 +7212,9 @@ def _current_publication_boundary_projection(
         for index, value in enumerate(values, start=1):
             if not isinstance(value, str) or not value.strip():
                 continue
-            finding_type = "negative finding" if key == "negative_findings" else "conflicting finding"
+            finding_type = (
+                "negative finding" if key == "negative_findings" else "conflicting finding"
+            )
             qualifier = f"{labels.get(ref, ref)}, {finding_type} entry {index}"
             qualifier += "; " + scope_label(scope)
             if retracted:
