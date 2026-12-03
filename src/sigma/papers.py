@@ -3375,8 +3375,7 @@ def _evidence_based_long_plan(
             (
                 claim
                 for claim in claims
-                if claim_kinds.get(claim.id) == "question"
-                and conclusion_sentence(claim.statement)
+                if claim_kinds.get(claim.id) == "question" and conclusion_sentence(claim.statement)
             ),
             None,
         )

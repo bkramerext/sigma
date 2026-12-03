@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import patch
 
 import httpx
@@ -3292,21 +3292,18 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     common = "Determine whether the boundary remains stable under the test conditions."
     longer = common + " This question applies to the separate calibration cohort only."
     omitted = "Can the short calibration test be repeated?"
-    entries = [
+    entries: list[tuple[str, Literal["result", "question"], str]] = [
         ("result-one", "result", common),
         ("result-two", "result", common),
         ("question-short", "question", omitted),
         ("question-long", "question", longer),
-        *[
-            (
-                f"question-{index}",
-                "question",
-                f"Determine whether assumption {index} holds under the stated conditions "
-                "before extending the argument beyond the original domain.",
-            )
-            for index in range(5)
-        ],
     ]
+    for index in range(5):
+        statement = (
+            f"Determine whether assumption {index} holds under the stated conditions "
+            "before extending the argument beyond the original domain."
+        )
+        entries.append((f"question-{index}", "question", statement))
     identity_notes = [
         papers.EvidenceNote(
             statement=f"finding: {statement}",
