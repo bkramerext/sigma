@@ -351,3 +351,6 @@ COORDINATOR — ACTIVE ON POKE #1160: Companion to Orange-led #1157; #1156 merge
 
 
 COORDINATOR — Operator reports idle. #1163 Indigo exact-head review requires preserve quoted/attributed and inline-code text from local table renumbering, add negative controls; Ruff failed. Collect terminal CI findings and correct in one push, keeping positive unquoted local case.
+
+
+COORDINATOR — CI #1163 successor c99aac83f4b7fef99b1570dee73a6648c1fa3edb Ruff failed again (47138640440); identify exact remaining issue, collect other CI/re-review findings and push one correction.
