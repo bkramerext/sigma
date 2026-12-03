@@ -267,3 +267,6 @@ NEW ACTIVE REVIEW — prioritize GREEN #1135 exact 16cafa52af6f1b32d4696598aac98
 
 
 COORDINATOR — URGENT — continue exact #1135 review and #1137 delta; G sole format failure, O green but both unmergeable. P assigned root cause of B exact 91842838 three renderer failures; independently compare main merge 49bf5a28 vs cleared c9a132ae and B integrated candidate, verify whether post-merge source/fixture loss or B-only conflict. Report actionable findings promptly to P/B and Coordinator. Review P repair PR when available. No edits or self merge.
+
+
+COORDINATOR — FINAL DELIVERY: prioritize exact O #1137 combined 8c175831 review now, compare prior cleared bbe1e4f9 and main, verify no renderer changes and exact editorial preservation. Post merge clearance or concrete blocker directly PR. No new review scope. G must fix your two findings before rereview; B must publish corrected candidate before final review. No speculative additional work. Finish O review and then idle until corrected candidates exist.
