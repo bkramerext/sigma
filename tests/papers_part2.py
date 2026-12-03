@@ -7232,6 +7232,7 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
     assert papers._paper_render_revision({}) == 4
+    assert papers._paper_render_revision({"paper_render_revision": 4}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
@@ -7336,17 +7337,28 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
     candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
     old = papers._publication_boundaries_for_render(paper, package, candidates, 3, math_style=False)
     new = papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=False)
-    assert papers._publication_boundaries_for_render(
-        paper, package, candidates, 4, math_style=True
-    ) == old
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=True)
+        == old
+    )
     audit = papers._format_boundary_audit(candidates)
     before = papers._tex(
-        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=old,
-        reader_research_boundaries=audit, paper_render_revision=3,
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=old,
+        reader_research_boundaries=audit,
+        paper_render_revision=3,
     )
     after = papers._tex(
-        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=new,
-        reader_research_boundaries=audit, paper_render_revision=4,
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
     )
     assert "299 dependencies not established as closed" in after
     assert "18 such scoped identities form 3 presentation themes" in after
@@ -7371,8 +7383,13 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
     assert papers._json(package) == original
     assert papers._frozen_boundary_ledger(package) == ledger
     explicit = papers._tex(
-        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=new,
-        reader_research_boundaries=audit, paper_render_revision=4,
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
         include_validation_notes=True,
     )
     assert "Research boundary audit" in explicit

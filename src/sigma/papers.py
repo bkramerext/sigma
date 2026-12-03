@@ -7571,7 +7571,7 @@ def _reader_synthesis_boundary_projection(
     source_data = {source["id"]: source["data"] for source in package["sources"]}
     authored = {
         obligation_lifecycle.proposition(text)
-        for text in draft.open_obligations
+        for text in [*draft.open_obligations, *draft.limitations]
         if not _publication_access_only(text)
     }
     narrative = {
@@ -7600,7 +7600,9 @@ def _reader_synthesis_boundary_projection(
         return "; ".join(f"{count} {status}" for status, count in sorted(counts.items()))
 
     def scope_key(values: Any) -> tuple[str, ...]:
-        return tuple(sorted({value.strip() for value in values if isinstance(value, str) and value.strip()}))
+        return tuple(
+            sorted({value.strip() for value in values if isinstance(value, str) and value.strip()})
+        )
 
     def scope_summary(scopes: set[tuple[str, ...]]) -> str:
         if not scopes or scopes == {()}:
@@ -7614,13 +7616,11 @@ def _reader_synthesis_boundary_projection(
         return summary + "; no applicability outside recorded conditions is established"
 
     def trace(refs: set[str]) -> str:
-        available = sorted({labels[ref] for ref in refs if ref in labels})
+        available = sorted(ref for ref in refs if ref in labels)
         if not available:
             return "; see exact wording and source identities in the frozen record"
-        return (
-            "; trace: " + available[0]
-            + (f" and {len(available) - 1} other labeled source(s)" if len(available) > 1 else "")
-        )
+        suffix = f" and {len(refs) - 1} other source record(s)" if len(refs) > 1 else ""
+        return "; trace in frozen record: " + labels[available[0]] + suffix
 
     for row in ledger["obligations"]:
         status = row.get("status", "unknown")
@@ -7674,7 +7674,7 @@ def _reader_synthesis_boundary_projection(
             + " dependencies not established as closed"
             + (f" ({count_text(current_counts)})" if current_counts else "")
             + f"; {accepted_closed} have accepted scoped closure records. "
-            "Only author-selected questions and explicitly objective-blocking themes "
+            "Only author-selected limitations/questions and explicitly objective-blocking themes "
             "are individually presented below. "
             f"{material_count} such scoped identities form {len(groups)} presentation themes. "
             f"{sum(archived_counts.values())} other dependencies are retained in the archive "
@@ -7741,7 +7741,10 @@ def _reader_synthesis_boundary_projection(
             group = findings.setdefault(
                 (value.strip(), applicability), {"counts": {}, "scopes": set(), "refs": set()}
             )
-            increment(group["counts"], "negative finding" if kind == "negative_findings" else "conflicting finding")
+            increment(
+                group["counts"],
+                "negative finding" if kind == "negative_findings" else "conflicting finding",
+            )
             group["scopes"].add(scope_key(scope))
             group["refs"].add(ref)
     for (statement, applicability), group in findings.items():
@@ -7764,7 +7767,9 @@ def _reader_synthesis_boundary_projection(
     for statement, refs in caveats.items():
         result.append(
             "Saved cited-source caveat (current applicability not established): "
-            + statement + trace(refs) + "."
+            + statement
+            + trace(refs)
+            + "."
         )
     if excluded or ledger.get("unmapped_dispositions"):
         result.append(
@@ -9312,6 +9317,7 @@ def _tex(
     layout = draft.publication_layout
     reader_synthesis = (
         paper_render_revision >= 4
+        and editorial_revision
         and not math_style
         and publication_boundaries is not None
     )
