@@ -1244,6 +1244,156 @@ def test_completed_large_section_preserves_content_and_resume() -> None:
         raise AssertionError("Actual proofreading size bound must remain enforced")
 
 
+def test_failed_large_section_checkpoint_does_not_poison_sibling() -> None:
+    package, plan = fast_package()
+    large = oversized_valid_section()
+    ordinary = papers.LongSectionDraft(paragraphs=["Durable sibling."])
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "section-save.sigma"
+        project = initialize_project(path, "Section save", "Preserve completed work.").project
+        state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+        attempted: list[int] = []
+
+        async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+            if schema_name == "sigma_long_paper_plan":
+                return plan, "fixture-model"
+            number = input_value["section_number"]
+            attempted.append(number)
+            await asyncio.sleep(0.01 if number == 1 else 0.04)
+            return (large if number == 1 else ordinary), "fixture-model"
+
+        def save(candidate: dict[str, Any]) -> None:
+            if "1" in candidate["section_drafts"]:
+                raise ProjectError("Long-paper checkpoint exceeds the 100 MB safety bound")
+            papers._save_work(str(path), candidate)
+
+        async def generate(checkpoint: dict[str, Any], saver, **kwargs):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                checkpoint,
+                saver,
+                project_path_value=str(path),
+                structured_fast_path=True,
+                **kwargs,
+            )
+
+        with patch.object(papers, "_provider_structured", new=provider):
+            try:
+                asyncio.run(generate(state, save))
+            except ProjectError as exc:
+                assert "section 1 checkpoint could not be saved safely" in str(exc)
+            else:
+                raise AssertionError("Failed checkpoint must not publish")
+        saved = papers._load_work(str(path))
+        assert saved is not None
+        assert saved["section_drafts"] == {"2": ordinary.model_dump()}
+        assert state["section_drafts"] == saved["section_drafts"]
+        assert set(saved["section_dispatches"]) == {"1", "2"}
+        assert attempted == [1, 2]
+        with patch.object(papers, "_provider_structured", new=provider):
+            try:
+                asyncio.run(generate(saved, lambda value: papers._save_work(str(path), value)))
+            except ProjectError as exc:
+                assert "Previously dispatched calls may have consumed" in str(exc)
+            else:
+                raise AssertionError("Ambiguous dispatch must not replay")
+        assert attempted == [1, 2]
+        with patch.object(papers, "_provider_structured", new=provider):
+            result, _, _ = asyncio.run(
+                generate(
+                    saved,
+                    lambda value: papers._save_work(str(path), value),
+                    authorized_recovery_section=1,
+                )
+            )
+        assert attempted == [1, 2, 1]
+        assert result.sections[0].paragraphs == large.paragraphs
+        assert result.sections[1].paragraphs == ordinary.paragraphs
+        durable = papers._load_work(str(path))
+        assert durable is not None
+        assert durable["section_drafts"]["1"] == large.model_dump()
+        assert durable["section_drafts"]["2"] == ordinary.model_dump()
+
+
+def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
+    package, plan = fast_package()
+    large = oversized_valid_section()
+    # Include multibyte text without changing the per-paragraph character bound.
+    large = large.model_copy(
+        update={"paragraphs": [*large.paragraphs[:-1], "A late qualification: café remains unproved."]}
+    )
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "proofread-capacity.sigma"
+        project = initialize_project(path, "Large paper", "Preserve completed work.").project
+        state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+        binding = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+        config = {"model": "fixture-model", "reasoning_effort": "high"}
+        calls: list[str] = []
+
+        async def provider(_input, _binding, _config, *, schema_name, **_kwargs):
+            calls.append(schema_name)
+            return (plan if schema_name == "sigma_long_paper_plan" else large), "fixture-model"
+
+        async def generate(checkpoint):
+            return await papers._generate_long_draft(
+                package,
+                binding,
+                config,
+                checkpoint,
+                lambda value: papers._save_work(str(path), value),
+                project_path_value=str(path),
+                structured_fast_path=True,
+            )
+
+        async def report(*_args, **_kwargs):
+            return None
+
+        async def proofread(checkpoint):
+            authored = papers.PaperDraft.model_validate(checkpoint["validated_draft"])
+            tex = papers._tex(authored, checkpoint["validated_warnings"], "a" * 64)
+            assert len(tex.encode("utf-8")) < papers.MAX_PROOFREAD_TEX_BYTES
+            try:
+                await papers._proofread_tex(
+                    tex,
+                    checkpoint,
+                    binding=binding,
+                    config=config,
+                    project_id=project.id,
+                    project_path_value=str(path),
+                    report=report,
+                )
+            except ProjectError as exc:
+                assert "bounded proofreading chunks" in str(exc)
+                assert "authored draft is saved" in str(exc)
+            else:
+                raise AssertionError("Actual chunk count must remain bounded")
+
+        with patch.object(papers, "_provider_structured", new=provider):
+            result, _, _ = asyncio.run(generate(state))
+        assert len(calls) == 3
+        result, warnings = papers._validate_with_local_recovery(result, package, state)
+        state["validated_draft"] = result.model_dump()
+        state["validated_warnings"] = warnings
+        papers._save_work(str(path), state)
+        before = copy.deepcopy(state["section_drafts"])
+
+        async def forbidden(*_args, **_kwargs):
+            raise AssertionError("Capacity failure must not dispatch a provider request")
+
+        for _ in range(2):
+            saved = papers._load_work(str(path))
+            assert saved is not None
+            assert saved["section_drafts"] == before
+            assert saved["validated_draft"] == result.model_dump()
+            with patch.object(papers, "_provider_structured", new=forbidden):
+                asyncio.run(proofread(saved))
+            assert saved.get("proofreading") is None
+        assert len(calls) == 3
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -4829,12 +4979,26 @@ def test_repair_coalesces_only_exact_duplicate_propositions() -> None:
             "statement": "A distinct conditional counterexample changes the conclusion.",
         }
     )
+    examples = [
+        papers.PaperExample(
+            title="Exact duplicate support",
+            text="This example relies on the identical proposition, not a distinct finding.",
+            claim_ids=["C2", "C1"],
+        ),
+        papers.PaperExample(
+            title="Unsupported reference",
+            text="This example retains its wording and untrusted original reference.",
+            claim_ids=["C999"],
+        ),
+    ]
     outline = original.model_copy(
         update={
             "claims": [first, duplicate, extra],
             "abstract_claim_ids": ["C2", "C3"],
             "sections": [
-                original.sections[0].model_copy(update={"claim_ids": ["C2", "C3"]}),
+                original.sections[0].model_copy(
+                    update={"claim_ids": ["C2", "C3"], "examples": examples}
+                ),
                 original.sections[1],
             ],
         }
@@ -4845,6 +5009,12 @@ def test_repair_coalesces_only_exact_duplicate_propositions() -> None:
     assert [claim.id for claim in repaired.claims] == ["C1", "C3"]
     assert repaired.abstract_claim_ids == ["C1", "C3"]
     assert repaired.sections[0].claim_ids == ["C1", "C3"]
+    assert repaired.sections[0].examples[0].claim_ids == ["C1"]
+    assert repaired.sections[0].examples[1].claim_ids == ["C999"]
+    assert [example.text for example in repaired.sections[0].examples] == [
+        example.text for example in examples
+    ]
+    assert outline.sections[0].examples[0].claim_ids == ["C2", "C1"]
     assert repaired.claims[0].evidence_refs == first.evidence_refs
     assert repaired.claims[1].statement == extra.statement
     assert any("Duplicate proposition C2" in x for x in repaired.validation_warnings)

@@ -484,3 +484,9 @@ COORDINATOR — #1180 merged ea1e4a3ca7e87fec8c941b844c8bfaa051480780. #1181 exa
 
 
 COORDINATOR — ACTIVE ON POKE: #1181 now mergeable=false after G #1180. Reconcile actual current main, preserve both exact alias repair and G optional-source passage functionality, publish integrated candidate and exact CI. Separate truncation correction now registered as #1183; own it, prioritize independent implementation after reconciliation, preserve complete validated response and actual hard limits. Do not await #1181 merge for independent work.
+
+
+COORDINATOR — #1184 received; C review assigned, CI running. #1181 integrated 9272e968 now 6/6 green but mergeable=false reported again. Inspect actual conflict versus stale mergeability, reconcile only genuine overlap, preserve #1184 independent branch; coordinate exact delta with I. Stand by on #1184 until concrete findings/CI failures; batch corrections. No redundant reruns.
+
+
+COORDINATOR — #1181 merged at acc24b875d82fd172cdc5f2f1b1bebf20bc6b8b3 after 6/6 exact CI and Indigo integration clearance. ACTIVE ON POKE #1184 exact 651e2e9c 6/6 green but Cyan CHANGES REQUIRED: address both concrete review findings (durable checkpoint failure/shared sibling state and actual sub-2MB proofread chunk exhaustion with durable resume/no paid replay). Preserve valid prose, examples and tables and existing hard caps; no automatic replay, no extra gates. Reconcile current main including #1181, batch corrections and native regressions in one successor, full CI and C review. No new scope until correction delivered.

@@ -140,6 +140,8 @@ def main_part1() -> None:
     test_legacy_unknown_section_dispatch_stops_before_paid_replay()
     test_oversized_section_stream_blocks_publication_without_retry()
     test_completed_large_section_preserves_content_and_resume()
+    test_failed_large_section_checkpoint_does_not_poison_sibling()
+    test_large_authored_manuscript_exhausts_real_proofreading_chunks()
     test_paper_transient_error_classification_excludes_permanent_rejections()
     test_section_terminal_incomplete_reason_is_safe_and_not_replayed()
     test_section_wire_table_contract_and_safe_validation_diagnostics()
