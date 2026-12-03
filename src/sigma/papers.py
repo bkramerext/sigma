@@ -2622,6 +2622,39 @@ _PAPER_PROVENANCE_FIELDS = frozenset(
 )
 
 
+_INDEXED_DOCUMENT_KINDS = frozenset(
+    {"uploaded_pdf", "uploaded_link", "external_source", "external_scholarly_source"}
+)
+
+
+def _indexed_document_fields(source: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Canonical saved read-excerpt locators, never pointer or catalog metadata.
+
+    Scope is retained on the frozen source and exact original passage rows.
+    Keyless legacy excerpts remain archived and eligible for the existing
+    scoped passage path, but cannot be promoted to fallback claims here.
+    """
+    data = source.get("data")
+    ref = source.get("id")
+    if (
+        source.get("kind") not in _INDEXED_DOCUMENT_KINDS
+        or not isinstance(ref, str)
+        or not isinstance(data, dict)
+        or not paper_source_citations._saved_extract(data)
+    ):
+        return []
+    scope = source.get("source_material_scope")
+    if source["kind"] in {"external_source", "external_scholarly_source"}:
+        if scope is not None or paper_source_citations.saved_optional_ref(data) != ref:
+            return []
+    elif not isinstance(scope, dict) or scope.get("disposition") not in {
+        "historical_only",
+        "prior_read_matches_selection",
+    }:
+        return []
+    return [("excerpt", data["excerpt"])]
+
+
 def _structured_evidence_index(
     package: dict[str, Any],
 ) -> tuple[list[EvidenceNote], list[dict[str, str]]]:
@@ -2737,25 +2770,11 @@ def _structured_evidence_index(
                 candidates.append((priority, source_number, sequence, note, omission))
                 sequence += 1
 
-        scope = source.get("source_material_scope")
-        if isinstance(scope, dict):
-            disposition = scope["disposition"]
-            # Each independently selected fragment carries its scope. An
-            # unread pointer/preview cannot become evidence of a research read.
-            visit(source["data"], path=disposition)
-            visit(scope["descriptor"], path=f"{disposition}/descriptor", meaningful=True)
-            row = source["data"]
-            if row.get("excerpt"):
-                visit(row["excerpt"], path=f"{disposition}/excerpt", meaningful=True)
-            if row.get("status"):
-                visit(row["status"], path=f"{disposition}/status", meaningful=True)
-            if row.get("reason"):
-                visit(row["reason"], path=f"{disposition}/reason", meaningful=True)
+        if kind in _INDEXED_DOCUMENT_KINDS or "source_material_scope" in source:
+            for path, text in _indexed_document_fields(source):
+                visit(text, path=path, meaningful=True)
         else:
             visit(source.get("data", {}))
-        if source.get("scholarly_reference") is not None:
-            visit(source["scholarly_reference"], path="scholarly_reference", meaningful=True)
-            visit(source["data"]["excerpt"], path="scholarly_excerpt", meaningful=True)
 
     if not candidates:
         return [], []

@@ -257,6 +257,129 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
     assert papers._json(package) == original
 
 
+def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
+    package, _ = fast_package()
+    texts = [
+        "On 14 May the public statement supported option A subject to consent.",
+        "On 15 May the comparative study reported a lower delay under option B.",
+        "On 16 May the advisory stated that option B requires further agreement.",
+    ]
+
+    def saved_row(text: str) -> dict[str, Any]:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        return {
+            "status": "retrieved",
+            "excerpt": text,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+        }
+
+    scoped = {
+        "id": "uploaded-pdf:decision",
+        "kind": "uploaded_pdf",
+        "data": saved_row(texts[0]),
+        "source_material_scope": {
+            "disposition": "historical_only",
+            "descriptor": {"title": "Decision statement"},
+        },
+    }
+    optional = []
+    for kind, text in zip(("external_scholarly_source", "external_source"), texts[1:], strict=True):
+        url = f"https://example.org/{kind}"
+        data = {
+            **saved_row(text),
+            "url": url,
+            "id": "external:" + hashlib.sha256(url.encode()).hexdigest(),
+        }
+        ref = papers.paper_source_citations.saved_optional_ref(data)
+        assert ref is not None
+        optional.append({"id": ref, "kind": kind, "data": data})
+    valid = [scoped, *optional]
+    denied = [
+        {
+            **scoped,
+            "id": "uploaded-pdf:unread",
+            "source_material_scope": {"disposition": "current_unread"},
+        },
+        {
+            **scoped,
+            "id": "uploaded-pdf:tampered",
+            "data": {**scoped["data"], "excerpt": "An invented unconditional claim."},
+        },
+        {**optional[0], "id": "wrong-version"},
+        {
+            **optional[1],
+            "id": "retracted",
+            "data": {**optional[1]["data"], "retracted": True},
+        },
+    ]
+    package["sources"].extend([*valid, *denied])
+    exact_refs = {source["id"] for source in valid}
+    denied_refs = {source["id"] for source in denied}
+    for source, text in zip(valid, texts, strict=True):
+        assert papers._indexed_document_fields(source) == [("excerpt", text)]
+    assert all(not papers._indexed_document_fields(source) for source in denied)
+
+    notes, omissions = papers._structured_evidence_index(package)
+    assert not omissions
+    for source, text in zip(valid, texts, strict=True):
+        assert any(
+            note.evidence_refs == [source["id"]] and note.statement == f"excerpt: {text}"
+            for note in notes
+        )
+    assert not any(set(note.evidence_refs) & denied_refs for note in notes)
+    project = package["sources"][0]["data"]
+    source_ids = {source["id"] for source in package["sources"]}
+    fallback = papers._evidence_based_long_plan(project, notes, source_ids, package["sources"])
+    assert exact_refs <= {ref for section in fallback.sections for ref in section.evidence_refs}
+    assert not any(set(section.evidence_refs) & denied_refs for section in fallback.sections)
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    state.update(
+        {
+            "planning_fallback_pending": True,
+            "evidence_strategy": "structured_v1",
+            "evidence_indexed": True,
+            "evidence_notes": [note.model_dump() for note in notes],
+            "provider_calls": 1,
+            "provider_calls_total": 1,
+            "progress": {"stage": "snapshot", "status": "running"},
+        }
+    )
+    delivered: set[str] = set()
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        assert schema_name == "sigma_long_paper_section"
+        for row in input_value["original_research_excerpts"]:
+            ref = row["source_ref"]
+            assert ref not in denied_refs
+            if ref in exact_refs:
+                source = next(source for source in valid if source["id"] == ref)
+                assert row["content_excerpt"] == source["data"]["excerpt"]
+                if ref == scoped["id"]:
+                    assert row["source_material_disposition"] == "historical_only"
+                else:
+                    assert row["source_origin"] == "optional_external_evidence"
+                delivered.add(ref)
+        return papers.LongSectionDraft(
+            paragraphs=["The saved evidence remains qualified by its original source scope."]
+        ), "fixture-model"
+
+    async def check() -> None:
+        with patch.object(papers, "_provider_structured", new=provider):
+            output, calls, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "chatgpt", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _value: None,
+                structured_fast_path=True,
+            )
+        assert calls == 1 + len(output.sections)
+
+    asyncio.run(check())
+    assert delivered == exact_refs
+
+
 def test_readable_paper_download_names_keep_stable_versions_and_server_headers() -> None:
     """Saved names stay readable and attached to each paper version after edits/deletion."""
     from concurrent.futures import ThreadPoolExecutor
