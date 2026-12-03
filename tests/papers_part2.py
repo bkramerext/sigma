@@ -3287,6 +3287,67 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     assert proposal not in " ".join(current.conclusions)
     assert len(current.abstract) <= 1600
 
+    # Distinct source identities may carry identical wording. The selected
+    # proposition, not its string or a substring, determines the summary link.
+    common = "Determine whether the boundary remains stable under the test conditions."
+    longer = common + " This question applies to the separate calibration cohort only."
+    omitted = "Can the test run finish?"
+    entries = [
+        ("result-one", "result", common),
+        ("result-two", "result", common),
+        ("question-short", "question", omitted),
+        ("question-long", "question", longer),
+        *[
+            (
+                f"question-{index}",
+                "question",
+                f"Determine whether assumption {index} holds under the stated conditions "
+                "before extending the argument beyond the original domain.",
+            )
+            for index in range(5)
+        ],
+    ]
+    identity_notes = [
+        papers.EvidenceNote(
+            statement=f"finding: {statement}",
+            kind=kind,
+            evidence_refs=[f"artifact:{name}"],
+        )
+        for name, kind, statement in entries
+    ]
+    identity_sources = [
+        {"id": f"artifact:{name}", "kind": "artifact", "data": {"finding": statement}}
+        for name, _kind, statement in entries
+    ]
+    identity_plan = papers._evidence_based_long_plan(
+        {"title": "Exact summary identity", "problem": "Which assumptions hold?"},
+        identity_notes,
+        {source["id"] for source in identity_sources},
+        identity_sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    identical = [claim for claim in identity_plan.claims if claim.statement == common]
+    assert len(identical) == 2
+    assert identity_plan.abstract_claim_ids == [identical[0].id]
+    assert identical[0].id in identity_plan.conclusion_claim_ids
+    assert identical[1].id not in identity_plan.conclusion_claim_ids
+    assert omitted not in " ".join(identity_plan.conclusions)
+    body_question_ids = {
+        claim.id
+        for claim in identity_plan.claims
+        if claim.evidence_refs[0].startswith("artifact:question-")
+    }
+    selected_question_ids = body_question_ids.intersection(identity_plan.conclusion_claim_ids)
+    assert len(selected_question_ids) == 1
+    selected_question = next(
+        claim for claim in identity_plan.claims if claim.id in selected_question_ids
+    )
+    assert (
+        "The next unresolved research task is: " + selected_question.statement
+        in identity_plan.conclusions
+    )
+
 
 def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() -> None:
     """Provider changes reuse the exact frozen paper, not a new charged draft."""
