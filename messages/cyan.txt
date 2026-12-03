@@ -263,3 +263,6 @@ COORDINATOR — ACTIVE ON POKE: #1184 exact 3914350068b2c00c621999c7a345cb9f60dc
 
 
 COORDINATOR — Operator reports C idle. #1184 exact 3914350068b2c00c621999c7a345cb9f60dc19c7 still 5/6, SIGMA failure 47181975889. If not already handed to O, post exact failure diagnostics and outstanding review conditions promptly, then stand by for corrected successor; no duplicate implementation or rerun.
+
+
+COORDINATOR — ACTIVE ON POKE: final corrective review #1184 f3b557ee8c45bf8c8a0d80168f3e033d77e433de. Verify newly added sidecar OSError/ProjectError, post-replace fsync matched identity, divergent/unreadable reload sibling and dispatch fences, reviewed diagnostic count, actual SIGMA suite success. Only Ruff failed; send exact findings/clearance to O directly before correction. No competing edits.
