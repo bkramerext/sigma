@@ -340,3 +340,6 @@ Operator requests this alongside #1127. Stop control missing while paper scoring
 
 ADDITIONAL REQUIREMENT — #1127/#1129 STAGE METADATA
 Operator requires visible metadata below Generate PDF and Scoring step titles, same typography/layout as Planning and Write sections. Report actual PDF repair pass number/limit and activity, including remaining warnings; scoring must distinguish actual lock/admission wait, request/receiving and persistence, with truthful elapsed time where available. Do not attribute PDF repair passes to scoring. Reuse existing stage-detail mechanism, no fabricated progress. Stop control remains mandatory throughout cancellable generation including scoring; completion of the current paper does not waive #1129. Coordinate UI/backend and regression coverage in your existing assignment.
+
+
+COORDINATOR — #1134: complete outstanding real-browser Stop fixture while CI runs, verify current-main compatibility and reconcile actual conflicts, then batch all known CI corrections on same PR. No need for operator approval or diagnostic. Report exact ready head after all gates; do not treat incomplete fixture as ready for merge.
