@@ -266,3 +266,6 @@ COORDINATOR — Operator reports C idle. #1184 exact 3914350068b2c00c621999c7a34
 
 
 COORDINATOR — ACTIVE ON POKE: final corrective review #1184 f3b557ee8c45bf8c8a0d80168f3e033d77e433de. Verify newly added sidecar OSError/ProjectError, post-replace fsync matched identity, divergent/unreadable reload sibling and dispatch fences, reviewed diagnostic count, actual SIGMA suite success. Only Ruff failed; send exact findings/clearance to O directly before correction. No competing edits.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 exact b242fec8e09f3d94948fa973a1d48e2b38aa539c is final lint-only successor after your f3b557ee source clearance. Verify exact helper extraction preserves all three failure scenarios/assertions/diagnostic counts and no production change; report bounded delta clearance directly on PR. Full CI active; no duplicate implementation.
