@@ -4866,23 +4866,27 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
     finally:
         staged.unlink(missing_ok=True)
     if isinstance(state.get("progress"), dict):
-        _write_progress_status(
-            path,
-            {
-                **state["progress"],
-                **(
-                    {"paper_id": state["published_paper_id"]}
-                    if isinstance(state.get("published_paper_id"), str)
-                    else {}
-                ),
-                "model": state.get("model"),
-                "reasoning_effort": state.get("reasoning_effort"),
-                # Checkpoint authoring already has the work in memory. Store
-                # its resume plan in the tiny receipt, never load a 100 MB
-                # manuscript on a status or heartbeat request.
-                "resume_stage": _unfinished_resume_stage(state),
-            },
-        )
+        try:
+            _write_progress_status(
+                path,
+                {
+                    **state["progress"],
+                    **(
+                        {"paper_id": state["published_paper_id"]}
+                        if isinstance(state.get("published_paper_id"), str)
+                        else {}
+                    ),
+                    "model": state.get("model"),
+                    "reasoning_effort": state.get("reasoning_effort"),
+                    # The checkpoint is already durable; the small receipt is
+                    # advisory and must not turn a committed write into failure.
+                    "resume_stage": _unfinished_resume_stage(state),
+                },
+            )
+        except (OSError, ProjectError) as exc:
+            logging.getLogger("sigma.lifecycle").warning(
+                "paper.checkpoint_progress_write_failed error_type=%s", type(exc).__name__
+            )
 
 
 @project_collaboration.fenced_checkpoint
@@ -9986,6 +9990,36 @@ async def _generate_long_draft(
     conflict_notes: list[dict[str, Any]] = list(state.get("conflict_notes", []))
     conflict_note_count = int(state.get("conflict_note_count", 0))
     calls = int(state.get("provider_calls", 0))
+    checkpoint_uncertain = False
+    persist = save_state
+    report_progress = progress
+
+    def require_known_checkpoint() -> None:
+        if checkpoint_uncertain:
+            raise ProjectError(
+                "Paper section checkpoint could not be reconciled; inspect saved work "
+                "before resuming. No further provider calls are permitted in this attempt."
+            )
+
+    def guarded_save(candidate: dict[str, Any]) -> None:
+        require_known_checkpoint()
+        persist(candidate)
+
+    async def guarded_progress(
+        stage: PaperProgressStage,
+        current: int | None,
+        total: int | None,
+        state: Literal["active", "milestone", "complete"] = "active",
+        *,
+        detail: str | None = None,
+    ) -> None:
+        require_known_checkpoint()
+        if report_progress is not None:
+            await report_progress(stage, current, total, state, detail=detail)
+
+    save_state = guarded_save
+    if progress is not None:
+        progress = guarded_progress
     previous_progress = state.get("progress") or {}
     previous_planning_failed = bool(
         not state.get("plan")
@@ -10006,6 +10040,7 @@ async def _generate_long_draft(
         max_input_bytes: int = MAX_PROVIDER_INPUT_BYTES,
     ) -> None:
         nonlocal calls
+        require_known_checkpoint()
         _provider_input_text(input_value, schema_name, max_input_bytes)
         if calls + reserve >= MAX_LONG_PAPER_CALLS:
             raise ProjectError("Long-paper generation reached the bounded provider-call budget")
@@ -10900,6 +10935,8 @@ or document markup."""
         )
 
     async def write_section(section_number: int, section: LongSectionPlan) -> PaperSection:
+        nonlocal checkpoint_uncertain
+        require_known_checkpoint()
         section_key = str(section_number)
         if section_key in saved_sections:
             section_draft = LongSectionDraft.model_validate(saved_sections[section_key])
@@ -11017,23 +11054,10 @@ or document markup."""
                 legacy=not fast_path,
             )
             section_draft = sanitize_section_tables(section, LongSectionDraft.model_validate(body))
-            if len(_json(section_draft.model_dump())) > 250_000:
-                _record_paper_generation_issue(
-                    state,
-                    f"Section {section_number} exceeded the 250 KB content limit; "
-                    "oversized optional content was discarded.",
-                )
-                section_draft = section_draft.model_copy(
-                    update={
-                        "paragraphs": section_draft.paragraphs[:12],
-                        "tables": [],
-                        "examples": [],
-                    }
-                )
-            if len(_json(section_draft.model_dump())) > 250_000:
-                raise ProjectError(
-                    "Provider returned malformed long-paper stage content: section size"
-                )
+            # A completed, schema-valid response is paid authored content.
+            # Preserve its full prose and evidence-bearing examples. Provider
+            # transport, checkpoint storage, and render bounds remain in force;
+            # a smaller arbitrary per-section slice can silently erase results.
         except (ProjectError, ValidationError) as exc:
             if isinstance(exc, JSONWhitespaceStall):
                 _record_paper_generation_issue(
@@ -11067,11 +11091,51 @@ or document markup."""
                 f"{diagnosis}. Already authored sections are preserved. The failed request may "
                 "have consumed allowance; review before authorizing another paid attempt."
             ) from exc
-        # No await between registering a completed result and saving the
-        # checkpoint: concurrent tasks cannot interleave and lose a section.
-        saved_sections[section_key] = section_draft.model_dump()
+        # Stage the candidate independently. A pre-replace capacity or I/O
+        # failure must not poison the shared dictionary used by paid siblings.
+        # No await between persistence and adopting the durable section.
+        payload = section_draft.model_dump()
+        candidate = {
+            **state,
+            "section_drafts": {**saved_sections, section_key: payload},
+            "provider_calls": calls,
+        }
+        try:
+            save_state(candidate)
+        except (OSError, ProjectError) as exc:
+            # A directory fsync error can occur after replace. Reconcile actual
+            # on-disk section identity before any sibling is allowed to save.
+            if project_path_value is not None:
+                try:
+                    durable = _load_work(project_path_value)
+                    identity_fields = (
+                        "project_id",
+                        "snapshot_sha256",
+                        "section_dispatches",
+                        "provider_calls",
+                        "provider_calls_total",
+                    )
+                    if durable is None or any(
+                        durable.get(key) != candidate.get(key) for key in identity_fields
+                    ):
+                        checkpoint_uncertain = True
+                    elif durable["section_drafts"] == candidate["section_drafts"]:
+                        saved_sections[section_key] = payload
+                    elif durable["section_drafts"] != saved_sections:
+                        checkpoint_uncertain = True
+                except (OSError, ProjectError, ValidationError):
+                    checkpoint_uncertain = True
+            else:
+                checkpoint_uncertain = True
+            raise ProjectError(
+                f"Paper section {section_number} checkpoint could not be saved safely. "
+                "Previously saved work and dispatch records remain available; "
+                "inspect the checkpoint before authorizing any paid recovery."
+            ) from exc
+        saved_sections[section_key] = payload
         state["provider_calls"] = calls
-        save_state(state)
+        if "frozen_package_ref" in candidate:
+            state["frozen_package_ref"] = candidate["frozen_package_ref"]
         logging.getLogger("sigma.lifecycle").info(
             "paper.section_saved project_id=%s section=%d kind=%s "
             "saved_count=%d total=%d payload_bytes=%d",
