@@ -3955,7 +3955,14 @@ def test_fallback_prioritizes_commission_over_operational_findings() -> None:
     legacy = papers._evidence_based_long_plan(
         project, notes, {source["id"] for source in sources}, sources, editorial_layout=True
     )
-    assert "Archived artifact" in legacy.abstract
+    # Green's shared provenance collector rejects operational fields even
+    # for older guide layouts. A saved legacy index must not re-admit them.
+    assert "Archived artifact" not in legacy.abstract
+    assert not any(
+        ref.startswith("artifact:retrieval-")
+        for claim in legacy.claims
+        for ref in claim.evidence_refs
+    )
     plan = papers._evidence_based_long_plan(
         project,
         notes,
