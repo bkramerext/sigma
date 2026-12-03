@@ -400,3 +400,12 @@ COORDINATOR — FINAL #1150 exact 27bc9293: 6/6 CI green, Indigo exact clearance
 
 
 COORDINATOR — ACTIVE ON POKE #1159: Companion to Orange-led #1157. Own citation and bibliography usability, building on #1131/#1135. Paper4 named actual sources but zero TeX cite commands and no conventional bibliography; inspect source mapping, available metadata and relevant citation render paths. Produce accurate reader-facing attribution and document/passage locators appropriate to genre, not forced uniform academic citation format. Full ledger retained separately; no invented access or metadata, no new evidence rules that reject otherwise useful work. Preserve mathematical theorem dependencies and prior guide improvements. Coordinate exact shared papers.py hunks with Orange/Purple before edit; own citation/source-map helpers and tests, no content/outline or caption ownership. Report PR CI and gaps; no paid calls or private manuscript publication.
+
+
+COORDINATOR — CI #1162 exact 5cf6c623 Ruff workflow 47137078990 failed; diagnose and collect remaining CI/review findings for one consolidated correction. Also operator asked whether uploaded ONP sources actually influence papers: distinguish delivery to research from delivery of original relevant passages to authoring, from manuscript use and citation. Inspect actual available frozen evidence/author packet and code, report what established vs unverified; coordinate Orange. Do not invent provenance or add an acceptance gate; keep #1159 implementation focused and report any separate defect.
+
+
+COORDINATOR — Operator reports idle. #1162 Indigo exact-head review requires genuine PDF media identity before page markers, safe public locator without query/fragment credentials, consistent optional-source digest validation (legacy sha fallback KeyError); Ruff failed. Collect terminal CI findings and correct in one push. Coordinate author-source utilization findings separately.
+
+
+COORDINATOR — CI #1162 successor fab39ade9165d363c8f2c235cb21298de9dc4755 Ruff failed again (47138601706); identify exact remaining format/lint issue, collect other CI/re-review findings and push one correction.

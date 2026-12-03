@@ -209,3 +209,6 @@ COORDINATOR — URGENT #1154 exact df40557b 5/6 CI passed, browser group 2 job 1
 
 
 COORDINATOR — CI #1154 31d7106c now terminal 5/6: Browser group 1 job 144332502604 failed; investigate actual artifact and fix.
+
+
+COORDINATOR — Available for independent adversarial review when Indigo's queue grows. No redundant review now; Indigo has completed initial O and corrective G/P reviews. Prepare to take next separately assigned review. New PR titles must use worker color prefix.

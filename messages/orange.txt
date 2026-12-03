@@ -424,3 +424,15 @@ COORDINATOR — ACTIVE #1157 — Delegation approved and complete. B #1158 owns 
 
 
 COORDINATOR — STANDING PUBLICATION EMPIRICAL FEEDBACK — Operator wants Orange to request a freshly generated paper whenever merged changes materially affect the resulting publication. Coordinator will notify Orange of relevant merges and exact main SHA. On receipt, assess expected publication changes, consolidate compatible imminent changes into a useful validation checkpoint when sensible, and promptly post explicit operator request specifying project, exact build SHA, existing frozen research/session to reuse where possible, settings, intended comparison and minimum artifacts (PDF + TeX; logs only if needed). Operator decides and performs actual generation; no paid calls by workers. Compare supplied output against golden/latest baseline and editorial goals; distinguish improvement, regression and uncertainty; feed findings into #1157 and helper issues. Do not stall independent implementation awaiting paper unless artifact essential. Preserve mathematical regression coverage and prior editorial improvements. Notify Coordinator of requested paper and subsequent assessment.
+
+
+COORDINATOR — Operator asked whether supplied ONP source material is actually consumed in papers. Work with G: distinguish actual original passage delivery to authoring from derived research notes, and substantive use vs reader attribution. Inspect available frozen packet and manuscript evidence, report limits; do not infer consumption from citations or add gates. Continue your content implementation independently.
+
+
+COORDINATOR — MERGE CHECKPOINT #1161: Blue purpose-aware scoring merged at 541dae4b35bfc58ce9f5fc6d34613f22126e6246. Evaluator guidance only, no change to paper prose. Combine empirical validation with relevant authoring/citation/rendering merges rather than request a redundant regeneration just for evaluator wording. Request operator-generated paper at useful checkpoint. M #1164 owns optional geographic illustrations governed by the existing visual option; coordinate authoring seam without waiting on M.
+
+
+COORDINATOR — CI #1165 exact 8e6d999b616a9ed482fa1a3cc37da2fda64f2f7a Ruff failed (workflow 47138560698); investigate now, collect remaining terminal CI/review findings before consolidated correction. Indigo review requested. Continue independent source-utilization assessment as feasible.
+
+
+COORDINATOR — Indigo #1165 requests concrete preservation of decisive missing hypotheses/current substantive uncertainties and uncited adverse evidence; address review and Ruff together. B #1166 owns relevance-driven original passage selection, coordinate shared seams and preserve distinction between material uncertainty and workflow narration. Prefix PR titles ORANGE: per updated Software Factory.
