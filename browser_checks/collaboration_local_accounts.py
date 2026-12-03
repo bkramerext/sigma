@@ -471,6 +471,18 @@ def exercise(ui: str, workspaces: Path) -> None:
                 owner_context.request.get(ui + "/api/projects/strategies", params={"path": path})
             )["strategies"][0]["id"]
 
+        # Seed a link before execution admission. A selected source may
+        # subsequently fail acquisition; editing its selection must not
+        # require a live fetch or the execution lease.
+        toggle_url = "https://example.org/selection-fixture-743"
+        seeded_source = owner_context.request.post(
+            ui + "/api/projects/evidence/link",
+            headers={"Origin": ui},
+            data={"path": path, "url": toggle_url},
+        )
+        assert seeded_source.status == 200, seeded_source.text()
+        toggle_id = get_json(seeded_source)["id"]
+
         def submit_mock(context):
             return context.request.post(
                 ui + "/api/projects/research-sessions/mock",
@@ -554,6 +566,86 @@ def exercise(ui: str, workspaces: Path) -> None:
                 },
                 timeout=20000,
             )
+
+        # A running/queued session must not lock the human out of the
+        # project-level selection. Exercise the actual buttons and file
+        # chooser with real HTTP, ACL and persistence.
+        for page in (owner, member):
+            project_toggle = page.get_by_role("button", name="Project", exact=True).first
+            if project_toggle.get_attribute("aria-expanded") == "false":
+                project_toggle.click()
+            source_toggle = page.get_by_role("button", name="Source Material", exact=True)
+            if source_toggle.get_attribute("aria-expanded") == "false":
+                source_toggle.click()
+        source_row = member.locator(".sigma-evidence-row").filter(
+            has=member.locator(f'a[href="{toggle_url}"]')
+        )
+        with member.expect_response(
+            lambda response: (
+                response.url.endswith(f"/evidence/{toggle_id}/enabled")
+                and response.request.method == "PATCH"
+            )
+        ) as toggled:
+            source_row.get_by_role("button", name=f"Disable {toggle_url}").click()
+        assert toggled.value.ok, toggled.value.text()
+        expect(source_row.get_by_role("button", name=f"Enable {toggle_url}")).to_be_visible()
+        member.reload()
+        expect(member.get_by_role("button", name=f"Enable {toggle_url}")).to_be_visible()
+        source_rows = get_json(
+            owner_context.request.get(ui + "/api/projects/evidence", params={"path": path})
+        )["files"]
+        assert next(row for row in source_rows if row["id"] == toggle_id)["enabled"] is False
+        member.get_by_role("button", name=f"Enable {toggle_url}").click()
+        expect(member.get_by_role("button", name=f"Disable {toggle_url}")).to_be_visible()
+        # Leave this synthetic link disabled; no retrieval is requested.
+        member.get_by_role("button", name=f"Disable {toggle_url}").click()
+        expect(member.get_by_role("button", name=f"Enable {toggle_url}")).to_be_visible()
+
+        pdf_fixture = ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf"
+        with member.expect_file_chooser() as chooser:
+            member.get_by_role("button", name="Attach a file").click()
+        with member.expect_response(
+            lambda response: (
+                "/api/projects/evidence?" in response.url and response.request.method == "POST"
+            )
+        ) as attachment:
+            chooser.value.set_files(pdf_fixture)
+        assert attachment.value.ok, attachment.value.text()
+        # Chromium can evict a browser response body after the collaboration
+        # refresh. Assert the actual upload status, UI and persisted record.
+        uploaded_name = pdf_fixture.name
+        expect(member.get_by_role("button", name=f"Disable {uploaded_name}")).to_be_visible()
+        uploaded_rows = get_json(
+            owner_context.request.get(ui + "/api/projects/evidence", params={"path": path})
+        )["files"]
+        uploaded_source = next(row for row in uploaded_rows if row.get("filename") == uploaded_name)
+        assert uploaded_source["enabled"] is True
+        member.get_by_role("button", name=f"Disable {uploaded_name}").click()
+        expect(member.get_by_role("button", name=f"Enable {uploaded_name}")).to_be_visible()
+        member.reload()
+        expect(member.get_by_role("button", name=f"Enable {uploaded_name}")).to_be_visible()
+        member.get_by_role("button", name=f"Enable {uploaded_name}").click()
+        expect(member.get_by_role("button", name=f"Disable {uploaded_name}")).to_be_visible()
+        with member.expect_file_chooser() as invalid_chooser:
+            member.get_by_role("button", name="Attach a file").click()
+        with member.expect_response(
+            lambda response: (
+                "/api/projects/evidence?" in response.url and response.request.method == "POST"
+            )
+        ) as invalid:
+            invalid_chooser.value.set_files(
+                {"name": "invalid.pdf", "mimeType": "application/pdf", "buffer": b"not a PDF"}
+            )
+        assert invalid.value.status == 400, invalid.value.text()
+        expect(member.locator(".sigma-supplied-evidence").get_by_role("alert")).to_contain_text(
+            "Expected a valid PDF"
+        )
+        persisted = get_json(
+            owner_context.request.get(ui + "/api/projects/evidence", params={"path": path})
+        )["files"]
+        assert {row["id"] for row in persisted} == {toggle_id, uploaded_source["id"]}
+        assert next(row for row in persisted if row["id"] == uploaded_source["id"])["enabled"]
+        print("PASS active-run Source Material toggle, PDF chooser, reload and invalid upload")
 
         # Ask twice from different authenticated accounts while the two Session
         # runs remain active/queued. Hold fake provider calls (not the API or
@@ -1335,9 +1427,10 @@ def exercise(ui: str, workspaces: Path) -> None:
             entry.get("url") == "https://example.org/stale-source-743" for entry in sources
         )
 
-        # Identical PDFs uploaded by separate collaborators are de-duplicated
-        # by their content hash rather than losing or duplicating the manifest.
+        # Use distinct valid PDF bytes so the existing duplicate-upload
+        # test is independent of the earlier active-session attachment.
         pdf = (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+        pdf += b"\n% Independent collaboration duplicate-upload fixture\n"
         uploaded = []
         for account in (owner_context, member_context):
             result = account.request.post(

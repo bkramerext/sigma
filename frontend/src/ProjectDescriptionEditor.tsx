@@ -93,16 +93,18 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
   const linkInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
   const cancelled = useRef(false);
+  const reloadSequence = useRef(0);
   const currentPath = useRef(path);
   currentPath.current = path;
 
   async function reload() {
+    const sequence = ++reloadSequence.current;
     const response = await fetch('/api/projects/evidence?' + new URLSearchParams({ path }), {
       headers: { 'X-Sigma-Error-Handled': 'true' },
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not load Source Material.');
-    if (currentPath.current === path) {
+    if (currentPath.current === path && sequence === reloadSequence.current) {
       const latest = result.files as EvidenceRow[];
       if (editingId) {
         const current = latest.find(row => row.id === editingId);
@@ -207,6 +209,11 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not attach file.');
+      if (currentPath.current !== path) return;
+      ++reloadSequence.current;
+      setRows(current => current.some(row => row.id === result.id)
+        ? current.map(row => row.id === result.id ? { ...row, ...result } : row)
+        : [...current, { ...result, can_remove: true }]);
       if (adding || editingId) cancelLink();
       await reload();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -223,6 +230,9 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Could not change Source Material state.');
+      if (currentPath.current !== path) return;
+      ++reloadSequence.current;
+      setRows(current => current.map(row => row.id === entry.id ? { ...row, ...result } : row));
       await reload();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
@@ -268,14 +278,19 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
     </>;
   }
 
+  const enabledLimitReached = rows.filter(row => row.enabled !== false).length >= 20;
+  const retainedLimitReached = rows.length >= 100;
+  const enabledLimitText = 'The limit of 20 enabled Source Material entries has been reached. Disable a source to free a slot.';
+  const addLimitText = enabledLimitReached ? enabledLimitText : retainedLimitReached
+    ? 'The limit of 100 retained Source Material entries has been reached.' : '';
   return <section className="sigma-description-field sigma-supplied-evidence">
     <div className="sigma-evidence-heading"><h4><button id="sigma-supplied-evidence-heading" type="button" className="workspace-section-disclosure sigma-subsection-toggle"
       data-tooltip={(expanded ? 'Collapse' : 'Expand') + ' Source Material'}
       aria-expanded={expanded} aria-controls="sigma-supplied-evidence-content" onClick={onToggle}>
       <EvidenceChevron expanded={expanded}/>Source Material
     </button></h4>{!guest && <div className="sigma-evidence-actions">
-      <button type="button" className="text-view-link sigma-heading-icon-action" aria-label="Add link" data-tooltip="Add link"
-        disabled={busy || rows.length >= 20}
+      <button type="button" className="text-view-link sigma-heading-icon-action" aria-label="Add link" data-tooltip={addLimitText || "Add link"}
+        disabled={busy || !!addLimitText}
         onClick={() => {
           if (!expanded) onToggle();
           cancelled.current = false;
@@ -284,8 +299,8 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
           if (!adding) { setUrl(''); setAdding(true); }
           else linkInput.current?.focus();
         }}><EvidencePlusIcon/></button>
-      <button type="button" className="text-view-link sigma-heading-icon-action" aria-label="Attach a file" data-tooltip="Attach a file"
-        disabled={busy || rows.length >= 20} onClick={() => { if (!expanded) onToggle(); uploadInput.current?.click(); }}><EvidenceClipIcon/></button>
+      <button type="button" className="text-view-link sigma-heading-icon-action" aria-label="Attach a file" data-tooltip={addLimitText || "Attach a file"}
+        disabled={busy || !!addLimitText} onClick={() => { if (!expanded) onToggle(); uploadInput.current?.click(); }}><EvidenceClipIcon/></button>
     </div>}</div>
     <input ref={uploadInput} type="file" accept=".pdf,application/pdf" hidden
       onChange={event => { const file = event.target.files?.[0]; if (file) void attach(file); }}/>
@@ -302,8 +317,8 @@ function SuppliedEvidence({ path, expanded, onToggle, guest, collaborationRevisi
         {!guest && editingId !== entry.id && <div className="sigma-evidence-row-actions">
           <button type="button" aria-pressed={entry.enabled !== false}
             aria-label={(entry.enabled === false ? 'Enable ' : 'Disable ') + (entry.filename || entry.url || 'Source Material')}
-            data-tooltip={(entry.enabled === false ? 'Enable' : 'Disable') + ' Source Material'}
-            disabled={busy} onClick={() => void toggleEnabled(entry)}>
+            data-tooltip={entry.enabled === false && enabledLimitReached ? enabledLimitText : (entry.enabled === false ? 'Enable' : 'Disable') + ' Source Material'}
+            disabled={busy || (entry.enabled === false && enabledLimitReached)} onClick={() => void toggleEnabled(entry)}>
             <EvidenceActionIcon kind={entry.enabled === false ? 'disabled' : 'enabled'}/>
           </button>
           {entry.kind === 'link' && <button type="button" aria-label="Edit Source Material link" data-tooltip="Edit link"

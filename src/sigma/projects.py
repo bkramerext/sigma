@@ -424,7 +424,7 @@ def _decode(raw: Any) -> Project:
     if "source_material_links" in raw:
         fields.add("source_material_links")
         links = raw["source_material_links"]
-        if not isinstance(links, list) or len(links) > 20:
+        if not isinstance(links, list) or len(links) > 100:
             raise ProjectError("Invalid Source Material links")
         ids = set()
         for link in links:

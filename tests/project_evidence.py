@@ -32,6 +32,20 @@ def test_project_evidence_lifecycle() -> None:
         assert project_evidence.get_pdf(str(path), entry["id"])[1] == pdf
         context = project_evidence.evidence_context(str(path))
         assert context[0]["filename"] == "draft.pdf"
+        # The user-facing name is metadata, not a storage path. Retain long
+        # publication filenames without imposing the former 120-char cap.
+        long_name = "Long published document title " * 8 + "appendix.pdf"
+        long_pdf = b"%PDF-1.7 long filename fixture"
+        with patch.object(
+            project_evidence, "_extract", return_value=(1, "[PDF page 1] Claim B", False)
+        ):
+            long_entry = project_evidence.add_evidence(str(path), long_name, long_pdf)
+        assert long_entry["filename"] == long_name
+        assert project_evidence.get_pdf(str(path), long_entry["id"])[1] == long_pdf
+        assert any(
+            row["filename"] == long_name for row in project_evidence.list_evidence(str(path))
+        )
+        project_evidence.remove_evidence(str(path), long_entry["id"])
         assert context[0]["id"] == "uploaded-pdf:" + entry["id"]
         assert "PDF page 1" in context[0]["excerpt"]
         assert "unverified" in context[0]["provenance"]
@@ -729,6 +743,66 @@ def test_enable_disable_and_edit_applies_to_future_session_inputs() -> None:
         assert len(context) == 1 and context[0]["filename"] == "source.pdf"
         project_evidence.set_enabled(str(path), link["id"], True)
         assert len(project_evidence.evidence_context(str(path))) == 2
+
+
+def test_combined_enabled_capacity_and_retained_sources() -> None:
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "source-capacity.sigma")
+        initialize_project(Path(path), "Capacity", "Preserve disabled premises")
+
+        def rejected(operation, message: str) -> None:
+            try:
+                operation()
+            except ProjectError as exc:
+                assert message in str(exc), str(exc)
+            else:
+                raise AssertionError("Source Material capacity was not enforced")
+
+        with (
+            patch("sigma.reference_titles.domain_status", return_value="valid"),
+            patch.object(project_evidence, "_extract", return_value=(1, "Document text", False)),
+        ):
+            links = [
+                project_evidence.add_link(path, f"https://example.org/source-{index}")
+                for index in range(19)
+            ]
+            pdf = b"%PDF-1.7 first"
+            first = project_evidence.add_evidence(path, "first.pdf", pdf)
+            assert project_evidence.add_evidence(path, "duplicate.pdf", pdf) == first
+            rejected(
+                lambda: project_evidence.add_evidence(path, "second.pdf", b"%PDF-1.7 second"),
+                "20 enabled",
+            )
+            rejected(
+                lambda: project_evidence.add_link(path, "https://example.org/overflow"),
+                "20 enabled",
+            )
+            project_evidence.set_enabled(path, links[0]["id"], False)
+            second = project_evidence.add_evidence(path, "second.pdf", b"%PDF-1.7 second")
+            rejected(lambda: project_evidence.set_enabled(path, links[0]["id"], True), "20 enabled")
+            project_evidence.set_enabled(path, first["id"], False)
+            project_evidence.set_enabled(path, links[0]["id"], True)
+            rejected(lambda: project_evidence.set_enabled(path, first["id"], True), "20 enabled")
+            project_evidence.set_enabled(path, second["id"], False)
+            project_evidence.set_enabled(path, first["id"], True)
+            rows = project_evidence.list_evidence(path)
+            assert len(rows) == 21
+            assert sum(row["enabled"] for row in rows) == 20
+            assert project_evidence.get_pdf(path, second["id"])[1] == b"%PDF-1.7 second"
+            assert len(project_evidence.evidence_context(path)) == 20
+            # Exercise retained-record protection separately from enabled capacity.
+            project_evidence.set_enabled(path, first["id"], False)
+            with patch.object(project_evidence, "MAX_RETAINED_FILES", len(rows)):
+                rejected(
+                    lambda: project_evidence.add_link(path, "https://example.org/overflow"),
+                    "100 retained",
+                )
+                rejected(
+                    lambda: project_evidence.add_evidence(path, "third.pdf", b"%PDF-1.7 third"),
+                    "100 retained",
+                )
+                project_evidence.set_enabled(path, first["id"], True)
+            assert len(project_evidence.list_evidence(path)) == 21
 
 
 def test_distinct_source_material_additions_survive_and_duplicate_additions_collapse() -> None:
@@ -1880,6 +1954,7 @@ if __name__ == "__main__":
     test_link_rejects_invalid_utf8()
     test_link_policy_allows_http_and_rejects_unsafe_targets()
     test_enable_disable_and_edit_applies_to_future_session_inputs()
+    test_combined_enabled_capacity_and_retained_sources()
     test_distinct_source_material_additions_survive_and_duplicate_additions_collapse()
     test_source_material_edit_rejects_overlap_but_accepts_unrelated_additions()
     test_validated_link_import_survives_network_failure()
