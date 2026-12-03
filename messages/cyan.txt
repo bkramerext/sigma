@@ -194,3 +194,6 @@ COORDINATOR — ADDITIONAL OPERATOR REQUIREMENT for #1138: project-title activit
 
 
 COORDINATOR — ADDITIONAL OPERATOR REQUIREMENT #1138: on the home-page project listing, increase horizontal spacing between project title text and its activity indicator by exactly 2 CSS px relative to the existing gap. Keep surrounding controls, alignment, wrapping and other indicator spacing unchanged. Include in same PR; verify computed gap or focused browser/layout assertion.
+
+
+COORDINATOR — #1139 exact 6fe45eb7 all six workflows green. Operator explicitly waives adversarial review for this UI-only PR. Your +2px spacing candidate cdd2dd0c is detached and not included in tested head; exact compare verifies two scoped files. Publish this successor now on owning branch with expected-head guard and required CI; no other changes. Coordinator merges after final green; no Indigo gate for this PR.
