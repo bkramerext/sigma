@@ -145,14 +145,17 @@ _RESULT_REF = re.compile(
 )
 _RESULT_DECLARATION = re.compile(
     r"^\s*(Lemma|Proposition|Theorem|Corollary|Definition)\s+"
-    r"(\d+(?:\.\d+)+)(?=\s*[:.]|\s*$)"
+    r"(\d+(?:\.\d+)+)(?=\s*[:.]|\s*\([a-z][^()\n]{0,120}\)\s*[:.]|\s*$)"
 )
 _LITERAL = re.compile(
     r'(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$.*?(?<!\\)\$|'
     r'\\\[.*?\\\]|\\\(.*?\\\)|\x60[^\x60]*\x60|“[^”]*”|"[^"\n]*"',
     re.DOTALL,
 )
-_EXTERNAL_QUALIFIER = re.compile(r"\s+(?:of|from|in)\s+(?:\[|[A-Z])")
+_EXTERNAL_QUALIFIER = re.compile(
+    r"\s+(?:of|from|in)\s+(?:\[|[A-Z])|\s*\([A-Z][^()\n]*\)|\s*\[\d"
+)
+_EXTERNAL_PREFIX = re.compile(r"(?:[A-Z][\w-]*[’\']s|\[[^\]]+\])\s*$")
 
 
 def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
@@ -234,12 +237,8 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
         for paragraph in section.get("paragraphs", []):
             match = _RESULT_DECLARATION.match(paragraph)
             if match is None:
-                # Parenthetical titles can be either local labels or source
-                # attributions. Do not guess which meaning the author intended.
-                if re.match(r"^\s*(?:Lemma|Proposition|Theorem|Corollary|Definition)\s+\d", paragraph):
-                    return projected, [
-                        "Ambiguous numbered statement; check local versus external attribution."
-                    ]
+                # Ordinary references at paragraph start are not declarations.
+                # A parenthetical source attribution is not a local title.
                 continue
             key = (match[1], match[2])
             ordinal += 1
@@ -265,7 +264,10 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
             protected = any(
                 literal.start() <= match.start() < literal.end() for literal in literals
             )
-            attributed = _EXTERNAL_QUALIFIER.match(text, match.end()) is not None
+            attributed = (
+                _EXTERNAL_QUALIFIER.match(text, match.end()) is not None
+                or _EXTERNAL_PREFIX.search(text[: match.start()]) is not None
+            )
             if ref in changes and (protected or attributed):
                 return projected, [
                     "A local result label also occurs in literal or attributed text; "

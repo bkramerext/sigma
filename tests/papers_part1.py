@@ -2198,7 +2198,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
         r"Write $a=2m$ and $b=2n$; hence $a+b=2(m+n)$.",
     ]
     raw["sections"][1]["paragraphs"] = [
-        "Proposition 2.1. Lemma 1.1 yields closure under finite sums.",
+        "Proposition 2.1 (closure under finite sums). Lemma 1.1 yields closure.",
         caveat,
     ]
     raw["limitations"] = [caveat, unique]
@@ -2215,7 +2215,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
     assert diagnostics == []
     assert projected["sections"][0]["paragraphs"][0].startswith("Lemma 3.1.")
     assert projected["sections"][1]["paragraphs"][0].startswith(
-        "Proposition 4.1. Lemma 3.1"
+        "Proposition 4.1 (closure under finite sums). Lemma 3.1"
     )
     assert projected["conclusions"] == ["Proposition 4.1 follows by induction."]
     assert projected["sections"][0]["paragraphs"][1] == original["sections"][0]["paragraphs"][1]
@@ -2233,6 +2233,8 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
         'The historical quotation reads "Lemma 1.1".',
         "Theorem 9.9 follows from Lemma 3.1 of a different source.",
         "Lemma 1.1 of Smith is a different author's result.",
+        "Smith's Lemma 1.1 gives another result.",
+        "Lemma 1.1 (Smith, 1997) gives another result.",
     ):
         ambiguous = copy.deepcopy(original)
         ambiguous["sections"][1]["paragraphs"].append(extra)
@@ -2248,8 +2250,8 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
         include_claim_details=True,
         material_omissions=[{"field_ref": "fixture"}],
     )
-    assert "Lemma 3.1." in tex and "Proposition 4.1." in tex
-    assert "Lemma 1.1." not in tex and "Proposition 2.1." not in tex
+    assert "Lemma 3.1." in tex and "Proposition 4.1 (closure" in tex
+    assert "Lemma 1.1." not in tex and "Proposition 2.1 (closure" not in tex
     assert r"$a+b=2(m+n)$" in tex
     assert "Derivation presented; independent verification not established" in tex
     assert tex.count(unique) == 1

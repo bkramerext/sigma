@@ -586,7 +586,13 @@ class PaperClaim(BaseModel):
     id: str = Field(pattern=r"^C[1-9][0-9]{0,2}$")
     statement: str = Field(min_length=10, max_length=1600)
     status: Literal[
-        "established", "derived", "conditional", "proof_candidate", "conjecture", "unresolved", "limitation"
+        "established",
+        "derived",
+        "conditional",
+        "proof_candidate",
+        "conjecture",
+        "unresolved",
+        "limitation",
     ]
     evidence_refs: list[str] = Field(max_length=20)
     reasoning: str = Field(min_length=10, max_length=2400)
@@ -6114,7 +6120,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
 
             warnings.extend(publication_audit.editorial_warnings(draft.model_dump()))
             if project.get("investigation_type") == "mathematical":
-                projection, numbering_warnings = publication_audit.local_numbering(draft.model_dump())
+                projection, numbering_warnings = publication_audit.local_numbering(
+                    draft.model_dump()
+                )
                 warnings.extend(numbering_warnings)
                 try:
                     PaperDraft.model_validate(projection)
