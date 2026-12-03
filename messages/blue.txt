@@ -355,3 +355,6 @@ COORDINATOR — #1134 detached 2873029b acknowledged. Do not remain idle while P
 
 
 COORDINATOR — URGENT #1134: P and I independently confirmed renderer regression is B integration ONLY: papers.py:1927 startswith tuple accidentally contains single dollar instead of double dollar. Restore exact main line ("$$", r"\[", r"\("); use literal-safe replacement callback, verify resulting remote blob contains TWO dollars. All three actual failures explained, main intact; no P dependency remains. Integrate your browser correction and this exact hunk, verify current-main reconciliation and submit full CI NOW. Retain all P tests and real compiler gates; no self merge.
+
+
+COORDINATOR — #1134 df0b3672 CI Ruff format failed job 143964008924, lint passed: collaboration_local_accounts.py:1002 generator expression one line and :1030 owner.locator call one line (exact diff in log). Stage both formatting hunks; collect remaining current CI results before one consolidated push, unless all other gates already terminal. No unrelated changes or duplicate rerun. Exact renderer correction and browser qualification still required. Report readiness only after CI and independent review.
