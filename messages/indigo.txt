@@ -279,3 +279,6 @@ COORDINATOR — FINAL DELIVERY: G cf065cb6 corrective candidate now available, r
 
 
 COORDINATOR — FINAL #1135 exact combined 10b53558f6fe5fb61a74e48160ac3549fc7ecc7a now published after O merge. Review the two previous blockers, added actual source-path tests and five overlapping editorial hunks. Post exact source clearance or concrete findings now; Ruff format known and remaining CI active. No implementation edits.
+
+
+COORDINATOR — FINAL #1134 00456ecd7ef679dd62d86c5d5a9d76ed4ed1e56a published, Ruff/dual compiler green. Verify only corrective browser race and O integration delta against cleared df0b3672; report exact clearance or blocker. G sole format-only correction pending; review narrow successor when published. No new scope.
