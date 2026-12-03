@@ -1885,7 +1885,9 @@ async def _production_authorized_acquisition(path: Path) -> None:
         cycle = context["cycle"]
         role = payload["text"]["format"]["name"].removeprefix("research_")
         receipts.append((cycle, role, hashlib.sha256(http_request.content).hexdigest()))
-        assert "Evaluate strategic value separately from local correctness" in payload["instructions"]
+        assert (
+            "Evaluate strategic value separately from local correctness" in payload["instructions"]
+        )
         assert "source-query:" in payload["instructions"]
         if role == "investigator":
             assert "material objective gap" in payload["instructions"]
@@ -1893,6 +1895,9 @@ async def _production_authorized_acquisition(path: Path) -> None:
             if cycle == 1:
                 output["context_requests"] = [request(first_selector)]
             elif cycle == 2:
+                assert context["question"] == (
+                    "Test whether a target-specific premise excludes the unresolved zero case."
+                )
                 identifier = supplied(context, second, second_selector, payloads[second])
                 output["reasoning_steps"][0]["basis_passage_ids"] = [identifier]
                 output["reasoning_steps"][0]["claimed_inspected_passage_ids"] = [identifier]
@@ -1927,7 +1932,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
                     "no new independence case follows. Redirect to the unresolved zero case."
                 )
                 output["next_question"] = (
-                    "Assess a nonzero adaptation and retain the unresolved zero case."
+                    "Test whether a target-specific premise excludes the unresolved zero case."
                 )
                 output["context_requests"] = [request(second_selector)]
             elif cycle == 2:
@@ -2080,7 +2085,7 @@ async def _production_authorized_acquisition(path: Path) -> None:
     assert "superseded" in first_review["contribution_rationale"]
     assert final["research_method_version"] == "phase2-i2-v5"
     assert final["artifacts"][0]["skeptic_output"]["next_question"] == (
-        "Assess a nonzero adaptation and retain the unresolved zero case."
+        "Test whether a target-specific premise excludes the unresolved zero case."
     )
     assert (
         research_source_quality.lookup_saved_passages(
