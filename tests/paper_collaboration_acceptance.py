@@ -577,6 +577,12 @@ def main() -> None:
             asyncio.run(
                 exercise(app, api, papers, cloud_auth, cloud_workspaces, project_collaboration)
             )
+
+            # The same pinned compiler gate must exercise rendered math, not
+            # merely the ordinary provider-free suite which can skip TeX.
+            from papers_part2 import test_factorial_math_and_literal_code_rendering
+
+            test_factorial_math_and_literal_code_rendering()
     print("PASS: two authenticated creators, queue/Stop/Resume/disconnect, two real PDFs")
 
 
