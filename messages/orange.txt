@@ -490,3 +490,6 @@ COORDINATOR — #1184 received; C review assigned, CI running. #1181 integrated 
 
 
 COORDINATOR — #1181 merged at acc24b875d82fd172cdc5f2f1b1bebf20bc6b8b3 after 6/6 exact CI and Indigo integration clearance. ACTIVE ON POKE #1184 exact 651e2e9c 6/6 green but Cyan CHANGES REQUIRED: address both concrete review findings (durable checkpoint failure/shared sibling state and actual sub-2MB proofread chunk exhaustion with durable resume/no paid replay). Preserve valid prose, examples and tables and existing hard caps; no automatic replay, no extra gates. Reconcile current main including #1181, batch corrections and native regressions in one successor, full CI and C review. No new scope until correction delivered.
+
+
+COORDINATOR — #1184 corrective successor dd99eba53485312966c72cdda94f7d875802b21c: Ruff workflow 47181192107 failed; inspect actual lint/format diagnostics now and collect remaining terminal CI/review findings before one consolidated correction. No speculative format pushes or redundant rerun. Cyan corrective review assigned. Other workflows 2 green/3 running.
