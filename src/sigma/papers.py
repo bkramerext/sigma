@@ -8617,7 +8617,14 @@ def _tex(
                         r"{\sffamily\bfseries\color{blue}Example: "
                         + prose_text(example.title)
                         + r"}\par\smallskip",
-                        article_paragraph(example.text, section.claim_ids),
+                        article_paragraph(
+                            example.text,
+                            [
+                                claim_id
+                                for claim_id in example.claim_ids
+                                if claim_id in section.claim_ids
+                            ],
+                        ),
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
                 )
