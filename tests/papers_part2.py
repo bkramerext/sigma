@@ -4756,12 +4756,26 @@ def test_repair_coalesces_only_exact_duplicate_propositions() -> None:
             "statement": "A distinct conditional counterexample changes the conclusion.",
         }
     )
+    examples = [
+        papers.PaperExample(
+            title="Exact duplicate support",
+            text="This example relies on the identical proposition, not a distinct finding.",
+            claim_ids=["C2", "C1"],
+        ),
+        papers.PaperExample(
+            title="Unsupported reference",
+            text="This example retains its wording and untrusted original reference.",
+            claim_ids=["C999"],
+        ),
+    ]
     outline = original.model_copy(
         update={
             "claims": [first, duplicate, extra],
             "abstract_claim_ids": ["C2", "C3"],
             "sections": [
-                original.sections[0].model_copy(update={"claim_ids": ["C2", "C3"]}),
+                original.sections[0].model_copy(
+                    update={"claim_ids": ["C2", "C3"], "examples": examples}
+                ),
                 original.sections[1],
             ],
         }
@@ -4772,6 +4786,12 @@ def test_repair_coalesces_only_exact_duplicate_propositions() -> None:
     assert [claim.id for claim in repaired.claims] == ["C1", "C3"]
     assert repaired.abstract_claim_ids == ["C1", "C3"]
     assert repaired.sections[0].claim_ids == ["C1", "C3"]
+    assert repaired.sections[0].examples[0].claim_ids == ["C1"]
+    assert repaired.sections[0].examples[1].claim_ids == ["C999"]
+    assert [example.text for example in repaired.sections[0].examples] == [
+        example.text for example in examples
+    ]
+    assert outline.sections[0].examples[0].claim_ids == ["C2", "C1"]
     assert repaired.claims[0].evidence_refs == first.evidence_refs
     assert repaired.claims[1].statement == extra.statement
     assert any("Duplicate proposition C2" in x for x in repaired.validation_warnings)

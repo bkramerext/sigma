@@ -9774,8 +9774,27 @@ def _repair_paper_references(
                         update={"evidence_refs": table_sources, "claim_ids": table_claims}
                     )
                 )
+            # Canonicalize exact duplicate claim aliases in examples too. Retain
+            # existing invalid/out-of-section links as untrusted metadata rather
+            # than inventing replacement support or deleting authored prose.
+            examples = [
+                example.model_copy(
+                    update={
+                        "claim_ids": list(
+                            dict.fromkeys(aliases.get(value, value) for value in example.claim_ids)
+                        )
+                    }
+                )
+                for example in section.examples
+            ]
             sections.append(
-                section.model_copy(update={"claim_ids": section_claims, "tables": valid_tables})
+                section.model_copy(
+                    update={
+                        "claim_ids": section_claims,
+                        "tables": valid_tables,
+                        "examples": examples,
+                    }
+                )
             )
 
     updated = {
