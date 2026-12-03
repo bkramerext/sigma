@@ -8,11 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from sigma import papers, project_collaboration, research_qa, research_sessions
+from sigma import (
+    paper_acceptance,
+    paper_scores,
+    papers,
+    project_collaboration,
+    research_qa,
+    research_sessions,
+)
 from sigma.api import app, research_qa_answer, research_qa_delete
 from sigma.projects import inspect_project
 
@@ -121,6 +129,121 @@ async def start_held_paper(body: dict[str, str]):
     task = asyncio.create_task(held_paper(path, run_id, receipt["number"], release))
     _paper_holds[run_id] = (path, release, task)
     return {"run_id": run_id, "number": receipt["number"]}
+
+
+@app.post("/api/__fixture/collaboration-scoring-start")
+async def start_held_scoring(body: dict[str, str]):
+    """Hold a real published reservation at the Score/Finish boundary."""
+    path = body["path"]
+    view = inspect_project(path)
+    run_id, paper_id = uuid4().hex, uuid4().hex
+    receipt = project_collaboration.reserve_execution_run(
+        path,
+        "paper",
+        run_id,
+        papers.next_paper_number_for_activity(path) - 1,
+        model="fixture-model",
+        thinking="medium",
+    )
+    if receipt is None:
+        raise HTTPException(409, "Paper admission unavailable")
+    pdf = (
+        Path(__file__).resolve().parents[1] / "tests/fixtures/sigma-valid-sample-paper.pdf"
+    ).read_bytes()
+    creator = project_collaboration.collaborator_identity(path)
+
+    async def hold() -> dict:
+        with papers.paper_run_scope(run_id, number=receipt["number"]):
+            async with papers._paper_operation(path, generating=True):
+                papers._save(
+                    path,
+                    {
+                        "schema_version": 1,
+                        "paper_id": paper_id,
+                        "project_id": view.project.id,
+                        "paper_version": receipt["number"],
+                        "created_at": papers._now(),
+                        "created_by": creator,
+                        "snapshot_sha256": "c" * 64,
+                        "draft": {"title": "Scoring Stop fixture"},
+                        "generation": {
+                            "progress_run_id": run_id,
+                            "mode": "api_key",
+                            "model": "fixture-model",
+                            "reasoning_effort": "medium",
+                            "call_limit": 1,
+                        },
+                        "validation_warnings": [],
+                    },
+                    pdf,
+                )
+                project_collaboration.note_execution_artifact_author(
+                    path, "paper", run_id, paper_id
+                )
+                key = papers._paper_state_key(path)
+                now = papers._now()
+                progress = {
+                    "run_id": run_id,
+                    "paper_id": paper_id,
+                    "status": "running",
+                    "stage": "scoring",
+                    "current": None,
+                    "total": None,
+                    "started_at": now,
+                    "updated_at": now,
+                    "elapsed_seconds": 0,
+                    "detail": "Waiting for scoring response",
+                    "model": "fixture-model",
+                    "reasoning_effort": "medium",
+                }
+                papers._active_progress[key] = progress
+                papers._write_progress_status(path, progress)
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    papers.finish_progress(path, "cancelled")
+                    raise
+                finally:
+                    papers._active_progress.pop(key, None)
+        return {"paper_id": paper_id}
+
+    with papers.paper_run_scope(run_id, number=receipt["number"]):
+        task = asyncio.create_task(hold())
+        papers.register_submission(path, task)
+    return {"run_id": run_id, "number": receipt["number"], "paper_id": paper_id}
+
+
+@app.post("/api/__fixture/collaboration-scoring-result")
+def save_scoring_result(body: dict[str, str]):
+    """Persist a deterministic reader assessment for the dialog's real read path."""
+    path, paper_id = body["path"], body["paper_id"]
+    record = papers._read_one(path, paper_id)
+    packet = paper_scores._project_context(record, papers.get_pdf(path, paper_id))
+    check = {
+        "status": "unverified",
+        "material": False,
+        "anchors": [],
+        "explanation": "Fixture evidence is not independently verified.",
+    }
+    judgment = paper_scores.ProjectPaperJudgment.model_validate(
+        {
+            **{
+                key: {"earned": 58, "explanation": "Deterministic rubric finding."}
+                for key in paper_scores.WEIGHTS
+            },
+            "reader_assessment": {
+                **{field: check for field in paper_acceptance.CHECK_FIELDS},
+                "questions": [],
+                "research_completeness": "partial",
+                "material_coverage": "insufficient",
+                "coverage_explanation": "Deterministic coverage limitation.",
+            },
+        }
+    )
+    score = paper_scores._make_project_score(
+        judgment, record["pdf_sha256"], packet, paper_scores._project_instructions(record)
+    )
+    return paper_scores._save_score(path, paper_id, score)
 
 
 @app.post("/api/__fixture/collaboration-paper-stopped")

@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
+from time import monotonic
 from typing import Any, TypedDict
+from uuid import uuid4
 
 import pypdfium2
 from pydantic import BaseModel, ConfigDict, Field
@@ -543,14 +548,30 @@ def _make_project_score(
     return score
 
 
-def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, Any]:
+class _ScorePersistenceBusy(Exception):
+    """The shared paper version lock is currently held by another writer."""
+
+
+def _save_score(
+    path: str,
+    paper_id: str,
+    score: dict[str, Any],
+    *,
+    expected_project_id: str | None = None,
+) -> dict[str, Any]:
     """Atomic update of the paper record with its immutable PDF unchanged."""
     from sigma import papers
 
-    descriptor = papers._paper_version_lock(path)
+    try:
+        descriptor = papers._paper_version_lock(path, nonblocking=True)
+    except BlockingIOError as exc:
+        raise _ScorePersistenceBusy from exc
     try:
         record = papers._read_one(path, paper_id)
-        if record.get("project_id") != inspect_project(path).project.id:
+        project_id = inspect_project(path).project.id
+        if record.get("project_id") != project_id or (
+            expected_project_id is not None and project_id != expected_project_id
+        ):
             raise ProjectError("Paper belongs to a different project")
         if record.get("pdf_sha256") != score["pdf_sha256"] or not papers._valid_pdf_file(
             path, record
@@ -578,6 +599,11 @@ def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, An
             staged = _stage(directory, payload)
             try:
                 os.replace(staged, destination)
+                directory_fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
             finally:
                 staged.unlink(missing_ok=True)
         return projected
@@ -586,18 +612,112 @@ def _save_score(path: str, paper_id: str, score: dict[str, Any]) -> dict[str, An
         os.close(descriptor)
 
 
-_tasks: dict[tuple[str, str, str, int], asyncio.Task[dict[str, Any]]] = {}
+# Contenders do not hold an HTTP request or project lock indefinitely. These
+# limits are for local admission and persistence, NOT the inference ceiling.
+SCORE_LEASE_WAIT_SECONDS = 60.0
+SCORE_PREFLIGHT_SECONDS = 60.0
+SCORE_PERSIST_WAIT_SECONDS = 30.0
+_SCORE_POLL_SECONDS = 0.2
+
+
+class ScoreRecoveryError(ProjectError):
+    """A bounded, user-safe scoring failure with explicit recovery guidance."""
+
+
+@dataclass
+class _ScoreFlight:
+    binding: str
+    manual_requested: bool
+    task: asyncio.Task[dict[str, Any]] | None = None
+    phase: str = "Waiting for scoring lock"
+    waiters: int = 0
+
+
+_ScoreKey = tuple[str, str, str, str, int]
+_tasks: dict[_ScoreKey, _ScoreFlight] = {}
 _lock = asyncio.Lock()
+
+
+def _attempt_file(path: str, paper_id: str) -> Path:
+    from sigma import papers
+
+    # Not a paper JSON record: listing/version allocation must ignore it.
+    return papers._paper_dir(path) / f".{papers._paper_id(paper_id)}.score-attempt"
+
+
+def _read_attempt(path: str, paper_id: str) -> dict[str, Any] | None:
+    """Read only a tiny attempt fence, not provider content or credentials."""
+    file = _attempt_file(path, paper_id)
+    try:
+        descriptor = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ScoreRecoveryError("Scoring attempt history is unsafe.") from exc
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_size > 2048
+        ):
+            raise ValueError("invalid attempt file")
+        value = json.loads(os.read(descriptor, 2049))
+        if (
+            not isinstance(value, dict)
+            or value.get("version") != 1
+            or type(value.get("rubric_version")) is not int
+            or not isinstance(value.get("project_id"), str)
+            or value.get("paper_id") != paper_id
+            or not isinstance(value.get("pdf_sha256"), str)
+            or len(value["pdf_sha256"]) != 64
+            or not isinstance(value.get("attempt_id"), str)
+            or len(value["attempt_id"]) != 32
+            or value.get("status") not in {"started", "persisted"}
+            or (
+                value["status"] == "persisted"
+                and (
+                    not isinstance(value.get("score_sha256"), str)
+                    or len(value["score_sha256"]) != 64
+                )
+            )
+        ):
+            raise ValueError("invalid attempt receipt")
+        return value
+    except (OSError, ValueError, TypeError) as exc:
+        raise ScoreRecoveryError("Scoring attempt history is unreadable.") from exc
+    finally:
+        os.close(descriptor)
+
+
+def _write_attempt(path: str, paper_id: str, value: dict[str, Any]) -> None:
+    file = _attempt_file(path, paper_id)
+    # The lease serializes all writers. Replace, never truncate an existing
+    # fence: a crash cannot erase an uncertain earlier paid attempt.
+    if file.is_symlink():
+        raise ScoreRecoveryError("Scoring attempt history is unsafe.")
+    staged = _stage(file.parent, json.dumps(value, separators=(",", ":")).encode())
+    try:
+        os.replace(staged, file)
+        descriptor = os.open(file.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _score_digest(score: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(score, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 @asynccontextmanager
 async def _exclusive_scoring_lease(path: str, paper_id: str):
-    """One scoring evaluation across processes and tabs for this paper.
-
-    A per-paper flock serializes the provider call, not just the final record
-    write. Unlike _tasks, it works with multiple workers and after reconnect.
-    Never block the event loop while another process owns the lease.
-    """
+    """One evaluation across processes; never block the event loop on flock."""
     from sigma import papers
 
     directory = papers._paper_dir(path)
@@ -609,18 +729,43 @@ async def _exclusive_scoring_lease(path: str, paper_id: str):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ProjectError("Paper scoring lock is unsafe")
+        deadline = monotonic() + SCORE_LEASE_WAIT_SECONDS
+        contended = False
         while True:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                await asyncio.sleep(0.2)
+                contended = True
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise ScoreRecoveryError(
+                        "Another score is still active. Check the saved paper before retrying."
+                    ) from None
+                await asyncio.sleep(min(_SCORE_POLL_SECONDS, remaining))
         try:
-            yield
+            yield contended
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
     finally:
         os.close(descriptor)
+
+
+async def _persist_score(
+    path: str, paper_id: str, score: dict[str, Any], expected_project_id: str
+) -> dict[str, Any]:
+    deadline = monotonic() + SCORE_PERSIST_WAIT_SECONDS
+    while True:
+        try:
+            return _save_score(path, paper_id, score, expected_project_id=expected_project_id)
+        except _ScorePersistenceBusy:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ScoreRecoveryError(
+                    "The score could not be saved while another writer was active. "
+                    "Use Score paper to retry."
+                ) from None
+            await asyncio.sleep(min(_SCORE_POLL_SECONDS, remaining))
 
 
 async def score_paper(
@@ -631,81 +776,179 @@ async def score_paper(
     *,
     force: bool = False,
     origin: str = "manual",
+    on_phase: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     from sigma import papers
     from sigma.openai_connection import auth_context
     from sigma.proposals import configuration
 
-    if origin == "manual" and papers._paper_run_id.get() is not None:
-        origin = "automatic"
-    record = papers.get_paper(path, paper_id)
+    if origin not in {"manual", "automatic"} or (origin == "automatic" and force):
+        raise ProjectError("Invalid scoring request origin")
+    record = papers.get_paper(path, paper_id, include_tex=False)
     if inspect_project(path).project.id != expected_project_id:
         raise ProjectError("Project identity changed; reopen and retry")
-    if not record["pdf_available"]:
+    if not record["pdf_available"] or not papers._valid_pdf_file(path, record):
         raise ProjectError("The saved paper PDF is missing or unsafe")
     previous = record.get("score")
     if previous is not None and not force:
         return previous
     memory_guard.require_capacity()
-
-    auth = await auth_context()
-    config = await configuration(view=inspect_project(path), context=auth)
-    if not config["available"]:
-        raise ProjectError(config["message"])
     sha = record["pdf_sha256"]
-    key = (str(project_path(path).resolve()), paper_id, sha, RUBRIC_VERSION)
+    initial_attempt = _read_attempt(path, paper_id)
+    key: _ScoreKey = (
+        str(project_path(path).resolve()),
+        expected_project_id,
+        paper_id,
+        sha,
+        RUBRIC_VERSION,
+    )
+    log = logging.getLogger("sigma.lifecycle")
     async with _lock:
-        # A concurrent caller may have read an unscored record above, then
-        # waited for auth/configuration until another scorer finished and
-        # removed its task from _tasks. Re-read while holding the single-flight
-        # lock so that stale readers reuse the saved result instead of
-        # dispatching a second paid request.
+        # Recheck the durable score after any single-flight admission delay.
         if not force:
-            latest = papers.get_paper(path, paper_id)
+            latest = papers.get_paper(path, paper_id, include_tex=False)
+            if latest["pdf_sha256"] != sha or latest["project_id"] != expected_project_id:
+                raise ProjectError("Paper identity changed while scoring")
             current = latest.get("score")
             if current is not None:
                 return current
-        task = _tasks.get(key)
-        if task is None or task.done():
+        flight = _tasks.get(key)
+        if flight is None or flight.task is None or flight.task.done():
+            flight = _ScoreFlight(expected_binding, origin == "manual")
+            owner = flight
 
             async def evaluate() -> dict[str, Any]:
-                async with _exclusive_scoring_lease(path, paper_id):
-                    # Another process may have saved the score while we waited
-                    # on its provider call. The second caller must reuse it.
+                async with _exclusive_scoring_lease(path, paper_id) as contended:
                     latest = papers.get_paper(path, paper_id, include_tex=False)
-                    if latest["pdf_sha256"] != sha:
-                        raise ProjectError("Paper PDF changed while scoring")
+                    if latest["pdf_sha256"] != sha or latest["project_id"] != expected_project_id:
+                        raise ProjectError("Paper identity changed while scoring")
                     saved = latest.get("score")
                     if saved is not None and not force:
-                        logging.getLogger("sigma.lifecycle").info(
-                            "paper.score_reused paper_id=%s origin=%s",
-                            paper_id,
-                            origin,
-                        )
+                        log.info("paper.score_reused paper_id=%s origin=%s", paper_id, origin)
                         return saved
-                    payload = _project_context(latest, papers.get_pdf(path, paper_id))
+                    attempt = _read_attempt(path, paper_id)
+                    # A concurrent force/retry must not become a second paid
+                    # evaluation just because its predecessor failed or died.
+                    if contended or attempt != initial_attempt:
+                        if (
+                            saved is not None
+                            and attempt is not None
+                            and attempt.get("status") == "persisted"
+                            and attempt.get("project_id") == expected_project_id
+                            and attempt.get("pdf_sha256") == sha
+                            and attempt.get("score_sha256") == _score_digest(saved)
+                        ):
+                            return saved
+                        raise ScoreRecoveryError(
+                            "Another score attempt ended without a confirmed result. "
+                            "Use Score paper to explicitly retry."
+                        )
+                    if (
+                        origin == "automatic"
+                        and attempt is not None
+                        and attempt.get("project_id") == expected_project_id
+                        and attempt.get("pdf_sha256") == sha
+                    ):
+                        raise ScoreRecoveryError(
+                            "A previous score may have been billed. Use Score paper to retry."
+                        )
+
+                    owner.phase = "Checking AI connection"
+                    try:
+                        async with asyncio.timeout(SCORE_PREFLIGHT_SECONDS):
+                            auth = await auth_context()
+                            if auth["identity"] != expected_binding:
+                                raise ScoreRecoveryError(
+                                    "AI connection changed. Reopen the paper and retry scoring."
+                                )
+                            config = await configuration(view=inspect_project(path), context=auth)
+                    except TimeoutError:
+                        raise ScoreRecoveryError(
+                            "AI connection check timed out. Use Score paper to retry."
+                        ) from None
+                    if not config["available"]:
+                        raise ProjectError(config["message"])
+                    owner.phase = "Preparing score request"
+                    started = monotonic()
+                    pdf = papers.get_pdf(path, paper_id)
+                    if hashlib.sha256(pdf).hexdigest() != sha:
+                        raise ProjectError("Paper PDF changed while preparing its score")
+                    payload = _project_context(latest, pdf)
                     instructions = _project_instructions(latest)
-                    logging.getLogger("sigma.lifecycle").info(
-                        "paper.score_evaluation_started paper_id=%s origin=%s",
+                    input_bytes = len(
+                        papers._provider_input_text(
+                            payload, "sigma_paper_score_v4", paper_acceptance.MAX_SCORE_INPUT_BYTES
+                        ).encode("utf-8")
+                    )
+                    log.info(
+                        "paper.score_prepared paper_id=%s pdf_bytes=%d input_bytes=%d elapsed_ms=%.1f",
                         paper_id,
-                        origin,
+                        len(pdf),
+                        input_bytes,
+                        (monotonic() - started) * 1000,
                     )
-                    result, _ = await papers._provider_structured(
-                        payload,
-                        auth,
-                        config,
-                        instructions=instructions,
-                        schema_name="sigma_paper_score_v4",
-                        response_model=ProjectPaperJudgment,
-                        max_input_bytes=paper_acceptance.MAX_SCORE_INPUT_BYTES,
-                        project_id=expected_project_id,
-                        project_path_value=path,
+                    # Record the uncertainty boundary durably BEFORE provider
+                    # admission. A process crash or cancellation cannot cause
+                    # an automatic replay; a fresh explicit manual request can.
+                    attempt = {
+                        "version": 1,
+                        "project_id": expected_project_id,
+                        "paper_id": paper_id,
+                        "pdf_sha256": sha,
+                        "rubric_version": RUBRIC_VERSION,
+                        "attempt_id": uuid4().hex,
+                        "status": "started",
+                    }
+                    _write_attempt(path, paper_id, attempt)
+                    owner.phase = "Waiting for scoring response"
+                    log.info(
+                        "paper.score_evaluation_started paper_id=%s origin=%s", paper_id, origin
                     )
+
+                    async def receiving() -> None:
+                        owner.phase = "Receiving scoring response"
+
+                    # Scoring has its own checked account/configuration. Do not
+                    # inherit the author's mutable model-selection callback.
+                    async with papers._paper_model_selection_scope():
+                        result, _ = await papers._provider_structured(
+                            payload,
+                            auth,
+                            config,
+                            instructions=instructions,
+                            schema_name="sigma_paper_score_v4",
+                            response_model=ProjectPaperJudgment,
+                            max_input_bytes=paper_acceptance.MAX_SCORE_INPUT_BYTES,
+                            project_id=expected_project_id,
+                            project_path_value=path,
+                            on_output_delta=receiving,
+                        )
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise asyncio.CancelledError
+                    owner.phase = "Saving score"
                     judgment = ProjectPaperJudgment.model_validate(result)
-                    persisted = _save_score(
-                        path, paper_id, _make_project_score(judgment, sha, payload, instructions)
+                    persisted = await _persist_score(
+                        path,
+                        paper_id,
+                        _make_project_score(judgment, sha, payload, instructions),
+                        expected_project_id,
                     )
-                    logging.getLogger("sigma.lifecycle").info(
+                    # The score itself is authoritative. Failure to update the
+                    # advisory receipt cannot invalidate an already saved score.
+                    try:
+                        _write_attempt(
+                            path,
+                            paper_id,
+                            {
+                                **attempt,
+                                "status": "persisted",
+                                "score_sha256": _score_digest(persisted),
+                            },
+                        )
+                    except (OSError, ProjectError):
+                        log.warning("paper.score_receipt_update_failed paper_id=%s", paper_id)
+                    log.info(
                         "paper.score_persisted paper_id=%s origin=%s total=%d",
                         paper_id,
                         origin,
@@ -714,16 +957,47 @@ async def score_paper(
                     return persisted
 
             task = asyncio.create_task(evaluate())
+            flight.task = task
             memory_guard.track_task(task)
-            _tasks[key] = task
+            _tasks[key] = flight
+
+            def clear(done: asyncio.Task[dict[str, Any]]) -> None:
+                if _tasks.get(key) is owner:
+                    _tasks.pop(key, None)
+                # A disconnected manual caller may have no remaining waiter.
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(clear)
+        elif flight.binding != expected_binding:
+            raise ScoreRecoveryError(
+                "Scoring is active under another connection. Reopen the saved paper later."
+            )
+        if origin == "manual":
+            # An explicitly requested independent score must survive Stop of
+            # a generation waiter and ordinary browser disconnects.
+            flight.manual_requested = True
+        flight.waiters += 1
+        task = flight.task
+        assert task is not None
     try:
+        if on_phase is not None:
+            last_phase = None
+            while not task.done():
+                if flight.phase != last_phase:
+                    last_phase = flight.phase
+                    await on_phase(last_phase)
+                await asyncio.wait({task}, timeout=_SCORE_POLL_SECONDS)
+            return task.result()
         return await asyncio.shield(task)
     except asyncio.CancelledError:
         if memory_guard.is_critical():
             raise ProjectError(memory_guard.MESSAGE) from None
         raise
     finally:
-        if task.done():
-            async with _lock:
-                if _tasks.get(key) is task:
-                    _tasks.pop(key, None)
+        flight.waiters -= 1
+        if not task.done() and flight.waiters == 0 and not flight.manual_requested:
+            # Stop an exclusively generation-owned score, waiting for provider
+            # cleanup and flock release before acknowledging durable Stop.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

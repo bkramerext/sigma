@@ -3573,7 +3573,7 @@ def _persist_paper_versions(path: str, records: list[dict[str, Any]]) -> None:
         save_project_artifacts(target, updates)
 
 
-def _paper_version_lock(path: str):
+def _paper_version_lock(path: str, *, nonblocking: bool = False):
     """Serialize version allocation and legacy-version backfill per project."""
     directory = _paper_dir(path)
     lock_path = directory / ".version.lock"
@@ -3584,7 +3584,7 @@ def _paper_version_lock(path: str):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ProjectError("Paper version lock is unsafe")
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
         return descriptor
     except BaseException:
         os.close(descriptor)
@@ -5281,19 +5281,30 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                     else None
                 )
                 key = f"{Path(path).expanduser().resolve()}#paper:{row['run_id']}"
-                live_progress = _active_progress.get(key)
+                live_progress = _active_progress.get(key) or _queued_progress.get(key)
+                stopping = stop_request_pending(path) if live_progress is not None else False
             # The reservation receives its PDF artifact before Score begins.
             # It is not yet a finished pipeline: preserve the live Score step
             # rather than jumping straight to a falsely completed "Scored".
-            scoring_live = (
-                live_progress is not None
-                and live_progress.get("status") == "running"
-                and live_progress.get("stage")
-                in {"pdf_check", "scoring", "score_failed", "finishing"}
+            scoring_live = live_progress is not None and (
+                live_progress.get("status") == "queued"
+                or (
+                    live_progress.get("status") == "running"
+                    and live_progress.get("stage")
+                    in {"pdf_check", "scoring", "score_failed", "finishing"}
+                )
             )
-            projected_status = "active" if scoring_live else "complete"
+            projected_status = (
+                "queued"
+                if scoring_live
+                and live_progress is not None
+                and live_progress.get("status") == "queued"
+                else "active"
+                if scoring_live
+                else "complete"
+            )
             finished_progress = (
-                {**live_progress, "status": "active", "paper_id": published_id}
+                {**live_progress, "status": projected_status, "paper_id": published_id}
                 if scoring_live and live_progress is not None
                 else {
                     "status": "complete",
@@ -5305,10 +5316,19 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                 not scoring_live
                 and saved_progress is not None
                 and saved_progress.get("paper_id") == published_id
-                and saved_progress.get("status") == "complete"
                 and "scoring did not finish" in str(saved_progress.get("detail", ""))
             ):
                 finished_progress["detail"] = saved_progress["detail"]
+            elif (
+                not scoring_live
+                and saved_progress is not None
+                and saved_progress.get("paper_id") == published_id
+                and saved_progress.get("stage") == "scoring"
+                and saved_progress.get("status") != "complete"
+            ):
+                finished_progress["detail"] = (
+                    "PDF saved. Check the saved score before explicitly retrying scoring."
+                )
             result.append(
                 {
                     **row,
@@ -5316,11 +5336,17 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                     "progress": finished_progress,
                     "preflight_needed": False,
                     "paper_id": published_id,
-                    "can_control": False,
+                    "can_control": scoring_live
+                    and (
+                        viewer is None
+                        or viewer == (row.get("runner_email") or row["creator_email"])
+                    ),
+                    "stop_pending": scoring_live and stopping,
                     "can_resume": False,
-                    # Owners may manage saved project papers, including
-                    # publications authored by invited collaborators.
-                    "can_remove": viewer is None or viewer == row["creator_email"] or project_owner,
+                    # Do not delete the published PDF out from under its live
+                    # generation/scoring owner. Stop remains independently authorized.
+                    "can_remove": not scoring_live
+                    and (viewer is None or viewer == row["creator_email"] or project_owner),
                 }
             )
             continue
@@ -5646,12 +5672,29 @@ def finish_progress(
     elif reason and status == "paused":
         frozen["detail"] = reason[:160]
     elif status == "cancelled":
-        frozen["detail"] = (
-            "Paper generation stopped. Completed sections and provider-call accounting remain "
-            "available; Resume uses a labeled gap for any interrupted section."
-        )
+        published_id = state.get("paper_id") or (work or {}).get("published_paper_id")
+        if isinstance(published_id, str) and state.get("stage") in {
+            "scoring",
+            "score_failed",
+            "finishing",
+        }:
+            frozen["paper_id"] = published_id
+            frozen["detail"] = (
+                "PDF generated; scoring did not finish. Check the saved score or use Score paper to retry."
+            )
+            if not critical:
+                try:
+                    if get_paper(path, published_id, include_tex=False).get("score") is not None:
+                        frozen["detail"] = "PDF and score saved; generation stopped."
+                except (OSError, ProjectError):
+                    pass
+        else:
+            frozen["detail"] = (
+                "Paper generation stopped. Completed sections and provider-call accounting remain "
+                "available; Resume uses a labeled gap for any interrupted section."
+            )
     if work is not None:
-        work["progress"] = frozen
+        work["progress"] = {key: value for key, value in frozen.items() if key != "paper_id"}
         _save_work(path, work)
     else:
         _write_progress_status(path, frozen)
@@ -9034,6 +9077,13 @@ async def _provider_structured(
                 else:
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
+                        if (
+                            schema_name == "sigma_paper_score_v4"
+                            and on_output_delta is not None
+                            and chunk
+                            and not body
+                        ):
+                            await on_output_delta()
                         body.extend(chunk)
                         if len(body) > MAX_RESPONSE_BYTES:
                             raise ProjectError(
@@ -11905,6 +11955,17 @@ async def _generate_impl(
                 and isinstance(legacy_progress.get("paper_id"), str)
             ):
                 legacy_scoring_id = legacy_progress["paper_id"]
+        # Older releases did not have a durable score-attempt fence. An
+        # interrupted scoring checkpoint is not permission to charge again.
+        uncertain_score_id = legacy_scoring_id
+        if incoming_checkpoint is not None:
+            previous_progress = incoming_checkpoint.get("progress")
+            if isinstance(previous_progress, dict) and previous_progress.get("stage") in {
+                "scoring",
+                "score_failed",
+                "finishing",
+            }:
+                uncertain_score_id = incoming_checkpoint.get("published_paper_id")
         resume_floor = "scoring" if legacy_scoring_id else None
         if incoming_checkpoint is not None and not incoming_checkpoint.get(
             "explicit_restart_pending"
@@ -12001,6 +12062,8 @@ async def _generate_impl(
                     "paper.output_activity_write_failed error_type=%s", type(exc).__name__
                 )
 
+        published_progress_id: str | None = None
+
         async def report(
             stage: PaperProgressStage,
             current: int | None,
@@ -12008,6 +12071,7 @@ async def _generate_impl(
             state: Literal["active", "milestone", "complete"] = "active",
             *,
             detail: str | None = None,
+            sidecar_only: bool = False,
         ) -> None:
             nonlocal last_logged_stage, output_delta_count
             # Never publish later stages after a user-authorized Stop, even if
@@ -12115,13 +12179,27 @@ async def _generate_impl(
                     elapsed,
                 )
                 last_logged_stage = milestone
+            if (
+                stage in {"scoring", "score_failed", "finishing", "complete"}
+                and published_progress_id
+            ):
+                saved_progress["paper_id"] = published_progress_id
             _active_progress[project_key] = saved_progress
             if work:
-                work["progress"] = saved_progress
-                _save_work(path, work)
+                work["progress"] = {
+                    key: value for key, value in saved_progress.items() if key != "paper_id"
+                }
+                if sidecar_only:
+                    try:
+                        _write_progress_status(path, saved_progress)
+                    except (OSError, ProjectError):
+                        logging.getLogger("sigma.lifecycle").warning(
+                            "paper.score_progress_update_failed"
+                        )
+                else:
+                    _save_work(path, work)
             elif stage in {"scoring", "score_failed", "finishing", "complete"}:
                 # Keep only bounded status after publication, not the draft checkpoint.
-                saved_progress["paper_id"] = record["paper_id"]
                 _write_progress_status(path, saved_progress)
             if progress:
                 await progress(
@@ -12393,7 +12471,9 @@ async def _generate_impl(
             milestone has been durably reported. Cancellation during scoring
             always leaves the published paper identity available for Continue.
             """
+            nonlocal published_progress_id
             paper_id = saved_record["paper_id"]
+            published_progress_id = paper_id
             # Publication is durable before scoring, which is optional and may
             # fail or be cancelled. Attribute the saved PDF immediately to its
             # immutable reservation instead of waiting for the detached SSE
@@ -12418,12 +12498,29 @@ async def _generate_impl(
             # the durable record when crossing the Score -> Finish boundary.
             durable_score = get_paper(path, paper_id, include_tex=False).get("score")
             if durable_score is None:
-                await report("scoring", None, None)
+                score_phase = "Waiting for scoring lock"
+                await report("scoring", None, None, detail=score_phase)
+
+                async def report_score_phase(detail: str) -> None:
+                    nonlocal score_phase
+                    if detail != score_phase:
+                        score_phase = detail
+                        await report("scoring", None, None, detail=detail, sidecar_only=True)
+
                 try:
+                    if uncertain_score_id == paper_id:
+                        raise paper_scores.ScoreRecoveryError(
+                            "A previous score may have been billed. Use Score paper to retry."
+                        )
                     if not expected_binding or not expected_project_id:
                         raise ProjectError("Automatic scoring requires an AI connection")
                     await paper_scores.score_paper(
-                        path, paper_id, initial_auth["identity"], expected_project_id
+                        path,
+                        paper_id,
+                        initial_auth["identity"],
+                        expected_project_id,
+                        origin="automatic",
+                        on_phase=report_score_phase,
                     )
                     # A returned judgment is insufficient: success requires a
                     # valid score actually persisted on this paper's PDF hash.
@@ -12439,9 +12536,12 @@ async def _generate_impl(
                         paper_id,
                         type(exc).__name__,
                     )
-                    score_failure_detail = (
-                        "PDF generated; scoring did not finish. Use Score paper to retry."
+                    recovery = (
+                        str(exc)
+                        if isinstance(exc, paper_scores.ScoreRecoveryError)
+                        else "Use Score paper to retry."
                     )
+                    score_failure_detail = f"PDF generated; scoring did not finish. {recovery}"
                     await report("score_failed", None, None, "active", detail=score_failure_detail)
             # The final SSE response and the saved-paper metadata must agree
             # about whether automatic scoring has already succeeded.
@@ -13389,7 +13489,17 @@ async def _generate_impl(
             for pass_number in range(next_pdf_pass, 4):
                 _abort_stopping_generation()
                 pass_diagnostics: list[str] = []
-                await report("compile", pass_number, 3)
+                prior_warnings = (
+                    f"; {len(layout_warnings)} layout warnings from prior pass"
+                    if pass_number > 1
+                    else ""
+                )
+                await report(
+                    "compile",
+                    pass_number,
+                    3,
+                    detail=f"Compiling TeX · Pass {pass_number} of 3{prior_warnings}",
+                )
                 _abort_stopping_generation()
                 try:
                     pdf = await asyncio.to_thread(
@@ -13596,7 +13706,10 @@ async def _generate_impl(
                             pass_number,
                             3,
                             "milestone",
-                            detail=f"Correcting TeX layout for PDF pass {pass_number + 1} of 3.",
+                            detail=(
+                                f"Correcting {len(layout_warnings)} layout warnings "
+                                f"before pass {pass_number + 1} of 3."
+                            ),
                         )
                 # The PDF, TeX for the next pass, and the diagnostics cursor
                 # advance atomically from the resume reader's perspective.
@@ -13618,6 +13731,16 @@ async def _generate_impl(
                     diagram_fallback=diagram_fallback,
                 )
                 if ready:
+                    await report(
+                        "pdf_check",
+                        pass_number,
+                        3,
+                        "milestone",
+                        detail=(
+                            f"Pass {pass_number} of 3 checked · "
+                            f"{len(layout_warnings)} layout warnings remaining"
+                        ),
+                    )
                     break
         except RuntimeError as exc:
             raise ProjectError(str(exc)) from exc

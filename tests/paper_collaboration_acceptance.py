@@ -135,7 +135,8 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
             "final_sha256": hashlib.sha256(tex.encode()).hexdigest(),
         }
 
-    async def scoring(path, paper_id, *_args):
+    async def scoring(path, paper_id, *_args, **kwargs):
+        assert kwargs.get("origin") == "automatic"
         assert papers.get_pdf(path, paper_id).startswith(b"%PDF-")
         # The artifact belongs to its immutable reserved creator BEFORE
         # optional scoring or a detached SSE callback can run.

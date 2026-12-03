@@ -340,9 +340,15 @@ def test_stale_scoring_request_rechecks_cache_after_authentication_wait() -> Non
             save_score = paper_scores._save_score
 
             def save_and_signal(
-                score_path: str, saved_paper_id: str, score: dict[str, Any]
+                score_path: str,
+                saved_paper_id: str,
+                score: dict[str, Any],
+                *,
+                expected_project_id: str | None = None,
             ) -> dict[str, Any]:
-                saved = save_score(score_path, saved_paper_id, score)
+                saved = save_score(
+                    score_path, saved_paper_id, score, expected_project_id=expected_project_id
+                )
                 score_saved.set()
                 return saved
 
@@ -1136,7 +1142,148 @@ def test_combined_writer_archive_and_reader_score() -> None:
     asyncio.run(exercise())
 
 
+def test_scoring_cancel_retry_and_bounded_waits() -> None:
+    async def scenario() -> None:
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "score-recovery.sigma")
+            view = initialize_project(Path(path), "Score recovery", "Preserve the published PDF.")
+            paper_id = "d" * 32
+            papers._save(
+                path,
+                {
+                    "schema_version": 1,
+                    "paper_id": paper_id,
+                    "project_id": view.project.id,
+                    "created_at": "2026-11-01T00:00:00+00:00",
+                    "snapshot_sha256": "c" * 64,
+                    "draft": {"title": "Scored paper"},
+                    "generation": {},
+                    "validation_warnings": [],
+                },
+                b"%PDF-fixture",
+            )
+            args = (path, paper_id, "test-binding", view.project.id)
+            auth = {"identity": "test-binding", "mode": "api_key", "token": "test-token"}
+            entered = asyncio.Event()
+            released = asyncio.Event()
+            cleaned = asyncio.Event()
+            calls = 0
+
+            async def provider(*args: object, **kwargs: object):
+                nonlocal calls
+                calls += 1
+                entered.set()
+                try:
+                    await released.wait()
+                    return project_judgment(), "mock"
+                finally:
+                    cleaned.set()
+
+            async def rejected(message: str, *, origin: str = "automatic") -> None:
+                try:
+                    await paper_scores.score_paper(*args, origin=origin)
+                except ProjectError as exc:
+                    assert message in str(exc), str(exc)
+                else:
+                    raise AssertionError("Scoring should have been rejected")
+
+            with (
+                patch("sigma.openai_connection.auth_context", new=AsyncMock(return_value=auth)),
+                patch(
+                    "sigma.proposals.configuration",
+                    new=AsyncMock(
+                        return_value={
+                            "available": True,
+                            "model": "test",
+                            "reasoning_effort": "medium",
+                        }
+                    ),
+                ),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                patch.object(papers, "_provider_structured", new=provider),
+                patch.object(paper_scores, "SCORE_LEASE_WAIT_SECONDS", 0.03),
+                patch.object(paper_scores, "_SCORE_POLL_SECONDS", 0.005),
+            ):
+                async with paper_scores._exclusive_scoring_lease(path, paper_id):
+                    await rejected("still active")
+                assert calls == 0
+                assert paper_scores._read_attempt(path, paper_id) is None
+
+                async def hung_auth() -> dict[str, str]:
+                    await asyncio.Event().wait()
+                    return auth
+
+                with (
+                    patch("sigma.openai_connection.auth_context", new=hung_auth),
+                    patch.object(paper_scores, "SCORE_PREFLIGHT_SECONDS", 0.03),
+                ):
+                    await rejected("timed out")
+                assert calls == 0
+                assert paper_scores._read_attempt(path, paper_id) is None
+
+                automatic = asyncio.create_task(paper_scores.score_paper(*args, origin="automatic"))
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                automatic.cancel()
+                await asyncio.gather(automatic, return_exceptions=True)
+                assert automatic.cancelled()
+                assert cleaned.is_set(), "Stop must await provider cleanup"
+                receipt = paper_scores._read_attempt(path, paper_id)
+                assert receipt is not None and receipt["status"] == "started"
+                assert papers.get_pdf(path, paper_id) == b"%PDF-fixture"
+                assert papers.get_paper(path, paper_id)["score"] is None
+                await rejected("may have been billed")
+                assert calls == 1
+
+                released.set()
+                score = await paper_scores.score_paper(*args)
+                assert calls == 2
+                assert await paper_scores.score_paper(*args, origin="automatic") == score
+                assert calls == 2
+                receipt = paper_scores._read_attempt(path, paper_id)
+                assert receipt is not None and receipt["status"] == "persisted"
+
+                # A separate explicit manual score must survive stopping a
+                # generation waiter, with exactly one shared provider request.
+                second_id = "e" * 32
+                papers._save(
+                    path,
+                    {
+                        "schema_version": 1,
+                        "paper_id": second_id,
+                        "project_id": view.project.id,
+                        "created_at": "2026-11-01T00:00:00+00:00",
+                        "snapshot_sha256": "c" * 64,
+                        "draft": {"title": "Second paper"},
+                        "generation": {},
+                        "validation_warnings": [],
+                    },
+                    b"%PDF-second",
+                )
+                second_args = (path, second_id, "test-binding", view.project.id)
+                entered.clear()
+                released.clear()
+                cleaned.clear()
+                auto = asyncio.create_task(
+                    paper_scores.score_paper(*second_args, origin="automatic")
+                )
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                manual = asyncio.create_task(paper_scores.score_paper(*second_args))
+                async with asyncio.timeout(2):
+                    while not any(flight.waiters == 2 for flight in paper_scores._tasks.values()):
+                        await asyncio.sleep(0.005)
+                auto.cancel()
+                await asyncio.gather(auto, return_exceptions=True)
+                assert auto.cancelled() and not cleaned.is_set()
+                released.set()
+                await asyncio.wait_for(manual, timeout=2)
+                assert calls == 3
+                assert papers.get_paper(path, second_id)["score"] is not None
+
+    asyncio.run(scenario())
+
+
 def main() -> None:
+    test_scoring_cancel_retry_and_bounded_waits()
     test_combined_writer_archive_and_reader_score()
     test_retained_scientific_samples_after_budget_trim()
     test_multipage_sampling_and_explicit_gap()

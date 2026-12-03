@@ -4075,6 +4075,18 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
                     progress=collect,
                 )
             )
+            if score_case:
+                from sigma import paper_scores
+
+                assert score_calls == 1, "Resume repeated an interrupted score automatically"
+                assert result["score"] is None
+                assert papers.get_pdf(str(path), result["paper_id"]) == b"%PDF-fixture"
+                recovered_score = asyncio.run(
+                    paper_scores.score_paper(
+                        str(path), result["paper_id"], credential["identity"], view.project.id
+                    )
+                )
+                assert recovered_score == papers.get_paper(str(path), result["paper_id"])["score"]
         assert author_calls == 1, "Resume replayed a paid author request"
         assert compile_calls - compiled_before_resume == (0 if score_case else 1)
         assert score_calls == (2 if score_case else 1)

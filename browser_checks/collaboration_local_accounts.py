@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 from uuid import uuid4
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -383,15 +384,10 @@ def exercise(ui: str, workspaces: Path) -> None:
         member_dialog = member.get_by_role("dialog", name="Project Settings")
         expect(member_dialog).to_be_visible()
         expect(member_dialog.locator(".settings-classification-row")).to_contain_text("Medium")
-        with member.expect_response(
-            lambda response: (
-                response.url.split("?")[0].endswith("/api/projects/open")
-                and response.request.method == "POST"
-            ),
-            timeout=20000,
-        ) as refreshed:
-            choose_difficulty(owner_dialog, "Hard")
-        assert get_json(refreshed.value)["project"]["difficulty"] == "hard"
+        # A previous revision's refresh can already be in flight. Require
+        # the new value in the remote browser and authoritative storage below,
+        # rather than assuming the first open response belongs to this save.
+        choose_difficulty(owner_dialog, "Hard")
         expect(owner_dialog).to_be_visible()
         expect(member_dialog).to_be_visible()
         expect(member_dialog.locator(".settings-classification-row")).to_contain_text(
@@ -935,6 +931,174 @@ def exercise(ui: str, workspaces: Path) -> None:
             data={"path": path, "run_id": active_run["run_id"]},
         )
         assert released_active.status == 200, released_active.text()
+        # A published reservation must remain controllable while the score
+        # is active, including after browser reload and across identities.
+        scoring = owner_context.request.post(
+            ui + "/api/__fixture/collaboration-scoring-start",
+            headers={"Origin": ui},
+            data={"path": path},
+        )
+        assert scoring.status == 200, scoring.text()
+        scoring_run = get_json(scoring)
+        owner.reload()
+        disclosure = owner.get_by_role("button", name="Papers", exact=True)
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
+        stop = owner.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
+        expect(stop).to_be_visible(timeout=20000)
+        expect(
+            owner.locator(".paper-activity-line").filter(has_text="Waiting for scoring response")
+        ).to_be_visible(timeout=20000)
+        member.reload()
+        member_disclosure = member.get_by_role("button", name="Papers", exact=True)
+        if member_disclosure.get_attribute("aria-expanded") == "false":
+            member_disclosure.click()
+        expand_scoring = member.get_by_role(
+            "button", name=f"Expand steps for Paper {scoring_run['number']}"
+        )
+        expect(expand_scoring).to_be_visible(timeout=20000)
+        expand_scoring.click()
+        expect(member.get_by_text("Scoring", exact=True).first).to_be_visible(timeout=20000)
+        expect(
+            member.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
+        ).to_have_count(0)
+        # Observe the actual Stop response before navigating. Mock auth must
+        # permit this provider-free control but not new inference admissions.
+        with owner.expect_response(
+            lambda response: (
+                response.url.split("?")[0].endswith("/api/projects/papers/cancel")
+                and response.request.method == "POST"
+            ),
+            timeout=20000,
+        ) as stop_response:
+            stop.click()
+        assert stop_response.value.ok, stop_response.value.status
+        assert get_json(stop_response.value)["stop_requested"] is True
+        # Playwright treats an async wait_for_function predicate's Promise as
+        # truthy even when it resolves to false. Poll decoded HTTP responses
+        # until the specific run has actually reached its durable terminal state.
+        deadline = time.monotonic() + 20
+        while True:
+            progress_response = owner_context.request.get(
+                ui + "/api/projects/papers/progress", params={"path": path}
+            )
+            assert progress_response.ok, progress_response.status
+            stopped_run = next(
+                row
+                for row in get_json(progress_response)["runs"]
+                if row["run_id"] == scoring_run["run_id"]
+            )
+            if (
+                stopped_run["status"] == "complete"
+                and not stopped_run["can_control"]
+                and "scoring did not finish" in stopped_run["progress"].get("detail", "")
+            ):
+                break
+            assert time.monotonic() < deadline, stopped_run
+            time.sleep(0.1)
+        owner.reload()
+        expect(stop).to_have_count(0)
+        response = owner_context.request.get(
+            ui + f"/api/projects/papers/{scoring_run['paper_id']}/pdf",
+            params={"path": path},
+        )
+        assert response.status == 200, response.text()
+        assert (
+            response.body() == (ROOT / "tests/fixtures/sigma-valid-sample-paper.pdf").read_bytes()
+        )
+        scored = owner_context.request.post(
+            ui + "/api/__fixture/collaboration-scoring-result",
+            headers={"Origin": ui},
+            data={"path": path, "paper_id": scoring_run["paper_id"]},
+        )
+        assert scored.status == 200, scored.text()
+        assert get_json(scored)["total"] == 58
+        listing = owner_context.request.get(
+            ui + "/api/projects/papers",
+            params={"path": path, "include_runs": "false"},
+        )
+        assert listing.status == 200, listing.text()
+        saved = next(
+            row for row in get_json(listing)["papers"] if row["paper_id"] == scoring_run["paper_id"]
+        )
+        assert saved["score_status"] == "current", saved["score_status"]
+        assert saved["score"]["total"] == 58
+        # A fresh authenticated page cannot retain an old page's in-flight
+        # response or stale run/selection state across navigation.
+        score_page = owner_context.new_page()
+        score_page.goto(url)
+        browser_listing = score_page.evaluate(
+            """async path => {
+                const response = await fetch('/api/projects/papers?' +
+                    new URLSearchParams({path, include_runs: 'false'}), {cache:'no-store'});
+                if (!response.ok) throw new Error('Paper listing HTTP ' + response.status);
+                return await response.json();
+            }""",
+            path,
+        )
+        browser_saved = next(
+            row for row in browser_listing["papers"] if row["paper_id"] == scoring_run["paper_id"]
+        )
+        assert browser_saved["score_status"] == "current", browser_saved["score_status"]
+        assert browser_saved["score"]["total"] == 58
+        disclosure = score_page.get_by_role("button", name="Papers", exact=True)
+        expect(disclosure).to_be_visible(timeout=20000)
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
+        expect(disclosure).to_have_attribute("aria-expanded", "true", timeout=20000)
+        card = score_page.locator(
+            f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]'
+        )
+        try:
+            expect(card).to_be_visible(timeout=20000)
+            score_button = card.locator("button.paper-inline-score")
+            expect(score_button).to_have_text("Score 58/100", timeout=20000)
+            expect(score_button).to_be_enabled()
+            score_button.click()
+        except (AssertionError, PlaywrightTimeoutError):
+            print(
+                "Paper score card diagnostic:",
+                score_page.locator("#papers-pane-content").inner_text(timeout=2000),
+            )
+            raise
+        dialog = score_page.get_by_role("dialog", name="Paper Score")
+        expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
+        status = dialog.get_by_role("region", name="Assessment status")
+        expect(status).to_contain_text("Reader assessment: unverified")
+        expect(status).to_contain_text("does not qualify for a quality star")
+        rows = dialog.locator(".paper-score-categories > details")
+        expect(rows).to_have_count(6)
+        findings = dialog.locator(".paper-score-findings")
+        assert findings.evaluate(
+            """element => element.previousElementSibling.classList.contains('paper-score-categories')"""
+        )
+        summaries = dialog.locator(
+            ".paper-score-categories > details > summary, .paper-score-findings > summary"
+        )
+        expect(summaries).to_have_count(7)
+        assert summaries.evaluate_all(
+            """rows => rows.every(row => !row.parentElement.open &&
+                row.querySelectorAll(':scope > svg.disclosure-chevron').length === 1 &&
+                row.getBoundingClientRect().height >= 44)"""
+        )
+        styles = summaries.evaluate_all(
+            """rows => rows.map(row => {
+                const arrow = getComputedStyle(row.querySelector('svg'));
+                return [arrow.width, arrow.height, arrow.stroke, arrow.strokeWidth];
+            })"""
+        )
+        assert all(style == styles[0] for style in styles)
+        first = summaries.first
+        first.focus()
+        first.press("Enter")
+        expect(rows.first.locator(".paper-score-assessment")).to_be_visible()
+        first.press("Space")
+        expect(rows.first.locator(".paper-score-assessment")).to_be_hidden()
+        findings.locator("summary").first.click()
+        expect(findings).to_contain_text("Deterministic coverage limitation.")
+        expect(findings.locator(".paper-score-category-detail")).to_be_visible()
+        dialog.get_by_role("button", name="Close paper score").click()
+        score_page.close()
         for home in homes:
             home.close()
 

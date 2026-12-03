@@ -1468,6 +1468,9 @@ async def middleware(request: Request, call_next):
             request.method == "POST"
             and re.fullmatch(r"/api/projects/research-sessions/[^/]+/control", path) is not None
         )
+        # Stop only cancels an existing authorized task. It cannot admit
+        # generation or contact a provider, including in mock-auth fixtures.
+        mock_paper_stop = request.method == "POST" and path == "/api/projects/papers/cancel"
         # Source Material edits are deterministic project CRUD, not paid
         # inference. Permit only the reviewed routes/methods in mock-auth
         # browser acceptance; all provider and execution endpoints stay denied.
@@ -1494,6 +1497,7 @@ async def middleware(request: Request, call_next):
             project_write
             and path not in safe_project_writes
             and not mock_session_control
+            and not mock_paper_stop
             and not safe_evidence_mutation
         ):
             scenario = _mock_allowance(cfg, principal.subject)
