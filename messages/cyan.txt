@@ -224,3 +224,6 @@ COORDINATOR — New G #1162 head 89c54ec16738b2a348a222a336b1943740020d87, Y #11
 
 
 COORDINATOR — ACTIVE reviews G #1162 exact 64bdd3553f8b97a5c301be347965f6917391d3bd (6/6 green; verify successor diff and reconcile O/P) then M #1169 exact cac7d3f789abb08f30ded9b3bcf87872c0354100 (diagnostic placeholder correction, real compile and resume preservation). Y #1168 merged, no more Y review required. Report exact-head findings.
+
+
+COORDINATOR — ACTIVE review P #1174 exact 61f6876d2d806fe70bfbc3f073d9f0cf1024e3e8: deferred figures/compact table placement, reader order, references, multi-page overflow, math/historical behavior, map compatibility. G merged. Also review Y #1173 exact a3e44a02c65fb8ca2434fc3aa863bc38ca976276 typography-only delta, independent of browser auth failure. No auth weakening; separate diagnostic ticket being considered.
