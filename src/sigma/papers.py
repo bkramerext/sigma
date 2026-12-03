@@ -9963,7 +9963,8 @@ or document markup."""
     section_instructions += "\n\n" + _subject_methodology(project_type)
     if include_diagrams:
         section_instructions += (
-            "\n\n" + SECTION_TABLE_INSTRUCTIONS
+            "\n\n"
+            + SECTION_TABLE_INSTRUCTIONS
             + " At most four tables; use 2–6 headers and 1–16 rows, exactly one cell "
             "per header in every row. Every header and cell must be a nonblank string "
             "of at most 240 characters. Use a complete caption of 12–1,000 characters, "
