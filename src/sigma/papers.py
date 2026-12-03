@@ -1260,7 +1260,7 @@ def _subject_methodology(investigation_type: str) -> str:
     return ""
 
 
-VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions; never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
+VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions without manual Table/Figure numbering; the renderer numbers visuals in publication order. Refer to visuals by distinctive subject rather than guessed numbers. Never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
 
 SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use only the supplied evidence notes, cite exact source IDs, and use only this section's fixed claim IDs. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. Return an empty tables list when evidence does not justify a table."""
 
@@ -7595,6 +7595,36 @@ def _frozen_research_diagnostics(package: dict[str, Any]) -> list[dict[str, str]
     return found
 
 
+def _visual_caption(caption: str, kind: str) -> tuple[str | None, str]:
+    """Separate an author-supplied local label from the actual caption."""
+    match = re.match(
+        rf"^\s*{kind}\s+([1-9]\d*)[.:]\s+(\S.*)$", caption, flags=re.DOTALL
+    )
+    return (match[1], match[2]) if match else (None, caption)
+
+
+def _local_table_references(
+    paragraph: str, aliases: Mapping[str, str]
+) -> str:
+    """Resolve an explicitly section-local table reference, not external numbers.
+
+    A bare numeral can name a source's table or a different visual. Leave it
+    alone unless the manuscript explicitly locates it in this section or below.
+    """
+    if not aliases:
+        return paragraph
+
+    def replace(match: re.Match[str]) -> str:
+        number = aliases.get(match[1])
+        return f"Table {number}{match[2]}" if number is not None else match[0]
+
+    return re.sub(
+        r"\bTable\s+([1-9]\d*)(\s+(?:in this section|below)\b)",
+        replace,
+        paragraph,
+    )
+
+
 def _tex(
     draft: PaperDraft,
     warnings: list[str],
@@ -7690,6 +7720,7 @@ def _tex(
 
     def render_table(table: PaperTable) -> list[str]:
         columns_count = len(table.headers)
+        _, caption = _visual_caption(table.caption, "Table")
 
         def cell_text(value: str) -> str:
             return _latex_table_cell(readable_source_text(value))
@@ -7749,7 +7780,7 @@ def _tex(
             compact = [
                 r"\begin{table}[!htbp]",
                 r"\centering\small",
-                r"\caption{" + prose_text(table.caption) + "}",
+                r"\caption{" + prose_text(caption) + "}",
                 r"\begin{tabular}{" + columns + "}",
                 r"\toprule",
                 header + r"\\",
@@ -7776,7 +7807,7 @@ def _tex(
         parts = [
             *parts,
             r"\begin{longtable}{" + columns + "}",
-            r"\caption{" + prose_text(table.caption) + r"}\\",
+            r"\caption{" + prose_text(caption) + r"}\\",
             r"\toprule",
             header + r"\\",
             r"\midrule",
@@ -7807,6 +7838,7 @@ def _tex(
         return parts
 
     def render_diagram(diagram: PaperDiagram) -> list[str]:
+        _, caption = _visual_caption(diagram.caption, "Figure")
         layout = _diagram_layout(diagram)
         selected_layout, selection_warning = _diagram_selected_layout(diagram)
         if selection_warning:
@@ -7914,7 +7946,7 @@ def _tex(
             result.extend(
                 [
                     r"\end{description}",
-                    r"\caption{" + prose_text(diagram.caption) + "}",
+                    r"\caption{" + prose_text(caption) + "}",
                     source_note,
                     r"\end{figure}",
                 ]
@@ -7987,7 +8019,7 @@ def _tex(
             result.extend(
                 [
                     r"\end{tikzpicture}",
-                    r"\caption{" + prose_text(diagram.caption) + "}",
+                    r"\caption{" + prose_text(caption) + "}",
                     source_note,
                     r"\end{figure}",
                 ]
@@ -8063,7 +8095,7 @@ def _tex(
                 result.extend(
                     [
                         r"\end{tikzpicture}",
-                        r"\caption{" + prose_text(diagram.caption) + "}",
+                        r"\caption{" + prose_text(caption) + "}",
                         source_note,
                         r"\end{figure}",
                         r"\par\smallskip{\footnotesize\textbf{Numbered relationships:}}",
@@ -8167,7 +8199,7 @@ def _tex(
         result.extend(
             [
                 r"\end{description}",
-                r"\caption{" + prose_text(diagram.caption) + "}",
+                r"\caption{" + prose_text(caption) + "}",
                 source_note,
                 r"\end{figure}",
             ]
@@ -8299,11 +8331,24 @@ def _tex(
     for diagram in diagram_assignments.get(None, []):
         parts.extend(render_diagram(diagram))
 
+    table_number = 0
     for section_index, section in enumerate(draft.sections):
+        aliases: dict[str, str] = {}
+        duplicate_labels: set[str] = set()
+        for table in section.tables:
+            table_number += 1
+            label, _ = _visual_caption(table.caption, "Table")
+            if label is not None:
+                if label in aliases:
+                    duplicate_labels.add(label)
+                aliases[label] = str(table_number)
+        for label in duplicate_labels:
+            aliases.pop(label, None)
         parts.append(
             r"\section{" + esc(readable_source_text(_publication_heading(section.heading))) + "}"
         )
         for paragraph_number, paragraph in enumerate(section.paragraphs, start=1):
+            paragraph = _local_table_references(paragraph, aliases)
             parts.append(article_paragraph(paragraph, section.claim_ids) + "\n")
             for example in section.examples:
                 if min(example.after_paragraph, len(section.paragraphs)) != paragraph_number:
