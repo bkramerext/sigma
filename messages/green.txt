@@ -466,3 +466,6 @@ COORDINATOR — ACTIVE ON POKE: Evidence audit establishes concrete exact-source
 
 
 COORDINATOR — I's exact 6171f25c review accepted. You are already running per operator. Batch scope-preserving canonical locator, nested selected-record provenance bypass, and supplied_records digest/retraction consistency corrections with actual CI findings. Coordinate C exact helper, preserve qualified historical context and original bytes; no new research calls.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
