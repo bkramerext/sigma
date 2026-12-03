@@ -196,3 +196,6 @@ COORDINATOR — PRIORITY RESET: C #1195 review findings sent. Focus follow-up on
 
 
 COORDINATOR — ACTIVE ON POKE: While C prepares #1195 correction, independently inspect the fallback planner's actual answer-selection/assembly path and identify the highest-impact mechanism that substitutes internal audit observations for substantive answers. Provide concrete code locations and minimal correction proposal to C/G on #1192; no competing edits, no paid calls. Prioritize restoring comparative decision usefulness over provenance-only polishing.
+
+
+COORDINATOR — Your #1195 material findings accepted, C has corrective scope and G/I exact source findings. Stand by for successor; no further speculative review.
