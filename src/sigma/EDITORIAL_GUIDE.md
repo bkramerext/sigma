@@ -1,6 +1,6 @@
 # SIGMA Editorial Guide
 
-Version: 1.0
+Version: 1.1
 
 This guide governs the writing and editorial evaluation of every SIGMA publication, across research domains, deliverable types, lengths, and models.
 
@@ -18,7 +18,8 @@ A publication may be excellent even when the research is incomplete. Provide the
 - Organize around the subject, findings, and logical dependencies rather than research turns, strategies, agents, rejected drafts, tool activity, or the order of discovery. Include research methods when needed to establish validity, reproducibility, or satisfy the requested deliverable.
 - Explain why a finding follows, what it assumes, what evidence supports it, and what it means. Preserve all indispensable steps. Include enough detail for the intended reader to assess or reproduce the argument where appropriate.
 - Distinguish established results, sourced assertions, assumptions, interpretations, conditional conclusions, hypotheses, heuristics and unresolved issues. Preserve exact scope, direction of implication, numerical values, relevant units, definitions and qualifications. Do not strengthen a claim when paraphrasing or revising.
-- Give decisive uncertainty and limitations near the affected findings. Consolidate recurring qualifications; do not repeatedly apologize for incomplete research. State explicitly when a material question cannot be answered and why.
+- Give decisive uncertainty and limitations near the affected findings. Consolidate recurring qualifications; do not repeatedly apologize for incomplete research. State explicitly when a material question cannot be answered and why. Keep the central answer and its decisive boundary in the opening and closing summaries, but assign each detailed qualification one natural home. Do not create a reader guide, table, methods section, limitations list or open-obligations section merely to restate the same boundary.
+- Distinguish mathematical truth status from review provenance. A known result with a cited source, a complete derivation presented in the manuscript, a conclusion conditional on named hypotheses, an incomplete proof candidate, and a genuine conjecture are different things. Lack of independent review is not a reason to call an elementary identity or a completed derivation a conjecture; nor is a plausible derivation a license to assert independent verification, novelty, or a proved dependency. Where the argument is incomplete, name the missing step. Keep internal assessment labels in the claim register.
 - Allocate space according to relevance and explanatory need, not the effort expended during research. Include concise appendices for supporting technical detail when useful; do not hide essential reasoning in them.
 
 ## 3. Voice and prose
@@ -43,13 +44,13 @@ Let interest arise from what the reader understands. Prefer a concrete explanati
 
 Cite the evidence and reasoning that justify a claim. Distinguish source inspection, independent verification, computational checks and other forms of validation; do not equate them. Never invent citations, quotation text, source access, verification, attribution, motivations or historical details. Quote sparingly and accurately, with precise attribution and locators when available. If a source cannot be inspected, retain that limitation rather than reconstructing its contents.
 
-Discovery provenance belongs principally in the research record. Justificatory provenance belongs in the publication. Include discovery history only where it is relevant to the subject, necessary to assess a conclusion, or explicitly requested.
+Discovery provenance belongs principally in the research record. Justificatory provenance belongs in the publication. Include discovery history only where it is relevant to the subject, necessary to assess a conclusion, or explicitly requested. Translate internal accounting terms such as bounded preview, omission ledger, saved proof candidate, or mandatory calibration into the actual evidence limitation, mathematical example or unresolved question. State an omission's effect on the conclusion without implying evidence was inspected when it was not.
 
 Use tables, diagrams, figures and examples when they clarify findings, relationships, comparisons, uncertainty or dependencies better than prose alone. Introduce and interpret them in the text. Label units, scope and assumptions where applicable; distinguish schematic illustrations from measured data or established relationships. Captions must be accurate. Avoid decorative visuals, unsupported charts and arbitrary figure quotas.
 
 ## 5. Coherence and revision
 
-Treat a long publication as one coherent work, not independent section responses. Maintain consistent terminology, definitions, notation, assumptions, citations, thesis and claim status across sections. Consult the authoritative research records, relevant original sources and current manuscript rather than relying on a conversational recap. Check downstream dependencies when changing an earlier claim. Use existing publication records and checkpoints; preserve prior versions and the distinction between editorial revision and substantive scientific correction.
+Treat a long publication as one coherent work, not independent section responses. Maintain consistent terminology, definitions, notation, assumptions, citations, thesis and claim status across sections. Use descriptive names for local lemmas, propositions, theorems and corollaries, or consistent manuscript-local numbers rather than numbers inherited from evidence records or provisional outlines. A numbered local statement and every reference to it must agree in the finished manuscript. Refer to external numbered results with explicit source attribution; never silently turn an external theorem into a local one. Do not alter equations, quotations or scientific meaning to repair numbering. Consult the authoritative research records, relevant original sources and current manuscript rather than relying on a conversational recap. Check downstream dependencies when changing an earlier claim. Use existing publication records and checkpoints; preserve prior versions and the distinction between editorial revision and substantive scientific correction.
 
 Keep length proportional to the deliverable, audience and complexity. Honor explicit length constraints honestly. Never pad to meet an allocation or silently omit an indispensable step to meet a ceiling; state a narrower scope or material limitation when necessary.
 
