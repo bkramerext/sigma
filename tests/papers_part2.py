@@ -5185,12 +5185,46 @@ def test_table_cell_math_escaping_and_currency_regression() -> None:
 
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
+    assert papers._visual_caption("Table 1. Synthetic comparison.", "Table") == (
+        "1",
+        "Synthetic comparison.",
+    )
+    assert papers._visual_caption("Table 2: Synthetic risk register.", "Table") == (
+        "2",
+        "Synthetic risk register.",
+    )
+    assert papers._visual_caption("Figure 8: Measured values.", "Figure") == (
+        "8",
+        "Measured values.",
+    )
+    for caption in ("Table 1 of Smith (2020).", "Equation 1. A relation.", "Table 1.2: Data."):
+        assert papers._visual_caption(caption, "Table") == (None, caption)
+    assert (
+        papers._local_table_references(
+            "Table 1 below compares results; Table 1 of Smith (2020) reports a baseline.",
+            {"1": "3"},
+        )
+        == "Table 3 below compares results; Table 1 of Smith (2020) reports a baseline."
+    )
+    for protected in (
+        "Smith wrote “Table 1 below records the findings.”",
+        'Smith wrote "Table 1 below records the findings."',
+        "Smith wrote 'Table 1 below records the findings.'",
+        "The literal string is `Table 1 below`.",
+        "Smith reported that Table 1 below records the findings.",
+        "According to Smith, Table 1 below records the findings.",
+        "Table 1 below records the findings of Smith (2020).",
+    ):
+        assert papers._local_table_references(protected, {"1": "3"}) == protected
+    assert papers._local_table_references("Table 1 reports a baseline.", {"1": "3"}) == (
+        "Table 1 reports a baseline."
+    )
     if not shutil.which("tectonic"):
         return
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
-        caption="Small cases for the region count M(n), with symbols typeset as mathematics.",
+        caption="Table 1. Small cases for the region count M(n), with symbols typeset as mathematics.",
         headers=["Input n", "Added regions", "Maximum M(n)"],
         rows=[
             ["$0$", "$0$", "$1$"],
@@ -5318,7 +5352,7 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     # All other columns have weight 42, while short Likelihood values used
     # to receive only 20. Both longtable headings then overflowed.
     risk_table = papers.PaperTable(
-        caption="Synthetic six-column risk register with a short-valued likelihood column.",
+        caption="Table 1. Synthetic six-column risk register with a short-valued likelihood column.",
         headers=[
             "Risk and affected stakeholder/objective",
             "Cause or condition",
@@ -5355,7 +5389,17 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
             "sections": [
                 draft("project:pid")
                 .sections[0]
-                .model_copy(update={"tables": [onp_table, risk_table]}),
+                .model_copy(
+                    update={
+                        "tables": [onp_table, risk_table],
+                        "paragraphs": [
+                            (
+                                "Table 1 below records uncertainty. Table 1 of Smith (2020) "
+                                "reports a separate baseline."
+                            )
+                        ],
+                    }
+                ),
                 draft("project:pid").sections[1],
             ],
         }
@@ -5374,7 +5418,7 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
         papers.DiagramEdge(source="skeptic", target="finding", label="obligation remains"),
     ]
     graph_diagram = papers.PaperDiagram(
-        caption="Source-grounded review flow; the remaining obligation qualifies the finding.",
+        caption="Figure 8: Source-grounded review flow; the remaining obligation qualifies the finding.",
         nodes=graph_nodes,
         edges=graph_edges,
         boundaries=[
@@ -5425,6 +5469,9 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert len(onp_rows) == 12
                 assert r"/240*30\relax}" in tex
                 assert tex.count(r"\textbf{Likelihood}") == 2
+                assert r"\caption{Synthetic six-column risk register" in tex
+                assert "Table 2 below records uncertainty." in tex
+                assert "Table 1 of Smith (2020)" in tex
             diagnostics: list[str] = []
             pdf = papers._compile_pdf(
                 tex,
@@ -5486,6 +5533,10 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
             if name == "ONP":
                 assert normalized_text.count("Course") >= 2  # repeated header on continuation page
                 assert "Likelihood" in normalized_text
+                assert "Table 2: Synthetic six-column risk register" in normalized_text
+                assert "Table 2 below records uncertainty" in normalized_text
+                assert "Table 1 of Smith (2020)" in normalized_text
+                assert "Table 2: Table 1." not in normalized_text
                 assert "Unknown" in normalized_text
                 assert all(f"Course {index}" in normalized_text for index in range(1, 13))
                 assert (
@@ -5500,6 +5551,8 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert papers._diagram_layout(graph_diagram) is not None
                 assert "edge badge" in tex and "minimum height=" in tex
                 assert "Independent review" in normalized_text
+                assert "Figure 1: Source-grounded review flow" in normalized_text
+                assert "Figure 1: Figure 8" not in normalized_text
                 assert all(node.label in normalized_text for node in graph_nodes)
                 assert all(edge.label in normalized_text for edge in graph_edges)
             print(
