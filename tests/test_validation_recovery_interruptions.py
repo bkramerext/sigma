@@ -40,6 +40,18 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                 await self.exercise(boundary, "pause", restart=True)
 
     async def exercise(self, boundary, action, *, restart):
+        # Historical recovery checkpoints still need to be safely interruptible.
+        # Simulate the old strict rejection; the live policy retains the research.
+        original_accept = research_sessions._accept_obligation_reviews
+
+        def legacy_reject(*args, **kwargs):
+            accepted, ignored = original_accept(*args, **kwargs)
+            if ignored:
+                raise research_sessions.ProjectError(
+                    "An addressed obligation needs a complete unretracted supplied argument"
+                )
+            return accepted, ignored
+
         with (
             TemporaryDirectory() as directory,
             patch(
@@ -143,6 +155,9 @@ class ValidationRecoveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
                     new=AsyncMock(return_value={"usage": {"input_tokens": 7, "output_tokens": 2}}),
                 ) as supervisor,
                 patch.object(research_sessions, "_portfolio_role_call", new=role_boundary),
+                patch.object(
+                    research_sessions, "_accept_obligation_reviews", side_effect=legacy_reject
+                ),
             ):
                 started = await research_sessions.start_session(
                     str(path),

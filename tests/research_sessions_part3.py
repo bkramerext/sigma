@@ -2324,30 +2324,60 @@ async def test_invalid_json_provider_completion_settles_attempt_as_known(path: P
 
 
 async def test_invalid_completed_response_is_not_marked_dispatch_unknown(path: Path):
+    """A mixed ledger batch must not interrupt a native paired research session."""
     view, strategy, credential, config = await setup(path)
-    limits = {**research_sessions.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 2}
+    limits = {**research_sessions.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4}
     research_sessions.save_limits(str(path), limits)
+    seen = []
+    notes = [f"Verify distinct condition {index}." for index in range(6)]
+    supplied_ids = {}
 
     async def handler(request):
         payload = json.loads(request.content)
         context = json.loads(payload["input"])
         role = payload["text"]["format"]["name"]
+        cycle = context["cycle"]
+        seen.append((role, cycle))
         if role == "research_investigator":
-            output = investigation(1)
+            output = investigation(cycle)
+            if cycle == 1:
+                output["open_obligations"] = notes
+            else:
+                assert context["previous_obligation_reviews_ignored"] == 5
+                assert "Continue the scientific work" in payload["instructions"]
         else:
-            output = skeptic(1)
-            obligation = context["obligation_ledger"][0]
-            output["obligation_reviews"] = [
-                {
-                    "obligation_id": obligation["obligation_id"],
-                    "status": "unresolved",
-                    "basis_artifact_ids": [],
-                    "basis_step_ids": ["step-not-selected"],
-                    "rationale": "The cited step is intentionally outside the supplied context.",
-                }
-            ]
+            output = skeptic(cycle)
+            if cycle == 1:
+                supplied_ids.update(
+                    {row["text"]: row["obligation_id"] for row in context["obligation_ledger"]}
+                )
+
+                def review(index, **updates):
+                    return {
+                        "obligation_id": supplied_ids[notes[index]],
+                        "status": "unresolved",
+                        "basis_artifact_ids": [],
+                        "basis_step_ids": [],
+                        "rationale": "The condition requires further independent work.",
+                        **updates,
+                    }
+
+                output["obligation_reviews"] = [
+                    review(0, status="actionable"),
+                    review(1, depends_on=["not-supplied"], dependency_rationale="Needs evidence"),
+                    review(
+                        2,
+                        status="addressed",
+                        basis_step_ids=[context["investigator_step_id"]],
+                        depends_on=[supplied_ids[notes[0]]],
+                        dependency_rationale="Requires the first condition",
+                    ),
+                    review(3, basis_step_ids=["step-not-selected"]),
+                    review(4, depends_on=[supplied_ids[notes[0]]]),
+                    review(5, status="malformed"),
+                ]
         response = provider_response(output)
-        response["id"] = f"response-{role}"
+        response["id"] = f"response-{role}-{cycle}"
         return httpx.Response(200, json=response)
 
     with (
@@ -2366,21 +2396,24 @@ async def test_invalid_completed_response_is_not_marked_dispatch_unknown(path: P
         )
         finished = await wait_for(path, started["id"])
 
-    skeptic_step = next(step for step in finished["steps"] if step["role"] == "skeptic")
-    audit = skeptic_step["provider_input_audit"]
-    assert finished["calls_used"] == 2
-    assert skeptic_step["status"] == "failed"
-    assert skeptic_step["failure_kind"] == "response_invalid"
-    assert skeptic_step["response_validation_kind"] == "unsupported_context_reference"
-    assert audit["status"] == "provider_response_invalid"
-    assert audit["provider_response_id"] == "response-research_skeptic"
-    assert skeptic_step["token_usage"] == {
-        "input_tokens": 120,
-        "cached_input_tokens": 20,
-        "output_tokens": 80,
-    }
-    assert skeptic_step["token_usage_status"] == "reported"
-    assert "not supplied" in finished["message"].lower()
+    assert finished["calls_used"] == 4
+    assert seen == [
+        ("research_investigator", 1),
+        ("research_skeptic", 1),
+        ("research_investigator", 2),
+        ("research_skeptic", 2),
+    ]
+    assert all(step["status"] == "completed" for step in finished["steps"])
+    first = finished["steps"][1]
+    assert first["output"]["response"] == skeptic(1)["response"]
+    assert first["output"]["ignored_obligation_review_count"] == 5
+    assert first["output"]["obligation_reviews"][0]["obligation_id"] == supplied_ids[notes[0]]
+    assert len(first["output"]["obligation_reviews"]) == 1
+    assert first["provider_input_audit"]["status"] == "provider_response_received"
+    assert first["token_usage_status"] == "reported"
+    assert len(finished["artifacts"]) == 2
+    assert finished["artifacts"][0]["skeptic_output"]["ignored_obligation_review_count"] == 5
+    assert all(note in finished["artifacts"][0]["open_obligations"] for note in notes[1:])
 
 
 def test_provider_limit_v2_40_of_54_offers_ordinary_resume_and_correct_progress():

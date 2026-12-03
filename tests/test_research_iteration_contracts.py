@@ -779,6 +779,18 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assert_copy_roundtrip(path, saved, directory)
 
     async def test_known_invalid_obligation_recovery_uses_real_role_transport(self):
+        # Compatibility test for the historical validation-recovery scheduler.
+        # The live validator no longer rejects otherwise valid scientific output.
+        original_accept = research_sessions._accept_obligation_reviews
+
+        def legacy_reject(*args, **kwargs):
+            accepted, ignored = original_accept(*args, **kwargs)
+            if ignored:
+                raise research_sessions.ProjectError(
+                    "An addressed obligation needs a complete unretracted supplied argument"
+                )
+            return accepted, ignored
+
         with (
             TemporaryDirectory() as directory,
             patch(
@@ -917,6 +929,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         patch.object(chat, "_response_text", return_value=SUPERVISOR_RESPONSE),
                         patch.object(research_sessions, "_save", side_effect=inspect_save),
+                        patch.object(
+                            research_sessions, "_accept_obligation_reviews", side_effect=legacy_reject
+                        ),
                     ):
                         started = await research_sessions.start_session(
                             str(path),
