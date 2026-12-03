@@ -7231,7 +7231,7 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 3
+    assert papers._paper_render_revision({}) == 4
     assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
@@ -7248,6 +7248,140 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
         for item in projected
     )
     assert papers._json(package) == original
+
+
+def test_reader_synthesis_large_frozen_ledger() -> None:
+    from sigma import editorial_guide
+
+    theme = "Verify whether the comparative result depends on the sampling condition."
+    alias = "Determine whether the comparative result depends on the sampling condition."
+    distinct = "Establish whether the untreated comparison supports the finding."
+    author_question = "Check whether an independent measurement is available."
+    author_caveat = "The available observations do not establish a causal comparison."
+    adverse = "The comparison fails under the untreated condition."
+    conflicting = "The independent check contradicts the reported effect."
+    access = "Retrieve missing interval 6400."
+    sources = []
+    for index in range(205):
+        assumptions = [f"Archived condition number {index} applies to this observation."]
+        notes = [f"Check the archived observation number {index}."]
+        if index < 94:
+            notes.append(f"Inspect the additional archived observation number {index}.")
+        impacts = []
+        if index < 16:
+            notes[0] = theme if index % 2 == 0 else alias
+            impacts = [
+                {
+                    "text": notes[0],
+                    "impact": "objective_blocking",
+                    "rationale": "The comparative result depends on this question.",
+                }
+            ]
+        elif index == 16:
+            notes[0] = distinct
+            impacts = [
+                {
+                    "text": distinct,
+                    "impact": "objective_blocking",
+                    "rationale": "The independent comparison is required.",
+                }
+            ]
+        elif index == 17:
+            notes[0] = author_question
+        elif index == 18:
+            notes[0] = access
+        fields = {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        if index == 19:
+            fields["negative_findings"] = [adverse]
+        if index == 20:
+            fields["contradictory_findings"] = [conflicting]
+        if index == 21:
+            fields["negative_findings"] = [adverse]
+            fields["retracted_by_artifact_ids"] = ["later"]
+        sources.append(
+            {
+                "id": f"artifact:fixture-session:record-{index}",
+                "kind": "artifact",
+                "data": {
+                    "id": f"record-{index}",
+                    "session_id": "fixture-session",
+                    "project_id": "fixture-project",
+                    "strategy_id": "fixture-strategy",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "assumptions": assumptions,
+                    "open_obligations": notes,
+                    **fields,
+                },
+            }
+        )
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    original = papers._json(package)
+    base = draft()
+    paper = base.model_copy(
+        update={
+            "limitations": [author_caveat],
+            "open_obligations": [author_question, access],
+            "conclusions": [base.abstract, "Independent comparison remains conditional."],
+            "conclusion_claim_ids": base.abstract_claim_ids,
+        }
+    )
+    ledger = papers._frozen_boundary_ledger(package)
+    assert len(ledger["obligations"]) == 299
+    scopes = {item for row in ledger["obligations"] for item in row["scope_assumptions"]}
+    assert len(scopes) == 205
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    old = papers._publication_boundaries_for_render(paper, package, candidates, 3, math_style=False)
+    new = papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=False)
+    assert papers._publication_boundaries_for_render(
+        paper, package, candidates, 4, math_style=True
+    ) == old
+    audit = papers._format_boundary_audit(candidates)
+    before = papers._tex(
+        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=old,
+        reader_research_boundaries=audit, paper_render_revision=3,
+    )
+    after = papers._tex(
+        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=new,
+        reader_research_boundaries=audit, paper_render_revision=4,
+    )
+    assert "299 dependencies not established as closed" in after
+    assert "18 such scoped identities form 3 presentation themes" in after
+    assert "280 other dependencies are retained in the archive" in after
+    assert "not resolved by omission" in after
+    assert after.count(theme) + after.count(alias) == 1
+    assert "16 distinct recorded scope(s)" in after
+    assert distinct in after and author_question in after and author_caveat in after
+    assert adverse in after and conflicting in after
+    assert "retracted record, not relied upon" in after
+    assert "applicability to this analysis not established" in after
+    assert "Source-inspection gaps:" in after and access not in after
+    assert "Check the archived observation number 204." not in after
+    assert "Archived condition number 204" not in after
+    assert before.count(base.abstract) == 2 and after.count(base.abstract) == 1
+    assert "Independent comparison remains conditional." in after
+    assert paper.title in after
+    old_chars = sum(len(text) for text in old)
+    new_chars = sum(len(text) for text in new)
+    assert new_chars < old_chars / 3
+    assert len(after) < len(before) / 2
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
+    explicit = papers._tex(
+        paper, [], "a" * 64, editorial_revision=True, publication_boundaries=new,
+        reader_research_boundaries=audit, paper_render_revision=4,
+        include_validation_notes=True,
+    )
+    assert "Research boundary audit" in explicit
+    print(
+        f"PASS reader synthesis: {old_chars} -> {new_chars} boundary characters; "
+        f"{len(before)} -> {len(after)} article characters; "
+        f"{len(before.split())} -> {len(after.split())} article whitespace words; "
+        f"{len(ledger['obligations'])} identities and {len(scopes)} exact assumptions retained"
+    )
 
 
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:

@@ -38,6 +38,7 @@ def main_part1() -> None:
     test_reader_boundaries_prioritize_current_and_respect_saved_dispositions()
     test_publication_boundary_projection_keeps_reader_article_and_audit_distinct()
     test_current_publication_boundary_projection_preserves_scoped_history()
+    test_reader_synthesis_large_frozen_ledger()
     test_review_fallback_rejects_process_text_as_claim()
     test_tex_proofreading_preserves_science_and_checkpoints_provider_work()
     test_tex_proofreader_three_passes_with_early_convergence()

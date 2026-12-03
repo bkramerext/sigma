@@ -4527,7 +4527,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3}
+        or value["paper_render_revision"] not in {1, 2, 3, 4}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7329,7 +7329,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 3
+    return 4
 
 
 def _current_publication_boundary_projection(
@@ -7533,6 +7533,260 @@ def _current_publication_boundary_projection(
             "and wording; the optional research boundary audit is a bounded excerpt.",
         )
     return result
+
+
+def _publication_access_only(text: str) -> bool:
+    """Recognize complete mechanical requests, not mixed substantive questions."""
+    from sigma import obligation_lifecycle
+
+    return obligation_lifecycle.proposition(text)[0] == "access" or bool(
+        re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+            r"(?:interval|offset) \d+[.]?",
+            text.strip(),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _reader_synthesis_boundary_projection(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+) -> list[str]:
+    """Distinguish an analytical article from its complete obligation archive.
+
+    Materiality is explicit: an author-selected question or a recorded
+    objective blocker, not every unresolved observation on a cited artifact.
+    Only the ledger's exact proposition normalization is used across scopes,
+    for presentation alone. Scope, status and all source identities remain
+    independent in the frozen package; an omitted item is never closed.
+    """
+    from sigma import obligation_lifecycle
+
+    notices, ranked, excluded = candidates
+    result = list(notices)
+    ledger = _frozen_boundary_ledger(package)
+    labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
+    source_data = {source["id"]: source["data"] for source in package["sources"]}
+    authored = {
+        obligation_lifecycle.proposition(text)
+        for text in draft.open_obligations
+        if not _publication_access_only(text)
+    }
+    narrative = {
+        " ".join(text.split())
+        for text in [
+            draft.abstract,
+            *draft.problem_framing,
+            *draft.methods,
+            *(paragraph for section in draft.sections for paragraph in section.paragraphs),
+            *draft.limitations,
+            *draft.open_obligations,
+            *draft.conclusions,
+        ]
+    }
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    access_counts: dict[str, int] = {}
+    archived_counts: dict[str, int] = {}
+    current_counts: dict[str, int] = {}
+    accepted_closed = 0
+    material_count = 0
+
+    def increment(counts: dict[str, int], key: str) -> None:
+        counts[key] = counts.get(key, 0) + 1
+
+    def count_text(counts: dict[str, int]) -> str:
+        return "; ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+
+    def scope_key(values: Any) -> tuple[str, ...]:
+        return tuple(sorted({value.strip() for value in values if isinstance(value, str) and value.strip()}))
+
+    def scope_summary(scopes: set[tuple[str, ...]]) -> str:
+        if not scopes or scopes == {()}:
+            return ""
+        shared = set.intersection(*(set(scope) for scope in scopes))
+        summary = f"; {len(scopes)} distinct recorded scope(s)"
+        if shared:
+            summary += "; shared conditions: " + "; ".join(sorted(shared))
+        if len(scopes) > 1:
+            summary += "; other conditions differ"
+        return summary + "; no applicability outside recorded conditions is established"
+
+    def trace(refs: set[str]) -> str:
+        available = sorted({labels[ref] for ref in refs if ref in labels})
+        if not available:
+            return "; see exact wording and source identities in the frozen record"
+        return (
+            "; trace: " + available[0]
+            + (f" and {len(available) - 1} other labeled source(s)" if len(available) > 1 else "")
+        )
+
+    for row in ledger["obligations"]:
+        status = row.get("status", "unknown")
+        if (
+            status in obligation_lifecycle.CLOSED_STATES
+            and row.get("justification_status") == "accepted_exact_wire"
+        ):
+            accepted_closed += 1
+            continue
+        disposition = status if status in obligation_lifecycle.OPEN_STATES else "status unassessed"
+        if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+            disposition += " (reported closure not verified)"
+        increment(current_counts, disposition)
+        originals = row.get("original_observations", [])
+        original = next(
+            (item for item in originals if isinstance(item.get("text"), str)),
+            None,
+        )
+        statement = original["text"].strip() if original else row.get("text", "")
+        if not statement:
+            increment(archived_counts, disposition)
+            continue
+        importance = (row.get("importance") or {}).get("level")
+        blocking = importance == "objective_blocking"
+        if _publication_access_only(statement):
+            increment(access_counts, disposition + ("; objective-blocking" if blocking else ""))
+            continue
+        theme = obligation_lifecycle.proposition(statement)
+        if not blocking and theme not in authored:
+            increment(archived_counts, disposition)
+            continue
+        material_count += 1
+        group = groups.setdefault(
+            theme, {"text": statement, "counts": {}, "scopes": set(), "refs": set(), "blocking": 0}
+        )
+        # Prefer the authored wording where it is exactly the same proposition.
+        if " ".join(statement.split()) in narrative:
+            group["text"] = statement
+        increment(group["counts"], disposition)
+        group["scopes"].add(scope_key(row.get("scope_assumptions", [])))
+        group["blocking"] += int(blocking)
+        for observation in originals:
+            group["refs"].add(
+                f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
+            )
+
+    if current_counts or accepted_closed:
+        result.append(
+            "Evidence boundaries: the frozen ledger records "
+            + str(sum(current_counts.values()))
+            + " dependencies not established as closed"
+            + (f" ({count_text(current_counts)})" if current_counts else "")
+            + f"; {accepted_closed} have accepted scoped closure records. "
+            "Only author-selected questions and explicitly objective-blocking themes "
+            "are individually presented below. "
+            f"{material_count} such scoped identities form {len(groups)} presentation themes. "
+            f"{sum(archived_counts.values())} other dependencies are retained in the archive "
+            "without an individual reader-level materiality determination"
+            + (f" ({count_text(archived_counts)})" if archived_counts else "")
+            + ". They are not resolved by omission and may affect the analysis. "
+            "The complete original wording, distinct identities, scope assumptions, sources "
+            "and disposition histories remain in the frozen research record."
+        )
+    if access_counts:
+        result.append(
+            "Source-inspection gaps: "
+            + count_text(access_counts)
+            + " distinct retrieval dependencies remain recorded. The exact source requests, "
+            "conditions and history remain in the frozen ledger; retrieval is not substantive verification."
+        )
+    author_access = sum(_publication_access_only(text) for text in draft.open_obligations)
+    if author_access:
+        result.append(
+            f"The author also listed {author_access} mechanical source-inspection requests; "
+            "their exact wording remains in the archived draft."
+        )
+    for group in groups.values():
+        statement = group["text"]
+        qualifier = count_text(group["counts"])
+        if group["blocking"]:
+            qualifier += f"; {group['blocking']} recorded objective-blocking"
+        qualifier += scope_summary(group["scopes"]) + trace(group["refs"])
+        result.append(f"Material dependency: {statement} ({qualifier}).")
+
+    # Distinct adverse propositions remain visible, even when not cited.
+    # Exact repeated wording is factored by recorded applicability only.
+    cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    findings: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in _research_integrity_records(package, deduplicate=False):
+        kind = record["field"].rsplit("/", 1)[-1]
+        if kind not in {"negative_findings", "contradictory_findings"}:
+            continue
+        values = record["content"]
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        ref = record["source_ref"]
+        data = source_data.get(ref, {})
+        data = data if isinstance(data, dict) else {}
+        skeptic = data.get("skeptic_output")
+        retracted = (
+            bool(data.get("retracted_by_artifact_ids"))
+            or data.get("coordinator_decision") == "stop_retracted_claim"
+            or (isinstance(skeptic, dict) and skeptic.get("stop_reason") == "claim_retracted")
+        )
+        _, _, scope = obligation_lifecycle.note_scope(data, None, None)
+        applicability = (
+            "retracted record, not relied upon"
+            if retracted
+            else "cited record"
+            if ref in cited
+            else "applicability to this analysis not established"
+        )
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            group = findings.setdefault(
+                (value.strip(), applicability), {"counts": {}, "scopes": set(), "refs": set()}
+            )
+            increment(group["counts"], "negative finding" if kind == "negative_findings" else "conflicting finding")
+            group["scopes"].add(scope_key(scope))
+            group["refs"].add(ref)
+    for (statement, applicability), group in findings.items():
+        result.append(
+            f"Reported adverse finding: {statement} ({applicability}; "
+            + count_text(group["counts"])
+            + scope_summary(group["scopes"])
+            + trace(group["refs"])
+            + ")."
+        )
+
+    caveats: dict[str, set[str]] = {}
+    for item in ranked:
+        if (
+            item["kind"] in {"limitations", "caveats"}
+            and item["cited"]
+            and item["text"] not in narrative
+        ):
+            caveats.setdefault(item["text"], set()).add(item["source_ref"])
+    for statement, refs in caveats.items():
+        result.append(
+            "Saved cited-source caveat (current applicability not established): "
+            + statement + trace(refs) + "."
+        )
+    if excluded or ledger.get("unmapped_dispositions"):
+        result.append(
+            "Historical, retracted or unmatched records remain in the frozen archive; "
+            "unmatched or ambiguous dispositions are not treated as resolved."
+        )
+    return result
+
+
+def _publication_boundaries_for_render(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+    revision: int,
+    *,
+    math_style: bool,
+) -> list[str]:
+    if revision >= 4 and not math_style:
+        return _reader_synthesis_boundary_projection(draft, package, candidates)
+    if revision >= 2:
+        return _current_publication_boundary_projection(draft, package, candidates)
+    return _publication_boundary_projection(candidates)
 
 
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -9056,6 +9310,15 @@ def _tex(
     parts.insert(2, r"\date{}")
     parts.insert(3, r"\author{SIGMA AI-assisted research synthesis}")
     layout = draft.publication_layout
+    reader_synthesis = (
+        paper_render_revision >= 4
+        and not math_style
+        and publication_boundaries is not None
+    )
+    conclusions = draft.conclusions
+    if reader_synthesis and set(draft.abstract_claim_ids) == set(draft.conclusion_claim_ids):
+        abstract = " ".join(draft.abstract.split())
+        conclusions = [text for text in conclusions if " ".join(text.split()) != abstract]
 
     def narrative_heading(heading: str | None, *, unnumbered: bool = False) -> None:
         if heading:
@@ -9084,7 +9347,12 @@ def _tex(
                 ),
                 r"{\large\bfseries\color{blue}In brief}\par\smallskip",
                 r"\textbf{The question.} " + prose_text(guide.question) + r"\par\smallskip",
-                r"\textbf{The answer.} " + prose_text(guide.answer) + r"\par\smallskip",
+                *(
+                    [r"\textbf{The answer.} " + prose_text(guide.answer) + r"\par\smallskip"]
+                    if not reader_synthesis
+                    or " ".join(guide.answer.split()) != " ".join(draft.abstract.split())
+                    else []
+                ),
                 r"\textbf{The route.} " + prose_text(guide.route) + r"\par\smallskip",
                 r"\textbf{The limit.} " + prose_text(guide.boundary),
                 r"\end{minipage}}\endgroup\par\medskip",
@@ -9265,7 +9533,12 @@ def _tex(
             ]
         }
         remaining = []
-        for item in [*draft.limitations, *draft.open_obligations]:
+        open_questions = [
+            item
+            for item in draft.open_obligations
+            if not reader_synthesis or not _publication_access_only(item)
+        ]
+        for item in [*draft.limitations, *open_questions]:
             normalized = " ".join(item.split())
             if normalized not in seen:
                 remaining.append(item)
@@ -9282,13 +9555,12 @@ def _tex(
                 else "Limitations and open questions"
             )
             parts += [article_paragraph(item) + "\n" for item in remaining]
-        if draft.conclusions:
+        if conclusions:
             narrative_heading(layout.conclusion_heading if layout is not None else "Conclusion")
             parts += [
-                article_paragraph(item, draft.conclusion_claim_ids) + "\n"
-                for item in draft.conclusions
+                article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in conclusions
             ]
-    if draft.conclusions:
+    if conclusions:
         parts.append(article_sources(draft.conclusion_claim_ids))
     if reader_research_boundaries and publication_boundaries is None:
         parts.append(r"\section{Additional evidence boundaries}")
@@ -14593,12 +14865,12 @@ async def _generate_impl(
                 "material_omissions": material_omissions,
                 "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
                 "publication_boundaries": (
-                    (
-                        _current_publication_boundary_projection(
-                            draft, package, boundary_candidates
-                        )
-                        if work["paper_render_revision"] >= 2
-                        else _publication_boundary_projection(boundary_candidates)
+                    _publication_boundaries_for_render(
+                        draft,
+                        package,
+                        boundary_candidates,
+                        work["paper_render_revision"],
+                        math_style=math_style,
                     )
                     if guide_version == "1.2"
                     else None
