@@ -100,7 +100,10 @@ def test_policy_denial_and_unavailable_are_not_document_denial() -> None:
         (_response(403), "robots_http_403"),
         (_response(401), "robots_http_401"),
         (_response(503), "robots_policy_unavailable"),
-        (_response(302, Location="https://other.example.org/robots.txt"), "robots_policy_unavailable"),
+        (
+            _response(302, Location="https://other.example.org/robots.txt"),
+            "robots_policy_unavailable",
+        ),
         (_response(200, b"User-agent: *\nDisallow: /\n"), "robots_disallowed"),
         (_response(200, b"short", **{"Content-Length": "100"}), "robots_policy_unavailable"),
         (_response(200, b"\xff"), "robots_policy_unavailable"),

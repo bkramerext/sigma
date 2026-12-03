@@ -595,6 +595,8 @@ def check_robust_link_retrieval() -> None:
 
     fetch_once = research_supplied_evidence._fetch_url_once
 
+    requests: list[bytes] = []
+
     class FakeSocket:
         def __enter__(self):
             return self
@@ -608,8 +610,8 @@ def check_robust_link_retrieval() -> None:
         def connect(self, _address):
             pass
 
-        def sendall(self, _request):
-            pass
+        def sendall(self, request):
+            requests.append(request)
 
     class FakeResponse:
         def __init__(self, content_type: str, payload: bytes, status: int = 200) -> None:
@@ -645,6 +647,7 @@ def check_robust_link_retrieval() -> None:
                 ("93.184.216.34", 80),
             ),
         )
+        requests.clear()
         with (
             patch.object(
                 research_supplied_evidence.research_reference_content,
@@ -655,10 +658,22 @@ def check_robust_link_retrieval() -> None:
             patch.object(
                 research_supplied_evidence.http.client,
                 "HTTPResponse",
-                return_value=FakeResponse(content_type, payload, status),
+                side_effect=[
+                    FakeResponse("text/plain", b"User-agent: *\nAllow: /\n"),
+                    FakeResponse(content_type, payload, status),
+                ],
             ),
         ):
-            return fetch_once(url)
+            try:
+                return fetch_once(url)
+            finally:
+                assert len(requests) == 2
+                assert requests[0].startswith(b"GET /robots.txt HTTP/1.1\r\n")
+                assert requests[1].startswith(b"GET /reconstruction.pdf HTTP/1.1\r\n")
+                assert all(
+                    b"User-Agent: SIGMA-SuppliedEvidence/1.0\r\n" in request
+                    for request in requests
+                )
 
     binary, media_type, resolved = fake_http("application/octet-stream", pdf)
     assert binary == pdf and media_type == "application/pdf" and resolved == url
