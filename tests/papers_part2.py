@@ -1323,7 +1323,9 @@ def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
     large = oversized_valid_section()
     # Include multibyte text without changing the per-paragraph character bound.
     large = large.model_copy(
-        update={"paragraphs": [*large.paragraphs[:-1], "A late qualification: café remains unproved."]}
+        update={
+            "paragraphs": [*large.paragraphs[:-1], "A late qualification: café remains unproved."]
+        }
     )
     with TemporaryDirectory() as directory:
         path = Path(directory) / "proofread-capacity.sigma"

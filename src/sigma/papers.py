@@ -10009,13 +10009,13 @@ async def _generate_long_draft(
         stage: PaperProgressStage,
         current: int | None,
         total: int | None,
-        status: Literal["active", "milestone", "complete"] = "active",
+        state: Literal["active", "milestone", "complete"] = "active",
         *,
         detail: str | None = None,
     ) -> None:
         require_known_checkpoint()
         if report_progress is not None:
-            await report_progress(stage, current, total, status, detail=detail)
+            await report_progress(stage, current, total, state, detail=detail)
 
     save_state = guarded_save
     if progress is not None:
