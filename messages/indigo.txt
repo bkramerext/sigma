@@ -402,3 +402,6 @@ COORDINATOR — PRIORITY RESET: P #1194 deferred until core ONP quality fixes; d
 
 
 COORDINATOR — Your exact synthetic locator mismatch and fallback administrative contamination findings accepted. G implementing canonical indexing/resolver, C fallback assembly. Stand by for G exact candidate; no competing edits.
+
+
+COORDINATOR — ACTIVE ON POKE: G #1198 draft exact 774a8230cf73d9f642cc409f65ba20f134da96cf initial provenance segregation ready for early independent review while G adds canonical document resolver. Review actual evidence-index classification, preservation of substantive source fields and no authorization expansion; report concrete defects to G. Final review on completed successor. No competing edits.
