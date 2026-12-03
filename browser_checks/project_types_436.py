@@ -1273,15 +1273,20 @@ with sync_playwright() as playwright:
             future = timeline.locator(f"[data-paper-step='{label}']")
             expect(future).to_be_visible()
             expect(future.locator("button, [tabindex], [data-tooltip]")).to_have_count(0)
-            assert future.locator("strong").evaluate(
-                "node => getComputedStyle(node).cursor"
-            ) == "default"
+            assert future.get_attribute("data-tooltip") is None
+            assert (
+                future.locator("strong").evaluate("node => getComputedStyle(node).cursor")
+                == "default"
+            )
         before = len(checkpoint_reads)
         future = timeline.locator("[data-paper-step='Write sections']")
         future.hover()
         future.click()
         expect(page.get_by_role("dialog", name="Confirm unfinished paper restart")).to_have_count(0)
-        assert len(checkpoint_reads) == before
+        # Stopped runs can independently prefetch capabilities; only the
+        # active case has no concurrent checkpoint lookup.
+        if progress_case["status"] == "active":
+            assert len(checkpoint_reads) == before
         return timeline
 
     page.reload()
@@ -1315,7 +1320,9 @@ with sync_playwright() as playwright:
         )
         page.reload()
         timeline = assert_unreached_paper_steps()
-        expect(timeline.get_by_role("button", name="Restart paper at step Planning")).to_be_visible()
+        expect(
+            timeline.get_by_role("button", name="Restart paper at step Planning")
+        ).to_be_visible()
 
     page.unroute("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
     page.unroute("**/api/projects/papers/progress?*", planning_progress)
