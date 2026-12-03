@@ -366,3 +366,6 @@ COORDINATOR — M #1169 merged at 16e8e3c50d4965e49b82caddd786a718a852658e after
 
 
 COORDINATOR — ACTIVE ON POKE: Own #1193, P5 p32 unbroken 64-hex identifier extends ~34pt beyond nominal margin per O #1157 audit. Reproduce and correct exact identifier rendering if justified; preserve full IDs, scientific notation and links, exact copyable identity, existing warning verification. No arbitrary truncation, masking warnings or paid calls. Coordinate renderer seams with O #1191 and C #1192. I independent review after G #1190.
+
+
+COORDINATOR — ACTIVE ON POKE: Indigo #1194 CHANGES REQUIRED: identifier wrapping itself sound, but old proofread checkpoint raw_tex_sha256 changes could trigger paid replay. Coordinate with O #1191 now on common frozen rendering revision, legacy default and explicit authorized render restart; preserve actual digest invalidation for genuine option changes. Implement shared seam once, not competing version markers; include native old ready/partial, new wrapping and genuine preference-change controls. Batch CI/review corrections. Exact P5 warning cause unverified.
