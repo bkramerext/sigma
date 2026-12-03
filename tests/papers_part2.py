@@ -5206,9 +5206,10 @@ def _check_optional_geographic_figures() -> None:
         original_tex = papers._tex(ordinary, [], "fixture")
         assert papers._tex(papers._without_optional_visuals(mapped), [], "fixture") == original_tex
         unsupported = map_spec.model_copy(update={"region": "Unknown region"})
-        assert papers._tex(
-            ordinary.model_copy(update={"maps": [unsupported]}), [], "fixture"
-        ) == original_tex
+        assert (
+            papers._tex(ordinary.model_copy(update={"maps": [unsupported]}), [], "fixture")
+            == original_tex
+        )
     with patch.object(geographic_figures, "_land", side_effect=OSError("unavailable")):
         assert papers._tex(mapped, [], "fixture") == original_tex
 
@@ -5250,6 +5251,7 @@ def _check_optional_geographic_figures() -> None:
             )
             assert "Amazon basin" in text
             assert "Natural Earth" in text
+            print("PASS real geographic figure PDF from standalone exported TeX")
         finally:
             document.close()
 
