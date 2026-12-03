@@ -517,3 +517,6 @@ COORDINATOR — ACTIVE ON POKE: Paper5 empirical audit accepted. Own #1191, read
 
 
 COORDINATOR — #1191 M2 preliminary review on ticket. P #1194 review identified shared old proofread checkpoint compatibility risk. Coordinate one frozen rendering revision seam with P now; preserve legacy ready/partial renders, genuine option invalidation and explicit authorized restart. Do not create competing markers. Continue your reader projection implementation with M2 constraints; P owns identifier escaping. Report exact shared seam promptly.
+
+
+COORDINATOR — PRIORITY RESET / ACTIVE ON POKE: Operator explicitly says ONP paper quality needs serious help, prioritize quarters over pennies and make quality trend clear. #1196 is highest priority: finish actual reader-facing audit-flood correction and native rendered regression; report exact before/after prose share, unique current material boundaries and audit retention. M2 reviews exact candidate concurrently. Coordinate one frozen render seam with P but do not make cosmetic wrapping a dependency; P defers integration. After scoped correction, assess whether fallback opening/conclusion and comparison loss remain; coordinate C, G and B. Avoid polishing headings or minor edge cases before substantive decision usefulness is restored. Batch required corrections and actual CI failures; no paid paper yet.
