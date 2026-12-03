@@ -4288,7 +4288,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2}
+        or value["paper_render_revision"] not in {1, 2, 3}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7084,7 +7084,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 2
+    return 3
 
 
 def _current_publication_boundary_projection(
@@ -8086,7 +8086,7 @@ def _tex(
     scholarly_bibliography: list[dict[str, Any]] | None = None,
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
-    paper_render_revision: int = 2,
+    paper_render_revision: int = 3,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -8104,7 +8104,7 @@ def _tex(
         except ValidationError:
             pass
     esc = _latex
-    wrap_identifiers = paper_render_revision >= 2
+    wrap_identifiers = paper_render_revision >= 3
 
     def prose(text: str, *, display_long_math: bool = False) -> str:
         return _latex_prose(
@@ -14272,7 +14272,7 @@ async def _generate_impl(
                         _current_publication_boundary_projection(
                             draft, package, boundary_candidates
                         )
-                        if work["paper_render_revision"] == 2
+                        if work["paper_render_revision"] >= 2
                         else _publication_boundary_projection(boundary_candidates)
                     )
                     if guide_version == "1.2"

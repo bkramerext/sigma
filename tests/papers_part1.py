@@ -951,7 +951,7 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         assert calls == 3
 
 
-def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
+def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None:
     """Real generation resume uses the original render identity, not the active pass."""
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "revised-proofreading.sigma"
@@ -981,11 +981,12 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
             + r"\end{document}"
             + "\n"
         )
+
         def render_fixture(*_args, **kwargs):
             return raw_tex.replace(
                 identifier,
                 papers._latex_prose(
-                    identifier, wrap_identifiers=kwargs["paper_render_revision"] == 2
+                    identifier, wrap_identifiers=kwargs["paper_render_revision"] >= 3
                 ),
             )
 
@@ -1057,7 +1058,9 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 mock_pdf_inspection(),
             ):
                 try:
-                    with patch.object(papers, "_paper_render_revision", return_value=1):
+                    with patch.object(
+                        papers, "_paper_render_revision", return_value=legacy_revision
+                    ):
                         await run(interrupt=True)
                 except asyncio.CancelledError:
                     pass
@@ -1075,8 +1078,10 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                     checkpoint, raw_tex.replace("=3", "=4")
                 )
                 assert received_chunks == [raw_tex]
-                assert saved.pop("paper_render_revision") == 1
-                papers._save_work(str(path), saved)
+                assert saved["paper_render_revision"] == legacy_revision
+                if legacy_revision == 1:
+                    saved.pop("paper_render_revision")
+                    papers._save_work(str(path), saved)
                 resumed = await run()
                 result = papers.get_paper(str(path), resumed["paper_id"])
                 assert author_calls == 1
@@ -1105,6 +1110,11 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 )
 
         asyncio.run(exercise())
+
+
+def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
+    for legacy_revision in (1, 2):
+        _assert_proofreading_resume_after_revised_pass(legacy_revision)
 
 
 def test_proofreading_resume_does_not_replay_rejected_chunk() -> None:
@@ -4445,7 +4455,9 @@ def test_literature_paper_prompts_are_literary_and_preserve_citations() -> None:
     assert papers._subject_methodology("default") == ""
 
 
-def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
+def _run_publication_checkpoint_recovery_scenario(
+    interrupt_at: str, legacy_revision: int = 1
+) -> None:
     """Stop/Play must never repeat paid authoring or completed PDF work."""
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / ("resume-" + interrupt_at + ".sigma")
@@ -4539,14 +4551,14 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
         ):
             try:
                 if interrupt_at == "pdf":
-                    with patch.object(papers, "_paper_render_revision", return_value=1):
+                    with patch.object(
+                        papers, "_paper_render_revision", return_value=legacy_revision
+                    ):
                         asyncio.run(
                             papers.generate(str(path), credential["identity"], view.project.id)
                         )
                 else:
-                    asyncio.run(
-                        papers.generate(str(path), credential["identity"], view.project.id)
-                    )
+                    asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
             except asyncio.CancelledError:
                 pass
             else:
@@ -4588,7 +4600,9 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
                 assert len(papers.list_papers(str(path))) == 0
                 assert papers._load_pdf_pass(str(path), pdf_pass).startswith(b"%PDF-")
             if interrupt_at == "pdf":
-                assert checkpoint.pop("paper_render_revision") == 1
+                assert checkpoint["paper_render_revision"] == legacy_revision
+                if legacy_revision == 1:
+                    checkpoint.pop("paper_render_revision")
                 assert audit_identifier in checkpoint["proofread_ready"]["tex"]
                 assert r"\path{" + audit_identifier not in checkpoint["proofread_ready"]["tex"]
                 papers._save_work(str(path), checkpoint)
@@ -4743,7 +4757,8 @@ def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
 
 
 def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
-    _run_publication_checkpoint_recovery_scenario("pdf")
+    for legacy_revision in (1, 2):
+        _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
 
 
 def test_legacy_score_receipt_resumes_without_generation_checkpoint() -> None:

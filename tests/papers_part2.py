@@ -5888,13 +5888,15 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
         update={"limitations": ["Recorded request identifier: " + identifier + "."]}
     )
     legacy = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=1)
-    current = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=2)
+    intermediate = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=2)
+    current = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=3)
+    assert intermediate == legacy
     assert identifier in legacy and path not in legacy
     assert path in current
     assert current.replace(path, identifier) == legacy
     assert (
         papers._tex(
-            identifier_draft, [], "f" * 64, paper_render_revision=1, include_claim_details=True
+            identifier_draft, [], "f" * 64, paper_render_revision=2, include_claim_details=True
         )
         != legacy
     )
@@ -6968,7 +6970,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 2
+    assert papers._paper_render_revision({}) == 3
+    assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
     assert papers._paper_render_revision({"paper_render_revision": 2, "proofread_ready": {}}) == 2
