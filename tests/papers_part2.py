@@ -6128,6 +6128,39 @@ def _check_optional_geographic_figures() -> None:
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
+    identifier = "1234567890abcdef" * 4
+    path = r"\path{" + identifier + "}"
+    assert papers._latex_prose("Request: " + identifier + ".") == "Request: " + path + "."
+    assert papers._latex_prose("`" + identifier + "`") == path
+    assert papers._latex_prose("https://example.org/" + identifier) == (
+        r"\url{https://example.org/" + identifier + "}"
+    )
+    assert papers._latex_prose("$" + identifier + "$") == "$" + identifier + "$"
+    assert papers._latex_prose("1" * 64) == "1" * 64
+    assert papers._latex_prose("f" * 64) == "f" * 64
+    assert papers._latex_prose("x" + identifier) == "x" + identifier
+    assert papers._latex_table_cell(identifier) == path
+    assert papers._latex_prose(identifier, wrap_identifiers=False) == identifier
+    assert papers._latex_prose("`" + identifier + "`", wrap_identifiers=False) == (
+        r"\texttt{" + identifier + "}"
+    )
+    assert papers._latex_table_cell(identifier, wrap_identifiers=False) == identifier
+    identifier_draft = draft().model_copy(
+        update={"limitations": ["Recorded request identifier: " + identifier + "."]}
+    )
+    legacy = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=1)
+    intermediate = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=2)
+    current = papers._tex(identifier_draft, [], "f" * 64, paper_render_revision=3)
+    assert intermediate == legacy
+    assert identifier in legacy and path not in legacy
+    assert path in current
+    assert current.replace(path, identifier) == legacy
+    assert (
+        papers._tex(
+            identifier_draft, [], "f" * 64, paper_render_revision=2, include_claim_details=True
+        )
+        != legacy
+    )
     assert papers._visual_caption("Table 1. Synthetic comparison.", "Table") == (
         "1",
         "Synthetic comparison.",
@@ -6166,6 +6199,32 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     assert r"\FloatBarrier" not in text_only and r"\usepackage{placeins}" not in text_only
     if not shutil.which("tectonic"):
         return
+    # A narrow excerpt reproduces the same unbreakable-ID defect without
+    # depending on a private manuscript or an inference provider.
+    identifier_tex = papers._tex(draft(), [], "f" * 64).replace(
+        r"\end{document}",
+        r"\par\begin{minipage}{0.6\linewidth}"
+        + papers._latex_prose("Recorded request identifier: " + identifier + ".")
+        + "\n"
+        + r"\end{minipage}\par\end{document}",
+    )
+    identifier_diagnostics: list[str] = []
+    identifier_pdf = papers._compile_pdf(
+        identifier_tex, timeout_seconds=90, diagnostics=identifier_diagnostics
+    )
+    assert not papers._publication_layout_warnings(identifier_diagnostics), identifier_diagnostics
+    identifier_document = pypdfium2.PdfDocument(identifier_pdf)
+    try:
+        extracted_identifier = "".join(
+            identifier_document[index].get_textpage().get_text_range()
+            for index in range(len(identifier_document))
+        )
+        assert "Recordedrequestidentifier:" + identifier + "." in "".join(
+            extracted_identifier.split()
+        )
+    finally:
+        identifier_document.close()
+    print("PASS real wrapped audit identifier PDF with complete extracted identity")
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
@@ -7172,7 +7231,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 2
+    assert papers._paper_render_revision({}) == 3
+    assert papers._paper_render_revision({"paper_render_revision": 3}) == 3
     assert papers._paper_render_revision({"proofread_ready": {}}) == 1
     assert papers._paper_render_revision({"proofreading": {}}) == 1
     assert papers._paper_render_revision({"paper_render_revision": 2, "proofread_ready": {}}) == 2
