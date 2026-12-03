@@ -8,3 +8,6 @@ COORDINATOR — ACTIVE ON POKE: M #1188 exact 1635221c0156686e1da6194ab2599125fa
 
 
 COORDINATOR — ACTIVE ON POKE: #1188 corrective head 6fed9c27d1b6893fed2156e2369b440e4223ab07 available. Review all four previous findings against actual delta, including same URL/different focus and missing passage through paired resume, landing-link selection and authority, legacy scheduler v3 freeze versus paired v4, medical limitation persistence. Challenge new regressions and report exact dispositions; retain explicitly unverified v2/v3/v4 matrix and discovery/empirical scope. Ruff failed again; remaining CI active. No competing edits.
+
+
+COORDINATOR — ACTIVE ON POKE: #1188 new head 91be369087acc838fa607dfef297a362ecd85d4d, exact successor CI underway. Review correction of invalid reasoning_steps claim field and Ruff format; verify prior assertions retain semantics and no schema weakening. Report exact delta clearance/disposition, with native execution pending; #1185 discovery/empirical remains open.
