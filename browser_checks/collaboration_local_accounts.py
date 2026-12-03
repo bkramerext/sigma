@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 from uuid import uuid4
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
@@ -1602,7 +1603,7 @@ def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
                 if response is not None and path != "/api/cloud-auth/mock/select":
                     try:
                         data = response.json()
-                    except Exception:
+                    except (PlaywrightError, ValueError):
                         # Older response bodies may no longer exist after navigation.
                         data = None
                         record["body_unavailable"] = True
@@ -1613,13 +1614,15 @@ def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
                         if path == "/api/cloud-auth/status":
                             user = data.get("user")
                             email = user.get("email") if isinstance(user, dict) else None
-                            record["account"] = {
-                                OWNER: "owner",
-                                COLLABORATOR: "collaborator",
-                                None: "signed-out",
-                            }.get(email, "other")
+                            record["account"] = "other"
+                            if isinstance(email, str) or email is None:
+                                record["account"] = {
+                                    OWNER: "owner",
+                                    COLLABORATOR: "collaborator",
+                                    None: "signed-out",
+                                }.get(email, "other")
                 print("AUTH INHERITANCE DIAGNOSTIC", record, flush=True)
-            except Exception as error:
+            except PlaywrightError as error:
                 # Never print raw URLs, headers, payloads or exception text.
                 print("AUTH INHERITANCE DIAGNOSTIC unavailable", type(error).__name__, flush=True)
 
