@@ -5314,12 +5314,48 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
         evidence_refs=["project:pid"],
         claim_ids=["C1"],
     )
+    # Reproduce the narrow bold heading in a six-column landscape register.
+    # All other columns have weight 42, while short Likelihood values used
+    # to receive only 20. Both longtable headings then overflowed.
+    risk_table = papers.PaperTable(
+        caption="Synthetic six-column risk register with a short-valued likelihood column.",
+        headers=[
+            "Risk and affected stakeholder/objective",
+            "Cause or condition",
+            "Possible consequence and severity boundary",
+            "Likelihood",
+            "Confidence and rationale",
+            "Remaining risk",
+        ],
+        rows=[
+            [
+                "R1: Affected users and the preservation of essential services",
+                "A service interruption persists despite the initial response",
+                "An extended interruption could cause additional service delays",
+                "Unknown",
+                "Confidence remains limited by the available observations",
+                "Unknown; the existing safeguards have not been independently evaluated",
+            ],
+            [
+                "R2: Affected participants and continuity of essential work",
+                "An unexpected interruption prevents a timely resolution",
+                "An additional delay is possible; its severity is not established",
+                "Unknown",
+                "The available observations do not establish a causal effect",
+                "Unknown; the remaining uncertainty is not a demonstrated outcome",
+            ],
+        ],
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+    )
     onp = draft("project:pid").model_copy(
         update={
             "title": "Operation Narrow Passage Layout Fixture",
             "diagrams": [onp_diagram],
             "sections": [
-                draft("project:pid").sections[0].model_copy(update={"tables": [onp_table]}),
+                draft("project:pid").sections[0].model_copy(
+                    update={"tables": [onp_table, risk_table]}
+                ),
                 draft("project:pid").sections[1],
             ],
         }
@@ -5387,6 +5423,8 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert r"\begin{landscape}" in tex and r"\endlastfoot" in tex
                 assert "Diagram (readable relationship list)." in tex
                 assert len(onp_rows) == 12
+                assert r"/240*30\relax}" in tex
+                assert tex.count(r"\textbf{Likelihood}") == 2
             diagnostics: list[str] = []
             pdf = papers._compile_pdf(
                 tex,
@@ -5447,6 +5485,8 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert "Proposed intermediate process" in normalized_text
             if name == "ONP":
                 assert normalized_text.count("Course") >= 2  # repeated header on continuation page
+                assert "Likelihood" in normalized_text
+                assert "Unknown" in normalized_text
                 assert all(f"Course {index}" in normalized_text for index in range(1, 13))
                 assert (
                     "Does not establish legal authority or control over escalation"

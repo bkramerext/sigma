@@ -7707,11 +7707,21 @@ def _tex(
         def column_weight(column_index: int) -> int:
             values = [table.headers[column_index], *(row[column_index] for row in table.rows)]
             maximum = max(len(value.strip()) for value in values)
-            return (
+            weight = (
                 14
                 if all(is_numeric_cell(value) for value in values[1:])
                 else min(42, max(20, maximum))
             )
+            # Wide tables with short cell values can underallocate space for
+            # bold headings. Reserve room for the longest heading word, not
+            # merely the overall character count. Actual compiler and PDF
+            # checks still decide whether the resulting layout is acceptable.
+            if columns_count >= 5:
+                longest_word = max(
+                    (len(word) for word in re.findall(r"\w+", values[0])), default=0
+                )
+                weight = max(weight, min(42, 3 * longest_word))
+            return weight
 
         weights = [column_weight(index) for index in range(columns_count)]
         columns = (
