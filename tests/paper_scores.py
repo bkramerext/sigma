@@ -1307,6 +1307,7 @@ def test_score_transport_phases_across_paper_versions() -> None:
                 ],
             }
             config = {"available": True, "model": "test", "reasoning_effort": "high"}
+
             async def score_version(paper_id: str, personal: bool) -> None:
                 papers._save(
                     path,
