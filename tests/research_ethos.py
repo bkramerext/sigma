@@ -308,6 +308,23 @@ def test_supervisor_actual_access_and_intervention() -> None:
         assert "without manufacturing objections" in prompt
         assert "preserve unresolved disagreement" in prompt
         assert "new evidence or reasoning warrants" in prompt
+        for version in (1, 2):
+            delivered = research_sessions._role_instructions(
+                role, {"agent_role_policy_version": version, "obligation_closure_contract": True}
+            )
+            assert "strongest substantively useful finding" in delivered
+            assert "separate gap in the overall objective" in delivered
+            assert "next discriminating analysis or evidence request" in delivered
+            assert "unchanged open items remain open in the ledger" in delivered
+            if role == "skeptic":
+                assert "which inference a consequential objection threatens" in delivered
+                assert "do not infer closure from silence" in delivered
+                assert "closure_argument=true" in delivered
+                assert "candidate result is not verified" in delivered
+            else:
+                assert "which inference a consequential objection threatens" not in delivered
+        legacy_prompt = research_sessions._role_instructions(role, {})
+        assert "strongest substantively useful finding" not in legacy_prompt
     assert "not agent failure" in session_supervisor.INSTRUCTIONS
     assert "local advancement" in session_supervisor.INSTRUCTIONS
     print("PASS actual-wire Supervisor access, uncertain retries, advisory blockers and guidance")
