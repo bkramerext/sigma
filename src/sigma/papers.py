@@ -3161,7 +3161,7 @@ def _evidence_based_long_plan(
     # A failed paid planning call must not turn the paper into a generic status
     # report. Build a *specific but qualified* abstract from the saved index;
     # never infer a proof, experiment, or resolution from a result-shaped note.
-    def complete_excerpt(kind: str) -> str | None:
+    def complete_excerpt(kind: str, max_chars: int = 460) -> str | None:
         if whole_statement_summaries:
             # A sentence boundary is not necessarily a claim boundary: the
             # following sentence may carry the indispensable hypothesis.
@@ -3170,7 +3170,7 @@ def _evidence_based_long_plan(
                 claim
                 for claim in claims
                 if claim_kinds.get(claim.id) == kind
-                and len(claim.statement) <= 460
+                and len(claim.statement) <= max_chars
                 and claim.statement.endswith((".", "?", "!"))
             ]
             return eligible_claims[0].statement if eligible_claims else None
@@ -3197,6 +3197,30 @@ def _evidence_based_long_plan(
         opening = f"The investigation asks: {first_question}"
     reported_result = complete_excerpt("result")
     recorded_failure = complete_excerpt("negative")
+    if whole_statement_summaries:
+        # Account for the actual opening, attribution and closing disclosure
+        # before selecting complete findings; use the schema's available space.
+        result_prefix = (
+            "The frozen record includes a source-linked finding that is not independently "
+            "verified here: "
+        )
+        failure_prefix = "A consequential recorded limitation or unsuccessful approach is: "
+        tail = (
+            "The analysis distinguishes recorded arguments from demonstrated "
+            "results, identifies remaining gaps, and does not claim experiments "
+            "or proof steps absent from the frozen record."
+        )
+        result_budget = 1600 - len(" ".join((opening, result_prefix, tail))) - 1
+        reported_result = complete_excerpt("result", result_budget)
+        result_text = (
+            result_prefix + reported_result
+            if reported_result
+            else "The indexed saved evidence does not establish an independently verified resolution of the question."
+        )
+        negative_budget = (
+            1600 - len(" ".join((opening, result_text, failure_prefix, tail))) - 1
+        )
+        recorded_failure = complete_excerpt("negative", negative_budget)
     abstract_parts = [opening]
     if reported_result:
         abstract_parts.append(
@@ -3349,7 +3373,8 @@ def _evidence_based_long_plan(
         # Use the actual complete propositions, not their shared prefixes,
         # and avoid claiming that an unselected research task was resolved.
         conclusion_claims = [
-            claim for claim in conclusion_claims
+            claim
+            for claim in conclusion_claims
             if any(claim.statement in paragraph for paragraph in conclusions)
         ]
     return LongPaperPlan(

@@ -3207,14 +3207,18 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
         "when the replica has neither authoritative information nor an earlier grant. "
         + "Additional source detail supports the same conditional result. "
         * 5
-    )
+    ).strip()
     proposal = "Use matched campus cohorts and report clustered uncertainty at the end."
+    chunk_size = papers.FAST_NOTE_TEXT_LENGTH - len("claim_or_question") - 3
     notes = [
-        papers.EvidenceNote(
-            statement=f"claim_or_question: {result}",
-            kind="result",
-            evidence_refs=[result_ref],
-        ),
+        *[
+            papers.EvidenceNote(
+                statement=f"claim_or_question: {result[index : index + chunk_size]}",
+                kind="result",
+                evidence_refs=[result_ref],
+            )
+            for index in range(0, len(result), chunk_size)
+        ],
         papers.EvidenceNote(
             statement=f"argument: {proposal}",
             kind="result",
@@ -3270,14 +3274,14 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
         editorial_layout=True,
         whole_statement_summaries=True,
     )
-    assert "cached approval cannot guarantee immediate revocation" not in current.abstract
-    assert current.abstract_claim_ids == []
+    assert result in current.abstract
     assert current.problem_framing_claim_ids == []
     assert result in " ".join(current.conclusions)
     assert "when the replica has neither authoritative information nor an earlier grant" in (
         " ".join(current.conclusions)
     )
     claim = next(claim for claim in current.claims if claim.statement == result)
+    assert current.abstract_claim_ids == [claim.id]
     assert claim.id in current.conclusion_claim_ids
     assert any(claim.id in section.claim_ids for section in current.sections)
     assert proposal not in " ".join(current.conclusions)
