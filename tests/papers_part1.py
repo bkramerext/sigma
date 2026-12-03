@@ -3974,10 +3974,7 @@ def test_original_passage_short_math_query_and_argument_continuity() -> None:
     assert any(objection in row["content_excerpt"] for row in rows)
     proof_rows = [row for row in rows if row["field"] == "reasoning_steps"]
     assert proof_rows[0]["start_offset"] == 0
-    assert all(
-        left["end_offset"] >= right["start_offset"]
-        for left, right in pairwise(proof_rows)
-    )
+    assert all(left["end_offset"] >= right["start_offset"] for left, right in pairwise(proof_rows))
     for row in proof_rows:
         assert row["content_excerpt"] == proof[row["start_offset"] : row["end_offset"]]
     assert any(
