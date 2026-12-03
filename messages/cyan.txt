@@ -254,3 +254,6 @@ COORDINATOR — ACTIVE ON POKE: independently review O #1184 exact 651e2e9c751b2
 
 
 COORDINATOR — #1184 review findings accepted and O assigned correction. Stand by for exact successor, then verify both findings against native failure-path evidence and integrated #1181. No competing implementation.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 corrective successor dd99eba53485312966c72cdda94f7d875802b21c ready for exact source review. Verify both prior blockers against actual production-path changes/tests: durable checkpoint candidate and reconciliation/fence with in-flight siblings, post-commit advisory failure and no paid replay; two large authored UTF-8 sections saved/loaded and real sub-2MB chunk exhaustion with durable resume. Review integration with #1181 and unchanged hard limits. Ruff failed; report substantive findings promptly to O for consolidated correction. No implementation.
