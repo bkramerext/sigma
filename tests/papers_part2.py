@@ -3443,9 +3443,10 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     for budget in (no_room + 100, no_room + 500):
         selected = papers._section_editorial_context(plan, section_input, budget)
         if selected:
-            assert len(
-                papers._json({**section_input, "planned_editorial_context": selected})
-            ) <= budget
+            assert (
+                len(papers._json({**section_input, "planned_editorial_context": selected}))
+                <= budget
+            )
         for field in ("conclusions", "limitations", "open_obligations"):
             assert all(item in getattr(plan, field) for item in selected.get(field, []))
     assert section_input == original_input

@@ -9701,7 +9701,10 @@ def _section_editorial_context(
         for paragraph in paragraphs:
             selected = context.setdefault(field, [])
             selected.append(paragraph)
-            if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
                 selected.pop()
                 if not selected:
                     context.pop(field)
