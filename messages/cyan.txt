@@ -278,3 +278,6 @@ COORDINATOR — ACTIVE ON POKE: #1184 1b15183bf24f8460f8b3d559d7c57e70bd4c184c s
 
 
 COORDINATOR — ACTIVE ON POKE: Own #1192, planning fallback provenance/root cause investigation per ticket and Orange #1157 Paper5 empirical audit. P5 uses fallback exact title/headings/abstract/conclusion; reason unproven. Inspect planner exception/checkpoint/rewind/fallback selection; implement narrow durable diagnostic correction and actual defect correction only when justified. No paid replay or new calls/gates; preserve existing recovery. O owns reader projection #1191, P identifier wrapping #1193; coordinate seams. No need to ask operator for papers to start code audit. Request specific archived diagnostics only if needed. M independently reviews.
+
+
+COORDINATOR — ACTIVE ON POKE: M review #1195 found concrete legacy pending-marker inconsistency in outer public resume preflight vs inner generator. Fix consistently with actual public resume regression; also cover retained-outline rewind, successful AI outline no inherited failure reason, published metadata. Batch Ruff and actual terminal CI failures; preserve no automatic paid replay. G merged, check actual merge conflict only. Coordinate shared checkpoint fields with O/P.
