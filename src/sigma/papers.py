@@ -510,6 +510,72 @@ class PaperStageResponseFailure(ProjectError):
         self.diagnosis = diagnosis
 
 
+_PLANNING_FALLBACK_REASONS = frozenset(
+    {
+        "interrupted_planning",
+        "legacy_pending",
+        "writing_rewind",
+        "outline_validation",
+        "request_timeout",
+        "request_interrupted",
+        "connection_failure",
+        "service_unavailable",
+        "response_invalid",
+        "input_bound",
+        "call_budget",
+        "browser_paused",
+        "request_failed",
+    }
+)
+
+
+def _planning_failure_reason(exc: Exception, *, validating: bool) -> str:
+    """Persist only fixed categories, not provider text or manuscript data."""
+    if validating:
+        return "outline_validation"
+    if isinstance(exc, PaperBrowserPaused):
+        return "browser_paused"
+    if isinstance(exc, PaperConnectionFailure):
+        return "connection_failure"
+    if isinstance(exc, PaperServiceUnavailable):
+        return "service_unavailable"
+    if isinstance(exc, PaperTransientFailure):
+        if isinstance(exc.__cause__, (TimeoutError, httpx.TimeoutException)):
+            return "request_timeout"
+        return "request_interrupted"
+    if isinstance(exc, (ValidationError, PaperStageResponseFailure)):
+        return "response_invalid"
+    if isinstance(exc, ProjectError):
+        message = str(exc)
+        if message.startswith("Paper planning input is ") and message.endswith("-byte bound."):
+            return "input_bound"
+        if message == "Long-paper generation reached the bounded provider-call budget":
+            return "call_budget"
+        if message.startswith(
+            (
+                "Provider returned malformed long-paper stage content",
+                "Provider returned no single structured long-paper stage",
+                "Provider did not complete the selected long-paper stage",
+                "Provider generated text exceeds the bounded response capacity.",
+            )
+        ):
+            return "response_invalid"
+    return "request_failed"
+
+
+def _planning_provenance(work: Mapping[str, Any]) -> dict[str, str]:
+    origin = work.get("planning_origin")
+    if origin == "ai":
+        return {"planning_origin": "ai"}
+    if origin == "fallback":
+        result = {"planning_origin": "fallback"}
+        reason = work.get("planning_fallback_reason")
+        if isinstance(reason, str) and reason in _PLANNING_FALLBACK_REASONS:
+            result["planning_fallback_reason"] = reason
+        return result
+    return {}
+
+
 def _incomplete_stage_diagnosis(reason: Any) -> str:
     if reason == "max_output_tokens":
         return "Provider output-token limit reached"
@@ -3013,6 +3079,29 @@ def _evidence_based_long_plan(
             path_parts = full_path.casefold().split("/")
             if source_kind == "project" or (source_kind == "session" and path_parts[0] == "events"):
                 continue
+            # These structured branches record access or orchestration, not
+            # a substantive proposition. Their saved records remain available
+            # in the snapshot; a topic-matched retrieval outcome is not an answer.
+            if (
+                whole_statement_summaries
+                and source_kind not in _INDEXED_DOCUMENT_KINDS
+                and any(
+                    part
+                    in {
+                        "provider_input_audit",
+                        "context_requests",
+                        "context_retrieval_results",
+                        "optional_external_evidence",
+                        "literature_search_requests",
+                        "literature_search_attempts",
+                        "retrieval_results",
+                        "retrieval_outcome",
+                        "access_outcome",
+                    }
+                    for part in path_parts
+                )
+            ):
+                continue
             valid_refs.append(ref)
             provenance.append(full_path)
         if not valid_refs:
@@ -3024,6 +3113,57 @@ def _evidence_based_long_plan(
         return score, sentence, ", ".join(provenance), tuple(valid_refs)
 
     ranked_candidates = {id(note): candidate(note) for note in notes}
+
+    # Guide 1.2 summaries must lead with propositions relevant to the actual
+    # commission, not the longest result-shaped record (e.g. retrieval status).
+    # Lexical overlap is a bounded ranking hint, never proof of relevance.
+    def intent_terms(text: str) -> set[str]:
+        return set(re.findall(r"[^\W\d_]{4,}", text.casefold())) - {
+            "about",
+            "analysis",
+            "based",
+            "could",
+            "evidence",
+            "from",
+            "have",
+            "into",
+            "paper",
+            "research",
+            "should",
+            "that",
+            "their",
+            "these",
+            "this",
+            "through",
+            "using",
+            "what",
+            "when",
+            "where",
+            "which",
+            "will",
+            "with",
+            "would",
+        }
+
+    commission_text = " ".join(
+        str(project_data.get(field) or "")
+        for field in ("title", "problem", "desired_outcomes", "paper_requirements")
+    )
+    commission_terms = intent_terms(commission_text)
+    comparative_summary = whole_statement_summaries and bool(
+        re.search(
+            r"\b(?:compare|comparison|comparative|alternatives|options)\b",
+            commission_text,
+            re.IGNORECASE,
+        )
+    )
+
+    def candidate_rank(note: EvidenceNote) -> tuple[int, int, str]:
+        score, statement, _path, _refs = ranked_candidates[id(note)]
+        relevance = (
+            len(commission_terms & intent_terms(statement)) if whole_statement_summaries else 0
+        )
+        return relevance, score, statement
 
     def effective_kind(note: EvidenceNote) -> str:
         """Keep proposed protocols out of the fallback's findings category."""
@@ -3101,6 +3241,11 @@ def _evidence_based_long_plan(
             for note in notes
             if effective_kind(note) in kinds and ranked_candidates[id(note)][0] >= 0
         ]
+        # Rank before allocating bounded source groups, so earlier operational
+        # records cannot consume the available section slots ahead of relevant
+        # findings. Keep all represented categories, including adverse evidence.
+        if whole_statement_summaries:
+            relevant.sort(key=candidate_rank, reverse=True)
         refs = list(
             dict.fromkeys(
                 ref for note in relevant for ref in note.evidence_refs if ref in source_ids
@@ -3125,7 +3270,7 @@ def _evidence_based_long_plan(
                     if set(ranked_candidates[id(note)][3]) & set(chunk)
                     and ranked_candidates[id(note)][0] >= 0
                 ),
-                key=lambda note: (ranked_candidates[id(note)][0], ranked_candidates[id(note)][1]),
+                key=candidate_rank,
                 reverse=True,
             )
             matching: list[EvidenceNote] = []
@@ -3188,8 +3333,41 @@ def _evidence_based_long_plan(
         if len(sections) >= FAST_MAX_SECTIONS:
             break
 
-    if not sections:
-        fallback_ref = min(source_ids) if source_ids else None
+    if whole_statement_summaries:
+        # A verified document may be longer than a complete fallback claim.
+        # Keep its exact source reference available to section authors without
+        # promoting a truncated excerpt to a finding or fabricating a claim.
+        indexed_document_refs = {ref for note in notes for ref in note.evidence_refs}
+        remaining_documents = [
+            str(source["id"])
+            for source in sources or []
+            if source["id"] in indexed_document_refs
+            and source["id"] not in covered
+            and _indexed_document_fields(source)
+        ]
+        for offset in range(0, len(remaining_documents), 40):
+            if len(sections) >= FAST_MAX_SECTIONS:
+                break
+            chunk = remaining_documents[offset : offset + 40]
+            sections.append(
+                LongSectionPlan(
+                    heading="Source evidence and qualifications",
+                    purpose=(
+                        "Assess the saved read passages against the commissioned questions. "
+                        "Preserve the exact scope and limitations; do not infer a result "
+                        "from an incomplete excerpt."
+                    ),
+                    evidence_refs=chunk,
+                    claim_ids=[],
+                )
+            )
+            covered.update(chunk)
+
+    if not claims:
+        fallback_ref = next(
+            (str(source["id"]) for source in sources or [] if source.get("kind") == "project"),
+            min(source_ids) if source_ids else None,
+        )
         if fallback_ref is None:
             raise ProjectError("The frozen research snapshot has no evidence sources")
         claims = [
@@ -3201,14 +3379,17 @@ def _evidence_based_long_plan(
                 reasoning="Only the frozen research record can support a substantive conclusion.",
             )
         ]
-        sections = [
+        sections.insert(
+            0,
             LongSectionPlan(
                 heading="Research question and available evidence",
                 purpose="Present the question and identify the evidence that was actually saved.",
                 evidence_refs=[fallback_ref],
                 claim_ids=["C1"],
-            )
-        ]
+            ),
+        )
+        # Reserve the existing section ceiling even in a source-only fallback.
+        sections = sections[:FAST_MAX_SECTIONS]
         covered.add(fallback_ref)
     questions = [
         ranked_candidates[id(note)][1]
@@ -3292,6 +3473,25 @@ def _evidence_based_long_plan(
         reported_result = chosen_result.statement if chosen_result else None
         if chosen_result:
             emitted_abstract_claim_ids.append(chosen_result.id)
+        if comparative_summary and chosen_result:
+            # Reserve room for a complete adverse proposition before adding
+            # distinct result propositions. Never truncate a condition to fit.
+            adverse = complete_claim("negative", result_budget)
+            adverse_space = len(f" {failure_prefix}{adverse.statement}") if adverse else 0
+            assert reported_result is not None
+            seen_results = {reported_result.casefold()}
+            for claim in claims:
+                if claim_kinds.get(claim.id) != "result":
+                    continue
+                if claim.statement.casefold() in seen_results:
+                    continue
+                if len(reported_result) + 1 + len(claim.statement) + adverse_space > result_budget:
+                    continue
+                reported_result += " " + claim.statement
+                seen_results.add(claim.statement.casefold())
+                emitted_abstract_claim_ids.append(claim.id)
+                if len(emitted_abstract_claim_ids) >= 3:
+                    break
         result_text = (
             result_prefix + reported_result
             if reported_result
@@ -3325,6 +3525,12 @@ def _evidence_based_long_plan(
         "results, identifies remaining gaps, and does not claim experiments "
         "or proof steps absent from the frozen record."
     )
+    if comparative_summary:
+        # A local fallback cannot verify that every requested alternative or
+        # common criterion is represented by the selected propositions.
+        disclosure = " Complete comparison coverage remains unverified."
+        if len(" ".join(abstract_parts)) + len(disclosure) <= 1600:
+            abstract_parts[-1] += disclosure
     if editorial_layout and reported_result:
         # Start with the supported finding, not the status of the pipeline.
         abstract_parts[0], abstract_parts[1] = abstract_parts[1], abstract_parts[0]
@@ -3402,7 +3608,8 @@ def _evidence_based_long_plan(
                 re.IGNORECASE,
             )
         ]
-        qualifying = list(dict.fromkeys(claim.id for claim in [*contrasting, *other_results]))
+        ordered_results = other_results if comparative_summary else [*contrasting, *other_results]
+        qualifying = list(dict.fromkeys(claim.id for claim in ordered_results))
         by_id = {claim.id: claim for claim in other_results}
         selected: list[PaperClaim] = []
         seen_summaries: set[str] = set()
@@ -3433,6 +3640,8 @@ def _evidence_based_long_plan(
         for claim in selected:
             if claim not in conclusion_claims:
                 conclusion_claims.append(claim)
+    if comparative_summary and len(conclusions) > 1:
+        conclusions[0], conclusions[1] = conclusions[1], conclusions[0]
     if negative_claim is not None:
         counterexample = conclusion_sentence(negative_claim.statement)
         if counterexample:
@@ -4295,6 +4504,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "explicit_restart_pending",
         "planning_fallback_pending",
         "planning_origin",
+        "planning_fallback_reason",
         "paper_render_revision",
         "section_dispatches",
         "legacy_ambiguous_sections",
@@ -4466,6 +4676,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
         raise ProjectError("Published paper checkpoint checksum is invalid")
     if "planning_origin" in value and value["planning_origin"] not in {"ai", "fallback"}:
         raise ProjectError("Long-paper checkpoint planning origin is invalid")
+    if "planning_fallback_reason" in value and (
+        not isinstance(value["planning_fallback_reason"], str)
+        or value["planning_fallback_reason"] not in _PLANNING_FALLBACK_REASONS
+    ):
+        raise ProjectError("Long-paper checkpoint fallback reason is invalid")
     history = value.get("provider_change_history", [])
     history_keys = {
         "at",
@@ -6379,6 +6594,7 @@ async def restart_unfinished_step(
             if not isinstance(work.get("plan"), dict):
                 raise ProjectError("Writing plan checkpoint is unavailable.")
             next_work["plan"] = work["plan"]
+            next_work.update(_planning_provenance(work))
         if ordinal >= _PAPER_RESTART_ORDER.index("validation"):
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
@@ -10563,6 +10779,32 @@ async def _generate_long_draft(
                 return response
         raise AssertionError("Safe retry loop exhausted without raising")
 
+    # Rebuild only the deterministic, unpaid index of an unfinished guide-1.2
+    # outline. Old versions admitted operational metadata and unqualified
+    # document aliases. Retained paid outlines and authored sections are not
+    # rewritten; the frozen source remains the authority.
+    if (
+        fast_path
+        and state.get("evidence_indexed")
+        and state.get("evidence_strategy") == "structured_v1"
+        and not state.get("plan")
+        and not state.get("section_drafts")
+        and package.get("editorial_guide", {}).get("version") == "1.2"
+    ):
+        notes, omissions = _structured_evidence_index(package)
+        state.update(
+            {
+                "evidence_notes": [item.model_dump() for item in notes],
+                "preserved_evidence_notes": [
+                    item.model_dump()
+                    for item in notes
+                    if item.kind in {"negative", "limitation", "question"}
+                ],
+                "omitted_evidence": omissions,
+            }
+        )
+        save_state(state)
+
     if fast_path and not state.get("evidence_indexed"):
         if progress:
             await progress("evidence", 1, 1, "active")
@@ -10977,14 +11219,31 @@ Return the complete plan JSON matching the schema."""
                     "to protect completed paper work."
                 ) from None
             state.pop("plan", None)
+            state.pop("planning_origin", None)
+            state.pop("planning_fallback_reason", None)
             long_plan = None
             save_state(state)
     if long_plan is None:
         used_fallback = False
+        fallback_reason: str | None = None
         if previous_planning_failed or (
             isinstance(state.get("rewind_origin"), dict)
             and state["rewind_origin"].get("stage") == "writing"
         ):
+            # Retain a known earlier failure across another interrupted recovery.
+            fallback_reason = state.get("planning_fallback_reason")
+            if fallback_reason is None:
+                if previous_planning_failed:
+                    fallback_reason = (
+                        "legacy_pending"
+                        if state.get("planning_fallback_pending") is True
+                        else "interrupted_planning"
+                    )
+                else:
+                    fallback_reason = "writing_rewind"
+            state["planning_fallback_pending"] = True
+            state["planning_fallback_reason"] = fallback_reason
+            save_state(state)
             # Restarting at Writing must not spend another planning call.
             # Reconstruct the section outline from the preserved evidence.
             if progress:
@@ -11010,6 +11269,7 @@ Return the complete plan JSON matching the schema."""
                 ),
             )
         else:
+            validating_plan = False
             try:
                 plan, _ = await call_with_safe_retry(
                     plan_input,
@@ -11020,13 +11280,18 @@ Return the complete plan JSON matching the schema."""
                     max_input_bytes=220_000,
                     legacy=not fast_path,
                 )
+                validating_plan = True
                 if progress:
                     await progress("planning", None, None, "active", detail="Validating outline")
                 long_plan = LongPaperPlan.model_validate(
                     _repair_paper_references(LongPaperPlan.model_validate(plan), indexed_refs)
                 )
                 _validate_long_plan_references(long_plan, indexed_refs)
-            except (ProjectError, ValidationError):
+            except (ProjectError, ValidationError) as exc:
+                fallback_reason = _planning_failure_reason(exc, validating=validating_plan)
+                state["planning_fallback_pending"] = True
+                state["planning_fallback_reason"] = fallback_reason
+                save_state(state)
                 # A timeout, malformed response, invalid reference, or planning
                 # bound must not discard indexed evidence or demand another
                 # potentially paid planning call. Section writing can proceed
@@ -11061,6 +11326,8 @@ Return the complete plan JSON matching the schema."""
             }
         )
         state.pop("planning_fallback_pending", None)
+        if not used_fallback:
+            state.pop("planning_fallback_reason", None)
         save_state(state)
         if progress:
             await progress(
@@ -13454,6 +13721,12 @@ async def _generate_impl(
                 "cancelled",
                 "running",
             }:
+                work.setdefault(
+                    "planning_fallback_reason",
+                    "legacy_pending"
+                    if work.get("planning_fallback_pending") is True
+                    else "interrupted_planning",
+                )
                 work["planning_fallback_pending"] = True
                 _save_work(path, work)
         if long_form and checkpoint is not None and compatible and work.get("plan"):
@@ -14213,6 +14486,7 @@ async def _generate_impl(
                 ),
                 "progress_run_id": run_id,
                 "rewind_origin": work.get("rewind_origin"),
+                **_planning_provenance(work),
                 "generation_elapsed_seconds": int(
                     elapsed_before
                     + max(

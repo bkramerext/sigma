@@ -275,6 +275,25 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
 
 def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     package, _ = fast_package()
+    package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
+    assert package["editorial_guide"]["version"] == "1.2"
+    project = package["sources"][0]["data"]
+    project.update(
+        {
+            "title": "Comparison of coastal access and coordination",
+            "problem": "Compare option A and option B using shared coastal access and coordination criteria.",
+        }
+    )
+    alternative_a = "Option A preserves coastal access under the stated weather assumptions."
+    alternative_b = "Option B improves emergency coordination but delays coastal access."
+    adverse = "Option A cannot guarantee coastal access during severe weather."
+    package["sources"][1]["data"] = {
+        "results": {"option_a": alternative_a, "option_b": alternative_b},
+        "negative_findings": [adverse],
+        "context_retrieval_results": {
+            "finding": "Option A and option B coastal access coordination records were retrieved."
+        },
+    }
     texts = [
         "On 14 May the public statement supported option A subject to consent.",
         "On 15 May the comparative study reported a lower delay under option B.",
@@ -369,7 +388,15 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     assert not any(set(note.evidence_refs) & denied_refs for note in notes)
     project = package["sources"][0]["data"]
     source_ids = {source["id"] for source in package["sources"]}
-    fallback = papers._evidence_based_long_plan(project, notes, source_ids, package["sources"])
+    fallback = papers._evidence_based_long_plan(
+        project,
+        notes,
+        source_ids,
+        package["sources"],
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    assert all(text in fallback.abstract for text in (alternative_a, alternative_b, adverse))
     assert exact_refs <= {ref for section in fallback.sections for ref in section.evidence_refs}
     assert not any(set(section.evidence_refs) & denied_refs for section in fallback.sections)
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -378,7 +405,18 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
             "planning_fallback_pending": True,
             "evidence_strategy": "structured_v1",
             "evidence_indexed": True,
-            "evidence_notes": [note.model_dump() for note in notes],
+            "evidence_notes": [
+                papers.EvidenceNote(
+                    statement=f"excerpt: {texts[0]}",
+                    kind="result",
+                    evidence_refs=[scoped["id"]],
+                ).model_dump(),
+                papers.EvidenceNote(
+                    statement="descriptor/title: An unread source is not a verified result.",
+                    kind="result",
+                    evidence_refs=[denied[0]["id"]],
+                ).model_dump(),
+            ],
             "provider_calls": 1,
             "provider_calls_total": 1,
             "progress": {"stage": "snapshot", "status": "running"},
@@ -394,6 +432,10 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
 
     async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
         assert schema_name == "sigma_long_paper_section"
+        assert not any(
+            set(row["evidence_refs"]) & denied_refs for row in input_value["evidence_notes"]
+        )
+        assert "records were retrieved" not in str(input_value["evidence_notes"])
         if scoped["id"] in input_value["section_plan"]["evidence_refs"]:
             assert any(
                 row["evidence_refs"] == [scoped["id"]]
@@ -431,6 +473,10 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
                 structured_fast_path=True,
             )
         assert calls == 1 + len(output.sections)
+        assert all(text in output.abstract for text in (alternative_a, alternative_b, adverse))
+        assert all(
+            text in " ".join(output.conclusions) for text in (alternative_a, alternative_b, adverse)
+        )
 
     asyncio.run(check())
     assert delivered == exact_refs

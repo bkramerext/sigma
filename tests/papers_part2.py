@@ -2177,10 +2177,175 @@ def test_failed_planning_checkpoint_continues_without_repeating_paid_plan() -> N
         assert calls == 1 + len(generated.sections)
         assert state["plan"] is not None
         assert "planning_fallback_pending" not in state
+        assert papers._planning_provenance(state) == {
+            "planning_origin": "fallback",
+            "planning_fallback_reason": "legacy_pending",
+        }
         assert any("planning stage did not" in x for x in generated.validation_warnings)
 
     asyncio.run(check())
     assert dispatched and set(dispatched) == {"sigma_long_paper_section"}
+
+
+def test_planning_failure_provenance_survives_interrupted_fallback() -> None:
+    package, _ = fast_package()
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "planning-provenance.sigma"
+        project = initialize_project(path, "Planning", "Keep failure provenance.").project
+        state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+        attempted: list[str] = []
+
+        async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+            attempted.append(schema_name)
+            if schema_name == "sigma_long_paper_plan":
+                raise papers.PaperStageResponseFailure("private response", "private diagnosis")
+            return papers.LongSectionDraft(
+                paragraphs=[f"Saved evidence supports section {input_value['section_number']}."]
+            ), "fixture-model"
+
+        async def generate(checkpoint):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                checkpoint,
+                lambda value: papers._save_work(str(path), value),
+                structured_fast_path=True,
+            )
+
+        with (
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "_evidence_based_long_plan", side_effect=asyncio.CancelledError),
+        ):
+            try:
+                asyncio.run(generate(state))
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("Interrupted fallback must not finish")
+        saved = papers._load_work(str(path))
+        assert saved is not None
+        assert saved["planning_fallback_pending"] is True
+        assert saved["planning_fallback_reason"] == "response_invalid"
+        assert "private response" not in papers._json(saved).decode()
+        assert "private diagnosis" not in papers._json(saved).decode()
+        assert attempted == ["sigma_long_paper_plan"]
+        with patch.object(papers, "_provider_structured", new=provider):
+            asyncio.run(generate(saved))
+        durable = papers._load_work(str(path))
+        assert durable is not None
+        assert papers._planning_provenance(durable) == {
+            "planning_origin": "fallback",
+            "planning_fallback_reason": "response_invalid",
+        }
+        assert "planning_fallback_pending" not in durable
+        assert attempted.count("sigma_long_paper_plan") == 1
+        assert papers._planning_provenance({"planning_origin": "fallback"}) == {
+            "planning_origin": "fallback"
+        }
+        assert papers._planning_provenance({}) == {}
+        assert papers._planning_provenance({"planning_origin": "ai"}) == {"planning_origin": "ai"}
+
+
+def test_public_resume_publishes_legacy_planning_provenance() -> None:
+    """A legacy interrupted plan resumes through the public generation path."""
+    from sigma import paper_scores
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "legacy-plan.sigma"
+        view = initialize_project(path, "Legacy planning recovery", "Assess the saved evidence.")
+        credential = {"identity": "fixture:planning", "mode": "api_key", "token": "fixture"}
+        config = {
+            "available": True,
+            "binding": credential["identity"],
+            "model": "fixture-model",
+            "reasoning_effort": "high",
+        }
+        package, digest = papers._snapshot(str(path))
+        binding = papers.hashlib.sha256(
+            (credential["mode"] + "\0" + credential["identity"]).encode()
+        ).hexdigest()
+        work = papers._new_work(
+            digest, view.project.id, binding, config["model"], config["reasoning_effort"]
+        )
+        work.update(
+            {
+                "frozen_package": package,
+                "include_diagrams": True,
+                "evidence_strategy": "structured_v1",
+                "evidence_indexed": True,
+                "planning_fallback_pending": True,
+                "provider_calls": 1,
+                "provider_calls_total": 1,
+                "progress": {
+                    "run_id": "a" * 32,
+                    "status": "failed",
+                    "stage": "planning",
+                    "current": None,
+                    "total": None,
+                    "started_at": papers._now(),
+                    "updated_at": papers._now(),
+                    "elapsed_seconds": 10,
+                },
+            }
+        )
+        papers._save_work(str(path), work)
+        dispatched: list[str] = []
+        score_calls = 0
+
+        async def provider(_input, _binding, _config, *, schema_name, response_model, **_kwargs):
+            dispatched.append(schema_name)
+            if response_model is papers.TeXProofreadResult:
+                return response_model(corrections=[]), config["model"]
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(
+                paragraphs=["The recorded evidence does not establish a verified conclusion."]
+            ), config["model"]
+
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            nonlocal score_calls
+            score_calls += 1
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture evaluation is sufficient."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            score = paper_scores._make_score(judgment, record["pdf_sha256"])
+            assert paper_scores.cached_score(record) is None
+            return paper_scores._save_score(path_value, paper_id, score)
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
+            patch.object(
+                papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+            ),
+            patch.object(papers, "_provider_structured", new=provider),
+            patch("sigma.paper_scores.score_paper", new=persist_score),
+            patch.object(
+                papers.paper_writing_sources,
+                "select",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
+            ),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            result = asyncio.run(
+                papers.generate(
+                    str(path), credential["identity"], view.project.id, force_long_form=True
+                )
+            )
+        record = papers.get_paper(str(path), result["paper_id"])
+        assert record["generation"]["planning_origin"] == "fallback"
+        assert record["generation"]["planning_fallback_reason"] == "legacy_pending"
+        assert record["pdf_available"] is True
+        assert score_calls == 1
+        assert paper_scores.cached_score(record) is not None
+        assert result["score"] == paper_scores.cached_score(record)
+        assert "sigma_long_paper_plan" not in dispatched
+        assert "sigma_long_paper_section" in dispatched
+        assert papers._load_work(str(path)) is None
 
 
 def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
@@ -3748,6 +3913,99 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     )
 
 
+def test_fallback_prioritizes_commission_over_operational_findings() -> None:
+    # Synthetic comparison task: the result category contains longer source
+    # acquisition records which used to outrank the actual decision evidence.
+    alternative_a = "Option A preserves coastal access under the stated weather assumptions."
+    alternative_b = "Option B improves emergency coordination but delays coastal access."
+    criteria = "Compare emergency coordination and coastal access using the same criteria."
+    adverse = "Option A cannot guarantee coastal access during severe weather."
+    entries: list[tuple[str, Literal["result", "negative"], str]] = [
+        (
+            f"retrieval-{index}",
+            "result",
+            (
+                f"Archived artifact {index} was retrieved successfully and retained for inspection. "
+                "Coastal access and emergency coordination records for Option A and Option B "
+                "under severe weather were located using the common criteria."
+            ),
+        )
+        for index in range(6)
+    ]
+    entries.extend(
+        [
+            ("option-a", "result", alternative_a),
+            ("option-b", "result", alternative_b),
+            ("criteria", "result", criteria),
+            ("adverse", "negative", adverse),
+        ]
+    )
+    notes = [
+        papers.EvidenceNote(
+            statement=(
+                f"context_retrieval_results/finding: {statement}"
+                if name.startswith("retrieval-")
+                else f"finding: {statement}"
+            ),
+            kind=kind,
+            evidence_refs=[f"artifact:{name}"],
+        )
+        for name, kind, statement in entries
+    ]
+    sources = [
+        {
+            "id": f"artifact:{name}",
+            "kind": "artifact",
+            "data": (
+                {"context_retrieval_results": {"finding": statement}}
+                if name.startswith("retrieval-")
+                else {"finding": statement}
+            ),
+        }
+        for name, _kind, statement in entries
+    ]
+    project = {
+        "title": "Coastal access and emergency coordination",
+        "problem": "Compare Option A and Option B under severe weather.",
+        "desired_outcomes": "Use common criteria for coastal access and emergency coordination.",
+    }
+    legacy = papers._evidence_based_long_plan(
+        project, notes, {source["id"] for source in sources}, sources, editorial_layout=True
+    )
+    # Green's shared provenance collector rejects operational fields even
+    # for older guide layouts. A saved legacy index must not re-admit them.
+    assert "Archived artifact" not in legacy.abstract
+    assert not any(
+        ref.startswith("artifact:retrieval-")
+        for claim in legacy.claims
+        for ref in claim.evidence_refs
+    )
+    plan = papers._evidence_based_long_plan(
+        project,
+        notes,
+        {source["id"] for source in sources},
+        sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    claims = {claim.statement: claim for claim in plan.claims}
+    for statement in (alternative_a, alternative_b, criteria, adverse):
+        assert statement in claims
+        assert claims[statement].status == "unresolved"
+        assert any(claims[statement].id in section.claim_ids for section in plan.sections)
+    assert claims[alternative_a].evidence_refs == ["artifact:option-a"]
+    assert claims[alternative_b].evidence_refs == ["artifact:option-b"]
+    expected = {claims[statement].id for statement in (alternative_a, alternative_b, criteria)}
+    assert expected | {claims[adverse].id} == set(plan.abstract_claim_ids)
+    assert "Archived artifact" not in plan.abstract
+    assert alternative_a in plan.abstract and alternative_b in plan.abstract
+    assert adverse in plan.abstract
+    assert adverse in " ".join(plan.conclusions)
+    assert expected.issubset(plan.conclusion_claim_ids)
+    assert not any("Archived artifact" in claim.statement for claim in plan.claims)
+    assert len(plan.abstract) <= 1600
+
+
 def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() -> None:
     """Provider changes reuse the exact frozen paper, not a new charged draft."""
     import hashlib
@@ -4644,7 +4902,10 @@ def test_invalid_planning_claim_reference_is_recoverable() -> None:
                 structured_fast_path=True,
             )
 
+    state["planning_fallback_reason"] = "response_invalid"
     generated, calls, batches = asyncio.run(attempt(state))
+    assert papers._planning_provenance(state) == {"planning_origin": "ai"}
+    assert "planning_fallback_reason" not in state
     assert planning_calls == 1
     assert calls == 1 + len(valid_plan.sections)
     assert batches == 0
