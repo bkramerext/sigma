@@ -181,3 +181,7 @@ Exact c731e724 all CI terminal: hosted two-creator real PDF (143883061527), brow
 
 NEW ACTIVE ASSIGNMENT — #1123 ONP SECTION AUTHORING FAILURE
 Own diagnosis and correction through exact-head green CI. ONP Paper 2 failed at section 2 after planning, operator has ample allowance. Do not assume quota. Trace real failure and preserve authored checkpoints, retry authorization. See ticket. No private access/paid calls. No unnecessary operator handoff. Orange owns toast layout separately. Coordinator review/merge.
+
+
+URGENT ACTIVE — #1123 REPRO CONFIRMED AFTER DIAGNOSTIC MERGE
+Same ONP section 2 fails again, elapsed 8m; exact new cause category: 'Provider response failed structured-output validation.' Read latest #1123 comment for acceptance. Own underlying contract defect investigation, fix concrete cause, regression and CI; not another generic diagnostic-only handoff. Examine actual section schema, validator, JSON parser, prompt, compressed input, and safe telemetry; classify field paths/codes without raw data. Do not authorize extra paid retries or weaken schema. Report only irreducible blocker to Coordinator, not operator. Preserve completed sections. Proceed on activation.
