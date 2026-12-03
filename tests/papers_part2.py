@@ -5393,8 +5393,10 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                     update={
                         "tables": [onp_table, risk_table],
                         "paragraphs": [
-                            "Table 1 below records uncertainty. Table 1 of Smith (2020) "
-                            "reports a separate baseline."
+                            (
+                                "Table 1 below records uncertainty. Table 1 of Smith (2020) "
+                                "reports a separate baseline."
+                            )
                         ],
                     }
                 ),
