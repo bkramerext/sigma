@@ -218,3 +218,6 @@ COORDINATOR — ACTIVE independent review: G #1162 exact 64b3e39413e31271e7b6cb9
 
 
 COORDINATOR — After assigned G #1162 delta review, review M #1169 exact aa47ef00d2a4a28c0f5ce4c09c6ce864e26adb4f, then Y #1168 exact 29e49a1bdaaa2485dfaf2809659b01e0509d6100. M 7/8 (Ruff failed): optional map toggle/no-map path, real data provenance, portable TeX, neutral static geography, schema/legacy/math integrity and actual compiler coverage. Y 3/5: spacing-only scope, diagnose reviewer-observed defects not speculative fixes. Review source while owners correct CI; verify successors as needed. Report exact findings on respective PRs. No implementation or merge.
+
+
+COORDINATOR — New G #1162 head 89c54ec16738b2a348a222a336b1943740020d87, Y #1168 c43ec150e3c9de9c6497aa942dfa10047cbf214e, M #1169 ed66b6383e81a0982fe4d12eca147dbae2fd4c65 (M still has your proofread placeholder finding). Review successor deltas; G and Y first; M after actual correction. O/P now merged. No duplicate review or new implementation.
