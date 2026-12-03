@@ -388,3 +388,6 @@ COORDINATOR — URGENT empirical update: operator reports Schanuel Paper 2 is ST
 
 
 COORDINATOR — Operator adds that prior Schanuel generation did not exhibit this delay; suspected intermittent deadlock, not established. Prioritize concurrency/lock-order and lost wakeup checks: proofreading admission/resource leases, shared project/run locks, concurrent paper generation, task cancellation/shielding, persistence and async wait boundaries. Compare pre/post campaign exact source, reproduce plausible interleavings with bounded provider-free tests; distinguish blocked lock from pending provider response. Report concrete evidence, do not label deadlock without proof.
+
+
+COORDINATOR — ACTIVE #1141 exact 26afa645 CI terminal 5/6 workflows green, only Ruff format job 143987976082 (lint PASS; four formatting hunks tests/papers_part1.py:958,1025,1060,1080). Apply exact Ruff diff and push narrow successor now. Continue specific intermittent live-stall diagnosis separately: resume/rejected-chunk fixes do not establish cause of pass 1 delay; report any additional demonstrable lock/pretransport/compile issue without speculation. No live calls or interference.
