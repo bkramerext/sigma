@@ -32,7 +32,7 @@ from sigma import (
     project_evidence,
     research_reference_content,
     research_source_quality,
-    scholarly_references,
+    scholarly_metadata,
 )
 from sigma.projects import inspect_project, project_path, project_read_lock, project_write_lock
 from sigma.research_evidence_dependencies import (
@@ -260,7 +260,7 @@ def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
             reason=None,
         )
         if content_type == "text/html":
-            metadata = scholarly_references.extract_html(decoded, resolved)
+            metadata = scholarly_metadata.extract_html(decoded, resolved)
             if metadata is not None:
                 result["scholarly_metadata"] = metadata
     except (

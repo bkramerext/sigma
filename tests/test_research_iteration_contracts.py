@@ -452,12 +452,20 @@ class IterationContractTests(unittest.TestCase):
             "research_reference_content": {"research_source_quality"},
             "research_source_quality": {"research_source_versions"},
             "research_source_versions": {"projects"},
+            "scholarly_metadata": set(),
             "research_supplied_evidence": {
                 "project_evidence",
                 "projects",
                 "research_reference_content",
                 "research_source_quality",
                 "research_evidence_dependencies",
+                "scholarly_metadata",
+            },
+            "scholarly_references": {
+                "project_evidence",
+                "projects",
+                "research_supplied_evidence",
+                "scholarly_metadata",
             },
         }
         # The codec package is a lower-level dependency. Inspect every source file,

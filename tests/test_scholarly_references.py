@@ -5,7 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from sigma import papers, project_evidence, research_supplied_evidence, scholarly_references
+from sigma import (
+    papers,
+    project_evidence,
+    research_supplied_evidence,
+    scholarly_metadata,
+    scholarly_references,
+)
 from sigma.projects import initialize_project
 
 
@@ -27,7 +33,7 @@ def test_explicit_bibliographic_fields_and_exact_raw_identity() -> None:
     raw = _document().encode()
     url = "https://example.org/paper"
     excerpt = "Exact synthetic theorem statement."
-    metadata = scholarly_references.extract_html(raw.decode(), url)
+    metadata = scholarly_metadata.extract_html(raw.decode(), url)
     assert metadata is not None
     assert metadata["authors"] == ["Example, Alice", "Example, Bob"]
     assert metadata["year"] == "2024"
@@ -41,12 +47,12 @@ def test_explicit_bibliographic_fields_and_exact_raw_identity() -> None:
         "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
         "scholarly_metadata": metadata,
     }
-    assert scholarly_references.verified_metadata(row, raw) == metadata
-    assert scholarly_references.verified_metadata(row, raw + b" ") is None
-    assert scholarly_references.verified_metadata(dict(row, status="unavailable"), raw) is None
-    assert scholarly_references.verified_metadata(dict(row, excerpt="forged"), raw) is None
+    assert scholarly_metadata.verified_metadata(row, raw) == metadata
+    assert scholarly_metadata.verified_metadata(row, raw + b" ") is None
+    assert scholarly_metadata.verified_metadata(dict(row, status="unavailable"), raw) is None
+    assert scholarly_metadata.verified_metadata(dict(row, excerpt="forged"), raw) is None
     assert (
-        scholarly_references.verified_metadata(
+        scholarly_metadata.verified_metadata(
             dict(row, scholarly_metadata=dict(metadata, year="2025")), raw
         )
         is None
@@ -55,27 +61,27 @@ def test_explicit_bibliographic_fields_and_exact_raw_identity() -> None:
 
 def test_missing_conflicting_and_untrusted_metadata() -> None:
     url = "https://example.org/paper"
-    assert scholarly_references.extract_html("<p>A theorem by Alice.</p>", url) is None
+    assert scholarly_metadata.extract_html("<p>A theorem by Alice.</p>", url) is None
     assert (
-        scholarly_references.extract_html(
+        scholarly_metadata.extract_html(
             _document('<meta name="citation_title" content="Different title">'), url
         )
         is None
     )
     assert (
-        scholarly_references.extract_html(
+        scholarly_metadata.extract_html(
             _document().replace('name="citation_journal_title"', 'name="irrelevant"'), url
         )
         is None
     )
-    assert scholarly_references.extract_html(_document(), "file:///tmp/paper") is None
+    assert scholarly_metadata.extract_html(_document(), "file:///tmp/paper") is None
 
 
 def _package() -> dict:
     excerpt = "Exact synthetic theorem statement."
     raw = _document().encode()
     url = "https://example.org/paper"
-    metadata = scholarly_references.extract_html(raw.decode(), url)
+    metadata = scholarly_metadata.extract_html(raw.decode(), url)
     row = {
         "status": "retrieved",
         "content_type": "text/html",
@@ -209,14 +215,16 @@ def test_receipt_to_paper_catalog_and_tex() -> None:
                 "methods": ["We read the exact stored extract."],
                 "methods_claim_ids": ["C1"],
                 "claims": [claim],
-                "sections": [{
-                    "heading": "Theorem dependency",
-                    "paragraphs": [
-                        "We invoke the Example theorem.",
-                        "Ax’s differential theorem would require a separate source.",
-                    ],
-                    "claim_ids": ["C1"],
-                }],
+                "sections": [
+                    {
+                        "heading": "Theorem dependency",
+                        "paragraphs": [
+                            "We invoke the Example theorem.",
+                            "Ax’s differential theorem would require a separate source.",
+                        ],
+                        "claim_ids": ["C1"],
+                    }
+                ],
                 "limitations": ["The fixture does not independently verify applicability."],
                 "open_obligations": [],
                 "conclusions": ["The source citation is linked, not a formal proof."],
@@ -259,15 +267,19 @@ def test_receipt_to_paper_catalog_and_tex() -> None:
 
 
 def test_explicit_arxiv_metadata_does_not_invent_journal() -> None:
-    doc = _document().replace(
-        '<meta name="citation_journal_title" content="Synthetic Journal">',
-        '<meta name="citation_arxiv_id" content="2412.01234v2">',
-    ).replace('<meta name="citation_doi" content="10.1234/synthetic">', "")
-    metadata = scholarly_references.extract_html(doc, "https://arxiv.org/abs/2412.01234v2")
+    doc = (
+        _document()
+        .replace(
+            '<meta name="citation_journal_title" content="Synthetic Journal">',
+            '<meta name="citation_arxiv_id" content="2412.01234v2">',
+        )
+        .replace('<meta name="citation_doi" content="10.1234/synthetic">', "")
+    )
+    metadata = scholarly_metadata.extract_html(doc, "https://arxiv.org/abs/2412.01234v2")
     assert metadata is not None
     assert metadata["venue"] == "arXiv preprint"
     assert metadata["locator"] == "https://arxiv.org/abs/2412.01234v2"
-    assert scholarly_references.extract_html(doc, "https://example.org/paper") is None
+    assert scholarly_metadata.extract_html(doc, "https://example.org/paper") is None
 
 
 def run() -> None:
