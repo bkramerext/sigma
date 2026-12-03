@@ -90,10 +90,20 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
     authors = values.get("citation_author", [])
     doi = one("doi")
     arxiv_id = one("arxiv_id")
-    if arxiv_id and (
-        parsed.hostname not in {"arxiv.org", "www.arxiv.org"} or not _ARXIV.fullmatch(arxiv_id)
-    ):
-        return None
+    if arxiv_id:
+        if parsed.hostname not in {"arxiv.org", "www.arxiv.org"}:
+            return None
+        if not _ARXIV.fullmatch(arxiv_id):
+            return None
+        match = re.fullmatch(r"/(?:abs|html)/(.+)", parsed.path)
+        if match is None or not _ARXIV.fullmatch(match.group(1)):
+            return None
+        inspected_id = match.group(1)
+        # An unversioned tag may identify the same paper as an explicit
+        # versioned resolved URL. Never discard that inspected version.
+        if arxiv_id != inspected_id and arxiv_id != re.sub(r"v[1-9]\d*$", "", inspected_id):
+            return None
+        arxiv_id = inspected_id
     if not venues and arxiv_id:
         venues.add("arXiv preprint")
     if (
@@ -119,10 +129,10 @@ def extract_html(document: str, resolved_url: str) -> dict[str, Any] | None:
         "first_page": one("firstpage"),
         "last_page": one("lastpage"),
         "locator": (
-            "https://doi.org/" + doi
-            if doi
-            else "https://arxiv.org/abs/" + arxiv_id
+            "https://arxiv.org/abs/" + arxiv_id
             if arxiv_id
+            else "https://doi.org/" + doi
+            if doi
             else resolved_url
         ),
         "metadata_origin": "inspected_html_citation_tags",

@@ -238,7 +238,8 @@ def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 INSTRUCTIONS = (
     "Identify every externally invoked named theorem, published result or scholarly "
     "authority in scholarly_dependencies on its relevant claim. Give the theorem/result "
-    "name, an exact scholarly source_ref also present in evidence_refs, and a contiguous "
+    "full name as used in article prose, an exact scholarly source_ref also present in "
+    "evidence_refs, and a contiguous "
     "verbatim supporting quotation from that source's saved excerpt. Only sources carrying "
     "scholarly_reference or entries in scholarly_source_catalog are eligible. If the source "
     "or quotation is missing, use null source_ref and an empty quotation. Never fabricate "
@@ -255,7 +256,8 @@ _NAMED_RESULT = re.compile(
     r"(?:\s+(?:theorem|lemma|inequality)|"
     r"(?=\s+(?:gives|implies|settles|states|yields|establishes)))"
     r"|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+[’']s\s+"
-    r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality))\b"
+    r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality)"
+    r"|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+\s+(?:theorem|lemma|inequality))\b"
 )
 
 
@@ -265,6 +267,11 @@ def named_results(text: str) -> list[str]:
 
 def normalized_name(text: str) -> str:
     return " ".join(text.casefold().replace("’", "'").replace("–", "-").replace("—", "-").split())
+
+
+def exact_named_result(name: str, text: str) -> bool:
+    """Never attach a citation to a substring of a distinct theorem name."""
+    return normalized_name(name) in {normalized_name(result) for result in named_results(text)}
 
 
 def prompt_catalog(
@@ -350,7 +357,7 @@ def resolve(
         declared_names = [normalized_name(dep["name"]) for dep in declared]
         for name in named_results(claim["statement"] + " " + claim["reasoning"]):
             normalized = normalized_name(name)
-            if not any(normalized in other or other in normalized for other in declared_names):
+            if normalized not in declared_names:
                 audit.append(
                     {
                         "claim_id": claim["id"],
@@ -395,11 +402,7 @@ def resolve_draft(
                 continue
             known.add((location, normalized))
             if any(
-                row["claim_id"] in claim_ids
-                and (
-                    normalized in normalized_name(row["name"])
-                    or normalized_name(row["name"]) in normalized
-                )
+                row["claim_id"] in claim_ids and normalized == normalized_name(row["name"])
                 for row in audit
             ):
                 continue

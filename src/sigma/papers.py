@@ -7591,9 +7591,7 @@ def _tex(
             identity = (dependency["claim_id"], dependency["name"], dependency["citation_key"])
             if identity in displayed_dependencies:
                 continue
-            if scholarly_references.normalized_name(dependency["name"]) not in (
-                scholarly_references.normalized_name(text)
-            ):
+            if not scholarly_references.exact_named_result(dependency["name"], text):
                 continue
             displayed_dependencies.add(identity)
             key = dependency["citation_key"]

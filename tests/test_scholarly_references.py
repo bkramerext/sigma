@@ -8,6 +8,7 @@ from unittest.mock import patch
 from sigma import (
     papers,
     project_evidence,
+    research_sessions,
     research_supplied_evidence,
     scholarly_metadata,
     scholarly_references,
@@ -282,6 +283,127 @@ def test_explicit_arxiv_metadata_does_not_invent_journal() -> None:
     assert metadata["venue"] == "arXiv preprint"
     assert metadata["locator"] == "https://arxiv.org/abs/2412.01234v2"
     assert scholarly_metadata.extract_html(doc, "https://example.org/paper") is None
+    assert scholarly_metadata.extract_html(doc, "https://arxiv.org/abs/2412.01234v1") is None
+    assert scholarly_metadata.extract_html(doc, "https://arxiv.org/abs/2412.09999v2") is None
+    assert scholarly_metadata.extract_html(doc, "https://arxiv.org/abs/2412.01234") is None
+    assert scholarly_metadata.extract_html(doc, "https://arxiv.org/search/2412.01234v2") is None
+    unversioned = doc.replace("2412.01234v2", "2412.01234")
+    metadata = scholarly_metadata.extract_html(unversioned, "https://arxiv.org/abs/2412.01234v2")
+    assert metadata is not None
+    assert metadata["locator"] == "https://arxiv.org/abs/2412.01234v2"
+
+
+def test_exact_theorem_names_never_match_substrings() -> None:
+    package = _package()
+    claim = _claim("source-1")
+    claim["statement"] = "Ax’s differential theorem is needed."
+    claim["scholarly_dependencies"][0]["name"] = "Ax"
+    audit, _ = scholarly_references.resolve([claim], package)
+    assert any(
+        row["name"] == "Ax’s differential theorem" and row["status"] == "unresolved"
+        for row in audit
+    )
+    claim["statement"] = "The first step uses the Example theorem."
+    claim["scholarly_dependencies"][0]["name"] = "Example theorem"
+    draft = {
+        "claims": [claim],
+        "sections": [
+            {
+                "paragraphs": ["Ax’s differential theorem is needed."],
+                "claim_ids": ["C1"],
+            }
+        ],
+    }
+    audit, _ = scholarly_references.resolve_draft(draft, package)
+    assert any(
+        row["name"] == "Ax’s differential theorem" and row["status"] == "unresolved"
+        for row in audit
+    )
+    assert not scholarly_references.exact_named_result("Ax", "Ax’s differential theorem")
+    assert not scholarly_references.exact_named_result("Hermite", "Hermite–Lindemann theorem")
+    assert scholarly_references.exact_named_result(
+        "Ax's differential theorem", "Ax’s differential theorem is needed."
+    )
+    assert scholarly_references.exact_named_result(
+        "Hermite-Lindemann theorem", "Hermite–Lindemann theorem applies."
+    )
+
+
+def test_versioned_optional_and_pdf_receipt_paths() -> None:
+    sm = research_supplied_evidence
+    session_id = "11111111-1111-4111-8111-111111111111"
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "versioned-scholarly.sigma")
+        initialize_project(Path(path), "Scholarly receipt paths", "Inspect a theorem.")
+        url = "https://example.org/paper"
+        optional_url = "https://example.org/optional"
+        raw = _document().encode()
+        link = project_evidence.add_link(path, url)
+        descriptor = sm.source_descriptor(path, {"id": "uploaded-link:" + link["id"], "url": url})
+        version_key = sm.source_version_key(descriptor)
+        with patch.object(sm, "_fetch_url", return_value=(raw, "text/html", url)):
+            row = sm.compile_entry(path, descriptor, session_id, version_key=version_key)
+        assert row["status"] == "retrieved", row
+        assert sm.verify_compiled_source(path, session_id, descriptor, row)
+        assert scholarly_references._exact_saved_metadata(path, session_id, row) is not None
+        with patch.object(research_sessions, "_read", return_value={"id": session_id}):
+            optional = sm.acquire_external_evidence(
+                path,
+                session_id,
+                optional_url,
+                port=research_sessions._evidence_io_port(),
+                query="synthetic theorem",
+                approved_urls=frozenset({optional_url}),
+                attempt_limit=1,
+                transport=lambda url: (raw, "text/html", url),
+            )
+        assert optional["status"] == "available", optional
+        optional_row = optional["sources"][0]
+        assert scholarly_references._exact_saved_metadata(path, session_id, optional_row) is not None
+        with patch.object(
+            project_evidence, "_extract", return_value=(1, "Synthetic theorem in PDF.", False)
+        ):
+            pdf = project_evidence.add_evidence(path, "paper.pdf", b"%PDF-1.7 fixture")
+            pdf_descriptor = sm.source_descriptor(
+                path, {"id": "uploaded-pdf:" + pdf["id"], "sha256": pdf["sha256"]}
+            )
+            pdf_row = sm.compile_entry(
+                path,
+                pdf_descriptor,
+                session_id,
+                version_key=sm.source_version_key(pdf_descriptor),
+            )
+        assert pdf_row["status"] == "retrieved", pdf_row
+        assert scholarly_references._exact_saved_metadata(path, session_id, pdf_row) is None
+        session = {
+            "id": session_id,
+            "supplied_evidence_compilation": {
+                "status": "completed",
+                "sources": [row, pdf_row],
+            },
+            "optional_external_evidence": [optional_row],
+        }
+        sources = papers._paper_source_material(path, [session])
+        scholarly_references.freeze_sources(path, sources, [session])
+        package = {"sources": sources}
+        catalog = scholarly_references.catalog(package)
+        assert len(catalog) == 2
+        assert descriptor["id"] in catalog
+        assert pdf_descriptor["id"] not in catalog
+        external_ref = next(ref for ref in catalog if ref.startswith("external:"))
+        assert scholarly_references.resolve([_claim(external_ref)], package)[1]
+        assert (
+            scholarly_references._exact_saved_metadata(
+                path, session_id, {**optional_row, "excerpt": "Forged optional extract."}
+            )
+            is None
+        )
+        assert (
+            scholarly_references._exact_saved_metadata(
+                path, session_id, {**row, "source_version_key": "f" * 64}
+            )
+            is None
+        )
 
 
 def run() -> None:
@@ -291,6 +413,8 @@ def run() -> None:
     test_catalog_is_bounded_and_excludes_unread_or_fabricated_artifacts()
     test_receipt_to_paper_catalog_and_tex()
     test_explicit_arxiv_metadata_does_not_invent_journal()
+    test_exact_theorem_names_never_match_substrings()
+    test_versioned_optional_and_pdf_receipt_paths()
     print("Scholarly metadata, exact source receipts and bibliography regressions passed.")
 
 
