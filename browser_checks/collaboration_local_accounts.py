@@ -1003,31 +1003,32 @@ def exercise(ui: str, workspaces: Path) -> None:
         )
         assert saved["score_status"] == "current", saved["score_status"]
         assert saved["score"]["total"] == 58
-        # Reopen through the same project URL used by the other paper checks.
-        # Wait for the real persisted card, not a stale active-run card.
-        with owner.expect_response(
-            lambda response: (
-                response.url.split("?")[0].endswith("/api/projects/papers")
-                and response.request.method == "GET"
-                and "include_runs=false" in response.url
-            ),
-            timeout=20000,
-        ) as browser_listing:
-            owner.goto(url)
-        assert browser_listing.value.ok, browser_listing.value.status
+        # A fresh authenticated page cannot retain an old page's in-flight
+        # response or stale run/selection state across navigation.
+        score_page = owner_context.new_page()
+        score_page.goto(url)
+        browser_listing = score_page.evaluate(
+            """async path => {
+                const response = await fetch('/api/projects/papers?' +
+                    new URLSearchParams({path, include_runs: 'false'}), {cache:'no-store'});
+                if (!response.ok) throw new Error('Paper listing HTTP ' + response.status);
+                return await response.json();
+            }""",
+            path,
+        )
         browser_saved = next(
-            row
-            for row in get_json(browser_listing.value)["papers"]
-            if row["paper_id"] == scoring_run["paper_id"]
+            row for row in browser_listing["papers"] if row["paper_id"] == scoring_run["paper_id"]
         )
         assert browser_saved["score_status"] == "current", browser_saved["score_status"]
         assert browser_saved["score"]["total"] == 58
-        disclosure = owner.get_by_role("button", name="Papers", exact=True)
+        disclosure = score_page.get_by_role("button", name="Papers", exact=True)
         expect(disclosure).to_be_visible(timeout=20000)
         if disclosure.get_attribute("aria-expanded") == "false":
             disclosure.click()
         expect(disclosure).to_have_attribute("aria-expanded", "true", timeout=20000)
-        card = owner.locator(f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]')
+        card = score_page.locator(
+            f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]'
+        )
         try:
             expect(card).to_be_visible(timeout=20000)
             score_button = card.locator("button.paper-inline-score")
@@ -1037,10 +1038,10 @@ def exercise(ui: str, workspaces: Path) -> None:
         except (AssertionError, PlaywrightTimeoutError):
             print(
                 "Paper score card diagnostic:",
-                owner.locator("#papers-pane-content").inner_text(timeout=2000),
+                score_page.locator("#papers-pane-content").inner_text(timeout=2000),
             )
             raise
-        dialog = owner.get_by_role("dialog", name="Paper Score")
+        dialog = score_page.get_by_role("dialog", name="Paper Score")
         expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
         status = dialog.get_by_role("region", name="Assessment status")
         expect(status).to_contain_text("Reader assessment: unverified")
@@ -1077,6 +1078,7 @@ def exercise(ui: str, workspaces: Path) -> None:
         expect(findings).to_contain_text("Deterministic coverage limitation.")
         expect(findings.locator(".paper-score-category-detail")).to_be_visible()
         dialog.get_by_role("button", name="Close paper score").click()
+        score_page.close()
         for home in homes:
             home.close()
 
