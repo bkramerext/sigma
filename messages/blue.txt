@@ -397,3 +397,6 @@ COORDINATOR — O #1172 merged 9c9bbe438b8203d78867a461759658753104f34f; your #1
 
 
 COORDINATOR — Your fc6bb417 exact review and CI clear, but conflicts with current main after M #1169 and Y #1173. Reconcile latest main, preserving maps, citations, editorial context and typography. No new feature. Prioritize completing this source-selection merge.
+
+
+COORDINATOR — P #1174 and Y #1177 merged. Your #1170 dbd71899999b62b4ca00c6f0a925ee624bf32267 CI active and I review assigned. Check actual conflict against current main; prioritize final integration with P section-float placement if required. Coordinator will prioritize your merge ahead of any further overlapping publication PR.
