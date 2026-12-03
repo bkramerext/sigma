@@ -962,20 +962,40 @@ def exercise(ui: str, workspaces: Path) -> None:
         expect(
             member.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
         ).to_have_count(0)
-        stop.click()
-        owner.wait_for_function(
-            """async ({path, id}) => {
-                const response = await fetch('/api/projects/papers?' +
-                    new URLSearchParams({path}), {cache:'no-store'});
-                if (!response.ok) return false;
-                const data = await response.json();
-                const row = data.runs.find(run => run.run_id === id);
-                return row && !row.can_control && row.status === 'complete' &&
-                    row.progress.detail?.includes('scoring did not finish');
-            }""",
-            arg={"path": path, "id": scoring_run["run_id"]},
+        # Observe the actual Stop response before navigating. Mock auth must
+        # permit this provider-free control but not new inference admissions.
+        with owner.expect_response(
+            lambda response: (
+                response.url.split("?")[0].endswith("/api/projects/papers/cancel")
+                and response.request.method == "POST"
+            ),
             timeout=20000,
-        )
+        ) as stop_response:
+            stop.click()
+        assert stop_response.value.ok, stop_response.value.status
+        assert get_json(stop_response.value)["stop_requested"] is True
+        # Playwright treats an async wait_for_function predicate's Promise as
+        # truthy even when it resolves to false. Poll decoded HTTP responses
+        # until the specific run has actually reached its durable terminal state.
+        deadline = time.monotonic() + 20
+        while True:
+            progress_response = owner_context.request.get(
+                ui + "/api/projects/papers/progress", params={"path": path}
+            )
+            assert progress_response.ok, progress_response.status
+            stopped_run = next(
+                row
+                for row in get_json(progress_response)["runs"]
+                if row["run_id"] == scoring_run["run_id"]
+            )
+            if (
+                stopped_run["status"] == "complete"
+                and not stopped_run["can_control"]
+                and "scoring did not finish" in stopped_run["progress"].get("detail", "")
+            ):
+                break
+            assert time.monotonic() < deadline, stopped_run
+            time.sleep(0.1)
         owner.reload()
         expect(stop).to_have_count(0)
         response = owner_context.request.get(
