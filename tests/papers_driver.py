@@ -39,6 +39,8 @@ def main_part1() -> None:
     test_review_fallback_rejects_process_text_as_claim()
     test_tex_proofreading_preserves_science_and_checkpoints_provider_work()
     test_tex_proofreader_three_passes_with_early_convergence()
+    test_proofreading_resume_after_revised_pass_and_second_paper()
+    test_proofreading_resume_does_not_replay_rejected_chunk()
     test_tex_diagnostics_allow_geometry_fixes_but_protect_visual_data()
     test_tex_proofreader_rejects_scientific_edits_and_does_not_replay_uncertain_calls()
     test_longtable_semantic_signature_normalizes_every_table_preamble()
