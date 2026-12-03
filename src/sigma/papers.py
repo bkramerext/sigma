@@ -2606,6 +2606,22 @@ _FAST_ARTIFACT_TEXT_TERMS = (
 )
 
 
+# These are internal provenance containers, not investigator conclusions or
+# independently read source text. Preserve them in the immutable snapshot;
+# exclude them from publication evidence projections. Exact retrieved external
+# documents remain available through the separate versioned passage catalog.
+_PAPER_PROVENANCE_FIELDS = frozenset(
+    {
+        "provider_input_audit",
+        "context_requests",
+        "context_retrieval_results",
+        "optional_external_evidence",
+        "literature_search_requests",
+        "literature_search_attempts",
+    }
+)
+
+
 def _structured_evidence_index(
     package: dict[str, Any],
 ) -> tuple[list[EvidenceNote], list[dict[str, str]]]:
@@ -2637,29 +2653,8 @@ def _structured_evidence_index(
         ) -> None:
             nonlocal sequence
             if isinstance(value, dict):
-                # Exact role request bodies are provenance, not findings. In
-                # particular, ChatGPT input has a "content" field which would
-                # otherwise turn framed codec instructions into evidence notes.
-                # Keep existing unframed historical selection unchanged.
-                framed_request = False
-                if path.endswith("/provider_input_audit") and value.get("kind") == (
-                    "exact_provider_request_body"
-                ):
-                    from sigma.context_optimization.pipeline import is_encoded
-
-                    body = value.get("request_body")
-                    wire = body.get("input") if isinstance(body, dict) else None
-                    if isinstance(wire, str):
-                        framed_request = is_encoded(wire)
-                    elif isinstance(wire, list):
-                        framed_request = any(
-                            isinstance(message, dict)
-                            and isinstance(message.get("content"), str)
-                            and is_encoded(message["content"])
-                            for message in wire
-                        )
                 for key, child in value.items():
-                    if framed_request and key == "request_body":
+                    if key in _PAPER_PROVENANCE_FIELDS:
                         continue
                     name = str(key)
                     lower = name.casefold()
@@ -7132,6 +7127,8 @@ def _research_integrity_records(package: dict[str, Any]) -> list[dict[str, Any]]
 
         if isinstance(value, dict):
             for key, child in value.items():
+                if key in _PAPER_PROVENANCE_FIELDS:
+                    continue
                 child_path = f"{path}/{key}" if path else str(key)
                 if key in _RESEARCH_RECORD_KEYS and child not in (None, "", [], {}):
                     encoded = _json(child)

@@ -203,6 +203,60 @@ def test_structured_evidence_short_tail_does_not_crash() -> None:
     assert omitted == []
 
 
+def test_paper_evidence_projections_exclude_request_and_acquisition_provenance() -> None:
+    """Request receipts and unread metadata cannot masquerade as domain findings."""
+    substantive = "On 14 May the public statement supported option A subject to consent."
+    adverse = "The same statement did not authorize option B without further agreement."
+    audit = "The historical artifact-access operation returned a record successfully."
+    search = "A newly discovered title is not evidence that its contents were read."
+    package = {
+        "sources": [
+            {
+                "id": "session:comparison",
+                "kind": "session",
+                "data": {
+                    "findings": [substantive],
+                    "negative_findings": [adverse],
+                    "steps": [
+                        {
+                            "provider_input_audit": {
+                                "kind": "exact_provider_request_body",
+                                "request_body": {
+                                    "input": [{"role": "user", "content": audit}],
+                                    "results": [audit],
+                                },
+                            },
+                            "output": {
+                                "context_retrieval_results": [{"result": audit}],
+                                "context_requests": [{"target": search}],
+                                "reasoning_steps": [{"argument": substantive}],
+                            },
+                        }
+                    ],
+                    "optional_external_evidence": [{"excerpt": audit}],
+                    "literature_search_attempts": [{"results": [search]}],
+                    "literature_search_requests": [{"target": search}],
+                },
+            }
+        ]
+    }
+    original = papers._json(package)
+    notes, omitted = papers._structured_evidence_index(package)
+    indexed = "\n".join(note.statement for note in notes)
+    assert substantive in indexed and adverse in indexed
+    assert audit not in indexed and search not in indexed
+    assert not omitted
+    assert all(note.evidence_refs == ["session:comparison"] for note in notes)
+    records = papers._research_integrity_records(package)
+    excerpts = papers._section_original_excerpts(
+        records, {"session:comparison"}, "option consent agreement historical artifact", 20_000
+    )
+    delivered = "\n".join(row["content_excerpt"] for row in excerpts)
+    assert substantive in delivered and adverse in delivered
+    assert audit not in delivered and search not in delivered
+    assert papers._json(package) == original
+
+
 def test_readable_paper_download_names_keep_stable_versions_and_server_headers() -> None:
     """Saved names stay readable and attached to each paper version after edits/deletion."""
     from concurrent.futures import ThreadPoolExecutor
