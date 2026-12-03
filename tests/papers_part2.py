@@ -1357,7 +1357,7 @@ def test_section_wire_table_contract_and_safe_validation_diagnostics() -> None:
             assert cell["pattern"] == r"\S"
 
     secret = "PRIVATE-ARBITRARY-PROVIDER-FIELD"
-    valid = {
+    valid: dict[str, Any] = {
         "tables": [
             {
                 "caption": "A source-linked comparison of alternatives.",
